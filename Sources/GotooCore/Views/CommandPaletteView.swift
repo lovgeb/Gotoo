@@ -1,0 +1,696 @@
+import AppKit
+import GotooAI
+
+/// 统一意图万能栏（⌘K Intent Omnibar）：瞬时命令 + 语义混合检索命中 + 自然语言目录规划。
+/// 采用 `FloatingSurfaceView`（macOS 26+ 支持选择性 Liquid Glass 浮层，遵循无障碍降级）。
+@MainActor
+public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
+
+    public struct Command: Identifiable {
+        public let id = UUID()
+        public let title: String
+        public let subtitle: String
+        public let icon: String
+        public let shortcut: String
+        public let payload: Payload
+
+        public enum Payload {
+            case navigate(URL)
+            case workspace(UUID)
+            case viewMode(ViewMode)
+            case sortKey(SortKey)
+            case groupBy(GroupByKey)
+            case folderPlacement(FolderPlacement)
+            case theme(ThemePreset)
+            case appearance(AppearanceMode)
+            case toggleDarkMode
+            case density(DensityMode)
+            case layout(PaneLayout)
+            case action(String)
+            case aiIntent(String)
+        }
+    }
+
+    public var onCommand: ((Command) -> Void)?
+    public var onAsyncSemanticSearch: ((String) async -> [SearchHit])?
+    public var onConnectCloudDrive: (() -> Void)?
+    public var onSelectCloudAccount: ((UUID) -> Void)?
+    public var onEjectActiveVolume: (() -> Void)?
+
+    private var allCommands: [Command] = []
+    private var semanticCommands: [Command] = []
+    private var filtered: [Command] = []
+    private var semanticTask: Task<Void, Never>?
+
+    private let container = FloatingSurfaceView(frame: .zero)
+    private let searchIcon = NSImageView()
+    private let searchField = NSTextField(frame: .zero)
+    private let divider = HairlineView(frame: .zero)
+    private let scrollView = NSScrollView(frame: .zero)
+    private let table = NSTableView(frame: .zero)
+    private let emptyLabel = NSTextField(labelWithString: "未找到匹配的结果")
+    private let footerDivider = HairlineView(frame: .zero)
+    private let footerHintLabel = NSTextField(labelWithString: "↑↓ 选择  ·  ⏎ 执行  ·  > 输入 AI 整理意图  ·  Esc 关闭")
+
+    public init() {
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        setup()
+    }
+
+    private func setup() {
+        isFloatingPanel = true
+        level = .floating
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = true
+        delegate = self
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        container.cornerRadius = DesignTokens.radiusCard
+        container.isInteractiveGlass = true
+        container.autoresizingMask = [.width, .height]
+
+        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        searchIcon.imageScaling = .scaleProportionallyUpOrDown
+
+        searchField.isBordered = false
+        searchField.drawsBackground = false
+        searchField.focusRingType = .none
+        searchField.font = DesignTokens.fontBody(15)
+        searchField.placeholderString = "输入命令、文件名、语义搜索，或「> 整理需求」…"
+        searchField.delegate = self
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("cmd"))
+        col.width = 520
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        table.style = .plain
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.allowsEmptySelection = false
+        table.allowsMultipleSelection = false
+        table.rowHeight = 36
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.action = #selector(rowClicked)
+
+        scrollView.documentView = table
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+
+        emptyLabel.font = DesignTokens.fontBody(13)
+        emptyLabel.alignment = .center
+        emptyLabel.isHidden = true
+
+        footerHintLabel.font = DesignTokens.fontMicro(10.5)
+        footerHintLabel.alignment = .center
+
+        for v: NSView in [searchIcon, searchField, divider, scrollView, emptyLabel, footerDivider, footerHintLabel] {
+            container.innerContentView.addSubview(v)
+        }
+        contentView = container
+        layoutSubtree()
+        applyTheme()
+    }
+
+    private func layoutSubtree() {
+        container.frame = contentView?.bounds ?? NSRect(x: 0, y: 0, width: 520, height: 420)
+        container.layoutSubtreeIfNeeded()
+        let host = container.innerContentView
+        let w = host.bounds.width > 0 ? host.bounds.width : 520
+        let h = host.bounds.height > 0 ? host.bounds.height : 420
+        searchIcon.frame = NSRect(x: 16, y: h - 34, width: 16, height: 16)
+        searchField.frame = NSRect(x: 40, y: h - 37, width: max(100, w - 56), height: 22)
+        divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
+        scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
+        let contentW = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : w
+        table.tableColumns.first?.width = contentW
+        table.frame = NSRect(x: 0, y: 0, width: contentW, height: max(table.frame.height, scrollView.contentSize.height))
+        emptyLabel.frame = NSRect(x: 20, y: 30 + max(0, h - 80) / 2, width: w - 40, height: 20)
+        footerDivider.frame = NSRect(x: 0, y: 28, width: w, height: 0.5)
+        footerHintLabel.frame = NSRect(x: 14, y: 6, width: max(60, w - 28), height: 16)
+    }
+
+    public func applyTheme() {
+        let state = AppState.shared
+        let theme = state.resolvedTheme
+        appearance = theme.appearance
+        container.applyAppearance(theme: theme, useLiquidGlass: state.settings.ai.enableLiquidGlass)
+        searchIcon.contentTintColor = theme.inkSecondary
+        searchField.textColor = theme.inkPrimary
+        divider.lineColor = theme.hairline
+        footerDivider.lineColor = theme.hairline
+        footerHintLabel.textColor = theme.inkTertiary
+        emptyLabel.textColor = theme.inkTertiary
+        table.reloadData()
+    }
+
+    public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
+        applyTheme()
+        buildCommands(activeEntries: activeEntries)
+        searchField.stringValue = ""
+        applyFilter()
+
+        if let parent = parentWindow {
+            let pf = parent.frame
+            let x = pf.midX - frame.width / 2
+            let y = pf.maxY - frame.height - 96
+            setFrameOrigin(NSPoint(x: x, y: max(40, y)))
+        } else {
+            center()
+        }
+        layoutSubtree()
+        makeKeyAndOrderFront(nil)
+        makeFirstResponder(searchField)
+    }
+
+    public func dismiss() {
+        orderOut(nil)
+    }
+
+    public func windowDidResignKey(_ notification: Notification) {
+        dismiss()
+    }
+
+    private func buildCommands(activeEntries: [FileEntry]) {
+        let state = AppState.shared
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var list: [Command] = []
+
+        // 1. 当前目录条目（Go to Anything 核心）
+        for entry in activeEntries.prefix(60) {
+            list.append(Command(
+                title: entry.name,
+                subtitle: entry.isDirectory ? "打开文件夹" : entry.localizedKind,
+                icon: entry.isDirectory ? "folder.fill" : "doc",
+                shortcut: "",
+                payload: .navigate(entry.url)
+            ))
+        }
+
+        // 2. 高频操作命令（动态反映用户自定义快捷键）
+        let sc: (ShortcutActionID) -> String = { state.binding(for: $0).displayString }
+        let actions: [(String, String, String, String, String)] = [
+            ("新建文件夹", "在当前目录创建文件夹", "folder.badge.plus", sc(.newFolder), "newFolder"),
+            ("新建文件", "在当前目录创建空白文件", "doc.badge.plus", sc(.newFile), "newFile"),
+            ("批量重命名…", "按规则或 $n 模板重命名选中项目", "textformat.abc", sc(.batchRename), "batchRename"),
+            ("AI 整理当前目录…", "生成 Ghost-Diff 可审阅重构方案", "wand.and.stars", sc(.aiOrganize), "aiOrganize"),
+            ("视觉与字节去重工作室…", "SHA-256 精确去重 + Vision 视觉相似图片对比", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
+            ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
+            ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
+            ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", "rectangle.split.2x2", sc(.cycleLayout), "cycleLayout"),
+            ("切换活动窗格", "在多窗格间循环移动焦点", "arrow.right.square", sc(.cyclePane), "cyclePane"),
+            ("交换双窗格目录", "互换左右/上下两侧窗格所在路径", "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"),
+            ("同步当前目录到另一窗格", "让另一窗格快速跳转到当前路径", "arrow.right.to.line", sc(.syncPaneFolder), "syncPaneFolder"),
+            ("最大化 / 还原当前窗格", "临时单屏放大当前多窗格", "arrow.up.left.and.arrow.down.right", sc(.maximizePane), "maximizePane"),
+            ("双窗格同步浏览", "联动两侧窗格同步切换子目录", "arrow.left.arrow.right", sc(.toggleSyncBrowsing), "toggleSync"),
+            ("同步选择对比…", "对比左右窗格差异并选中", "square.split.2x1", "", "syncSelect"),
+            ("文件夹同步工作室（单向/双向）…", "镜像更新或双向合并左右两个文件夹", "arrow.triangle.2.circlepath", sc(.folderSync), "folderSync"),
+            ("浏览选中压缩包内容…", "免解压预览归档目录、文本图片并按需提取", "archivebox", "", "browseArchive"),
+            ("按条件选择…", "按名称/正则/扩展名/大小批量选中", "checklist", sc(.matchSelect), "matchSelect"),
+            ("反向选择", "反转当前目录已选项目", "checkmark.circle.badge.xmark", sc(.invertSelection), "invertSelection"),
+            ("选中同类文件", "按当前所选扩展名或文件夹批量选中", "doc.on.doc", sc(.selectSameType), "selectSameType"),
+            ("行内快速筛选", "用 / 实时过滤当前列表", "line.3.horizontal.decrease.circle", sc(.quickFilter), "quickFilter"),
+            ("显示文件简介…", "查看/编辑权限、访达备注与标签", "info.circle", sc(.showInfo), "showInfo"),
+            ("转换图片格式与尺寸…", "PNG/JPEG/HEIC/TIFF/BMP 批量转换与缩放", "photo", "", "convertImages"),
+            ("向左旋转选中图片 90°", "基于 ImageIO 重编码左转 90°", "rotate.left", "", "rotateLeft"),
+            ("向右旋转选中图片 90°", "基于 ImageIO 重编码右转 90°", "rotate.right", "", "rotateRight"),
+            ("显示/隐藏暂存架", "跨目录收集与批量传输文件", "tray.and.arrow.down", sc(.toggleStash), "toggleStash"),
+            ("显示/隐藏侧栏", "展开或收起左侧导航栏", "sidebar.left", sc(.toggleSidebar), "toggleSidebar"),
+            ("显示/隐藏预览检查器", "展开或收起右侧 QuickLook 检查器", "sidebar.right", sc(.togglePreview), "togglePreview"),
+            ("显示/隐藏隐藏文件", "切换点文件可见性", "eye", sc(.toggleHidden), "toggleHidden"),
+            ("连接服务器…", "连接 WebDAV / SFTP / SMB / FTP", "server.rack", sc(.connectServer), "connectServer"),
+            ("连接云盘 (Google Drive / 123云盘)…", "连接 Google Drive 或 123云盘账号", "externaldrive.badge.icloud", sc(.connectCloudDrive), "connectCloudDrive"),
+            ("任务队列", "查看并管理后台传输与压缩任务", "list.bullet.rectangle", sc(.showTasks), "showTasks"),
+            ("计算文件哈希…", "MD5 / SHA-1 / SHA-256 / SHA-512 / CRC32", "number.square", sc(.calcHash), "calcHash"),
+            ("保存当前工作区…", "将全部标签页与窗格布局保存为工作区", "square.stack.3d.up", "", "saveWorkspace"),
+            ("打开偏好设置…", "主题、密度、动效与文件行为设置", "gearshape", sc(.openPreferences), "openPrefs"),
+            ("在终端中打开当前目录", "按当前终端偏好在当前路径打开终端", "terminal", sc(.openTerminal), "openTerminal"),
+            ("显示/隐藏右栏内置终端", "展开或切换右侧面板为当前目录内置终端", "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"),
+            ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
+            ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
+            ("前往路径…", "输入绝对路径直达目录", "arrow.turn.down.right", sc(.focusPath), "editPath"),
+            ("刷新当前目录", "重新读取当前窗格文件列表", "arrow.clockwise", sc(.refresh), "refresh"),
+        ]
+        for (title, sub, icon, shortcutText, key) in actions {
+            list.append(Command(title: title, subtitle: sub, icon: icon, shortcut: shortcutText, payload: .action(key)))
+        }
+
+        let ejectSubtitle: String
+        if let pane = state.activePane,
+           pane.activeCloudAccountID == nil,
+           pane.activeServerID == nil,
+           pane.currentURL.isFileURL {
+            let panePath = pane.currentURL.standardizedFileURL.path
+            let matchedVol = state.cachedVolumeInfos
+                .filter { vol in
+                    let vp = vol.url.standardizedFileURL.path
+                    if vp == "/" { return panePath.hasPrefix("/") }
+                    return panePath == vp || panePath.hasPrefix(vp + "/")
+                }
+                .max { $0.url.standardizedFileURL.path.count < $1.url.standardizedFileURL.path.count }
+            if let vol = matchedVol, vol.isEjectable && !vol.isStartupDisk {
+                ejectSubtitle = "推出「\(vol.name)」"
+            } else {
+                ejectSubtitle = "推出当前窗格所在的可移动外接磁盘"
+            }
+        } else {
+            ejectSubtitle = "推出当前窗格所在的可移动外接磁盘"
+        }
+        list.append(Command(
+            title: "推出当前外接磁盘",
+            subtitle: ejectSubtitle,
+            icon: "eject.fill",
+            shortcut: "",
+            payload: .action("ejectActiveVolume")
+        ))
+
+        // 2.5 已连接的云盘账号快捷跳转
+        let orderedCloudAccounts = state.settings.cloudAccounts.filter { $0.provider == .googleDrive }
+            + state.settings.cloudAccounts.filter { $0.provider != .googleDrive }
+        for acc in orderedCloudAccounts {
+            let sub = acc.accountIdentifier.isEmpty ? acc.provider.rawValue : "\(acc.provider.rawValue) · \(acc.accountIdentifier)"
+            list.append(Command(
+                title: "打开云盘: \(acc.displayName) (\(acc.provider.rawValue))",
+                subtitle: sub,
+                icon: acc.provider.symbolName,
+                shortcut: "",
+                payload: .action("cloudAccount:\(acc.id.uuidString)")
+            ))
+        }
+
+        for ql in state.settings.quickLaunchItems where ql.isEnabled {
+            list.append(Command(
+                title: "快捷启动：\(ql.name)",
+                subtitle: "\(ql.kind.rawValue) · \(ql.target)",
+                icon: ql.symbolName,
+                shortcut: "",
+                payload: .action("quickLaunch:\(ql.id.uuidString)")
+            ))
+        }
+
+        for tpl in state.settings.newFileTemplates where tpl.isEnabled {
+            list.append(Command(
+                title: "新建\(tpl.name)",
+                subtitle: "模板：\(tpl.fileNamePattern)",
+                icon: "doc.badge.plus",
+                shortcut: "",
+                payload: .action("newTemplate:\(tpl.id.uuidString)")
+            ))
+        }
+
+        // 3. 五种视图
+        let viewActions: [ShortcutActionID] = [.viewList, .viewIcons, .viewGallery, .viewColumns, .viewSpatial]
+        for (idx, mode) in ViewMode.allCases.enumerated() {
+            let shortcutText = viewActions[safe: idx].map { sc($0) } ?? "⌘\(idx + 1)"
+            list.append(Command(
+                title: "切换到\(mode.rawValue)视图",
+                subtitle: "视图模式",
+                icon: mode.symbol,
+                shortcut: shortcutText,
+                payload: .viewMode(mode)
+            ))
+        }
+
+        // 3.5 多窗格分屏布局
+        for layout in PaneLayout.allCases {
+            list.append(Command(
+                title: "窗格布局：\(layout.displayName)",
+                subtitle: "切换为 \(layout.paneCount) 窗格布局",
+                icon: layout.symbol,
+                shortcut: "",
+                payload: .layout(layout)
+            ))
+        }
+
+        // 4. 工作区与书签
+        for ws in state.settings.workspaces {
+            list.append(Command(title: "工作区：\(ws.name)", subtitle: "恢复 \(ws.tabs.count) 个标签页", icon: ws.iconName, shortcut: "", payload: .workspace(ws.id)))
+        }
+        for bm in state.settings.bookmarks {
+            list.append(Command(title: "书签：\(bm.title)", subtitle: bm.path, icon: "bookmark.fill", shortcut: "", payload: .navigate(URL(fileURLWithPath: bm.path))))
+        }
+
+        // 5. 系统位置
+        let locs: [(URL, String, String)] = [
+            (home, "主目录", "house.fill"),
+            (home.appendingPathComponent("Desktop"), "桌面", "menubar.dock.rectangle"),
+            (home.appendingPathComponent("Documents"), "文稿", "doc.fill"),
+            (home.appendingPathComponent("Downloads"), "下载", "arrow.down.circle.fill"),
+            (URL(fileURLWithPath: "/Applications"), "应用程序", "square.grid.2x2.fill"),
+        ]
+        for (u, name, icon) in locs {
+            list.append(Command(title: "前往 \(name)", subtitle: u.path, icon: icon, shortcut: "", payload: .navigate(u)))
+        }
+
+        // 6. 主题预设与外观
+        list.append(Command(
+            title: "切换深色 / 浅色模式",
+            subtitle: "一键在深色与浅色外观之间切换",
+            icon: "moon.circle",
+            shortcut: sc(.toggleDarkMode),
+            payload: .toggleDarkMode
+        ))
+        for preset in ThemePreset.allCases {
+            list.append(Command(title: "主题：\(preset.rawValue)", subtitle: preset.subtitle, icon: "paintpalette", shortcut: "", payload: .theme(preset)))
+        }
+        for appMode in AppearanceMode.allCases {
+            list.append(Command(title: "外观：\(appMode.rawValue)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)))
+        }
+        for d in DensityMode.allCases {
+            list.append(Command(title: "列表密度：\(d.rawValue)", subtitle: "调整行高与排版节奏", icon: "line.3.horizontal", shortcut: "", payload: .density(d)))
+        }
+
+        // 7. 排序方式 / 分组显示 / 文件夹排位
+        let sortShortcutMap: [SortKey: ShortcutActionID] = [
+            .name: .sortByName,
+            .kind: .sortByKind,
+            .date: .sortByDate,
+            .size: .sortBySize,
+        ]
+        for key in SortKey.allCases {
+            let shortcutText = sortShortcutMap[key].map { sc($0) } ?? ""
+            list.append(Command(
+                title: "排序：按\(key.rawValue)",
+                subtitle: "切换或反转\(key.rawValue)排序",
+                icon: key.symbolName,
+                shortcut: shortcutText,
+                payload: .sortKey(key)
+            ))
+        }
+        list.append(Command(
+            title: "反转排序方向（升序 / 降序）",
+            subtitle: "切换当前目录的升序或降序排列",
+            icon: "arrow.up.arrow.down",
+            shortcut: sc(.toggleSortDirection),
+            payload: .action("toggleSortDirection")
+        ))
+        for g in GroupByKey.allCases {
+            list.append(Command(
+                title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.rawValue)",
+                subtitle: "在列表与图标视图中按\(g.rawValue)分段",
+                icon: g.symbolName,
+                shortcut: g == .kind ? sc(.toggleGroupByKind) : "",
+                payload: .groupBy(g)
+            ))
+        }
+        for fp in FolderPlacement.allCases {
+            list.append(Command(
+                title: "文件夹位置：\(fp.rawValue)",
+                subtitle: "调整文件夹与文件的排列方式",
+                icon: "folder",
+                shortcut: "",
+                payload: .folderPlacement(fp)
+            ))
+        }
+        list.append(Command(
+            title: "将当前排序设为全局默认",
+            subtitle: "新打开目录将默认沿用当前排序与分组",
+            icon: "checkmark.seal",
+            shortcut: "",
+            payload: .action("saveSortAsDefault")
+        ))
+        list.append(Command(
+            title: "恢复当前目录为默认排序",
+            subtitle: "清除此目录的独立排序记忆",
+            icon: "arrow.uturn.backward",
+            shortcut: "",
+            payload: .action("resetFolderSort")
+        ))
+
+        allCommands = list
+    }
+
+    public func applyFilter(query overrideQuery: String? = nil) {
+        let q = (overrideQuery ?? searchField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        semanticTask?.cancel()
+
+        if q.isEmpty {
+            semanticCommands = []
+            filtered = allCommands
+        } else {
+            var base = allCommands
+                .compactMap { cmd -> (Command, Int)? in
+                    let score = fuzzyScore(query: q, title: cmd.title, subtitle: cmd.subtitle)
+                    return score > 0 ? (cmd, score) : nil
+                }
+                .sorted { $0.1 > $1.1 }
+                .map(\.0)
+
+            let intentCmd = buildIntentCommandIfApplicable(for: q)
+            if let intentCmd {
+                base.insert(intentCmd, at: 0)
+            }
+            for sem in semanticCommands where !base.contains(where: { $0.subtitle == sem.subtitle && $0.title == sem.title }) {
+                base.append(sem)
+            }
+            filtered = base
+
+            if let onAsyncSemanticSearch, q.count >= 2 && !q.hasPrefix(">") {
+                semanticTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 85_000_000)
+                    if Task.isCancelled { return }
+                    let hits = await onAsyncSemanticSearch(q)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        let currentQ = self.searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard currentQ == q else { return }
+                        self.semanticCommands = hits.prefix(8).map { hit in
+                            Command(
+                                title: hit.fileName,
+                                subtitle: "[\(hit.matchReason)] \(hit.url.deletingLastPathComponent().lastPathComponent)/ — \(hit.snippet)",
+                                icon: "sparkles",
+                                shortcut: "语义",
+                                payload: .navigate(hit.url)
+                            )
+                        }
+                        self.mergeFilteredWithSemantic(query: q)
+                    }
+                }
+            } else {
+                semanticCommands = []
+            }
+        }
+        table.reloadData()
+        emptyLabel.isHidden = !filtered.isEmpty
+        if !filtered.isEmpty {
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            table.scrollRowToVisible(0)
+        }
+    }
+
+    private func mergeFilteredWithSemantic(query q: String) {
+        var base = allCommands
+            .compactMap { cmd -> (Command, Int)? in
+                let score = fuzzyScore(query: q, title: cmd.title, subtitle: cmd.subtitle)
+                return score > 0 ? (cmd, score) : nil
+            }
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
+        if let intentCmd = buildIntentCommandIfApplicable(for: q) {
+            base.insert(intentCmd, at: 0)
+        }
+        let existingPaths = Set(base.compactMap { cmd -> String? in
+            if case .navigate(let u) = cmd.payload { return u.path }
+            return nil
+        })
+        for sem in semanticCommands {
+            if case .navigate(let u) = sem.payload, existingPaths.contains(u.path) { continue }
+            base.append(sem)
+        }
+        filtered = base
+        table.reloadData()
+        emptyLabel.isHidden = !filtered.isEmpty
+        if !filtered.isEmpty && table.selectedRow < 0 {
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+    }
+
+    private func buildIntentCommandIfApplicable(for q: String) -> Command? {
+        let stripped = q.hasPrefix(">") ? String(q.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : q
+        guard !stripped.isEmpty else { return nil }
+        let triggers = ["整理", "归档", "分类", "重命名", "去重", "清理", "移动", "发票", "organize", "sort", "archive", "clean", "rename", "dedupe"]
+        let isExplicit = q.hasPrefix(">")
+        let lower = stripped.lowercased()
+        guard isExplicit || triggers.contains(where: { lower.contains($0) }) else { return nil }
+        return Command(
+            title: "AI 规划：\(stripped)",
+            subtitle: "生成 Ghost-Diff 差异预演并审批落盘（支持一键回滚）",
+            icon: "wand.and.stars",
+            shortcut: "AI 意图",
+            payload: .aiIntent(stripped)
+        )
+    }
+
+    public var filteredCount: Int { filtered.count }
+
+    private func fuzzyScore(query: String, title: String, subtitle: String) -> Int {
+        if title.localizedCaseInsensitiveContains(query) { return 100 }
+        if subtitle.localizedCaseInsensitiveContains(query) { return 70 }
+        // 子序列模糊匹配
+        let qChars = Array(query.lowercased())
+        let tChars = Array(title.lowercased())
+        var qi = 0
+        for tc in tChars where qi < qChars.count {
+            if tc == qChars[qi] { qi += 1 }
+        }
+        return qi == qChars.count ? 40 : 0
+    }
+
+    public func controlTextDidChange(_ obj: Notification) {
+        applyFilter()
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            moveSelection(delta: 1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            moveSelection(delta: -1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            executeSelected()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            dismiss()
+            return true
+        }
+        return false
+    }
+
+    private func moveSelection(delta: Int) {
+        guard !filtered.isEmpty else { return }
+        let cur = max(0, table.selectedRow)
+        let next = max(0, min(filtered.count - 1, cur + delta))
+        table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        table.scrollRowToVisible(next)
+        refreshRowHighlights()
+    }
+
+    @objc private func rowClicked() {
+        executeSelected()
+    }
+
+    private func executeSelected() {
+        let row = table.selectedRow
+        guard row >= 0, let cmd = filtered[safe: row] else { return }
+        dismiss()
+        if case .action(let key) = cmd.payload {
+            if key == "connectCloudDrive", let onConnectCloudDrive {
+                onConnectCloudDrive()
+                return
+            }
+            if key == "ejectActiveVolume", let onEjectActiveVolume {
+                onEjectActiveVolume()
+                return
+            }
+            if key.hasPrefix("cloudAccount:"),
+               let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
+               let onSelectCloudAccount {
+                onSelectCloudAccount(id)
+                return
+            }
+        }
+        onCommand?(cmd)
+    }
+
+    private func refreshRowHighlights() {
+        for r in 0..<table.numberOfRows {
+            table.rowView(atRow: r, makeIfNecessary: false)?.needsDisplay = true
+            if let cell = table.view(atColumn: 0, row: r, makeIfNecessary: false) as? PaletteCellView {
+                cell.setHighlighted(table.isRowSelected(r))
+            }
+        }
+    }
+}
+
+extension CommandPaletteView: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int { filtered.count }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        Reuse.row(tableView, FileListRowView.self)
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let cmd = filtered[safe: row] else { return nil }
+        let cell = Reuse.cell(tableView, PaletteCellView.self)
+        cell.configure(command: cmd, isSelected: tableView.isRowSelected(row))
+        return cell
+    }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        refreshRowHighlights()
+    }
+}
+
+@MainActor
+private final class PaletteCellView: NSTableCellView {
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subLabel = NSTextField(labelWithString: "")
+    private let badge = ShortcutBadgeView(frame: .zero)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        titleLabel.font = DesignTokens.fontBody(13)
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        subLabel.font = DesignTokens.fontSmall(10.5)
+        subLabel.lineBreakMode = .byTruncatingTail
+        for v: NSView in [iconView, titleLabel, subLabel, badge] {
+            addSubview(v)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        iconView.frame = NSRect(x: 16, y: (h - 16) / 2, width: 16, height: 16)
+        let badgeW: CGFloat = badge.isHidden ? 0 : badge.intrinsicContentSize.width
+        badge.frame = NSRect(x: bounds.width - badgeW - 16, y: (h - 18) / 2, width: badgeW, height: 18)
+        let maxTextW = max(80, bounds.width - 44 - badgeW - 24)
+        titleLabel.frame = NSRect(x: 40, y: 17, width: maxTextW, height: 16)
+        subLabel.frame = NSRect(x: 40, y: 3, width: maxTextW, height: 13)
+    }
+
+    func configure(command: CommandPaletteView.Command, isSelected: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        if let styled = GotooSymbolMetrics.configuredImage(
+            command.icon,
+            pointSize: 13,
+            weight: .medium,
+            accessibilityDescription: command.title
+        ) {
+            styled.isTemplate = true
+            iconView.image = styled
+        }
+        iconView.contentTintColor = theme.accent
+        titleLabel.stringValue = command.title
+        titleLabel.textColor = theme.inkPrimary
+        subLabel.stringValue = command.subtitle
+        subLabel.textColor = theme.inkSecondary
+        badge.text = command.shortcut
+        badge.isHighlighted = isSelected
+        needsLayout = true
+    }
+
+    func setHighlighted(_ highlighted: Bool) {
+        badge.isHighlighted = highlighted
+    }
+}

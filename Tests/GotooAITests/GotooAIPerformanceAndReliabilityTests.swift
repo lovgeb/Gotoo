@@ -1,0 +1,579 @@
+import CoreGraphics
+import CoreText
+import Darwin
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import GotooAI
+
+@Suite("GotooAI Performance and Reliability Tests")
+struct GotooAIPerformanceAndReliabilityTests {
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-ai-perf-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func renderTextPNG(text: String, to url: URL, backgroundColor: CGColor) throws {
+        let w = 320
+        let h = 120
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw NSError(domain: "Test", code: 1)
+        }
+        ctx.setFillColor(backgroundColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 26, nil)
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
+        ]
+        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(attrStr)
+        ctx.textPosition = CGPoint(x: 20, y: 48)
+        CTLineDraw(line, ctx)
+
+        guard let img = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            throw NSError(domain: "Test", code: 2)
+        }
+        CGImageDestinationAddImage(dest, img, nil)
+        CGImageDestinationFinalize(dest)
+    }
+
+    private func referenceMatchesGlob(_ name: String, pattern: String) -> Bool {
+        guard !pattern.isEmpty else { return false }
+        var regex = "^"
+        for ch in pattern {
+            switch ch {
+            case "*": regex += ".*"
+            case "?": regex += "."
+            default: regex += NSRegularExpression.escapedPattern(for: String(ch))
+            }
+        }
+        regex += "$"
+        guard let re = try? NSRegularExpression(pattern: regex, options: [.caseInsensitive]) else {
+            return false
+        }
+        let range = NSRange(name.startIndex..<name.endIndex, in: name)
+        return re.firstMatch(in: name, range: range) != nil
+    }
+
+    // MARK: - 1. Cold vs. Warm SemanticIndexStore Equivalence & Prune/Clear Consistency
+
+    @Test("Cold vs. warm SemanticIndexStore equivalence across >= 250 files, pre-hydration indexing, pruneMissingFiles, and clearAll")
+    func semanticIndexColdVsWarmEquivalenceAndInvalidation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("Corpus", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        // Distinct counts per category (160 .txt, 90 .swift, 4 .png = 254 files) so FolderBrief topCategories order is deterministic.
+        var allFileURLs: [URL] = []
+        for i in 0..<160 {
+            let url = docsDir.appendingPathComponent(
+                i % 5 == 0 ? "invoice_acme_\(i).txt" : "memo_project_\(i).txt"
+            )
+            let body = i % 5 == 0
+                ? "Acme Corp invoice #\(i) quarterly billing payment receipt 2026"
+                : "Engineering architecture memo #\(i) covering storage layout and sync"
+            try Data(body.utf8).write(to: url)
+            allFileURLs.append(url)
+        }
+        for i in 0..<90 {
+            let url = docsDir.appendingPathComponent("ParserModule_\(i).swift")
+            try Data("struct TokenizerNode\(i) { func parseToken() {} }\n".utf8).write(to: url)
+            allFileURLs.append(url)
+        }
+
+        let imgA = docsDir.appendingPathComponent("shot_invoice_a.png")
+        let imgB = docsDir.appendingPathComponent("shot_invoice_b.png")
+        let imgC = docsDir.appendingPathComponent("shot_kernel_c.png")
+        let imgD = docsDir.appendingPathComponent("shot_design_d.png")
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let blue = CGColor(red: 0.72, green: 0.86, blue: 1.0, alpha: 1)
+        let darkGray = CGColor(red: 0.25, green: 0.28, blue: 0.32, alpha: 1)
+        try renderTextPNG(text: "INVOICE ACME 2026", to: imgA, backgroundColor: white)
+        try renderTextPNG(text: "INVOICE ACME 2026", to: imgB, backgroundColor: white)
+        try renderTextPNG(text: "SWIFT KERNEL 99", to: imgC, backgroundColor: blue)
+        try renderTextPNG(text: "DESIGN MOCKUP", to: imgD, backgroundColor: darkGray)
+        allFileURLs.append(contentsOf: [imgA, imgB, imgC, imgD])
+
+        var settings = AISettings()
+        settings.indexedRoots = [docsDir.path]
+
+        let dbURL = dir.appendingPathComponent("semantic.sqlite")
+        let db1 = try SQLiteDatabase(url: dbURL)
+        let preSearchStore = SemanticIndexStore(database: db1)
+
+        // Phase A: Index initial 254 files on preSearchStore (before any search/hydration)
+        let initialStats = await preSearchStore.indexDirectory(docsDir, settings: settings, recursive: true, maxFiles: 500)
+        #expect(initialStats.indexed == 254)
+        #expect(await preSearchStore.indexedDocumentCount() == 254)
+
+        // Add 6 more files while preSearchStore has NOT yet hydrated embeddingCache
+        var extraURLs: [URL] = []
+        for i in 0..<6 {
+            let u = docsDir.appendingPathComponent("invoice_late_\(i).txt")
+            try Data("Late invoice Acme Corp supplement #\(i) payment".utf8).write(to: u)
+            extraURLs.append(u)
+        }
+        allFileURLs.append(contentsOf: extraURLs)
+
+        // Index on preSearchStore BEFORE first search (hasHydratedEmbeddings == false path)
+        let preSearchAdd = await preSearchStore.indexDirectory(docsDir, settings: settings, recursive: true, maxFiles: 500)
+        #expect(preSearchAdd.indexed == 6)
+        #expect(preSearchAdd.skippedUnchanged == 254)
+
+        // Also create a warmStore on the same DB, hydrate it with a search, then add 4 more files so post-hydration persistPayload runs
+        let warmDB = try SQLiteDatabase(url: dbURL)
+        let warmStore = SemanticIndexStore(database: warmDB)
+        let warmupHits = await warmStore.search(query: "invoice", scopeDirectory: docsDir, limit: 20)
+        #expect(!warmupHits.isEmpty)
+
+        for i in 0..<4 {
+            let u = docsDir.appendingPathComponent("invoice_warm_\(i).txt")
+            try Data("Warm hydrated Acme invoice #\(i) audit".utf8).write(to: u)
+            allFileURLs.append(u)
+        }
+        let warmAdd = await warmStore.indexDirectory(docsDir, settings: settings, recursive: true, maxFiles: 500)
+        #expect(warmAdd.indexed == 4)
+        #expect(warmAdd.skippedUnchanged == 260)
+        #expect(await warmStore.indexedDocumentCount() == 264)
+
+        // Re-index on preSearchStore (after warmStore added 4) and open a fresh coldStore on disk
+        _ = await preSearchStore.indexDirectory(docsDir, settings: settings, recursive: true, maxFiles: 500)
+        let coldDB = try SQLiteDatabase(url: dbURL)
+        let coldStore = SemanticIndexStore(database: coldDB)
+
+        let queries = ["invoice", "TokenizerNode", "ACME 2026", "architecture sync"]
+        for q in queries {
+            let preHits = await preSearchStore.search(query: q, scopeDirectory: docsDir, limit: 25)
+            let warmHits = await warmStore.search(query: q, scopeDirectory: docsDir, limit: 25)
+            let coldHits = await coldStore.search(query: q, scopeDirectory: docsDir, limit: 25)
+            #expect(!coldHits.isEmpty)
+            #expect(preHits == coldHits)
+            #expect(warmHits == coldHits)
+        }
+
+        let warmRelated = await warmStore.findRelatedFiles(to: imgA, inDirectory: docsDir, limit: 10)
+        let coldRelated = await coldStore.findRelatedFiles(to: imgA, inDirectory: docsDir, limit: 10)
+        let preRelated = await preSearchStore.findRelatedFiles(to: imgA, inDirectory: docsDir, limit: 10)
+        #expect(!coldRelated.isEmpty)
+        #expect(warmRelated == coldRelated)
+        #expect(preRelated == coldRelated)
+
+        let warmSimImages = await warmStore.findSimilarImages(to: imgA, limit: 10, maxDistance: 0.72)
+        let coldSimImages = await coldStore.findSimilarImages(to: imgA, limit: 10, maxDistance: 0.72)
+        #expect(warmSimImages == coldSimImages)
+        #expect(coldSimImages.contains(where: { $0.url.standardizedFileURL == imgB.standardizedFileURL }))
+
+        let warmBrief = await warmStore.computeFolderBrief(for: docsDir, fileURLs: allFileURLs)
+        let coldBrief = await coldStore.computeFolderBrief(for: docsDir, fileURLs: allFileURLs)
+        #expect(warmBrief == coldBrief)
+        #expect(coldBrief.totalCount == 264)
+
+        // Delete 10 files (including imgB and 9 invoice files) -> pruneMissingFiles must clean SQLite & caches
+        var removedURLs: [URL] = [imgB]
+        for i in 0..<4 {
+            removedURLs.append(docsDir.appendingPathComponent("invoice_warm_\(i).txt"))
+        }
+        for i in 0..<5 {
+            removedURLs.append(docsDir.appendingPathComponent("invoice_late_\(i).txt"))
+        }
+        for u in removedURLs {
+            try FileManager.default.removeItem(at: u)
+        }
+        let removedSet = Set(removedURLs.map { $0.standardizedFileURL })
+
+        await warmStore.pruneMissingFiles(in: docsDir, recursive: true)
+        #expect(await warmStore.indexedDocumentCount() == 254)
+
+        let postPruneWarm = await warmStore.search(query: "invoice_warm", scopeDirectory: docsDir, limit: 20)
+        let postPruneCold = await coldStore.search(query: "invoice_warm", scopeDirectory: docsDir, limit: 20)
+        #expect(postPruneWarm.allSatisfy { !removedSet.contains($0.url.standardizedFileURL) })
+        #expect(postPruneCold.allSatisfy { !removedSet.contains($0.url.standardizedFileURL) })
+
+        let postPruneImgs = await warmStore.findSimilarImages(to: imgA, limit: 10, maxDistance: 0.72)
+        #expect(!postPruneImgs.contains(where: { $0.url.standardizedFileURL == imgB.standardizedFileURL }))
+
+        // clearAll must wipe SQLite and both caches cleanly
+        try await warmStore.clearAll()
+        #expect(await warmStore.indexedDocumentCount() == 0)
+        #expect(await warmStore.search(query: "invoice", scopeDirectory: docsDir, limit: 20).isEmpty)
+        let postClearCold = SemanticIndexStore(database: try SQLiteDatabase(url: dbURL))
+        #expect(await postClearCold.indexedDocumentCount() == 0)
+        #expect(await postClearCold.search(query: "invoice", scopeDirectory: docsDir, limit: 20).isEmpty)
+    }
+
+    // MARK: - 2. Incremental No-Op Scan & Search Performance Bounds
+
+    @Test("Incremental no-op scan on 300 unchanged files and 20 consecutive searches meet performance bounds")
+    func incrementalNoOpScanAndSearchPerformance() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("PerfCorpus", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        for i in 0..<300 {
+            let fileURL = docsDir.appendingPathComponent("doc_\(i).txt")
+            let content = i % 10 == 0
+                ? "Quarterly financial invoice report #\(i) Acme Cloud"
+                : "Technical specification note #\(i) module pipeline"
+            try Data(content.utf8).write(to: fileURL)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("perf.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        var settings = AISettings()
+        settings.indexedRoots = [docsDir.path]
+
+        let initialStats = await store.indexDirectory(docsDir, settings: settings, recursive: true, maxFiles: 500)
+        #expect(initialStats.indexed == 300)
+
+        let clock = ContinuousClock()
+        let noopDuration = await clock.measure {
+            let stats = await store.indexDirectory(docsDir, settings: settings, recursive: true, maxFiles: 500)
+            #expect(stats.indexed == 0)
+            #expect(stats.skippedUnchanged == 300)
+        }
+        #expect(noopDuration < .seconds(2.0), "Incremental no-op scan took \(noopDuration)")
+
+        // Warm cache with one query, then measure 20 consecutive searches
+        _ = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 20)
+        let searchQueries = [
+            "invoice", "financial", "Acme", "specification", "pipeline",
+            "module", "report", "Cloud", "quarterly", "note",
+            "doc_10", "doc_200", "发票", "方案", "技术",
+            "billing", "technical", "acme cloud", "doc_0", "specification note"
+        ]
+        let searchDuration = await clock.measure {
+            for q in searchQueries {
+                let hits = await store.search(query: q, scopeDirectory: docsDir, limit: 20)
+                if q == "invoice" || q == "specification" {
+                    #expect(!hits.isEmpty)
+                }
+            }
+        }
+        #expect(searchDuration < .seconds(2.0), "20 consecutive searches took \(searchDuration)")
+    }
+
+    // MARK: - 3. VectorMath.dotProductNormalized Edge Cases
+
+    @Test("VectorMath.dotProductNormalized handles empty, mismatch, non-finite, clamping, and matches cosineSimilarity")
+    func vectorMathDotProductNormalizedEdgeCases() {
+        // Empty and mismatched lengths
+        #expect(VectorMath.dotProductNormalized([], []) == 0)
+        #expect(VectorMath.dotProductNormalized([1, 0], [1, 0, 0]) == 0)
+        #expect(VectorMath.dotProductNormalized([1], []) == 0)
+
+        // Non-finite values
+        #expect(VectorMath.dotProductNormalized([Float.nan, 0], [1, 0]) == 0)
+        #expect(VectorMath.dotProductNormalized([Float.infinity, 0], [1, 0]) == 0)
+        #expect(VectorMath.dotProductNormalized([-Float.infinity, 1], [1, 1]) == 0)
+
+        // Clamping to [-1, 1]
+        #expect(VectorMath.dotProductNormalized([2.0, 0.0], [2.0, 0.0]) == 1.0)
+        #expect(VectorMath.dotProductNormalized([-2.0, 0.0], [2.0, 0.0]) == -1.0)
+
+        // Normalized equivalence to cosineSimilarity
+        let pairs: [(String, String)] = [
+            ("Acme invoice PDF quote payment", "发票 报价单 报销"),
+            ("Swift actor MainWindowController NSSplitView", "Technical specification pipeline"),
+            ("Quarterly financial report", "Quarterly financial report")
+        ]
+        for (aText, bText) in pairs {
+            let a = SemanticEmbedder.embed(text: aText)
+            let b = SemanticEmbedder.embed(text: bText)
+            let dot = VectorMath.dotProductNormalized(a, b)
+            let cos = VectorMath.cosineSimilarity(a, b)
+            #expect(abs(dot - cos) < 1e-5)
+        }
+
+        let unitA = VectorMath.l2Normalize([3, 4, -5])
+        let unitB = VectorMath.l2Normalize([-1, 2, 7])
+        #expect(abs(VectorMath.dotProductNormalized(unitA, unitB) - VectorMath.cosineSimilarity(unitA, unitB)) < 1e-5)
+    }
+
+    // MARK: - 4. PrivacyGuard.matchesGlob Cache Equivalence & Speed
+
+    @Test("PrivacyGuard.matchesGlob cache matches reference semantics across complex/invalid patterns and 5,000 evaluations")
+    func privacyGuardMatchesGlobCacheEquivalenceAndSpeed() throws {
+        let patterns = [
+            "*.pem",
+            "draft_*.txt",
+            "sub/secret_*",
+            "*token*",
+            "build_?",
+            "id_rsa",
+            "*",
+            "",
+            "[unclosed",
+            "(bad",
+            "foo+bar.txt",
+            "foo",
+            "foo*",
+            "*foo",
+            "发票_*.pdf",
+            "草稿_*"
+        ]
+        let names = [
+            "cert.pem",
+            "CERT.PEM",
+            "draft_notes.txt",
+            "DRAFT_2026.TXT",
+            "sub/secret_key.json",
+            "SUB/SECRET_TOKEN",
+            "auth_token_prod",
+            "build_a",
+            "build_ab",
+            "ID_RSA",
+            "foo+bar.txt",
+            "[unclosed",
+            "foo",
+            "foo\n",
+            "foo\r",
+            "bar\n",
+            "发票_2026.pdf",
+            "草稿_方案.md",
+            "line1\nline2"
+        ]
+
+        for pattern in patterns {
+            for name in names {
+                let actual = PrivacyGuard.matchesGlob(name, pattern: pattern)
+                let expected = referenceMatchesGlob(name, pattern: pattern)
+                #expect(actual == expected, "Mismatch for name=\(name.debugDescription) pattern=\(pattern.debugDescription)")
+            }
+        }
+
+        // Verify isSensitive respects .gotooignore with these complex patterns
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let subDir = dir.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try Data("*.pem\ndraft_*.txt\nsub/secret_*\n".utf8).write(to: dir.appendingPathComponent(".gotooignore"))
+
+        let draft = dir.appendingPathComponent("DRAFT_01.TXT")
+        let subSecret = subDir.appendingPathComponent("secret_config.txt")
+        let normal = dir.appendingPathComponent("readme.md")
+        try Data("x".utf8).write(to: draft)
+        try Data("x".utf8).write(to: subSecret)
+        try Data("x".utf8).write(to: normal)
+
+        let ignore = PrivacyGuard.loadGotooIgnore(around: dir)
+        #expect(PrivacyGuard.isSensitive(url: draft, ignorePatterns: ignore))
+        #expect(PrivacyGuard.isSensitive(url: subSecret, ignorePatterns: ignore))
+        #expect(!PrivacyGuard.isSensitive(url: normal, ignorePatterns: ignore))
+
+        // Benchmark 5,000 evaluations
+        let benchPatterns = ["*.pem", "draft_*.txt", "sub/secret_*", "*token*", "id_rsa"]
+        let benchNames = ["CERT.PEM", "draft_2026.txt", "sub/secret_a", "my_token_v1", "id_rsa", "report.pdf", "main.swift", "notes.md", "build_1", "archive.zip"]
+        var matchCount = 0
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for i in 0..<5_000 {
+                let p = benchPatterns[i % benchPatterns.count]
+                let n = benchNames[i % benchNames.count]
+                if PrivacyGuard.matchesGlob(n, pattern: p) {
+                    matchCount += 1
+                }
+            }
+        }
+        #expect(matchCount > 0)
+        #expect(elapsed < .seconds(1.0), "5,000 matchesGlob evaluations took \(elapsed)")
+    }
+
+    // MARK: - 5. TransactionJournal "replaced_by_overwrite" Rollback
+
+    @Test("TransactionJournal rolls back moveToTrash with replaced_by_overwrite and still blocks non-overwrite collisions")
+    func transactionJournalOverwriteRollback() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let trashSimDir = dir.appendingPathComponent(".TrashSim", isDirectory: true)
+        try FileManager.default.createDirectory(at: trashSimDir, withIntermediateDirectories: true)
+
+        let srcURL = dir.appendingPathComponent("shared.txt")
+        let trashedOriginalURL = trashSimDir.appendingPathComponent("shared_v1.txt")
+        try Data("original-v1".utf8).write(to: trashedOriginalURL)
+        try Data("replacement-v2".utf8).write(to: srcURL)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("journal_overwrite.sqlite"))
+        let journal = TransactionJournal(database: db)
+
+        // 1. Non-overwrite moveToTrash must still fail if srcURL exists on disk
+        let nonOverwriteTx = try journal.recordTransaction(
+            origin: "SyncTest",
+            title: "non-overwrite collision",
+            ops: [
+                TransactionOpRecord(
+                    txID: UUID(),
+                    seq: 0,
+                    kind: .moveToTrash,
+                    srcPath: srcURL.path,
+                    dstPath: nil,
+                    trashedPath: trashedOriginalURL.path,
+                    prevMetadataJSON: nil
+                )
+            ]
+        )
+        switch journal.rollback(transactionID: nonOverwriteTx.id) {
+        case .success:
+            Issue.record("Expected non-overwrite moveToTrash rollback to fail when srcPath exists")
+        case .failure(let err):
+            #expect(err.message.contains("原位置已存在同名项"))
+        }
+        #expect(try String(contentsOf: srcURL, encoding: .utf8) == "replacement-v2")
+        #expect(FileManager.default.fileExists(atPath: trashedOriginalURL.path))
+
+        // 2. Overwrite marker "replaced_by_overwrite" safely trashes replacement and restores original
+        let overwriteTx = try journal.recordTransaction(
+            origin: "SyncTest",
+            title: "overwrite rollback",
+            ops: [
+                TransactionOpRecord(
+                    txID: UUID(),
+                    seq: 0,
+                    kind: .moveToTrash,
+                    srcPath: srcURL.path,
+                    dstPath: nil,
+                    trashedPath: trashedOriginalURL.path,
+                    prevMetadataJSON: "replaced_by_overwrite"
+                )
+            ]
+        )
+        if case .failure(let err) = journal.rollback(transactionID: overwriteTx.id) {
+            Issue.record("Overwrite rollback failed: \(err.message)")
+        }
+
+        #expect(FileManager.default.fileExists(atPath: srcURL.path))
+        #expect(try String(contentsOf: srcURL, encoding: .utf8) == "original-v1")
+        #expect(!FileManager.default.fileExists(atPath: trashedOriginalURL.path))
+
+        let txs = try journal.listTransactions()
+        let updated = txs.first(where: { $0.id == overwriteTx.id })
+        #expect(updated?.status == .rolledBack)
+    }
+
+    @Test("TransactionJournal rolls back dangling symlink with replaced_by_overwrite")
+    func transactionJournalDanglingSymlinkOverwriteRollback() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let missingTargetPath = dir.appendingPathComponent("missing_target.txt").path
+        let srcLinkURL = dir.appendingPathComponent("dangling_link.txt")
+        try fm.createSymbolicLink(atPath: srcLinkURL.path, withDestinationPath: missingTargetPath)
+
+        var trashedNS: NSURL?
+        try fm.trashItem(at: srcLinkURL, resultingItemURL: &trashedNS)
+        let trashedLinkURL = try #require(trashedNS as URL?)
+
+        // Place replacement regular file at srcLinkURL after trashing the dangling symlink
+        try Data("replacement-over-symlink".utf8).write(to: srcLinkURL)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("journal_dangling.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let tx = try journal.recordTransaction(
+            origin: "SyncTest",
+            title: "dangling symlink overwrite rollback",
+            ops: [
+                TransactionOpRecord(
+                    txID: UUID(),
+                    seq: 0,
+                    kind: .moveToTrash,
+                    srcPath: srcLinkURL.path,
+                    dstPath: nil,
+                    trashedPath: trashedLinkURL.path,
+                    prevMetadataJSON: "replaced_by_overwrite"
+                )
+            ]
+        )
+
+        if case .failure(let err) = journal.rollback(transactionID: tx.id) {
+            Issue.record("Dangling symlink overwrite rollback failed: \(err.message)")
+        }
+
+        var st = stat()
+        #expect(lstat(srcLinkURL.path, &st) == 0)
+        #expect((st.st_mode & S_IFMT) == S_IFLNK)
+        #expect(try fm.destinationOfSymbolicLink(atPath: srcLinkURL.path) == missingTargetPath)
+        #expect(lstat(trashedLinkURL.path, &st) != 0)
+    }
+
+    // MARK: - 6. AutoInboxEngine Partial-Download Guard
+
+    @Test("AutoInboxEngine skips transient partial download files even when rule keywords match")
+    func autoInboxPartialDownloadGuard() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Downloads", isDirectory: true)
+        let destDir = dir.appendingPathComponent("Sorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+
+        let completeFile = watchDir.appendingPathComponent("invoice_acme_final.pdf")
+        let transientNames = [
+            "invoice_a.crdownload",
+            "invoice_b.download",
+            "invoice_c.part",
+            "invoice_d.partial",
+            "invoice_e.tmp",
+            "invoice_f.CRDOWNLOAD",
+            "invoice_g.TMP"
+        ]
+        try Data("pdf".utf8).write(to: completeFile)
+        for name in transientNames {
+            try Data("partial".utf8).write(to: watchDir.appendingPathComponent(name))
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox_guard.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+
+        // Rule matching by keyword only (no extension filter) in reviewFirst mode
+        let reviewRule = WatchRule(
+            name: "发票归档",
+            naturalPrompt: "invoice keyword rule",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(
+                extensions: [],
+                nameKeywords: ["invoice"],
+                actionKind: .moveToFolder,
+                destinationTemplate: destDir.path
+            ),
+            executionMode: .reviewFirst
+        )
+        let reviewResult = await engine.evaluateRule(reviewRule)
+        #expect(reviewResult.queued.count == 1)
+        #expect(reviewResult.queued.first?.matchedURL.lastPathComponent == "invoice_acme_final.pdf")
+        #expect(engine.pendingCount() == 1)
+
+        // Also verify autoWithJournal mode skips partial downloads even if extensions list them
+        let autoRule = WatchRule(
+            name: "自动发票归档",
+            naturalPrompt: "invoice auto rule",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(
+                extensions: ["pdf", "crdownload", "download", "part", "partial", "tmp"],
+                nameKeywords: ["invoice"],
+                actionKind: .moveToFolder,
+                destinationTemplate: destDir.path
+            ),
+            executionMode: .autoWithJournal
+        )
+        let autoResult = await engine.evaluateRule(autoRule)
+        #expect(autoResult.autoPlans.count == 1)
+        let movedSources = autoResult.autoPlans.flatMap { $0.operations.compactMap(\.sourceURL?.lastPathComponent) }
+        #expect(movedSources == ["invoice_acme_final.pdf"])
+    }
+}

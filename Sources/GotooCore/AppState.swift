@@ -1,0 +1,1367 @@
+import AppKit
+import Foundation
+
+public enum StatusSeverity: Sendable {
+    case info
+    case success
+    case error
+}
+
+/// 全局应用状态（@MainActor 单一事实来源）。
+/// 负责主题解析、标签页/多窗格状态、收藏/工作区/标签页组持久化、暂存架、撤销与剪贴板协调。
+@MainActor
+public final class AppState {
+
+    public static let shared = AppState()
+
+    public enum ChangeTopic: Hashable {
+        case theme
+        case sidebar
+        case tabs
+        case activeTab
+        case status
+        case stash
+        case layout
+        case workspace
+        case shortcuts
+        case terminalSettings
+    }
+
+    public private(set) var settings: UserSettings
+    public private(set) var resolvedTheme: ResolvedTheme
+
+    public private(set) var sidebarNodes: [SidebarNode] = []
+    public var sidebarFilter: String = "" {
+        didSet { rebuildSidebarNodes() }
+    }
+
+    public private(set) var tabs: [WindowTab] = []
+    public var activeTabID: UUID? {
+        didSet { emit(.activeTab) }
+    }
+
+    public private(set) var stashEntries: [FileEntry] = []
+    public private(set) var statusMessage: String = ""
+    public private(set) var statusSeverity: StatusSeverity = .info
+
+    public let clipboardService = ClipboardService()
+    public let undoService = UndoService()
+    public lazy var aiCoordinator = AIWorkspaceCoordinator()
+    public var cachedPendingInboxCount: Int = 0 {
+        didSet {
+            if cachedPendingInboxCount != oldValue { rebuildSidebarNodes() }
+        }
+    }
+
+    public private(set) var cloudDriveService: CloudDriveService
+    public var cachedVolumeInfos: [VolumeInfo] = []
+    public var cloudQuotas: [UUID: CloudQuotaInfo] = [:]
+    public var sessionLocationColors: [String: String] = [:]
+
+    private let settingsURL: URL
+    private let monitorVolumes: Bool
+    private var listeners: [(id: UUID, topic: ChangeTopic, callback: () -> Void)] = []
+    private var cachedVolumes: [(name: String, url: URL, freeText: String?)] = []
+    private var cachedCloudFolders: [(name: String, url: URL)] = []
+    private var cachedCloudProviderRoots: [(name: String, url: URL, isICloud: Bool)] = []
+    private var lastVolumesRefresh: Date?
+    private var isRefreshingVolumes = false
+    nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
+
+    private static let compactByteFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f
+    }()
+
+    public init(
+        settingsURL: URL = SettingsStore.defaultFileURL,
+        initialSettings: UserSettings? = nil,
+        secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
+        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
+        cacheManager: CloudCacheManager = CloudCacheManager(),
+        monitorVolumes: Bool = true
+    ) {
+        self.settingsURL = settingsURL
+        self.monitorVolumes = monitorVolumes
+        let loaded = initialSettings ?? SettingsStore.load(from: settingsURL)
+        self.settings = loaded
+        self.resolvedTheme = ResolvedTheme.resolve(preset: loaded.themePreset, appearanceMode: loaded.appearanceMode)
+        self.cloudDriveService = CloudDriveService(
+            transport: transport,
+            secretStore: secretStore,
+            cacheManager: cacheManager
+        )
+        for account in loaded.cloudAccounts {
+            if let lastQuota = account.lastQuota {
+                self.cloudQuotas[account.id] = lastQuota
+            }
+        }
+        TaskQueue.shared.maxConcurrent = max(1, min(6, loaded.maxConcurrentTasks))
+        // 同步填充轻量默认根目录，并异步刷新挂载卷与云盘容量避免主线程阻塞
+        let startupURL = URL(fileURLWithPath: "/")
+        self.cachedVolumes = [("Macintosh HD", startupURL, nil)]
+        self.cachedVolumeInfos = [
+            VolumeInfo(
+                id: "volume-session:/",
+                name: "Macintosh HD",
+                url: startupURL,
+                volumeUUID: nil,
+                isStartupDisk: true,
+                isInternal: true,
+                isEjectable: false,
+                isRemovable: false,
+                isReadOnly: false,
+                fileSystem: nil,
+                totalBytes: nil,
+                availableBytes: nil
+            )
+        ]
+        syncThemeAndAppAppearance()
+        let icloud = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        if FileManager.default.fileExists(atPath: icloud.path) {
+            self.cachedCloudFolders = [("iCloud Drive", icloud)]
+            self.cachedCloudProviderRoots = [("iCloud Drive", icloud, true)]
+        }
+        rebuildSidebarNodes()
+        if monitorVolumes {
+            refreshVolumesAndCloudsAsync(force: true)
+            let center = NSWorkspace.shared.notificationCenter
+            let names: [NSNotification.Name] = [
+                NSWorkspace.didMountNotification,
+                NSWorkspace.didUnmountNotification,
+                NSWorkspace.didRenameVolumeNotification,
+            ]
+            for name in names {
+                let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.refreshVolumesAndCloudsAsync(force: true) }
+                }
+                workspaceObservers.append(token)
+            }
+        }
+    }
+
+    public convenience init(
+        settingsStore: URL,
+        secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
+        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
+        cacheManager: CloudCacheManager = CloudCacheManager(),
+        monitorVolumes: Bool = true
+    ) {
+        self.init(
+            settingsURL: settingsStore,
+            initialSettings: nil,
+            secretStore: secretStore,
+            transport: transport,
+            cacheManager: cacheManager,
+            monitorVolumes: monitorVolumes
+        )
+    }
+
+    deinit {
+        let center = NSWorkspace.shared.notificationCenter
+        for token in workspaceObservers {
+            center.removeObserver(token)
+        }
+    }
+
+    public static func configureCloudSecretStoreForTesting(
+        _ secretStore: any CloudSecretStore,
+        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
+        cacheManager: CloudCacheManager = CloudCacheManager()
+    ) {
+        shared.configureCloudSecretStoreForTesting(secretStore, transport: transport, cacheManager: cacheManager)
+    }
+
+    public func configureCloudSecretStoreForTesting(
+        _ secretStore: any CloudSecretStore,
+        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
+        cacheManager: CloudCacheManager = CloudCacheManager()
+    ) {
+        self.cloudDriveService = CloudDriveService(
+            transport: transport,
+            secretStore: secretStore,
+            cacheManager: cacheManager
+        )
+    }
+
+    public func refreshVolumesAndCloudsAsync(force: Bool = false) {
+        if !force, let last = lastVolumesRefresh, Date().timeIntervalSince(last) < 15 { return }
+        guard !isRefreshingVolumes else { return }
+        isRefreshingVolumes = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let volumeInfos = FileService.mountedVolumeInfos()
+            let vols = FileService.mountedVolumes()
+            let roots = FileService.cloudStorageProviderRoots()
+            let clouds = roots.map { ($0.name, $0.url) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.cachedVolumeInfos = volumeInfos
+                self.cachedVolumes = vols
+                self.cachedCloudProviderRoots = roots
+                self.cachedCloudFolders = clouds
+                self.lastVolumesRefresh = Date()
+                self.isRefreshingVolumes = false
+                self.rebuildSidebarNodes()
+                self.emit(.tabs)
+            }
+        }
+    }
+
+    // MARK: - 观察订阅
+
+    @discardableResult
+    public func observe(_ topic: ChangeTopic, fireImmediately: Bool = false, _ callback: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        listeners.append((id, topic, callback))
+        if fireImmediately { callback() }
+        return id
+    }
+
+    public func removeObserver(_ id: UUID) {
+        listeners.removeAll { $0.id == id }
+    }
+
+    private func emit(_ topic: ChangeTopic) {
+        for item in listeners where item.topic == topic {
+            item.callback()
+        }
+    }
+
+    // MARK: - 主题 / 密度 / 动效 / 设置
+
+    public func updateSettings(_ mutate: (inout UserSettings) -> Void) {
+        mutate(&settings)
+        SettingsStore.save(settings, to: settingsURL)
+    }
+
+    private func syncThemeAndAppAppearance() {
+        if settings.appearanceMode == .system {
+            NSApp?.appearance = nil
+            resolvedTheme = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: .system)
+        } else {
+            resolvedTheme = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: settings.appearanceMode)
+            NSApp?.appearance = resolvedTheme.appearance
+        }
+        for window in NSApp?.windows ?? [] {
+            window.appearance = resolvedTheme.appearance
+        }
+    }
+
+    public func syncAppearanceOnLaunch() {
+        syncThemeAndAppAppearance()
+    }
+
+    public func applyTheme(preset: ThemePreset? = nil, appearance: AppearanceMode? = nil) {
+        if let preset { settings.themePreset = preset }
+        if let appearance { settings.appearanceMode = appearance }
+        SettingsStore.save(settings, to: settingsURL)
+        syncThemeAndAppAppearance()
+        emit(.theme)
+    }
+
+    public func toggleDarkMode() {
+        applyTheme(appearance: resolvedTheme.isDark ? .light : .dark)
+    }
+
+    public func refreshSystemAppearanceIfNeeded() {
+        guard settings.appearanceMode == .system else { return }
+        NSApp?.appearance = nil
+        let next = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: .system)
+        guard next.isDark != resolvedTheme.isDark else { return }
+        resolvedTheme = next
+        for window in NSApp?.windows ?? [] {
+            window.appearance = resolvedTheme.appearance
+        }
+        emit(.theme)
+    }
+
+    public func applyDensity(_ density: DensityMode) {
+        settings.density = density
+        SettingsStore.save(settings, to: settingsURL)
+        emit(.theme)
+    }
+
+    public func applyMotionSpeed(_ speed: MotionSpeed) {
+        settings.motionSpeed = speed
+        SettingsStore.save(settings, to: settingsURL)
+    }
+
+    public func replaceSettings(_ newSettings: UserSettings) {
+        var sanitized = newSettings
+        sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        settings = sanitized
+        SettingsStore.save(settings, to: settingsURL)
+        TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks
+        syncThemeAndAppAppearance()
+        rebuildSidebarNodes()
+        emit(.theme)
+        emit(.layout)
+    }
+
+    public func toggleShowHiddenFiles() {
+        settings.showHiddenFiles.toggle()
+        SettingsStore.save(settings, to: settingsURL)
+        emit(.layout)
+        setStatus(settings.showHiddenFiles ? "已显示隐藏文件" : "已隐藏点文件", severity: .info)
+    }
+
+    public func notifySortSettingsChanged() {
+        emit(.layout)
+    }
+
+    public func notifyTerminalSettingsChanged() {
+        emit(.terminalSettings)
+    }
+
+    public func applyGlobalSortDefaults(applyToActivePane: Bool = false) {
+        let def = settings.defaultSortPreference
+        let activeID = activePane?.id
+        var settingsChanged = false
+
+        for tIdx in tabs.indices {
+            for pIdx in tabs[tIdx].panes.indices {
+                let pane = tabs[tIdx].panes[pIdx]
+                guard !pane.isSearching else { continue }
+                let isActive = (pane.id == activeID)
+                let shouldApply = !settings.rememberFolderSort
+                    || !settings.hasCustomSortPreference(for: pane.currentURL)
+                    || (applyToActivePane && isActive)
+                if shouldApply {
+                    tabs[tIdx].panes[pIdx].sortKey = def.sortKey
+                    tabs[tIdx].panes[pIdx].sortAscending = def.sortAscending
+                    tabs[tIdx].panes[pIdx].groupBy = def.groupBy
+                    if applyToActivePane && isActive && settings.hasCustomSortPreference(for: pane.currentURL) {
+                        settings.clearFolderSortPreference(for: pane.currentURL)
+                        settingsChanged = true
+                    }
+                }
+            }
+        }
+        if settingsChanged {
+            SettingsStore.save(settings, to: settingsURL)
+        }
+        emit(.layout)
+    }
+
+    public func setStatus(_ message: String, severity: StatusSeverity = .info) {
+        statusMessage = message
+        statusSeverity = severity
+        emit(.status)
+    }
+
+    // MARK: - 标签页与多窗格管理
+
+    public var activeTab: WindowTab? {
+        tabs.first(where: { $0.id == activeTabID })
+    }
+
+    public var activeTabIndex: Int? {
+        tabs.firstIndex(where: { $0.id == activeTabID })
+    }
+
+    public var activePane: PaneState? {
+        activeTab?.activePane
+    }
+
+    private func makeInitialPane(url: URL, viewMode: ViewMode? = nil) -> PaneState {
+        let pref = settings.resolvedSortPreference(for: url)
+        return PaneState(
+            currentURL: url,
+            viewMode: viewMode ?? settings.defaultViewMode,
+            sortKey: pref.sortKey,
+            sortAscending: pref.sortAscending,
+            groupBy: pref.groupBy
+        )
+    }
+
+    @discardableResult
+    public func addTab(url: URL? = nil, layout: PaneLayout = .single, activate: Bool = true) -> WindowTab {
+        let targetURL = url ?? settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+        var panes: [PaneState] = []
+        for idx in 0..<layout.paneCount {
+            let pURL = idx == 0 ? targetURL : settings.panePath(at: idx, fallback: targetURL)
+            panes.append(makeInitialPane(url: pURL))
+        }
+        let tab = WindowTab(layout: layout, panes: panes, activePaneID: panes.first?.id)
+        tabs.append(tab)
+        if activate {
+            activeTabID = tab.id
+        }
+        emit(.tabs)
+        return tab
+    }
+
+    public func selectTab(id: UUID) {
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        activeTabID = id
+        emit(.tabs)
+    }
+
+    public func closeTab(id: UUID, force: Bool = false) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if tabs[idx].isPinned && !force {
+            setStatus("标签页已固定，再次按 ⌘W 或右键取消固定后可关闭", severity: .info)
+            return
+        }
+        if tabs.count == 1 {
+            // 保留最后一个标签页并回到主目录（重置全部窗格状态）
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let pref = settings.resolvedSortPreference(for: home)
+            updateActiveTab { tab in
+                tab.customTitle = nil
+                tab.isPinned = false
+                for pIdx in tab.panes.indices {
+                    tab.panes[pIdx].currentURL = home
+                    tab.panes[pIdx].backStack.removeAll()
+                    tab.panes[pIdx].forwardStack.removeAll()
+                    tab.panes[pIdx].isSearching = false
+                    tab.panes[pIdx].searchQuery = ""
+                    tab.panes[pIdx].entries = []
+                    tab.panes[pIdx].selection = []
+                    tab.panes[pIdx].activeServerID = nil
+                    tab.panes[pIdx].remotePath = nil
+                    tab.panes[pIdx].activeCloudAccountID = nil
+                    tab.panes[pIdx].cloudFolderID = nil
+                    tab.panes[pIdx].cloudBreadcrumbs = []
+                    tab.panes[pIdx].cloudErrorMessage = nil
+                    tab.panes[pIdx].sortKey = pref.sortKey
+                    tab.panes[pIdx].sortAscending = pref.sortAscending
+                    tab.panes[pIdx].groupBy = pref.groupBy
+                }
+            }
+            return
+        }
+        tabs.remove(at: idx)
+        if activeTabID == id {
+            let nextIdx = min(idx, tabs.count - 1)
+            activeTabID = tabs[nextIdx].id
+        }
+        emit(.tabs)
+    }
+
+    public func duplicateTab(id: UUID) {
+        guard let src = tabs.first(where: { $0.id == id }) else { return }
+        let copiedPanes = src.panes.map { p in
+            var copy = PaneState(
+                currentURL: p.currentURL,
+                viewMode: p.viewMode,
+                activeServerID: p.activeServerID,
+                remotePath: p.remotePath,
+                activeCloudAccountID: p.activeCloudAccountID,
+                cloudFolderID: p.cloudFolderID,
+                cloudBreadcrumbs: p.cloudBreadcrumbs,
+                cloudErrorMessage: p.cloudErrorMessage
+            )
+            copy.sortKey = p.sortKey
+            copy.sortAscending = p.sortAscending
+            copy.groupBy = p.groupBy
+            copy.searchScope = p.searchScope
+            return copy
+        }
+        let dup = WindowTab(
+            customTitle: src.customTitle,
+            isPinned: false,
+            layout: src.layout,
+            panes: copiedPanes,
+            activePaneID: copiedPanes.first?.id,
+            syncBrowsing: src.syncBrowsing
+        )
+        tabs.append(dup)
+        activeTabID = dup.id
+        emit(.tabs)
+    }
+
+    public func togglePinTab(id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[idx].isPinned.toggle()
+        emit(.tabs)
+    }
+
+    public func closeOtherTabs(keeping id: UUID) {
+        tabs.removeAll { $0.id != id && !$0.isPinned }
+        if !tabs.contains(where: { $0.id == activeTabID }) {
+            activeTabID = tabs.first?.id
+        }
+        emit(.tabs)
+    }
+
+    public func closeTabsToRight(of id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        var kept: [WindowTab] = []
+        for (i, t) in tabs.enumerated() {
+            if i <= idx || t.isPinned { kept.append(t) }
+        }
+        tabs = kept
+        if !tabs.contains(where: { $0.id == activeTabID }) {
+            activeTabID = tabs.last?.id
+        }
+        emit(.tabs)
+    }
+
+    public func moveTab(from sourceIndex: Int, to destinationIndex: Int) {
+        guard tabs.indices.contains(sourceIndex), tabs.indices.contains(destinationIndex), sourceIndex != destinationIndex else {
+            return
+        }
+        let item = tabs.remove(at: sourceIndex)
+        tabs.insert(item, at: destinationIndex)
+        emit(.tabs)
+    }
+
+    public func updateActiveTab(_ mutate: (inout WindowTab) -> Void) {
+        guard let idx = activeTabIndex else { return }
+        mutate(&tabs[idx])
+        emit(.tabs)
+    }
+
+    public func updatePane(id paneID: UUID, _ mutate: (inout PaneState) -> Void) {
+        for tIdx in tabs.indices {
+            if let pIdx = tabs[tIdx].panes.firstIndex(where: { $0.id == paneID }) {
+                mutate(&tabs[tIdx].panes[pIdx])
+                let updated = tabs[tIdx].panes[pIdx]
+                if updated.activeServerID == nil && updated.activeCloudAccountID == nil && updated.currentURL.isFileURL {
+                    settings.setPanePath(updated.currentURL.path, at: pIdx)
+                }
+                return
+            }
+        }
+    }
+
+    public func setActivePane(id paneID: UUID) {
+        guard let tIdx = activeTabIndex,
+              tabs[tIdx].panes.contains(where: { $0.id == paneID }) else { return }
+        if tabs[tIdx].activePaneID == paneID { return }
+        tabs[tIdx].activePaneID = paneID
+        emit(.activeTab)
+    }
+
+    /// 切换多窗格布局：保留已有各格的独立目录路径，新增格位从记住的 lastPanePaths 初始化！
+    public func setActiveTabLayout(_ layout: PaneLayout) {
+        guard let tIdx = activeTabIndex else { return }
+        var tab = tabs[tIdx]
+        tab.layout = layout
+        let needed = layout.paneCount
+        let fallback = tab.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+
+        while tab.panes.count < needed {
+            let paneIdx = tab.panes.count
+            let initialURL = settings.panePath(at: paneIdx, fallback: fallback)
+            tab.panes.append(makeInitialPane(url: initialURL))
+        }
+        if !tab.panes.prefix(needed).contains(where: { $0.id == tab.activePaneID }) {
+            tab.activePaneID = tab.panes[0].id
+        }
+        tabs[tIdx] = tab
+        emit(.layout)
+    }
+
+    public func toggleSyncBrowsing() {
+        guard let tIdx = activeTabIndex else { return }
+        tabs[tIdx].syncBrowsing.toggle()
+        let on = tabs[tIdx].syncBrowsing
+        setStatus(on ? "已开启双窗格同步浏览" : "已关闭同步浏览", severity: .info)
+        emit(.layout)
+    }
+
+    public func cycleActivePane(reverse: Bool = false) {
+        guard let tIdx = activeTabIndex else { return }
+        let count = tabs[tIdx].layout.paneCount
+        guard count > 1, tabs[tIdx].panes.count >= count else { return }
+        let visible = Array(tabs[tIdx].panes.prefix(count))
+        let currentIdx = visible.firstIndex(where: { $0.id == tabs[tIdx].activePaneID }) ?? 0
+        let nextIdx = reverse ? (currentIdx - 1 + count) % count : (currentIdx + 1) % count
+        tabs[tIdx].activePaneID = visible[nextIdx].id
+        emit(.activeTab)
+    }
+
+    public func swapFirstTwoPanes() {
+        guard let tIdx = activeTabIndex,
+              tabs[tIdx].layout.paneCount >= 2,
+              tabs[tIdx].panes.count >= 2 else { return }
+        var a = tabs[tIdx].panes[0]
+        var b = tabs[tIdx].panes[1]
+        swap(&a.currentURL, &b.currentURL)
+        swap(&a.backStack, &b.backStack)
+        swap(&a.forwardStack, &b.forwardStack)
+        swap(&a.sortKey, &b.sortKey)
+        swap(&a.sortAscending, &b.sortAscending)
+        swap(&a.groupBy, &b.groupBy)
+        swap(&a.entries, &b.entries)
+        swap(&a.selection, &b.selection)
+        swap(&a.activeServerID, &b.activeServerID)
+        swap(&a.remotePath, &b.remotePath)
+        swap(&a.activeCloudAccountID, &b.activeCloudAccountID)
+        swap(&a.cloudFolderID, &b.cloudFolderID)
+        swap(&a.cloudBreadcrumbs, &b.cloudBreadcrumbs)
+        swap(&a.cloudErrorMessage, &b.cloudErrorMessage)
+        tabs[tIdx].panes[0] = a
+        tabs[tIdx].panes[1] = b
+        if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
+            settings.setPanePath(a.currentURL.path, at: 0)
+        }
+        if b.currentURL.isFileURL && b.activeServerID == nil && b.activeCloudAccountID == nil {
+            settings.setPanePath(b.currentURL.path, at: 1)
+        }
+        SettingsStore.save(settings, to: settingsURL)
+        setStatus("已交换双窗格目录", severity: .info)
+        emit(.layout)
+    }
+
+    public func syncActiveFolderToOtherPane() {
+        guard let tIdx = activeTabIndex else { return }
+        let count = tabs[tIdx].layout.paneCount
+        guard count >= 2, tabs[tIdx].panes.count >= count else { return }
+        let visible = Array(tabs[tIdx].panes.prefix(count))
+        let curIdx = visible.firstIndex(where: { $0.id == tabs[tIdx].activePaneID }) ?? 0
+        let targetIdx = (curIdx + 1) % count
+        let sourcePane = tabs[tIdx].panes[curIdx]
+        tabs[tIdx].panes[targetIdx].currentURL = sourcePane.currentURL
+        tabs[tIdx].panes[targetIdx].activeServerID = sourcePane.activeServerID
+        tabs[tIdx].panes[targetIdx].remotePath = sourcePane.remotePath
+        tabs[tIdx].panes[targetIdx].activeCloudAccountID = sourcePane.activeCloudAccountID
+        tabs[tIdx].panes[targetIdx].cloudFolderID = sourcePane.cloudFolderID
+        tabs[tIdx].panes[targetIdx].cloudBreadcrumbs = sourcePane.cloudBreadcrumbs
+        tabs[tIdx].panes[targetIdx].cloudErrorMessage = sourcePane.cloudErrorMessage
+        tabs[tIdx].panes[targetIdx].selection = []
+        if sourcePane.currentURL.isFileURL && sourcePane.activeServerID == nil && sourcePane.activeCloudAccountID == nil {
+            settings.setPanePath(sourcePane.currentURL.path, at: targetIdx)
+        }
+        SettingsStore.save(settings, to: settingsURL)
+        setStatus("已将目录同步至下一窗格", severity: .info)
+        emit(.layout)
+    }
+
+    // MARK: - 书签 / 工作区 / 标签页组 / 暂存架
+
+    public func addBookmark(url: URL) {
+        let path = url.standardizedFileURL.path
+        guard !settings.bookmarks.contains(where: { $0.path == path }) else {
+            setStatus("书签中已存在：\(url.lastPathComponent)", severity: .info)
+            return
+        }
+        let bm = SavedBookmark(title: url.lastPathComponent.isEmpty ? path : url.lastPathComponent, path: path)
+        updateSettings { $0.bookmarks.append(bm) }
+        rebuildSidebarNodes()
+        setStatus("已添加书签：\(bm.title)", severity: .success)
+    }
+
+    public func removeBookmark(id: UUID) {
+        updateSettings { $0.bookmarks.removeAll { $0.id == id } }
+        rebuildSidebarNodes()
+    }
+
+    public var activeWorkspaceID: UUID? {
+        settings.activeWorkspaceID
+    }
+
+    public var activeWorkspace: SavedWorkspace? {
+        guard let id = settings.activeWorkspaceID else { return nil }
+        return settings.workspaces.first(where: { $0.id == id })
+    }
+
+    public func currentWorkspaceTabsSnapshot() -> [SavedWorkspaceTab] {
+        tabs.map { tab -> SavedWorkspaceTab in
+            let activePanes = Array(tab.panes.prefix(tab.layout.paneCount))
+            let activeIdx = activePanes.firstIndex(where: { $0.id == tab.activePaneID }) ?? 0
+            return SavedWorkspaceTab(
+                layout: tab.layout,
+                panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
+                customTitle: tab.customTitle,
+                viewModes: activePanes.map(\.viewMode),
+                isPinned: tab.isPinned,
+                syncBrowsing: tab.syncBrowsing,
+                activePaneIndex: activeIdx
+            )
+        }
+    }
+
+    @discardableResult
+    public func saveCurrentWorkspace(
+        name: String,
+        iconName: String = SavedWorkspace.defaultIconName,
+        windowLayout: WorkspaceWindowLayout? = nil
+    ) -> SavedWorkspace? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let cleanIcon = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedIcon = cleanIcon.isEmpty ? SavedWorkspace.defaultIconName : cleanIcon
+        let savedTabs = currentWorkspaceTabsSnapshot()
+        var result: SavedWorkspace?
+        updateSettings { s in
+            if let idx = s.workspaces.firstIndex(where: { $0.name == trimmed }) {
+                var updated = s.workspaces[idx]
+                updated.tabs = savedTabs
+                updated.iconName = resolvedIcon
+                updated.windowLayout = windowLayout ?? updated.windowLayout
+                updated.updatedAt = Date()
+                s.workspaces[idx] = updated
+                s.activeWorkspaceID = updated.id
+                result = updated
+            } else {
+                let ws = SavedWorkspace(
+                    name: trimmed,
+                    tabs: savedTabs,
+                    iconName: resolvedIcon,
+                    windowLayout: windowLayout
+                )
+                s.workspaces.append(ws)
+                s.activeWorkspaceID = ws.id
+                result = ws
+            }
+        }
+        rebuildSidebarNodes()
+        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
+        emit(.workspace)
+        setStatus("已保存工作区「\(trimmed)」", severity: .success)
+        return result
+    }
+
+    @discardableResult
+    public func updateActiveWorkspace(windowLayout: WorkspaceWindowLayout? = nil) -> SavedWorkspace? {
+        guard let id = settings.activeWorkspaceID else { return nil }
+        let savedTabs = currentWorkspaceTabsSnapshot()
+        var result: SavedWorkspace?
+        updateSettings { s in
+            guard let idx = s.workspaces.firstIndex(where: { $0.id == id }) else { return }
+            var updated = s.workspaces[idx]
+            updated.tabs = savedTabs
+            if let windowLayout {
+                updated.windowLayout = windowLayout
+            }
+            updated.updatedAt = Date()
+            s.workspaces[idx] = updated
+            result = updated
+        }
+        guard let result else { return nil }
+        rebuildSidebarNodes()
+        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
+        emit(.workspace)
+        setStatus("已保存工作区「\(result.name)」的变动", severity: .success)
+        return result
+    }
+
+    public func renameWorkspace(id: UUID, name: String, iconName: String? = nil) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            guard let idx = s.workspaces.firstIndex(where: { $0.id == id }) else { return }
+            s.workspaces[idx].name = trimmed
+            if let iconName {
+                let clean = iconName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    s.workspaces[idx].iconName = clean
+                }
+            }
+            s.workspaces[idx].updatedAt = Date()
+        }
+        rebuildSidebarNodes()
+        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
+        emit(.workspace)
+        setStatus("已更新工作区「\(trimmed)」", severity: .success)
+    }
+
+    @discardableResult
+    public func activateWorkspace(id: UUID) -> SavedWorkspace? {
+        guard let ws = settings.workspaces.first(where: { $0.id == id }) else { return nil }
+        updateSettings { $0.activeWorkspaceID = ws.id }
+        restoreTabs(from: ws.tabs, activeTabIndex: ws.windowLayout?.activeTabIndex ?? 0)
+        emit(.workspace)
+        setStatus("已切换到工作区「\(ws.name)」", severity: .info)
+        return ws
+    }
+
+    public func revertToWorkspaceSnapshot(tabs savedTabs: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
+        restoreTabs(from: savedTabs, activeTabIndex: activeTabIndex)
+        emit(.workspace)
+    }
+
+    public func deleteWorkspace(id: UUID) {
+        updateSettings { s in
+            s.workspaces.removeAll { $0.id == id }
+            if s.activeWorkspaceID == id {
+                s.activeWorkspaceID = nil
+            }
+        }
+        rebuildSidebarNodes()
+        SystemIntegrationService.shared.indexWorkspacesInSpotlight(settings.workspaces)
+        emit(.workspace)
+    }
+
+    public func searchWorkspaces(query: String) -> [SavedWorkspace] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return settings.workspaces }
+        return settings.workspaces.filter { ws in
+            if ws.name.lowercased().contains(q) { return true }
+            for tab in ws.tabs {
+                if let title = tab.customTitle, title.lowercased().contains(q) {
+                    return true
+                }
+                for path in tab.panePaths {
+                    if path.lowercased().contains(q) { return true }
+                    if URL(fileURLWithPath: path).lastPathComponent.lowercased().contains(q) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    public func workspaceChangeSummary(
+        against savedTabs: [SavedWorkspaceTab],
+        savedLayout: WorkspaceWindowLayout?,
+        currentLayout: WorkspaceWindowLayout
+    ) -> WorkspaceChangeSummary {
+        let currentTabs = currentWorkspaceTabsSnapshot()
+        let tabDelta = currentTabs.count - savedTabs.count
+
+        func normalizedPath(_ raw: String) -> String {
+            if raw.contains("://"), let url = URL(string: raw), !url.isFileURL {
+                return raw
+            }
+            return URL(fileURLWithPath: raw).standardizedFileURL.path
+        }
+
+        var paneLayoutChanged = false
+        var pathOrViewChanged = false
+        for (cur, sav) in zip(currentTabs, savedTabs) {
+            if cur.layout != sav.layout || cur.syncBrowsing != sav.syncBrowsing {
+                paneLayoutChanged = true
+            }
+            if cur.panePaths.map(normalizedPath) != sav.panePaths.map(normalizedPath) || cur.customTitle != sav.customTitle {
+                pathOrViewChanged = true
+            }
+            if !sav.viewModes.isEmpty && Array(cur.viewModes.prefix(sav.viewModes.count)) != sav.viewModes {
+                pathOrViewChanged = true
+            }
+        }
+
+        var windowLayoutChanged = false
+        if let savedLayout {
+            if savedLayout.showSidebar != currentLayout.showSidebar
+                || savedLayout.showPreview != currentLayout.showPreview
+                || savedLayout.rightPanelMode != currentLayout.rightPanelMode
+                || savedLayout.showStash != currentLayout.showStash
+                || (savedLayout.showSidebar && abs(savedLayout.sidebarWidth - currentLayout.sidebarWidth) > 6.0)
+                || (savedLayout.showPreview && abs(savedLayout.previewWidth - currentLayout.previewWidth) > 6.0) {
+                windowLayoutChanged = true
+            }
+            if let savedFrame = savedLayout.windowFrame,
+               let currentFrame = currentLayout.windowFrame,
+               !savedFrame.isApproximatelyEqual(to: currentFrame, tolerance: 8.0) {
+                windowLayoutChanged = true
+            }
+        }
+
+        let hasChanges = tabDelta != 0 || paneLayoutChanged || pathOrViewChanged || windowLayoutChanged
+        return WorkspaceChangeSummary(
+            hasChanges: hasChanges,
+            tabDelta: tabDelta,
+            paneLayoutChanged: paneLayoutChanged,
+            pathOrViewChanged: pathOrViewChanged,
+            windowLayoutChanged: windowLayoutChanged
+        )
+    }
+
+    public func saveTabGroup(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let savedTabs = tabs.map { tab -> SavedWorkspaceTab in
+            let activePanes = Array(tab.panes.prefix(tab.layout.paneCount))
+            return SavedWorkspaceTab(
+                layout: tab.layout,
+                panePaths: activePanes.map { $0.currentURL.isFileURL ? $0.currentURL.path : $0.currentURL.absoluteString },
+                customTitle: tab.customTitle,
+                viewModes: activePanes.map(\.viewMode)
+            )
+        }
+        updateSettings { s in
+            s.tabGroups.removeAll { $0.name == trimmed }
+            s.tabGroups.append(SavedTabGroup(name: trimmed, tabs: savedTabs))
+        }
+        setStatus("已保存标签页组「\(trimmed)」", severity: .success)
+    }
+
+    public func restoreTabGroup(id: UUID) {
+        guard let grp = settings.tabGroups.first(where: { $0.id == id }) else { return }
+        restoreTabs(from: grp.tabs)
+        setStatus("已恢复标签页组「\(grp.name)」", severity: .info)
+    }
+
+    private func makeRestoredPane(from savedPath: String, viewMode: ViewMode, home: URL) -> PaneState {
+        if let cloudURL = URL(string: savedPath),
+           let parsed = CloudLocationURL.parse(cloudURL) {
+            var pane = makeInitialPane(url: cloudURL, viewMode: viewMode)
+            pane.activeCloudAccountID = parsed.accountID
+            pane.cloudFolderID = parsed.remoteID
+            if let account = cloudAccount(id: parsed.accountID) {
+                let rootCrumb = CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)
+                if parsed.remoteID == account.rootFolderID {
+                    pane.cloudBreadcrumbs = [rootCrumb]
+                } else if parsed.remoteID == GoogleDriveClient.sharedDrivesVirtualID {
+                    pane.cloudBreadcrumbs = [rootCrumb, CloudBreadcrumb(id: parsed.remoteID, name: "共享云端硬盘")]
+                } else {
+                    pane.cloudBreadcrumbs = [rootCrumb, CloudBreadcrumb(id: parsed.remoteID, name: parsed.remoteID)]
+                }
+            } else {
+                pane.cloudBreadcrumbs = [CloudBreadcrumb(id: parsed.remoteID, name: parsed.remoteID)]
+            }
+            return pane
+        }
+        let url = URL(fileURLWithPath: savedPath)
+        let resolvedURL = FileManager.default.fileExists(atPath: url.path) ? url : home
+        return makeInitialPane(url: resolvedURL, viewMode: viewMode)
+    }
+
+    private func restoreTabs(from saved: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
+        guard !saved.isEmpty else { return }
+        var restored: [WindowTab] = []
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        for item in saved {
+            var panes: [PaneState] = []
+            for (idx, path) in item.panePaths.enumerated() {
+                let mode = item.viewModes[safe: idx] ?? settings.defaultViewMode
+                panes.append(makeRestoredPane(from: path, viewMode: mode, home: home))
+            }
+            if panes.isEmpty {
+                panes.append(makeInitialPane(url: home))
+            }
+            while panes.count < item.layout.paneCount {
+                let mode = item.viewModes[safe: panes.count] ?? settings.defaultViewMode
+                if let last = panes.last {
+                    let fallbackPath = last.currentURL.isFileURL ? last.currentURL.path : last.currentURL.absoluteString
+                    panes.append(makeRestoredPane(from: fallbackPath, viewMode: mode, home: home))
+                } else {
+                    panes.append(makeInitialPane(url: home, viewMode: mode))
+                }
+            }
+            let activePaneID = panes[safe: item.activePaneIndex]?.id ?? panes.first?.id
+            restored.append(WindowTab(
+                customTitle: item.customTitle,
+                isPinned: item.isPinned,
+                layout: item.layout,
+                panes: panes,
+                activePaneID: activePaneID,
+                syncBrowsing: item.syncBrowsing
+            ))
+        }
+        tabs = restored
+        activeTabID = restored[safe: activeTabIndex]?.id ?? restored.first?.id
+        emit(.tabs)
+        emit(.layout)
+    }
+
+    public func recordRecentLocation(_ url: URL) {
+        guard url.isFileURL else { return }
+        updateSettings { $0.recordRecent(path: url.path) }
+        rebuildSidebarNodes()
+    }
+
+    // MARK: - 暂存架 (Stash Shelf)
+
+    public func addToStash(_ entries: [FileEntry]) {
+        var added = 0
+        for entry in entries where !stashEntries.contains(where: { $0.id == entry.id }) {
+            stashEntries.append(entry)
+            added += 1
+        }
+        emit(.stash)
+        setStatus("已添加 \(added) 项到暂存架（共 \(stashEntries.count) 项）", severity: .info)
+    }
+
+    public func removeFromStash(id: String) {
+        stashEntries.removeAll { $0.id == id }
+        emit(.stash)
+    }
+
+    public func clearStash() {
+        stashEntries.removeAll()
+        emit(.stash)
+    }
+
+    // MARK: - 云端存储账号管理
+
+    public func cloudAccount(id: UUID) -> CloudDriveAccount? {
+        settings.cloudAccounts.first(where: { $0.id == id })
+    }
+
+    public func saveCloudAccount(_ account: CloudDriveAccount) {
+        updateSettings { s in
+            if let idx = s.cloudAccounts.firstIndex(where: { $0.id == account.id }) {
+                s.cloudAccounts[idx] = account
+            } else {
+                s.cloudAccounts.append(account)
+            }
+        }
+        if let quota = account.lastQuota {
+            cloudQuotas[account.id] = quota
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func deleteCloudAccount(id: UUID) {
+        if let existing = cloudAccount(id: id) {
+            cloudDriveService.signOutAccount(existing)
+        }
+        let colorKey = "cloud:\(id.uuidString)"
+        updateSettings { s in
+            s.cloudAccounts.removeAll { $0.id == id }
+            s.locationColors.removeValue(forKey: colorKey)
+        }
+        cloudQuotas.removeValue(forKey: id)
+        sessionLocationColors.removeValue(forKey: colorKey)
+        rebuildSidebarNodes()
+        emit(.tabs)
+    }
+
+    public func refreshCloudQuota(for accountID: UUID) {
+        guard let account = cloudAccount(id: accountID) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.cloudDriveService.fetchQuota(account: account)
+            switch result {
+            case .success(let quota):
+                self.cloudQuotas[accountID] = quota
+                self.updateSettings { s in
+                    if let idx = s.cloudAccounts.firstIndex(where: { $0.id == accountID }) {
+                        s.cloudAccounts[idx].lastQuota = quota
+                    }
+                }
+                self.rebuildSidebarNodes()
+                self.emit(.status)
+            case .failure(let err):
+                self.setStatus("刷新云端配额失败：\(err.message)", severity: .error)
+            }
+        }
+    }
+
+    // MARK: - 位置标识与位置颜色 (C6)
+
+    public func locationKey(forPane pane: PaneState) -> String? {
+        if let cloudID = pane.activeCloudAccountID {
+            return "cloud:\(cloudID.uuidString)"
+        }
+        if let serverID = pane.activeServerID {
+            return "server:\(serverID.uuidString)"
+        }
+        guard pane.currentURL.isFileURL else { return nil }
+        let panePath = pane.currentURL.standardizedFileURL.path
+        let matched = cachedVolumeInfos
+            .filter { vol in
+                let volPath = vol.url.standardizedFileURL.path
+                if volPath == "/" {
+                    return panePath.hasPrefix("/")
+                }
+                return panePath == volPath || panePath.hasPrefix(volPath + "/")
+            }
+            .max { lhs, rhs in
+                lhs.url.standardizedFileURL.path.count < rhs.url.standardizedFileURL.path.count
+            }
+        guard let matched, !matched.isStartupDisk else { return nil }
+        return matched.locationKey
+    }
+
+    public func locationColorHex(forLocationKey key: String) -> String? {
+        settings.locationColors[key] ?? sessionLocationColors[key]
+    }
+
+    public func setLocationColor(_ hex: String?, forLocationKey key: String) {
+        let trimmed = hex?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHex = (trimmed?.isEmpty == false) ? trimmed : nil
+        if key.hasPrefix("volume-session:") {
+            if let cleanHex {
+                sessionLocationColors[key] = cleanHex
+            } else {
+                sessionLocationColors.removeValue(forKey: key)
+            }
+        } else {
+            updateSettings { s in
+                if let cleanHex {
+                    s.locationColors[key] = cleanHex
+                } else {
+                    s.locationColors.removeValue(forKey: key)
+                }
+            }
+        }
+        rebuildSidebarNodes()
+        emit(.tabs)
+    }
+
+    // MARK: - 服务器配置
+
+    public func saveServer(_ config: ServerConnectionConfig, password: String?) {
+        updateSettings { s in
+            s.savedServers.removeAll { $0.id == config.id }
+            s.savedServers.append(config)
+        }
+        if let password, !password.isEmpty {
+            KeychainHelper.savePassword(password, account: config.id.uuidString)
+        }
+        rebuildSidebarNodes()
+    }
+
+    public func deleteServer(id: UUID) {
+        let colorKey = "server:\(id.uuidString)"
+        updateSettings {
+            $0.savedServers.removeAll { $0.id == id }
+            $0.locationColors.removeValue(forKey: colorKey)
+        }
+        sessionLocationColors.removeValue(forKey: colorKey)
+        KeychainHelper.deletePassword(account: id.uuidString)
+        rebuildSidebarNodes()
+        emit(.tabs)
+    }
+
+    // MARK: - 快捷键自定义
+
+    public func binding(for action: ShortcutActionID) -> KeyBinding {
+        ShortcutRegistry.effectiveBinding(for: action, custom: settings.customShortcuts)
+    }
+
+    public func setShortcut(_ binding: KeyBinding?, for action: ShortcutActionID, clearConflictingAction: ShortcutActionID? = nil) {
+        updateSettings { s in
+            if let conflictID = clearConflictingAction {
+                s.customShortcuts[conflictID.rawValue] = KeyBinding(key: "", modifiers: [])
+            }
+            if let binding, binding != ShortcutRegistry.defaultBinding(for: action) {
+                s.customShortcuts[action.rawValue] = binding
+            } else {
+                s.customShortcuts.removeValue(forKey: action.rawValue)
+            }
+        }
+        emit(.shortcuts)
+    }
+
+    public func resetAllShortcuts() {
+        updateSettings { $0.customShortcuts.removeAll() }
+        emit(.shortcuts)
+    }
+
+    // MARK: - 侧栏树构建
+
+    public func rebuildSidebarNodes() {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let filter = sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func matches(_ text: String) -> Bool {
+            filter.isEmpty || text.localizedCaseInsensitiveContains(filter)
+        }
+
+        // 1. 收藏与常用位置
+        var favChildren: [SidebarNode] = [
+            SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: home.path),
+            SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: home.appendingPathComponent("Desktop").path),
+            SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: home.appendingPathComponent("Documents").path),
+            SidebarNode(id: "loc-downloads", kind: .location, title: "下载", iconName: "arrow.down.circle.fill", path: home.appendingPathComponent("Downloads").path),
+            SidebarNode(id: "loc-apps", kind: .location, title: "应用程序", iconName: "square.grid.2x2.fill", path: "/Applications"),
+            SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: home.appendingPathComponent(".Trash").path),
+        ]
+        for bm in settings.bookmarks {
+            let exists = fm.fileExists(atPath: bm.path)
+            favChildren.append(SidebarNode(
+                id: "bm-\(bm.id.uuidString)",
+                kind: .bookmark,
+                title: bm.title,
+                iconName: bm.iconName,
+                path: bm.path,
+                bookmarkID: bm.id,
+                isUnavailable: !exists
+            ))
+        }
+        favChildren = favChildren.filter { matches($0.title) }
+
+        // 2. 工作区
+        let wsChildren = settings.workspaces.compactMap { ws -> SidebarNode? in
+            guard matches(ws.name) else { return nil }
+            return SidebarNode(
+                id: "ws-\(ws.id.uuidString)",
+                kind: .workspace,
+                title: ws.name,
+                iconName: ws.iconName,
+                subtitle: "\(ws.tabs.count) 标签",
+                workspaceID: ws.id
+            )
+        }
+
+        // 3. 云端存储 / 磁盘卷 / 远程服务器（分节展示，受 UserSettings 显隐开关控制）
+        if monitorVolumes {
+            refreshVolumesAndCloudsAsync(force: false)
+        }
+
+        var cloudChildren: [SidebarNode] = []
+        if settings.showCloudLocations {
+            let orderedAccounts = settings.cloudAccounts.filter { $0.provider == .googleDrive }
+                + settings.cloudAccounts.filter { $0.provider != .googleDrive }
+            for acc in orderedAccounts where matches(acc.displayName) || matches(acc.provider.rawValue) {
+                let locKey = "cloud:\(acc.id.uuidString)"
+                let quota = cloudQuotas[acc.id] ?? acc.lastQuota
+                let sub: String
+                if let quota {
+                    let usedStr = Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                        .replacingOccurrences(of: " GB", with: "")
+                        .replacingOccurrences(of: " MB", with: "")
+                    if let total = quota.totalBytes, total > 0 {
+                        let totalStr = Self.compactByteFormatter.string(fromByteCount: total)
+                        sub = "\(usedStr)/\(totalStr)"
+                    } else {
+                        sub = Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                    }
+                } else {
+                    sub = acc.provider.rawValue
+                }
+                let rootURL = CloudLocationURL.make(provider: acc.provider, accountID: acc.id, remoteID: acc.rootFolderID)
+                cloudChildren.append(SidebarNode(
+                    id: "cloud-acc-\(acc.id.uuidString)",
+                    kind: .cloudAccount,
+                    title: acc.displayName,
+                    iconName: acc.provider.symbolName,
+                    path: rootURL.absoluteString,
+                    subtitle: sub,
+                    cloudAccountID: acc.id,
+                    locationKey: locKey,
+                    locationColorHex: locationColorHex(forLocationKey: locKey),
+                    usageFraction: quota?.usageFraction,
+                    isUnavailable: !acc.isEnabled
+                ))
+            }
+
+            let sortedRoots = cachedCloudProviderRoots.sorted { lhs, rhs in
+                if lhs.isICloud != rhs.isICloud { return lhs.isICloud }
+                return false
+            }
+            for root in sortedRoots where matches(root.name) {
+                cloudChildren.append(SidebarNode(
+                    id: "cloud-\(root.url.path)",
+                    kind: .cloud,
+                    title: root.name,
+                    iconName: root.isICloud ? "icloud.fill" : "externaldrive.badge.icloud",
+                    path: root.url.path,
+                    isUnavailable: !fm.fileExists(atPath: root.url.path)
+                ))
+            }
+        }
+
+        var volumeChildren: [SidebarNode] = []
+        if settings.showVolumesSection {
+            let orderedVolumes = cachedVolumeInfos.sorted { lhs, rhs in
+                if lhs.isStartupDisk != rhs.isStartupDisk { return lhs.isStartupDisk }
+                return false
+            }
+            for vol in orderedVolumes where matches(vol.name) {
+                let locKey: String? = vol.isStartupDisk ? nil : vol.locationKey
+                let colorHex: String? = locKey.flatMap { locationColorHex(forLocationKey: $0) }
+                let freeText: String?
+                if let avail = vol.availableBytes, avail > 0 {
+                    freeText = Self.compactByteFormatter.string(fromByteCount: avail)
+                } else if vol.isReadOnly {
+                    freeText = "只读"
+                } else {
+                    freeText = nil
+                }
+                volumeChildren.append(SidebarNode(
+                    id: "vol-\(vol.url.path)",
+                    kind: .volume,
+                    title: vol.name,
+                    iconName: vol.isStartupDisk ? "internaldrive.fill" : "externaldrive.fill",
+                    path: vol.url.path,
+                    subtitle: freeText,
+                    volumeInfo: vol,
+                    locationKey: locKey,
+                    locationColorHex: colorHex,
+                    usageFraction: vol.usageFraction,
+                    isEjectable: vol.isEjectable && !vol.isStartupDisk,
+                    isUnavailable: !fm.fileExists(atPath: vol.url.path)
+                ))
+            }
+        }
+
+        var serverChildren: [SidebarNode] = []
+        if settings.showRemoteLocations {
+            for srv in settings.savedServers where matches(srv.name) {
+                let locKey = "server:\(srv.id.uuidString)"
+                serverChildren.append(SidebarNode(
+                    id: "srv-\(srv.id.uuidString)",
+                    kind: .server,
+                    title: srv.name,
+                    iconName: "server.rack",
+                    subtitle: srv.kind.rawValue,
+                    serverID: srv.id,
+                    locationKey: locKey,
+                    locationColorHex: locationColorHex(forLocationKey: locKey)
+                ))
+            }
+        }
+
+        // 4. Finder 标签
+        let tagChildren = FileService.standardTagPalette.compactMap { pair -> SidebarNode? in
+            guard matches(pair.name) else { return nil }
+            return SidebarNode(
+                id: "tag-\(pair.name)",
+                kind: .tag,
+                title: pair.name,
+                iconName: "circle.fill",
+                tagColor: pair.color
+            )
+        }
+
+        // 5. 最近位置（最多 5 条）
+        let recentChildren = settings.recentLocations.prefix(5).compactMap { path -> SidebarNode? in
+            let url = URL(fileURLWithPath: path)
+            let title = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
+            guard matches(title) else { return nil }
+            let exists = fm.fileExists(atPath: path)
+            return SidebarNode(
+                id: "recent-\(path)",
+                kind: .recent,
+                title: title,
+                iconName: "clock.arrow.circlepath",
+                path: path,
+                isUnavailable: !exists
+            )
+        }
+
+        var sections: [SidebarNode] = []
+        if !favChildren.isEmpty {
+            sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
+        }
+
+        // AI 工作台快捷入口（收件箱、视觉去重、操作时间轴）
+        let aiNodes: [SidebarNode] = [
+            SidebarNode(
+                id: "ai-inbox",
+                kind: .aiInbox,
+                title: "智能收件箱",
+                iconName: "tray.2.fill",
+                subtitle: cachedPendingInboxCount > 0 ? "\(cachedPendingInboxCount) 待审" : nil
+            ),
+            SidebarNode(id: "ai-dedupe", kind: .aiDedupe, title: "视觉与字节去重", iconName: "square.on.square.dashed"),
+            SidebarNode(id: "ai-timeline", kind: .aiTimeline, title: "操作时间轴", iconName: "clock.arrow.2.circlepath")
+        ].filter { matches($0.title) }
+        if !aiNodes.isEmpty {
+            sections.append(SidebarNode(id: "sec-ai", kind: .section, title: "AI 工作台", children: aiNodes))
+        }
+
+        if !wsChildren.isEmpty || filter.isEmpty {
+            sections.append(SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: wsChildren))
+        }
+        if settings.showCloudLocations && (!cloudChildren.isEmpty || filter.isEmpty) {
+            sections.append(SidebarNode(id: "sec-cloud", kind: .section, title: "云端存储", children: cloudChildren))
+        }
+        if settings.showVolumesSection && !volumeChildren.isEmpty {
+            sections.append(SidebarNode(id: "sec-vol", kind: .section, title: "磁盘卷", children: volumeChildren))
+        }
+        if settings.showRemoteLocations && (!serverChildren.isEmpty || filter.isEmpty) {
+            sections.append(SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: serverChildren))
+        }
+        if !tagChildren.isEmpty {
+            sections.append(SidebarNode(id: "sec-tag", kind: .section, title: "标签", children: tagChildren))
+        }
+        if !recentChildren.isEmpty {
+            sections.append(SidebarNode(id: "sec-recent", kind: .section, title: "最近访问", children: recentChildren))
+        }
+
+        sidebarNodes = sections
+        emit(.sidebar)
+    }
+}

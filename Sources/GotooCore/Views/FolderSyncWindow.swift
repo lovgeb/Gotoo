@@ -1,0 +1,480 @@
+import AppKit
+import GotooAI
+
+/// 文件夹同步工作室窗口（单向镜像更新 / 双向合并同步，预览差异并支持逐行勾选与操作覆写）。
+@MainActor
+public final class FolderSyncWindowController: NSWindowController {
+
+    public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
+
+    private var leftURL: URL
+    private var rightURL: URL
+    private var items: [FolderSyncItem] = []
+    private var mode: FolderSyncMode = .updateRight
+    private var includeHidden = false
+    private var deleteExtraneous = false
+    private var excludePatterns: [String] = [".DS_Store", "*.tmp"]
+
+    private let headerCard = GotooCardView(frame: .zero)
+    private let listCard = GotooCardView(frame: .zero)
+
+    private let leftPathLabel = NSTextField(labelWithString: "")
+    private let chooseLeftBtn = GotooPillButton(title: "选择左侧…", symbol: "folder", style: .neutral)
+    private let swapBtn = GotooPillButton(title: "⇄ 互换", style: .neutral)
+    private let rightPathLabel = NSTextField(labelWithString: "")
+    private let chooseRightBtn = GotooPillButton(title: "选择右侧…", symbol: "folder", style: .neutral)
+
+    private let modeSeg = GotooSegmentedPill(titles: FolderSyncMode.allCases.map(\.rawValue))
+    private let hiddenSwitch = GotooToggleSwitch(isOn: false)
+    private let hiddenLabel = NSTextField(labelWithString: "包含隐藏文件")
+    private let deleteSwitch = GotooToggleSwitch(isOn: false)
+    private let deleteLabel = NSTextField(labelWithString: "清理多余项(移废纸篓)")
+    private let excludeField = GotooCapsuleTextField(frame: .zero)
+    private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
+
+    private let tableView = NSTableView(frame: .zero)
+    private let summaryLabel = NSTextField(labelWithString: "选择左右目录并扫描差异")
+    private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
+    private let deselectAllBtn = GotooPillButton(title: "全不选", style: .neutral)
+    private let executeBtn = GotooPillButton(title: "执行同步", symbol: "arrow.triangle.2.circlepath", style: .accent)
+
+    public init(leftURL: URL, rightURL: URL) {
+        self.leftURL = leftURL.standardizedFileURL
+        self.rightURL = rightURL.standardizedFileURL
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 570),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "文件夹同步工作室"
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 720, height: 460)
+        super.init(window: window)
+        buildUI()
+        rescan()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func loadFolders(left: URL, right: URL) {
+        self.leftURL = left.standardizedFileURL
+        self.rightURL = right.standardizedFileURL
+        updatePathLabels()
+        rescan()
+    }
+
+    public func rescan() {
+        updatePathLabels()
+        let rawPatterns = excludeField.stringValue
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        excludePatterns = rawPatterns
+        let options = FolderSyncOptions(
+            mode: mode,
+            includeHidden: includeHidden,
+            deleteExtraneous: (mode == .twoWay) ? false : deleteExtraneous,
+            excludePatterns: excludePatterns
+        )
+        items = FolderSyncService.scan(leftRoot: leftURL, rightRoot: rightURL, options: options)
+        tableView.reloadData()
+        updateSummary()
+    }
+
+    private func buildUI() {
+        guard let window, let root = window.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        window.appearance = theme.appearance
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = theme.windowBackground
+        root.wantsLayer = true
+        root.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        leftPathLabel.font = DesignTokens.fontMonoDigits(11.5)
+        leftPathLabel.textColor = theme.inkPrimary
+        leftPathLabel.lineBreakMode = .byTruncatingHead
+        rightPathLabel.font = DesignTokens.fontMonoDigits(11.5)
+        rightPathLabel.textColor = theme.inkPrimary
+        rightPathLabel.lineBreakMode = .byTruncatingHead
+
+        chooseLeftBtn.controlSize = .small
+        chooseLeftBtn.target = self
+        chooseLeftBtn.action = #selector(pickLeftFolder)
+
+        swapBtn.controlSize = .small
+        swapBtn.target = self
+        swapBtn.action = #selector(swapFolders)
+
+        chooseRightBtn.controlSize = .small
+        chooseRightBtn.target = self
+        chooseRightBtn.action = #selector(pickRightFolder)
+
+        modeSeg.selectedIndex = 0
+        modeSeg.onSelect = { [weak self] idx in
+            guard let self, let picked = FolderSyncMode.allCases[safe: idx] else { return }
+            self.mode = picked
+            self.deleteSwitch.isEnabled = (picked != .twoWay)
+            self.deleteLabel.textColor = (picked == .twoWay) ? AppState.shared.resolvedTheme.inkTertiary : AppState.shared.resolvedTheme.inkSecondary
+            self.rescan()
+        }
+
+        hiddenLabel.font = DesignTokens.fontSmall(11.5)
+        hiddenLabel.textColor = theme.inkSecondary
+        hiddenSwitch.onToggle = { [weak self] on in
+            self?.includeHidden = on
+            self?.rescan()
+        }
+
+        deleteLabel.font = DesignTokens.fontSmall(11.5)
+        deleteLabel.textColor = theme.inkSecondary
+        deleteSwitch.onToggle = { [weak self] on in
+            self?.deleteExtraneous = on
+            self?.rescan()
+        }
+
+        excludeField.font = DesignTokens.fontMonoDigits(11)
+        excludeField.stringValue = excludePatterns.joined(separator: ", ")
+        excludeField.placeholderString = "排除通配符，例如 .DS_Store, *.tmp"
+        excludeField.onEndEditing = { [weak self] _ in
+            self?.rescan()
+        }
+
+        rescanBtn.controlSize = .small
+        rescanBtn.target = self
+        rescanBtn.action = #selector(rescanClicked)
+
+        let hc = headerCard.contentContainer
+        for v: NSView in [
+            chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
+            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, excludeField, rescanBtn,
+        ] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            hc.addSubview(v)
+        }
+
+        NSLayoutConstraint.activate([
+            chooseLeftBtn.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
+            chooseLeftBtn.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
+
+            leftPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
+            leftPathLabel.leadingAnchor.constraint(equalTo: chooseLeftBtn.trailingAnchor, constant: 8),
+            leftPathLabel.trailingAnchor.constraint(equalTo: swapBtn.leadingAnchor, constant: -10),
+
+            swapBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
+            swapBtn.centerXAnchor.constraint(equalTo: hc.centerXAnchor),
+
+            chooseRightBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
+            chooseRightBtn.leadingAnchor.constraint(equalTo: swapBtn.trailingAnchor, constant: 10),
+
+            rightPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
+            rightPathLabel.leadingAnchor.constraint(equalTo: chooseRightBtn.trailingAnchor, constant: 8),
+            rightPathLabel.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
+
+            modeSeg.topAnchor.constraint(equalTo: chooseLeftBtn.bottomAnchor, constant: 10),
+            modeSeg.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
+            modeSeg.bottomAnchor.constraint(equalTo: hc.bottomAnchor, constant: -12),
+
+            hiddenSwitch.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            hiddenSwitch.leadingAnchor.constraint(equalTo: modeSeg.trailingAnchor, constant: 12),
+            hiddenLabel.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            hiddenLabel.leadingAnchor.constraint(equalTo: hiddenSwitch.trailingAnchor, constant: 5),
+
+            deleteSwitch.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            deleteSwitch.leadingAnchor.constraint(equalTo: hiddenLabel.trailingAnchor, constant: 12),
+            deleteLabel.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            deleteLabel.leadingAnchor.constraint(equalTo: deleteSwitch.trailingAnchor, constant: 5),
+
+            excludeField.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            excludeField.leadingAnchor.constraint(equalTo: deleteLabel.trailingAnchor, constant: 12),
+            excludeField.trailingAnchor.constraint(equalTo: rescanBtn.leadingAnchor, constant: -8),
+            excludeField.heightAnchor.constraint(equalToConstant: 26),
+
+            rescanBtn.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            rescanBtn.trailingAnchor.constraint(equalTo: hc.trailingAnchor, constant: -14),
+        ])
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sync"))
+        col.width = 800
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = 46
+        tableView.selectionHighlightStyle = .none
+        tableView.dataSource = self
+        tableView.delegate = self
+
+        let scroll = NSScrollView(frame: .zero)
+        scroll.documentView = tableView
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        listCard.contentContainer.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: listCard.contentContainer.topAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: listCard.contentContainer.leadingAnchor, constant: 2),
+            scroll.trailingAnchor.constraint(equalTo: listCard.contentContainer.trailingAnchor, constant: -2),
+            scroll.bottomAnchor.constraint(equalTo: listCard.contentContainer.bottomAnchor, constant: -4),
+        ])
+
+        summaryLabel.font = DesignTokens.fontSmall(11.5)
+        summaryLabel.textColor = theme.inkSecondary
+
+        selectAllBtn.controlSize = .small
+        selectAllBtn.target = self
+        selectAllBtn.action = #selector(selectAllClicked)
+
+        deselectAllBtn.controlSize = .small
+        deselectAllBtn.target = self
+        deselectAllBtn.action = #selector(deselectAllClicked)
+
+        executeBtn.target = self
+        executeBtn.action = #selector(executeClicked)
+
+        for v: NSView in [headerCard, listCard, summaryLabel, selectAllBtn, deselectAllBtn, executeBtn] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+
+        NSLayoutConstraint.activate([
+            headerCard.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            headerCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            headerCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+            listCard.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 10),
+            listCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            listCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            listCard.bottomAnchor.constraint(equalTo: executeBtn.topAnchor, constant: -12),
+
+            summaryLabel.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            summaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: selectAllBtn.leadingAnchor, constant: -12),
+
+            executeBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            executeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+            deselectAllBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            deselectAllBtn.trailingAnchor.constraint(equalTo: executeBtn.leadingAnchor, constant: -8),
+
+            selectAllBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            selectAllBtn.trailingAnchor.constraint(equalTo: deselectAllBtn.leadingAnchor, constant: -8),
+        ])
+    }
+
+    private func updatePathLabels() {
+        leftPathLabel.stringValue = leftURL.path
+        leftPathLabel.toolTip = leftURL.path
+        rightPathLabel.stringValue = rightURL.path
+        rightPathLabel.toolTip = rightURL.path
+    }
+
+    private func updateSummary() {
+        let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
+        let skipCount = items.count - activeCount
+        summaryLabel.stringValue = items.isEmpty
+            ? "两侧文件夹内容一致，无需同步"
+            : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
+        executeBtn.isEnabled = activeCount > 0
+    }
+
+    @objc private func pickLeftFolder() {
+        if let picked = pickDirectory(title: "选择左侧同步目录", initial: leftURL) {
+            leftURL = picked
+            rescan()
+        }
+    }
+
+    @objc private func pickRightFolder() {
+        if let picked = pickDirectory(title: "选择右侧同步目录", initial: rightURL) {
+            rightURL = picked
+            rescan()
+        }
+    }
+
+    private func pickDirectory(title: String, initial: URL) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = initial
+        panel.prompt = "选择"
+        panel.message = title
+        return panel.runModal() == .OK ? panel.url?.standardizedFileURL : nil
+    }
+
+    @objc private func swapFolders() {
+        swap(&leftURL, &rightURL)
+        rescan()
+    }
+
+    @objc private func rescanClicked() {
+        rescan()
+    }
+
+    @objc private func selectAllClicked() {
+        for idx in items.indices where items[idx].action != .skip {
+            items[idx].isIncluded = true
+        }
+        tableView.reloadData()
+        updateSummary()
+    }
+
+    @objc private func deselectAllClicked() {
+        for idx in items.indices {
+            items[idx].isIncluded = false
+        }
+        tableView.reloadData()
+        updateSummary()
+    }
+
+    @objc private func executeClicked() {
+        let snapshotItems = items
+        let l = leftURL
+        let r = rightURL
+        let journal = AppState.shared.aiCoordinator.journal
+        executeBtn.isEnabled = false
+        summaryLabel.stringValue = "正在同步文件…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = FolderSyncService.execute(items: snapshotItems, leftRoot: l, rightRoot: r, journal: journal)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.onSyncCompleted?(result)
+                self.rescan()
+                if result.failed == 0 {
+                    self.summaryLabel.stringValue = "同步完成：成功 \(result.succeeded) 项"
+                } else {
+                    self.summaryLabel.stringValue = "同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项"
+                }
+            }
+        }
+    }
+}
+
+extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let item = items[safe: row] else { return nil }
+        let cell = Reuse.cell(tableView, FolderSyncRowCell.self)
+        let theme = AppState.shared.resolvedTheme
+        cell.configure(
+            item: item,
+            theme: theme,
+            onToggle: { [weak self] on in
+                guard let self, self.items.indices.contains(row) else { return }
+                self.items[row].isIncluded = on
+                self.updateSummary()
+            },
+            onSelectAction: { [weak self] action in
+                guard let self, self.items.indices.contains(row) else { return }
+                self.items[row].action = action
+                self.items[row].isIncluded = (action != .skip)
+                self.tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+                self.updateSummary()
+            }
+        )
+        return cell
+    }
+}
+
+@MainActor
+private final class FolderSyncRowCell: NSTableCellView {
+    private let toggle = GotooToggleSwitch(isOn: true)
+    private let pathLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+    private let statusBadge = StatusPillLabel(frame: .zero)
+    private let actionPop = GotooPopUpButton(frame: .zero)
+
+    private var onToggleChanged: ((Bool) -> Void)?
+    private var onActionChanged: ((FolderSyncAction) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        pathLabel.font = DesignTokens.fontBody(12.5)
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        metaLabel.font = DesignTokens.fontSmall(10.5)
+        metaLabel.lineBreakMode = .byTruncatingTail
+        for v: NSView in [toggle, pathLabel, metaLabel, statusBadge, actionPop] {
+            addSubview(v)
+        }
+        toggle.onToggle = { [weak self] on in self?.onToggleChanged?(on) }
+        actionPop.onSelect = { [weak self] idx, _ in
+            if let act = FolderSyncAction.allCases[safe: idx] {
+                self?.onActionChanged?(act)
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        toggle.frame = NSRect(x: 10, y: 13, width: 34, height: 19)
+        actionPop.frame = NSRect(x: w - 154, y: 10, width: 144, height: 26)
+        statusBadge.frame = NSRect(x: w - 236, y: 14, width: 72, height: 18)
+        let textW = max(80, w - 294)
+        pathLabel.frame = NSRect(x: 52, y: 24, width: textW, height: 16)
+        metaLabel.frame = NSRect(x: 52, y: 5, width: textW, height: 14)
+    }
+
+    func configure(
+        item: FolderSyncItem,
+        theme: ResolvedTheme,
+        onToggle: @escaping (Bool) -> Void,
+        onSelectAction: @escaping (FolderSyncAction) -> Void
+    ) {
+        self.onToggleChanged = onToggle
+        self.onActionChanged = onSelectAction
+        toggle.isOn = item.isIncluded
+        pathLabel.stringValue = item.relativePath
+        pathLabel.textColor = item.isIncluded ? theme.inkPrimary : theme.inkTertiary
+
+        let lTxt = item.leftSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
+        let rTxt = item.rightSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
+        metaLabel.stringValue = "左: \(lTxt)  |  右: \(rTxt)"
+        metaLabel.textColor = theme.inkSecondary
+
+        let badgeColor: NSColor
+        switch item.status {
+        case .onlyLeft: badgeColor = theme.accent
+        case .onlyRight: badgeColor = .systemTeal
+        case .leftNewer, .rightNewer: badgeColor = theme.success
+        case .sizeDiff: badgeColor = theme.warning
+        }
+        statusBadge.configure(text: item.status.rawValue, tint: badgeColor)
+
+        let idx = FolderSyncAction.allCases.firstIndex(of: item.action) ?? 0
+        actionPop.setItems(FolderSyncAction.allCases.map(\.rawValue), selectedIndex: idx)
+        needsLayout = true
+    }
+}
+
+@MainActor
+private final class StatusPillLabel: NSView {
+    private var text = ""
+    private var tint: NSColor = .systemBlue
+
+    func configure(text: String, tint: NSColor) {
+        self.text = text
+        self.tint = tint
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5)
+        tint.withAlphaComponent(0.14).setFill()
+        path.fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: DesignTokens.fontMicro(10),
+            .foregroundColor: tint,
+        ]
+        let sz = (text as NSString).size(withAttributes: attrs)
+        (text as NSString).draw(
+            at: NSPoint(x: floor((bounds.width - sz.width) / 2), y: floor((bounds.height - sz.height) / 2)),
+            withAttributes: attrs
+        )
+    }
+}

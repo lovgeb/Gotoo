@@ -1,0 +1,243 @@
+import CryptoKit
+import Foundation
+import ImageIO
+import Vision
+
+/// 双层去重分析器：
+/// 1. 精确字节重复：按文件体积初筛后流式 SHA-256 比对；
+/// 2. 视觉近似重复：通过 Apple Vision `VNGenerateImageFeaturePrintRequest` 特征向量距离聚类（捕捉连拍/多分辨率导出图）。
+public enum DedupeAnalyzer {
+
+    public static func analyze(
+        directory: URL,
+        recursive: Bool = false,
+        visualSimilarityThreshold: Double = 0.86,
+        maxFiles: Int = 500,
+        customIgnorePatterns: [String] = []
+    ) -> [DuplicateGroup] {
+        let fm = FileManager.default
+        var candidateURLs: [URL] = []
+        let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: directory)
+
+        if recursive, let enumerator = fm.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) {
+            for case let u as URL in enumerator {
+                let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey])
+                if vals?.isSymbolicLink == true { continue }
+                if vals?.isDirectory == true {
+                    if PrivacyGuard.shouldSkipDirectory(u) || vals?.isPackage == true {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                if !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
+                    candidateURLs.append(u)
+                    if candidateURLs.count >= maxFiles { break }
+                }
+            }
+        } else {
+            let items = (try? fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for u in items {
+                let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if vals?.isSymbolicLink == true { continue }
+                if vals?.isDirectory != true && !PrivacyGuard.isSensitive(url: u, customPatterns: customIgnorePatterns, ignorePatterns: ignorePatterns) {
+                    candidateURLs.append(u)
+                    if candidateURLs.count >= maxFiles { break }
+                }
+            }
+        }
+
+        var groups: [DuplicateGroup] = []
+        var exactDuplicatesPaths = Set<String>()
+
+        // 1. 按大小桶初筛再算 SHA-256
+        struct FileMeta {
+            let url: URL
+            let size: Int64
+            let created: Date
+        }
+        var bySize: [Int64: [FileMeta]] = [:]
+        for u in candidateURLs {
+            let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            guard size > 0 else { continue }
+            let created = vals?.creationDate ?? Date.distantFuture
+            bySize[size, default: []].append(FileMeta(url: u, size: size, created: created))
+        }
+
+        for (_, sameSize) in bySize where sameSize.count >= 2 {
+            var byHash: [String: [FileMeta]] = [:]
+            for item in sameSize {
+                if let digest = sha256Hex(url: item.url) {
+                    byHash[digest, default: []].append(item)
+                }
+            }
+            for (_, dups) in byHash where dups.count >= 2 {
+                let sorted = dups.sorted { $0.created < $1.created }
+                let items = sorted.enumerated().map { idx, m in
+                    exactDuplicatesPaths.insert(m.url.standardizedFileURL.path)
+                    let (pw, ph) = imagePixelSize(url: m.url)
+                    return DuplicateGroup.Item(
+                        url: m.url,
+                        sizeBytes: m.size,
+                        pixelWidth: pw,
+                        pixelHeight: ph,
+                        createdAt: m.created,
+                        similarity: 1.0,
+                        isRecommendedKeeper: idx == 0,
+                        selectedForTrash: idx > 0
+                    )
+                }
+                groups.append(DuplicateGroup(
+                    kind: .exactByte,
+                    title: "完全一致 · \(sorted[0].url.lastPathComponent) (\(sorted.count) 份)",
+                    items: items
+                ))
+            }
+        }
+
+        // 2. 视觉近似图片聚簇（仅计算轻量特征指纹，不执行 OCR，且预先反序列化）
+        struct ImgFeature {
+            let url: URL
+            let size: Int64
+            let pw: Int
+            let ph: Int
+            let created: Date
+            let observation: VNFeaturePrintObservation
+        }
+
+        let imageCandidates = candidateURLs.filter {
+            ContentExtractor.classifyKind(for: $0) == "image" &&
+            !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
+        }.prefix(100)
+
+        var features: [ImgFeature] = []
+        for u in imageCandidates {
+            if let ex = ContentExtractor.extractVisualFeaturePrintOnly(url: u),
+               let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData) {
+                let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
+                features.append(ImgFeature(
+                    url: u,
+                    size: Int64(vals?.fileSize ?? 0),
+                    pw: ex.pixelWidth,
+                    ph: ex.pixelHeight,
+                    created: vals?.creationDate ?? Date.distantFuture,
+                    observation: obs
+                ))
+            }
+        }
+
+        // Vision VNFeaturePrint 欧氏距离通常在 0.0~1.5 区间，映射到 [0, 1] 相似度
+        let maxDistance = Float(max(0.03, (1.0 - visualSimilarityThreshold) * 1.5))
+        var visited = Set<Int>()
+        for i in features.indices where !visited.contains(i) {
+            var clusterIndices = [i]
+            visited.insert(i)
+
+            for j in features.indices where !visited.contains(j) {
+                if let dist = ContentExtractor.visualDistance(features[i].observation, features[j].observation),
+                   dist <= maxDistance {
+                    visited.insert(j)
+                    clusterIndices.append(j)
+                }
+            }
+
+            if clusterIndices.count >= 2 {
+                // 优先保留像素更高者，其次文件更大者
+                let sorted = clusterIndices.sorted { a, b in
+                    let pxA = features[a].pw * features[a].ph
+                    let pxB = features[b].pw * features[b].ph
+                    if pxA != pxB { return pxA > pxB }
+                    if features[a].size != features[b].size { return features[a].size > features[b].size }
+                    return features[a].created < features[b].created
+                }
+                let keeperObs = features[sorted[0]].observation
+                let items = sorted.enumerated().map { pos, idx in
+                    let f = features[idx]
+                    let sim: Double
+                    if pos == 0 {
+                        sim = 1.0
+                    } else if let dist = ContentExtractor.visualDistance(keeperObs, f.observation) {
+                        sim = max(0.0, min(1.0, 1.0 - Double(dist) / 1.5))
+                    } else {
+                        sim = visualSimilarityThreshold
+                    }
+                    return DuplicateGroup.Item(
+                        url: f.url,
+                        sizeBytes: f.size,
+                        pixelWidth: f.pw,
+                        pixelHeight: f.ph,
+                        createdAt: f.created,
+                        similarity: sim,
+                        isRecommendedKeeper: pos == 0,
+                        selectedForTrash: pos > 0
+                    )
+                }
+                let leadName = features[sorted[0]].url.lastPathComponent
+                groups.append(DuplicateGroup(
+                    kind: .visualSimilar,
+                    title: "视觉相似 · \(leadName) 等 \(sorted.count) 张",
+                    items: items
+                ))
+            }
+        }
+
+        return groups
+    }
+
+    public static func buildTrashPlan(from groups: [DuplicateGroup]) -> AIActionPlan {
+        let ops = groups.flatMap { group in
+            group.items.filter(\.selectedForTrash).map { item in
+                AIFileOperation(
+                    kind: .moveToTrash,
+                    sourceURL: item.url,
+                    rationale: "\(group.kind.rawValue)（相似度 \(Int((item.similarity * 100).rounded()))%），保留较优版本",
+                    confidence: item.similarity,
+                    isApproved: true
+                )
+            }
+        }
+        return AIActionPlan(
+            origin: .dedupeStudio,
+            title: "去重清理（共 \(ops.count) 个冗余文件）",
+            summary: "所选重复项将安全移入废纸篓，可通过事务时间轴随时还原",
+            providerName: "Gotoo 双层去重工作室",
+            isCloudSuggestion: false,
+            operations: ops
+        )
+    }
+
+    private static func sha256Hex(url: URL) -> String? {
+        do {
+            let fh = try FileHandle(forReadingFrom: url)
+            defer { try? fh.close() }
+            var hasher = SHA256()
+            while true {
+                guard let chunk = try fh.read(upToCount: 256 * 1024), !chunk.isEmpty else {
+                    break
+                }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        } catch {
+            return nil
+        }
+    }
+
+    private static func imagePixelSize(url: URL) -> (Int, Int) {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+            return (0, 0)
+        }
+        let pw = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let ph = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        return (pw, ph)
+    }
+}

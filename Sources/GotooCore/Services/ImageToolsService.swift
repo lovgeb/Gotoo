@@ -1,0 +1,279 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+public enum ImageOutputFormat: String, CaseIterable, Sendable {
+    case png = "PNG (.png)"
+    case jpeg = "JPEG (.jpg)"
+    case heic = "HEIC (.heic)"
+    case tiff = "TIFF (.tiff)"
+    case bmp = "BMP (.bmp)"
+
+    public var utType: UTType {
+        switch self {
+        case .png: return .png
+        case .jpeg: return .jpeg
+        case .heic: return .heic
+        case .tiff: return .tiff
+        case .bmp: return .bmp
+        }
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .png: return "png"
+        case .jpeg: return "jpg"
+        case .heic: return "heic"
+        case .tiff: return "tiff"
+        case .bmp: return "bmp"
+        }
+    }
+
+    public var supportsQuality: Bool {
+        self == .jpeg || self == .heic
+    }
+}
+
+public enum ImageTransform: String, CaseIterable, Sendable {
+    case rotateLeft90 = "向左旋转 90°"
+    case rotateRight90 = "向右旋转 90°"
+    case flipHorizontal = "水平翻转"
+    case flipVertical = "垂直翻转"
+}
+
+public struct ImageMetadata: Sendable, Equatable {
+    public let width: Int
+    public let height: Int
+    public let colorModel: String?
+    public let dpi: Int?
+    public let hasAlpha: Bool
+
+    public var formattedSummary: String {
+        var parts = ["\(width) × \(height) px"]
+        if let colorModel, !colorModel.isEmpty {
+            parts.append(colorModel)
+        }
+        if let dpi, dpi > 0 {
+            parts.append("\(dpi) DPI")
+        }
+        if hasAlpha {
+            parts.append("含透明通道")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 纯 Swift + ImageIO + CoreGraphics 图像处理服务（元数据读取、格式转换/缩放、无损重编码旋转/翻转）。
+public enum ImageToolsService {
+
+    /// 快速读取图片像素宽高与色彩模型（仅解析文件头，自动处理 EXIF 方向 5–8 宽高对调）。
+    public static func metadata(for url: URL) -> ImageMetadata? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let rawW = props[kCGImagePropertyPixelWidth] as? Int,
+              let rawH = props[kCGImagePropertyPixelHeight] as? Int,
+              rawW > 0, rawH > 0 else {
+            return nil
+        }
+        let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let (w, h) = (orient >= 5 && orient <= 8) ? (rawH, rawW) : (rawW, rawH)
+        let color = props[kCGImagePropertyColorModel] as? String
+        let dpiNum = (props[kCGImagePropertyDPIWidth] as? Double) ?? (props[kCGImagePropertyDPIHeight] as? Double)
+        let dpi = dpiNum.map { Int($0.rounded()) }
+        let alpha = (props[kCGImagePropertyHasAlpha] as? Bool) ?? false
+        return ImageMetadata(width: w, height: h, colorModel: color, dpi: dpi, hasAlpha: alpha)
+    }
+
+    /// 格式转换与等比缩放（支持 EXIF 方向修正并保留关键元信息）。
+    public static func convertImage(
+        at source: URL,
+        to destination: URL,
+        format: ImageOutputFormat,
+        maxDimension: Int? = nil,
+        quality: Double = 0.88
+    ) -> OpResult {
+        autoreleasepool {
+            guard let imgSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+                return .failure(FileOpError(message: "无法读取图像文件：\(source.lastPathComponent)"))
+            }
+
+            let sourceProps = CGImageSourceCopyPropertiesAtIndex(imgSource, 0, nil) as? [CFString: Any]
+            let cgImage = loadOrientedCGImage(from: imgSource, props: sourceProps, maxDimension: maxDimension)
+            guard let image = cgImage else {
+                return .failure(FileOpError(message: "解码图像失败：\(source.lastPathComponent)"))
+            }
+
+            return writeCGImage(
+                image,
+                to: destination,
+                utTypeIdentifier: format.utType.identifier as CFString,
+                quality: quality,
+                preservedProps: sourceProps
+            )
+        }
+    }
+
+    /// 旋转或翻转图像。
+    public static func transformImage(
+        at source: URL,
+        transform: ImageTransform,
+        overwrite: Bool = true
+    ) -> Result<URL, FileOpError> {
+        autoreleasepool {
+            guard let imgSource = CGImageSourceCreateWithURL(source as CFURL, nil) else {
+                return .failure(FileOpError(message: "无法读取图像：\(source.lastPathComponent)"))
+            }
+            let sourceProps = CGImageSourceCopyPropertiesAtIndex(imgSource, 0, nil) as? [CFString: Any]
+            guard let cgImage = loadOrientedCGImage(from: imgSource, props: sourceProps, maxDimension: nil) else {
+                return .failure(FileOpError(message: "无法读取图像：\(source.lastPathComponent)"))
+            }
+
+            let srcW = cgImage.width
+            let srcH = cgImage.height
+            let dstW: Int
+            let dstH: Int
+            switch transform {
+            case .rotateLeft90, .rotateRight90:
+                dstW = srcH
+                dstH = srcW
+            case .flipHorizontal, .flipVertical:
+                dstW = srcW
+                dstH = srcH
+            }
+
+            guard dstW > 0, dstH > 0,
+                  let colorSpace = cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(
+                    data: nil,
+                    width: dstW,
+                    height: dstH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) ?? CGContext(
+                    data: nil,
+                    width: dstW,
+                    height: dstH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                return .failure(FileOpError(message: "无法创建图像渲染上下文"))
+            }
+
+            switch transform {
+            case .rotateLeft90:
+                ctx.translateBy(x: CGFloat(dstW), y: 0)
+                ctx.rotate(by: .pi / 2)
+            case .rotateRight90:
+                ctx.translateBy(x: 0, y: CGFloat(dstH))
+                ctx.rotate(by: -.pi / 2)
+            case .flipHorizontal:
+                ctx.translateBy(x: CGFloat(dstW), y: 0)
+                ctx.scaleBy(x: -1, y: 1)
+            case .flipVertical:
+                ctx.translateBy(x: 0, y: CGFloat(dstH))
+                ctx.scaleBy(x: 1, y: -1)
+            }
+
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+            guard let outputImage = ctx.makeImage() else {
+                return .failure(FileOpError(message: "生成变换图像失败"))
+            }
+
+            let sourceType = CGImageSourceGetType(imgSource) ?? (UTType.png.identifier as CFString)
+            let targetURL: URL
+            if overwrite {
+                let tempURL = source.deletingLastPathComponent().appendingPathComponent(".gotoo-img-\(UUID().uuidString)")
+                if case .failure(let err) = writeCGImage(outputImage, to: tempURL, utTypeIdentifier: sourceType, quality: 0.92, preservedProps: sourceProps) {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    return .failure(err)
+                }
+                do {
+                    _ = try FileManager.default.replaceItemAt(source, withItemAt: tempURL)
+                    targetURL = source
+                } catch {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    return .failure(FileOpError(message: error.localizedDescription))
+                }
+            } else {
+                let ext = source.pathExtension.isEmpty ? "png" : source.pathExtension
+                let stem = source.deletingPathExtension().lastPathComponent
+                let alt = FileService.uniqueTarget(source.deletingLastPathComponent(), "\(stem)_edited.\(ext)")
+                if case .failure(let err) = writeCGImage(outputImage, to: alt, utTypeIdentifier: sourceType, quality: 0.92, preservedProps: sourceProps) {
+                    return .failure(err)
+                }
+                targetURL = alt
+            }
+
+            return .success(targetURL)
+        }
+    }
+
+    private static func loadOrientedCGImage(
+        from source: CGImageSource,
+        props: [CFString: Any]?,
+        maxDimension: Int?
+    ) -> CGImage? {
+        if let maxDim = maxDimension, maxDim > 0 {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDim,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary)
+        }
+        let orient = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        if orient != 1,
+           let rawW = props?[kCGImagePropertyPixelWidth] as? Int,
+           let rawH = props?[kCGImagePropertyPixelHeight] as? Int {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(rawW, rawH, 1)
+            ]
+            if let transformed = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
+                return transformed
+            }
+        }
+        let fullOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        return CGImageSourceCreateImageAtIndex(source, 0, fullOpts as CFDictionary)
+    }
+
+    private static func writeCGImage(
+        _ image: CGImage,
+        to destination: URL,
+        utTypeIdentifier: CFString,
+        quality: Double,
+        preservedProps: [CFString: Any]? = nil
+    ) -> OpResult {
+        do {
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+        guard let dest = CGImageDestinationCreateWithURL(destination as CFURL, utTypeIdentifier, 1, nil) else {
+            return .failure(FileOpError(message: "不支持的目标图像格式"))
+        }
+        let clampedQ = max(0.05, min(1.0, quality))
+        var props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: clampedQ,
+            kCGImagePropertyOrientation: 1
+        ]
+        if let preservedProps {
+            for key in [kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight] {
+                if let val = preservedProps[key] {
+                    props[key] = val
+                }
+            }
+        }
+        CGImageDestinationAddImage(dest, image, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            return .failure(FileOpError(message: "写入图像文件失败"))
+        }
+        return .success(())
+    }
+}

@@ -1,0 +1,694 @@
+import AppKit
+import Foundation
+
+/// 云端存储统一服务门面（Google Drive 主平台 + 123云盘次平台 + 本地物化缓存 + TaskQueue 异步桥接）。
+@MainActor
+public final class CloudDriveService {
+
+    public static let shared = CloudDriveService()
+
+    public let transport: any CloudHTTPTransport
+    public let secretStore: any CloudSecretStore
+    public let cacheManager: CloudCacheManager
+    public let googleClient: GoogleDriveClient
+    public let pan123Client: Pan123Client
+
+    public init(
+        transport: any CloudHTTPTransport = URLSessionCloudTransport(),
+        secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
+        cacheManager: CloudCacheManager = CloudCacheManager(),
+        retryPolicy: CloudRetryPolicy = CloudRetryPolicy()
+    ) {
+        self.transport = transport
+        self.secretStore = secretStore
+        self.cacheManager = cacheManager
+        self.googleClient = GoogleDriveClient(
+            transport: transport,
+            secretStore: secretStore,
+            retryPolicy: retryPolicy
+        )
+        self.pan123Client = Pan123Client(
+            transport: transport,
+            secretStore: secretStore,
+            retryPolicy: retryPolicy
+        )
+    }
+
+    // MARK: - 目录浏览 / 搜索 / 配额
+
+    public func listDirectory(account: CloudDriveAccount, folderID: String? = nil) async -> Result<[FileEntry], FileOpError> {
+        let targetID = (folderID?.isEmpty == false) ? folderID! : account.rootFolderID
+        do {
+            switch account.provider {
+            case .googleDrive:
+                let items = try await googleClient.listDirectory(
+                    account: account,
+                    folderID: targetID,
+                    cacheManager: cacheManager
+                )
+                return .success(items)
+            case .cloud123:
+                let items = try await pan123Client.listDirectory(
+                    account: account,
+                    parentID: targetID,
+                    cacheManager: cacheManager
+                )
+                return .success(items)
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func search(account: CloudDriveAccount, query: String) async -> Result<[FileEntry], FileOpError> {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                let items = try await googleClient.search(
+                    account: account,
+                    query: query,
+                    cacheManager: cacheManager
+                )
+                return .success(items)
+            case .cloud123:
+                let items = try await pan123Client.search(
+                    account: account,
+                    query: query,
+                    cacheManager: cacheManager
+                )
+                return .success(items)
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func fetchQuota(account: CloudDriveAccount) async -> Result<CloudQuotaInfo, FileOpError> {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                return .success(try await googleClient.fetchQuota(account: account))
+            case .cloud123:
+                return .success(try await pan123Client.fetchQuota(account: account))
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    // MARK: - 远程目录与文件变更
+
+    public func createFolder(
+        account: CloudDriveAccount,
+        parentFolderID: String,
+        name: String
+    ) async -> Result<FileEntry, FileOpError> {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                return .success(try await googleClient.createFolder(account: account, parentFolderID: parentFolderID, name: name))
+            case .cloud123:
+                return .success(try await pan123Client.createFolder(account: account, parentID: parentFolderID, name: name))
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func rename(
+        account: CloudDriveAccount,
+        fileID: String,
+        newName: String
+    ) async -> OpResult {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                _ = try await googleClient.rename(account: account, fileID: fileID, newName: newName)
+                return .success(())
+            case .cloud123:
+                try await pan123Client.rename(account: account, fileID: fileID, newName: newName)
+                return .success(())
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func move(
+        account: CloudDriveAccount,
+        fileID: String,
+        toParentID: String,
+        currentParentIDs: [String]? = nil
+    ) async -> OpResult {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                _ = try await googleClient.move(
+                    account: account,
+                    fileID: fileID,
+                    toParentID: toParentID,
+                    currentParentIDs: currentParentIDs
+                )
+                return .success(())
+            case .cloud123:
+                try await pan123Client.move(account: account, fileID: fileID, toParentID: toParentID)
+                return .success(())
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func trash(account: CloudDriveAccount, fileID: String) async -> OpResult {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                try await googleClient.trash(account: account, fileID: fileID)
+                return .success(())
+            case .cloud123:
+                try await pan123Client.trash(account: account, fileID: fileID)
+                return .success(())
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func deletePermanently(account: CloudDriveAccount, fileID: String) async -> OpResult {
+        do {
+            switch account.provider {
+            case .googleDrive:
+                try await googleClient.deletePermanently(account: account, fileID: fileID)
+                try? cacheManager.evict(accountID: account.id, remoteID: fileID)
+                return .success(())
+            case .cloud123:
+                try await pan123Client.deletePermanently(account: account, fileID: fileID)
+                try? cacheManager.evict(accountID: account.id, remoteID: fileID)
+                return .success(())
+            }
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    // MARK: - 下载 / 上传 / 本地物化缓存
+
+    public func resolvedDownloadFilename(account: CloudDriveAccount, entry: FileEntry) -> String {
+        let safeBase = Self.sanitizeDownloadFilename(entry.name)
+        let resolved: String
+        switch account.provider {
+        case .googleDrive:
+            resolved = GoogleDriveClient.resolvedExportFilename(name: safeBase, mimeType: entry.mimeType)
+        case .cloud123:
+            resolved = safeBase
+        }
+        return Self.sanitizeDownloadFilename(resolved)
+    }
+
+    private static func sanitizeDownloadFilename(_ raw: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "untitled"
+        }
+        return cleaned
+    }
+
+    public func cachedFileURL(account: CloudDriveAccount, entry: FileEntry) -> URL {
+        let remoteID = entry.remoteID ?? entry.url.lastPathComponent
+        let filename = resolvedDownloadFilename(account: account, entry: entry)
+        return cacheManager.cachedFileURL(accountID: account.id, remoteID: remoteID, filename: filename)
+    }
+
+    public func isMaterialized(account: CloudDriveAccount, entry: FileEntry) -> Bool {
+        let remoteID = entry.remoteID ?? entry.url.lastPathComponent
+        let filename = resolvedDownloadFilename(account: account, entry: entry)
+        return cacheManager.isMaterialized(accountID: account.id, remoteID: remoteID, filename: filename)
+    }
+
+    public func downloadFile(
+        account: CloudDriveAccount,
+        fileID: String,
+        filename: String,
+        mimeType: String? = nil,
+        to destination: URL,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
+    ) async -> OpResult {
+        switch account.provider {
+        case .googleDrive:
+            return await googleClient.downloadFile(
+                account: account,
+                fileID: fileID,
+                filename: filename,
+                mimeType: mimeType,
+                to: destination,
+                onProgress: onProgress,
+                onTaskCreated: onTaskCreated
+            )
+        case .cloud123:
+            return await pan123Client.downloadFile(
+                account: account,
+                fileID: fileID,
+                filename: filename,
+                to: destination,
+                onProgress: onProgress,
+                onTaskCreated: onTaskCreated
+            )
+        }
+    }
+
+    public func uploadFile(
+        account: CloudDriveAccount,
+        localURL: URL,
+        parentFolderID: String,
+        filename: String? = nil,
+        mimeType: String? = nil,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
+    ) async -> Result<FileEntry, FileOpError> {
+        switch account.provider {
+        case .googleDrive:
+            return await googleClient.uploadFile(
+                account: account,
+                localURL: localURL,
+                parentFolderID: parentFolderID,
+                filename: filename,
+                mimeType: mimeType,
+                onProgress: onProgress,
+                onTaskCreated: onTaskCreated
+            )
+        case .cloud123:
+            return await pan123Client.uploadFile(
+                account: account,
+                localURL: localURL,
+                parentFolderID: parentFolderID,
+                filename: filename,
+                onProgress: onProgress,
+                onTaskCreated: onTaskCreated
+            )
+        }
+    }
+
+    public func materializeToCache(
+        account: CloudDriveAccount,
+        entry: FileEntry,
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
+    ) async -> Result<URL, FileOpError> {
+        guard !entry.isDirectory else {
+            return .failure(FileOpError(message: "无法直接缓存文件夹"))
+        }
+        let remoteID = entry.remoteID ?? entry.url.lastPathComponent
+        let resolvedName = resolvedDownloadFilename(account: account, entry: entry)
+        let cacheURL = cacheManager.cachedFileURL(accountID: account.id, remoteID: remoteID, filename: resolvedName)
+        if cacheManager.isMaterialized(accountID: account.id, remoteID: remoteID, filename: resolvedName) {
+            let size = cacheManager.cachedSizeOnDisk(accountID: account.id, remoteID: remoteID, filename: resolvedName) ?? 0
+            onProgress(1.0, size, size)
+            return .success(cacheURL)
+        }
+
+        let res = await downloadFile(
+            account: account,
+            fileID: remoteID,
+            filename: entry.name,
+            mimeType: entry.mimeType,
+            to: cacheURL,
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+        switch res {
+        case .success:
+            return .success(cacheURL)
+        case .failure(let err):
+            return .failure(err)
+        }
+    }
+
+    @discardableResult
+    public func evictFromCache(accountID: UUID, remoteID: String) -> OpResult {
+        do {
+            try cacheManager.evict(accountID: accountID, remoteID: remoteID)
+            return .success(())
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    @discardableResult
+    public func evictAccountCache(accountID: UUID) -> OpResult {
+        do {
+            try cacheManager.evictAll(accountID: accountID)
+            return .success(())
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    // MARK: - TaskQueue 异步传输集成
+
+    @discardableResult
+    public func downloadWithTaskQueue(
+        account: CloudDriveAccount,
+        entry: FileEntry,
+        to destination: URL,
+        taskQueue: TaskQueue = .shared
+    ) -> TaskQueue.TaskItem {
+        let remoteID = entry.remoteID ?? entry.url.lastPathComponent
+        let filename = entry.name
+        let mimeType = entry.mimeType
+        let gClient = googleClient
+        let pClient = pan123Client
+
+        return taskQueue.enqueueAsyncRemoteTransfer(
+            kind: .download,
+            title: "云端下载 \(filename)",
+            destination: destination
+        ) { taskItem, report in
+            let onTask = Self.makeTaskCancelBridge(for: taskItem)
+            switch account.provider {
+            case .googleDrive:
+                return await gClient.downloadFile(
+                    account: account,
+                    fileID: remoteID,
+                    filename: filename,
+                    mimeType: mimeType,
+                    to: destination,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+            case .cloud123:
+                return await pClient.downloadFile(
+                    account: account,
+                    fileID: remoteID,
+                    filename: filename,
+                    to: destination,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    public func materializeWithTaskQueue(
+        account: CloudDriveAccount,
+        entry: FileEntry,
+        taskQueue: TaskQueue = .shared
+    ) -> TaskQueue.TaskItem {
+        let remoteID = entry.remoteID ?? entry.url.lastPathComponent
+        let resolvedName = resolvedDownloadFilename(account: account, entry: entry)
+        let cacheURL = cacheManager.cachedFileURL(accountID: account.id, remoteID: remoteID, filename: resolvedName)
+        let filename = entry.name
+        let mimeType = entry.mimeType
+        let gClient = googleClient
+        let pClient = pan123Client
+
+        return taskQueue.enqueueAsyncRemoteTransfer(
+            kind: .download,
+            title: "下载到本地 \(filename)",
+            destination: cacheURL
+        ) { taskItem, report in
+            let onTask = Self.makeTaskCancelBridge(for: taskItem)
+            switch account.provider {
+            case .googleDrive:
+                return await gClient.downloadFile(
+                    account: account,
+                    fileID: remoteID,
+                    filename: filename,
+                    mimeType: mimeType,
+                    to: cacheURL,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+            case .cloud123:
+                return await pClient.downloadFile(
+                    account: account,
+                    fileID: remoteID,
+                    filename: filename,
+                    to: cacheURL,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    public func uploadWithTaskQueue(
+        account: CloudDriveAccount,
+        localURL: URL,
+        parentFolderID: String,
+        filename: String? = nil,
+        taskQueue: TaskQueue = .shared
+    ) -> TaskQueue.TaskItem {
+        let displayName = filename ?? localURL.lastPathComponent
+        let destVirtualURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: parentFolderID)
+        let gClient = googleClient
+        let pClient = pan123Client
+
+        return taskQueue.enqueueAsyncRemoteTransfer(
+            kind: .upload,
+            title: "上传到 \(account.displayName)：\(displayName)",
+            destination: destVirtualURL
+        ) { taskItem, report in
+            let onTask = Self.makeTaskCancelBridge(for: taskItem)
+            switch account.provider {
+            case .googleDrive:
+                let res = await gClient.uploadFile(
+                    account: account,
+                    localURL: localURL,
+                    parentFolderID: parentFolderID,
+                    filename: filename,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+                return res.map { _ in () }
+            case .cloud123:
+                let res = await pClient.uploadFile(
+                    account: account,
+                    localURL: localURL,
+                    parentFolderID: parentFolderID,
+                    filename: filename,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+                return res.map { _ in () }
+            }
+        }
+    }
+
+    private nonisolated static func makeTaskCancelBridge(for taskItem: TaskQueue.TaskItem) -> @Sendable (URLSessionTask) -> Void {
+        let box = LockedActiveSessionTaskBox()
+        let baseCancelHook = taskItem.cancelHook
+        taskItem.cancelHook = {
+            baseCancelHook?()
+            box.cancel()
+        }
+        if taskItem.isCancelled {
+            box.cancel()
+        }
+        return { sessionTask in
+            box.set(sessionTask)
+            if taskItem.isCancelled {
+                sessionTask.cancel()
+            }
+        }
+    }
+
+    // MARK: - 认证流程与账号登出
+
+    public func beginGoogleOAuthPKCE(
+        clientID: String,
+        redirectURI: String,
+        scope: String = GoogleDriveClient.defaultScope
+    ) throws -> (authURL: URL, codeVerifier: String, state: String) {
+        let verifier = GoogleDriveClient.generateCodeVerifier()
+        let challenge = GoogleDriveClient.codeChallenge(for: verifier)
+        let state = UUID().uuidString
+        let url = try googleClient.buildAuthorizationURL(
+            clientID: clientID,
+            redirectURI: redirectURI,
+            codeChallenge: challenge,
+            state: state,
+            scope: scope
+        )
+        return (url, verifier, state)
+    }
+
+    public func finishGoogleOAuthPKCE(
+        account: CloudDriveAccount,
+        code: String,
+        clientID: String,
+        redirectURI: String,
+        codeVerifier: String,
+        clientSecret: String? = nil
+    ) async -> Result<CloudOAuthToken, FileOpError> {
+        do {
+            let token = try await googleClient.exchangeAuthorizationCode(
+                account: account,
+                code: code,
+                clientID: clientID,
+                redirectURI: redirectURI,
+                codeVerifier: codeVerifier,
+                clientSecret: clientSecret
+            )
+            return .success(token)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func authenticateGoogleDrive(
+        account: CloudDriveAccount,
+        clientID: String,
+        clientSecret: String? = nil,
+        timeout: TimeInterval = 180,
+        openBrowser: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    ) async -> Result<CloudOAuthToken, FileOpError> {
+        let listener = LoopbackOAuthListener()
+        do {
+            let redirectURL = try await listener.start()
+            let redirectURI = redirectURL.absoluteString
+            let pkce = try beginGoogleOAuthPKCE(clientID: clientID, redirectURI: redirectURI)
+            guard openBrowser(pkce.authURL) else {
+                listener.stop()
+                return .failure(FileOpError(message: "无法打开系统浏览器进行 Google 授权"))
+            }
+            let code = try await listener.waitForCallback(expectedState: pkce.state, timeout: timeout)
+            let token = try await googleClient.exchangeAuthorizationCode(
+                account: account,
+                code: code,
+                clientID: clientID,
+                redirectURI: redirectURI,
+                codeVerifier: pkce.codeVerifier,
+                clientSecret: clientSecret
+            )
+            return .success(token)
+        } catch let err as FileOpError {
+            listener.stop()
+            return .failure(err)
+        } catch {
+            listener.stop()
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    @discardableResult
+    public func saveGoogleDirectToken(
+        account: CloudDriveAccount,
+        accessToken: String,
+        refreshToken: String? = nil,
+        clientSecret: String? = nil
+    ) -> Bool {
+        let cleanAccess = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAccess.isEmpty else { return false }
+        let cleanRefresh = refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = CloudOAuthToken(
+            accessToken: cleanAccess,
+            refreshToken: (cleanRefresh?.isEmpty == false) ? cleanRefresh : nil,
+            expiresAt: nil,
+            tokenType: "Bearer"
+        )
+        let savedToken = googleClient.saveToken(token, accountID: account.id)
+        let savedSecret = googleClient.saveClientSecret(clientSecret, accountID: account.id)
+        return savedToken && savedSecret
+    }
+
+    public func authenticatePan123(
+        account: CloudDriveAccount,
+        clientID: String,
+        clientSecret: String
+    ) async -> Result<CloudOAuthToken, FileOpError> {
+        do {
+            let token = try await pan123Client.authenticateWithCredentials(
+                account: account,
+                clientID: clientID,
+                clientSecret: clientSecret
+            )
+            return .success(token)
+        } catch let err as FileOpError {
+            return .failure(err)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    @discardableResult
+    public func savePan123DirectToken(
+        account: CloudDriveAccount,
+        accessToken: String
+    ) -> Bool {
+        let cleanAccess = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAccess.isEmpty else { return false }
+        let token = CloudOAuthToken(accessToken: cleanAccess, refreshToken: nil, expiresAt: nil, tokenType: "Bearer")
+        return pan123Client.saveToken(token, accountID: account.id)
+    }
+
+    public func hasCredentialsOrToken(for account: CloudDriveAccount) -> Bool {
+        switch account.provider {
+        case .googleDrive:
+            return googleClient.loadToken(accountID: account.id) != nil
+        case .cloud123:
+            return pan123Client.loadToken(accountID: account.id) != nil
+                || pan123Client.loadCredentials(accountID: account.id) != nil
+        }
+    }
+
+    public func signOutAccount(_ account: CloudDriveAccount) {
+        switch account.provider {
+        case .googleDrive:
+            googleClient.deleteToken(accountID: account.id)
+            googleClient.deleteClientSecret(accountID: account.id)
+        case .cloud123:
+            pan123Client.deleteToken(accountID: account.id)
+            pan123Client.deleteCredentials(accountID: account.id)
+        }
+        try? cacheManager.evictAll(accountID: account.id)
+    }
+}
+
+private final class LockedActiveSessionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var currentTask: URLSessionTask?
+    private var cancelled = false
+
+    func set(_ task: URLSessionTask) {
+        let shouldCancel: Bool = lock.withLock {
+            currentTask = task
+            return cancelled
+        }
+        if shouldCancel {
+            task.cancel()
+        }
+    }
+
+    func cancel() {
+        let task: URLSessionTask? = lock.withLock {
+            cancelled = true
+            return currentTask
+        }
+        task?.cancel()
+    }
+}

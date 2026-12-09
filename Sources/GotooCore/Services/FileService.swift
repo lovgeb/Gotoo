@@ -1,0 +1,2167 @@
+import AppKit
+import CryptoKit
+import Darwin
+import Foundation
+import UniformTypeIdentifiers
+
+public struct FileOpError: Error, Sendable {
+    public let message: String
+    public var localizedDescription: String { message }
+    public init(message: String) { self.message = message }
+}
+
+public typealias OpResult = Result<Void, FileOpError>
+
+public enum ConflictPolicy: Sendable {
+    case keepBoth
+    case overwrite
+    case skip
+}
+
+public enum PathCopyStyle: Sendable {
+    case posix
+    case shellEscaped
+    case filename
+    case fileURL
+}
+
+public enum ArchiveFormat: String, CaseIterable, Sendable {
+    case zip = "ZIP (.zip)"
+    case tarGz = "TAR.GZ (.tar.gz)"
+
+    public var fileExtension: String {
+        switch self {
+        case .zip: return "zip"
+        case .tarGz: return "tar.gz"
+        }
+    }
+}
+
+public struct FileHashResult: Sendable, Equatable {
+    public let fileName: String
+    public let byteCount: Int64
+    public let md5: String
+    public let sha1: String
+    public let sha256: String
+    public let sha384: String
+    public let sha512: String
+    public let crc32: String
+
+    public func matchingAlgorithm(for expected: String) -> String? {
+        let needle = expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return nil }
+        let pairs: [(String, String)] = [
+            ("MD5", md5),
+            ("SHA-1", sha1),
+            ("SHA-256", sha256),
+            ("SHA-384", sha384),
+            ("SHA-512", sha512),
+            ("CRC32", crc32),
+        ]
+        for (name, val) in pairs where val.lowercased() == needle {
+            return name
+        }
+        return nil
+    }
+}
+
+/// 纯 Swift 文件服务层：涵盖目录加载、智能同盘移动/跨盘复制、流式进度传输、冲突检测/策略、
+/// 别名/软硬链接、权限与 Finder 备注、合并/扁平化、Finder 标签、文本片段预览、哈希计算、压缩解压、卷与云盘发现。
+public enum FileService {
+
+    public static let standardResourceKeys: [URLResourceKey] = [
+        .isDirectoryKey,
+        .isPackageKey,
+        .isSymbolicLinkKey,
+        .isHiddenKey,
+        .fileSizeKey,
+        .totalFileSizeKey,
+        .totalFileAllocatedSizeKey,
+        .fileAllocatedSizeKey,
+        .contentModificationDateKey,
+        .creationDateKey,
+        .addedToDirectoryDateKey,
+        .localizedTypeDescriptionKey,
+        .tagNamesKey,
+        .isExecutableKey,
+    ]
+
+    // MARK: - 目录读取、自定义隐藏规则与排序
+
+    private static let globCache = GlobRegexCache()
+
+    /// 通配符匹配（支持 `*` 与 `?`，大小写不敏感）。
+    public static func matchesGlob(_ name: String, pattern: String) -> Bool {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        if isFastPathASCII(name), isFastPathASCII(trimmed) {
+            let hasWildcard = trimmed.contains("*") || trimmed.contains("?")
+            if !hasWildcard {
+                return asciiCaseInsensitiveEquals(name, trimmed)
+            } else if trimmed == "*" {
+                return true
+            } else if trimmed.first == "*" {
+                let suffix = trimmed.dropFirst()
+                if !suffix.contains("*"), !suffix.contains("?") {
+                    return asciiCaseInsensitiveHasSuffix(name, suffix)
+                }
+            } else if trimmed.last == "*" {
+                let prefix = trimmed.dropLast()
+                if !prefix.contains("*"), !prefix.contains("?") {
+                    return asciiCaseInsensitiveHasPrefix(name, prefix)
+                }
+            }
+        }
+
+        guard let re = globCache.regex(for: trimmed) else {
+            return false
+        }
+        let range = NSRange(name.startIndex..<name.endIndex, in: name)
+        return re.firstMatch(in: name, range: range) != nil
+    }
+
+    private static func isFastPathASCII(_ text: String) -> Bool {
+        for byte in text.utf8 {
+            if byte >= 0x80 || byte == 0x0A || byte == 0x0D || byte == 0x0B || byte == 0x0C {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func asciiLower(_ byte: UInt8) -> UInt8 {
+        (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 0x20) : byte
+    }
+
+    private static func asciiCaseInsensitiveEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let l = lhs.utf8
+        let r = rhs.utf8
+        guard l.count == r.count else { return false }
+        for (lb, rb) in zip(l, r) {
+            if asciiLower(lb) != asciiLower(rb) { return false }
+        }
+        return true
+    }
+
+    private static func asciiCaseInsensitiveHasPrefix(_ text: String, _ prefix: Substring) -> Bool {
+        let t = text.utf8
+        let p = prefix.utf8
+        guard t.count >= p.count else { return false }
+        for (tb, pb) in zip(t.prefix(p.count), p) {
+            if asciiLower(tb) != asciiLower(pb) { return false }
+        }
+        return true
+    }
+
+    private static func asciiCaseInsensitiveHasSuffix(_ text: String, _ suffix: Substring) -> Bool {
+        let t = text.utf8
+        let s = suffix.utf8
+        guard t.count >= s.count else { return false }
+        let start = t.index(t.endIndex, offsetBy: -s.count)
+        for (tb, sb) in zip(t[start...], s) {
+            if asciiLower(tb) != asciiLower(sb) { return false }
+        }
+        return true
+    }
+
+    public static func loadEntries(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) -> [FileEntry] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
+
+        let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+        guard let items = try? fm.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: standardResourceKeys,
+            options: options
+        ) else {
+            return []
+        }
+
+        let keySet = Set(standardResourceKeys)
+        let activePatterns = customHiddenPatterns
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let entries: [FileEntry] = items.compactMap { itemURL in
+            let fileName = itemURL.lastPathComponent
+            if !showHidden {
+                if fileName.hasPrefix(".") {
+                    return nil
+                }
+                if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
+                    return nil
+                }
+            }
+            return makeEntry(for: itemURL, keys: keySet)
+        }
+
+        return sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+    }
+
+    public static func loadEntries(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        foldersOnTop: Bool,
+        customHiddenPatterns: [String] = []
+    ) -> [FileEntry] {
+        loadEntries(
+            at: url,
+            showHidden: showHidden,
+            sortKey: sortKey,
+            ascending: ascending,
+            folderPlacement: foldersOnTop ? .top : .mixed,
+            customHiddenPatterns: customHiddenPatterns
+        )
+    }
+
+    public static func makeEntry(for url: URL, keys: Set<URLResourceKey> = Set(standardResourceKeys)) -> FileEntry {
+        let values = try? url.resourceValues(forKeys: keys)
+        let isDir = values?.isDirectory ?? false
+        let isPkg = values?.isPackage ?? false
+        let isSym = values?.isSymbolicLink ?? false
+        let isHidden = (values?.isHidden ?? false) || url.lastPathComponent.hasPrefix(".")
+        let rawSize = values?.fileSize ?? values?.totalFileSize
+        let fileSize: Int64? = (isDir && !isPkg) ? nil : rawSize.map { Int64($0) }
+
+        let path = url.path
+        let isCloudProviderItem = path.contains("/Library/Mobile Documents/") || path.contains("/Library/CloudStorage/")
+        let syncState: CloudSyncState? = isCloudProviderItem ? ubiquitousSyncState(for: url) : nil
+        let sizeOnDisk: Int64?
+        if isDir && !isPkg {
+            sizeOnDisk = nil
+        } else if case .cloudOnly = syncState {
+            sizeOnDisk = 0
+        } else {
+            let allocated = values?.totalFileAllocatedSize ?? values?.fileAllocatedSize
+            sizeOnDisk = allocated.map { Int64($0) }
+        }
+
+        return FileEntry(
+            url: url,
+            name: url.lastPathComponent,
+            isDirectory: isDir,
+            isPackage: isPkg,
+            isSymlink: isSym,
+            isHidden: isHidden,
+            fileSize: fileSize,
+            modificationDate: values?.contentModificationDate,
+            creationDate: values?.creationDate,
+            addedDate: values?.addedToDirectoryDate,
+            localizedKind: values?.localizedTypeDescription,
+            tagNames: values?.tagNames ?? [],
+            isExecutable: values?.isExecutable ?? false,
+            isRemote: false,
+            cloudSyncState: syncState,
+            sizeOnDisk: sizeOnDisk
+        )
+    }
+
+    public static func sortEntries(
+        _ entries: [FileEntry],
+        by key: SortKey,
+        ascending: Bool,
+        folderPlacement: FolderPlacement = .top
+    ) -> [FileEntry] {
+        func tieBreak(_ lhs: FileEntry, _ rhs: FileEntry) -> Bool {
+            let nameCmp = lhs.name.localizedStandardCompare(rhs.name)
+            if nameCmp != .orderedSame {
+                return nameCmp == .orderedAscending
+            }
+            return lhs.id < rhs.id
+        }
+
+        func compareNonEmptyString(_ l: String, _ r: String, ascending: Bool) -> ComparisonResult {
+            let lEmpty = l.isEmpty
+            let rEmpty = r.isEmpty
+            if lEmpty && rEmpty { return .orderedSame }
+            if lEmpty { return .orderedDescending } // 缺失值始终置后
+            if rEmpty { return .orderedAscending }
+            let cmp = l.localizedStandardCompare(r)
+            if cmp == .orderedSame { return .orderedSame }
+            if ascending { return cmp }
+            return cmp == .orderedAscending ? .orderedDescending : .orderedAscending
+        }
+
+        func compareOptional<T: Comparable>(_ l: T?, _ r: T?, lhs: FileEntry, rhs: FileEntry, ascending: Bool) -> Bool {
+            switch (l, r) {
+            case (nil, nil):
+                return tieBreak(lhs, rhs)
+            case (nil, _):
+                return false
+            case (_, nil):
+                return true
+            case let (lv?, rv?):
+                if lv == rv {
+                    return tieBreak(lhs, rhs)
+                }
+                return ascending ? (lv < rv) : (lv > rv)
+            }
+        }
+
+        return entries.sorted { lhs, rhs in
+            switch folderPlacement {
+            case .top:
+                if lhs.isEffectiveFolder != rhs.isEffectiveFolder {
+                    return lhs.isEffectiveFolder
+                }
+            case .bottom:
+                if lhs.isEffectiveFolder != rhs.isEffectiveFolder {
+                    return !lhs.isEffectiveFolder
+                }
+            case .mixed:
+                break
+            }
+
+            switch key {
+            case .name:
+                let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                if cmp != .orderedSame {
+                    return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                return lhs.id < rhs.id
+
+            case .kind:
+                let kCmp = lhs.localizedKind.localizedStandardCompare(rhs.localizedKind)
+                if kCmp != .orderedSame {
+                    return ascending ? (kCmp == .orderedAscending) : (kCmp == .orderedDescending)
+                }
+                let extCmp = compareNonEmptyString(lhs.fileExtension, rhs.fileExtension, ascending: true)
+                if extCmp != .orderedSame {
+                    return extCmp == .orderedAscending
+                }
+                return tieBreak(lhs, rhs)
+
+            case .fileExtension:
+                let extCmp = compareNonEmptyString(lhs.fileExtension, rhs.fileExtension, ascending: ascending)
+                if extCmp != .orderedSame {
+                    return extCmp == .orderedAscending
+                }
+                return tieBreak(lhs, rhs)
+
+            case .size:
+                return compareOptional(lhs.fileSize, rhs.fileSize, lhs: lhs, rhs: rhs, ascending: ascending)
+
+            case .sizeOnDisk:
+                let lVal: Int64? = lhs.isEffectiveFolder ? nil : (lhs.sizeOnDisk ?? (lhs.isRemote ? 0 : lhs.fileSize))
+                let rVal: Int64? = rhs.isEffectiveFolder ? nil : (rhs.sizeOnDisk ?? (rhs.isRemote ? 0 : rhs.fileSize))
+                return compareOptional(lVal, rVal, lhs: lhs, rhs: rhs, ascending: ascending)
+
+            case .date:
+                return compareOptional(lhs.modificationDate, rhs.modificationDate, lhs: lhs, rhs: rhs, ascending: ascending)
+
+            case .created:
+                return compareOptional(lhs.creationDate, rhs.creationDate, lhs: lhs, rhs: rhs, ascending: ascending)
+
+            case .dateAdded:
+                return compareOptional(lhs.addedDate, rhs.addedDate, lhs: lhs, rhs: rhs, ascending: ascending)
+
+            case .tag:
+                let lTag = lhs.tagNames.first ?? ""
+                let rTag = rhs.tagNames.first ?? ""
+                let tagCmp = compareNonEmptyString(lTag, rTag, ascending: ascending)
+                if tagCmp != .orderedSame {
+                    return tagCmp == .orderedAscending
+                }
+                return tieBreak(lhs, rhs)
+            }
+        }
+    }
+
+    public static func sortEntries(
+        _ entries: [FileEntry],
+        by key: SortKey,
+        ascending: Bool,
+        foldersOnTop: Bool
+    ) -> [FileEntry] {
+        sortEntries(entries, by: key, ascending: ascending, folderPlacement: foldersOnTop ? .top : .mixed)
+    }
+
+    public static func groupEntries(
+        _ entries: [FileEntry],
+        by groupBy: GroupByKey,
+        sortKey: SortKey,
+        ascending: Bool,
+        folderPlacement: FolderPlacement,
+        referenceDate: Date = Date()
+    ) -> [FileEntryGroup] {
+        guard !entries.isEmpty else { return [] }
+        if groupBy == .none {
+            return [FileEntryGroup(
+                id: "all",
+                title: "",
+                entries: sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+            )]
+        }
+
+        func sortBucket(_ items: [FileEntry]) -> [FileEntry] {
+            sortEntries(items, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        }
+
+        switch groupBy {
+        case .none:
+            return []
+
+        case .kind:
+            var folderItems: [FileEntry] = []
+            var buckets: [String: [FileEntry]] = [:]
+            for e in entries {
+                if e.isEffectiveFolder {
+                    folderItems.append(e)
+                } else {
+                    buckets[e.localizedKind, default: []].append(e)
+                }
+            }
+            let kindAsc = (sortKey == .kind) ? ascending : true
+            var orderedKeys = buckets.keys.sorted {
+                let cmp = $0.localizedStandardCompare($1)
+                return kindAsc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+            if folderPlacement == .mixed && !folderItems.isEmpty {
+                buckets["文件夹"] = folderItems
+                orderedKeys = buckets.keys.sorted {
+                    let cmp = $0.localizedStandardCompare($1)
+                    return kindAsc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+            }
+            var result: [FileEntryGroup] = []
+            if folderPlacement == .top && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "kind:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            for k in orderedKeys {
+                if let items = buckets[k], !items.isEmpty {
+                    let gid = k == "文件夹" && folderPlacement == .mixed ? "kind:__folder__" : "kind:\(k)"
+                    result.append(FileEntryGroup(id: gid, title: k, entries: sortBucket(items)))
+                }
+            }
+            if folderPlacement == .bottom && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "kind:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            return result
+
+        case .fileExtension:
+            var folderItems: [FileEntry] = []
+            var noExtItems: [FileEntry] = []
+            var buckets: [String: [FileEntry]] = [:]
+            for e in entries {
+                if e.isEffectiveFolder {
+                    folderItems.append(e)
+                } else if e.fileExtension.isEmpty {
+                    noExtItems.append(e)
+                } else {
+                    buckets[".\(e.fileExtension.uppercased())", default: []].append(e)
+                }
+            }
+            let extAsc = (sortKey == .fileExtension) ? ascending : true
+            let orderedKeys = buckets.keys.sorted {
+                let cmp = $0.localizedStandardCompare($1)
+                return extAsc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+            var result: [FileEntryGroup] = []
+            if folderPlacement == .top && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "ext:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            for k in orderedKeys {
+                if let items = buckets[k], !items.isEmpty {
+                    result.append(FileEntryGroup(id: "ext:\(k)", title: k, entries: sortBucket(items)))
+                }
+            }
+            if folderPlacement == .mixed && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "ext:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            if !noExtItems.isEmpty {
+                result.append(FileEntryGroup(id: "ext:__none__", title: "无扩展名", entries: sortBucket(noExtItems)))
+            }
+            if folderPlacement == .bottom && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "ext:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            return result
+
+        case .date, .created, .dateAdded:
+            let cal = Calendar.current
+            let startToday = cal.startOfDay(for: referenceDate)
+            let startYesterday = cal.date(byAdding: .day, value: -1, to: startToday) ?? startToday
+            let start7Days = cal.date(byAdding: .day, value: -7, to: startToday) ?? startToday
+            let start30Days = cal.date(byAdding: .day, value: -30, to: startToday) ?? startToday
+            let refYear = cal.component(.year, from: referenceDate)
+
+            let bucketTitles = ["今天", "昨天", "过去 7 天", "过去 30 天", "今年", "去年", "更早", "无日期"]
+            var buckets: [Int: [FileEntry]] = [:]
+
+            for e in entries {
+                let date: Date?
+                switch groupBy {
+                case .date: date = e.modificationDate
+                case .created: date = e.creationDate
+                case .dateAdded: date = e.addedDate
+                default: date = nil
+                }
+                guard let d = date else {
+                    buckets[7, default: []].append(e)
+                    continue
+                }
+                if d >= startToday {
+                    buckets[0, default: []].append(e)
+                } else if d >= startYesterday {
+                    buckets[1, default: []].append(e)
+                } else if d >= start7Days {
+                    buckets[2, default: []].append(e)
+                } else if d >= start30Days {
+                    buckets[3, default: []].append(e)
+                } else {
+                    let y = cal.component(.year, from: d)
+                    if y == refYear {
+                        buckets[4, default: []].append(e)
+                    } else if y == refYear - 1 {
+                        buckets[5, default: []].append(e)
+                    } else {
+                        buckets[6, default: []].append(e)
+                    }
+                }
+            }
+
+            let matchesSort = (groupBy == .date && sortKey == .date)
+                || (groupBy == .created && sortKey == .created)
+                || (groupBy == .dateAdded && sortKey == .dateAdded)
+            var datedIndices = Array(0...6)
+            if matchesSort && ascending {
+                datedIndices.reverse()
+            }
+            let orderedIndices = datedIndices + [7]
+            return orderedIndices.compactMap { idx in
+                guard let items = buckets[idx], !items.isEmpty else { return nil }
+                return FileEntryGroup(id: "date:\(idx)", title: bucketTitles[idx], entries: sortBucket(items))
+            }
+
+        case .size:
+            let bucketTitles = [
+                "超大 (> 1 GB)",
+                "大文件 (100 MB – 1 GB)",
+                "中等 (10 MB – 100 MB)",
+                "较小 (1 MB – 10 MB)",
+                "小文件 (< 1 MB)",
+                "空文件 (0 字节)",
+                "未知大小",
+            ]
+            var folderItems: [FileEntry] = []
+            var buckets: [Int: [FileEntry]] = [:]
+            for e in entries {
+                if e.isEffectiveFolder {
+                    folderItems.append(e)
+                    continue
+                }
+                guard let sz = e.fileSize else {
+                    buckets[6, default: []].append(e)
+                    continue
+                }
+                if sz > 1_000_000_000 {
+                    buckets[0, default: []].append(e)
+                } else if sz >= 100_000_000 {
+                    buckets[1, default: []].append(e)
+                } else if sz >= 10_000_000 {
+                    buckets[2, default: []].append(e)
+                } else if sz >= 1_000_000 {
+                    buckets[3, default: []].append(e)
+                } else if sz > 0 {
+                    buckets[4, default: []].append(e)
+                } else {
+                    buckets[5, default: []].append(e)
+                }
+            }
+            var sizedIndices = Array(0...5)
+            if sortKey == .size && ascending {
+                sizedIndices.reverse()
+            }
+            var result: [FileEntryGroup] = []
+            if folderPlacement == .top && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "size:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            for idx in sizedIndices {
+                if let items = buckets[idx], !items.isEmpty {
+                    result.append(FileEntryGroup(id: "size:\(idx)", title: bucketTitles[idx], entries: sortBucket(items)))
+                }
+            }
+            if folderPlacement == .mixed && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "size:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            if let unknown = buckets[6], !unknown.isEmpty {
+                result.append(FileEntryGroup(id: "size:6", title: bucketTitles[6], entries: sortBucket(unknown)))
+            }
+            if folderPlacement == .bottom && !folderItems.isEmpty {
+                result.append(FileEntryGroup(id: "size:__folder__", title: "文件夹", entries: sortBucket(folderItems)))
+            }
+            return result
+
+        case .tag:
+            var untagged: [FileEntry] = []
+            var buckets: [String: [FileEntry]] = [:]
+            for e in entries {
+                if let tag = e.tagNames.first, !tag.isEmpty {
+                    buckets[tag, default: []].append(e)
+                } else {
+                    untagged.append(e)
+                }
+            }
+            let tagAsc = (sortKey == .tag) ? ascending : true
+            let orderedKeys = buckets.keys.sorted {
+                let cmp = $0.localizedStandardCompare($1)
+                return tagAsc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+            var result: [FileEntryGroup] = []
+            for k in orderedKeys {
+                if let items = buckets[k], !items.isEmpty {
+                    result.append(FileEntryGroup(id: "tag:\(k)", title: k, entries: sortBucket(items)))
+                }
+            }
+            if !untagged.isEmpty {
+                result.append(FileEntryGroup(id: "tag:__none__", title: "无标签", entries: sortBucket(untagged)))
+            }
+            return result
+        }
+    }
+
+    // MARK: - 基础文件操作
+
+    public static func isValidItemName(_ trimmed: String) -> Bool {
+        !trimmed.isEmpty &&
+        trimmed != "." &&
+        trimmed != ".." &&
+        !trimmed.contains("/") &&
+        !trimmed.contains("\0")
+    }
+
+    public static func itemExistsAtPath(_ path: String, fm: FileManager = .default) -> Bool {
+        if fm.fileExists(atPath: path) { return true }
+        var st = stat()
+        return lstat(path, &st) == 0
+    }
+
+    public static func isSameFile(_ a: URL, _ b: URL) -> Bool {
+        if let idA = (try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject,
+           let idB = (try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject {
+            return idA.isEqual(idB)
+        }
+        return a.resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    public static func isSelfOrDescendant(source: URL, destination: URL) -> Bool {
+        let srcPath = source.resolvingSymlinksInPath().standardizedFileURL.path
+        let dstPath = destination.resolvingSymlinksInPath().standardizedFileURL.path
+        if srcPath == dstPath { return true }
+        let prefix = srcPath.hasSuffix("/") ? srcPath : srcPath + "/"
+        return dstPath.hasPrefix(prefix)
+    }
+
+    private static func atomicTempURL(nextTo target: URL) -> URL {
+        target.deletingLastPathComponent().appendingPathComponent(".gotoo-tmp-\(UUID().uuidString)")
+    }
+
+    private static func performAtomicOverwrite(at target: URL, fm: FileManager, writeTemp: (URL) throws -> Void) throws {
+        let tempURL = atomicTempURL(nextTo: target)
+        do {
+            try writeTemp(tempURL)
+            if itemExistsAtPath(target.path, fm: fm) {
+                var st = stat()
+                let targetIsSymlink = (lstat(target.path, &st) == 0) && ((st.st_mode & S_IFMT) == S_IFLNK)
+                var tempSt = stat()
+                let tempIsDir = (lstat(tempURL.path, &tempSt) == 0) && ((tempSt.st_mode & S_IFMT) == S_IFDIR)
+                if targetIsSymlink || tempIsDir {
+                    // replaceItemAt fails across dir/symlink boundaries; move backup aside first
+                    let backup = atomicTempURL(nextTo: target)
+                    try fm.moveItem(at: target, to: backup)
+                    do {
+                        try fm.moveItem(at: tempURL, to: target)
+                        try? fm.removeItem(at: backup)
+                    } catch {
+                        try? fm.moveItem(at: backup, to: target)
+                        throw error
+                    }
+                } else {
+                    _ = try fm.replaceItemAt(target, withItemAt: tempURL)
+                }
+            } else {
+                try fm.moveItem(at: tempURL, to: target)
+            }
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            throw error
+        }
+    }
+
+    @discardableResult
+    public static func createNewFolder(at directory: URL, name: String) -> Result<URL, FileOpError> {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidItemName(trimmed) else { return .failure(FileOpError(message: "无效的文件夹名称")) }
+        let target = directory.appendingPathComponent(trimmed)
+        let fm = FileManager.default
+        if itemExistsAtPath(target.path, fm: fm) {
+            return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+        }
+        do {
+            try fm.createDirectory(at: target, withIntermediateDirectories: false)
+            return .success(target)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    @discardableResult
+    public static func createNewFile(at directory: URL, name: String, content: Data = Data()) -> Result<URL, FileOpError> {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidItemName(trimmed) else { return .failure(FileOpError(message: "无效的文件名称")) }
+        let target = directory.appendingPathComponent(trimmed)
+        let fm = FileManager.default
+        if itemExistsAtPath(target.path, fm: fm) {
+            return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+        }
+        do {
+            try content.write(to: target, options: .atomic)
+            return .success(target)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    /// 展开新建文件模板中的日期与时间变量（`$date(yyyy-MM-dd)`、`$year`、`$month`、`$day`、`$timestamp`）。
+    public static func expandTemplateVariables(_ input: String, now: Date = Date()) -> String {
+        var result = input
+        if let re = try? NSRegularExpression(pattern: #"\$date\(([^)]+)\)"#) {
+            let fullRange = NSRange(result.startIndex..<result.endIndex, in: result)
+            let matches = re.matches(in: result, range: fullRange).reversed()
+            for m in matches {
+                guard let allRange = Range(m.range, in: result),
+                      let fmtRange = Range(m.range(at: 1), in: result) else { continue }
+                let fmt = String(result[fmtRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.dateFormat = fmt.isEmpty ? "yyyy-MM-dd" : fmt
+                result.replaceSubrange(allRange, with: df.string(from: now))
+            }
+        }
+        let cal = Calendar(identifier: .gregorian)
+        let comps = cal.dateComponents([.year, .month, .day], from: now)
+        let yr = String(format: "%04d", comps.year ?? 2026)
+        let mo = String(format: "%02d", comps.month ?? 1)
+        let dy = String(format: "%02d", comps.day ?? 1)
+        let ts = String(Int(now.timeIntervalSince1970))
+        result = result.replacingOccurrences(of: "$year", with: yr)
+            .replacingOccurrences(of: "$month", with: mo)
+            .replacingOccurrences(of: "$day", with: dy)
+            .replacingOccurrences(of: "$timestamp", with: ts)
+        return result
+    }
+
+    @discardableResult
+    public static func createFileFromTemplate(
+        _ template: NewFileTemplate,
+        in directory: URL,
+        customName: String? = nil,
+        now: Date = Date()
+    ) -> Result<URL, FileOpError> {
+        let rawName = expandTemplateVariables(customName ?? template.fileNamePattern, now: now)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidItemName(rawName) else {
+            return .failure(FileOpError(message: "模板生成的文件名无效：\(rawName)"))
+        }
+        let fm = FileManager.default
+        let target = uniqueTarget(directory, rawName, fm)
+        let body = expandTemplateVariables(template.defaultContent, now: now)
+        do {
+            try Data(body.utf8).write(to: target, options: .atomic)
+            if template.makeExecutable {
+                try? fm.setAttributes([.posixPermissions: NSNumber(value: Int(0o755))], ofItemAtPath: target.path)
+            }
+            return .success(target)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func newFolderWithSelection(
+        _ entries: [FileEntry],
+        in directory: URL,
+        folderName: String = "新建文件夹"
+    ) -> Result<URL, FileOpError> {
+        newFolderWithSelectionMoving(entries, in: directory, folderName: folderName).map(\.folder)
+    }
+
+    public static func newFolderWithSelectionMoving(
+        _ entries: [FileEntry],
+        in directory: URL,
+        folderName: String = "新建文件夹"
+    ) -> Result<(folder: URL, moved: [(from: URL, to: URL)]), FileOpError> {
+        let trimmed = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidItemName(trimmed) else {
+            return .failure(FileOpError(message: "无效的文件夹名称"))
+        }
+        let fm = FileManager.default
+        let targetFolder = uniqueTarget(directory, trimmed, fm)
+        var moved: [(from: URL, to: URL)] = []
+        do {
+            try fm.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+            for entry in entries {
+                let dest = uniqueTarget(targetFolder, entry.name, fm)
+                try fm.moveItem(at: entry.url, to: dest)
+                moved.append((from: entry.url, to: dest))
+            }
+            return .success((folder: targetFolder, moved: moved))
+        } catch {
+            for pair in moved.reversed() {
+                if itemExistsAtPath(pair.to.path, fm: fm) && !itemExistsAtPath(pair.from.path, fm: fm) {
+                    try? fm.moveItem(at: pair.to, to: pair.from)
+                }
+            }
+            if moved.isEmpty {
+                try? fm.removeItem(at: targetFolder)
+            }
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func rename(_ item: FileEntry, to newName: String) -> Result<URL, FileOpError> {
+        rename(url: item.url, to: newName)
+    }
+
+    public static func rename(url: URL, to newName: String) -> Result<URL, FileOpError> {
+        let fm = FileManager.default
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidItemName(trimmed) else {
+            return .failure(FileOpError(message: "无效的文件名称"))
+        }
+        let parent = url.deletingLastPathComponent()
+        let target = parent.appendingPathComponent(trimmed)
+        if target.path == url.path { return .success(url) }
+        // 大小写仅改变时（APFS 默认大小写不敏感）直接允许 moveItem
+        let sameCaseInsensitive = target.path.lowercased() == url.path.lowercased()
+        if !sameCaseInsensitive && fm.fileExists(atPath: target.path) {
+            return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+        }
+        do {
+            try fm.moveItem(at: url, to: target)
+            return .success(target)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    /// 批量重命名（两阶段临时中转，避免 A->B 与 B->A 循环冲突），返回成功映射表以便撤销。
+    public static func batchRename(
+        mappings: [(source: URL, newName: String)]
+    ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        let fm = FileManager.default
+        let nonTrivial = mappings.filter { $0.source.lastPathComponent != $0.newName }
+        guard !nonTrivial.isEmpty else { return .success([]) }
+
+        // 检查目标名是否互相重复，或撞上目录里未参与重命名的已有文件（APFS 默认大小写不敏感）
+        let sourcePathsLower = Set(nonTrivial.map { $0.source.standardizedFileURL.path.lowercased() })
+        var seenTargetsLower = Set<String>()
+        var normalizedItems: [(source: URL, trimmedName: String)] = []
+        for (src, newName) in nonTrivial {
+            let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isValidItemName(trimmed) else {
+                return .failure(FileOpError(message: "无效目标名称：\(newName)"))
+            }
+            let target = src.deletingLastPathComponent().appendingPathComponent(trimmed).standardizedFileURL
+            let targetLower = target.path.lowercased()
+            if !seenTargetsLower.insert(targetLower).inserted {
+                return .failure(FileOpError(message: "目标名称重复：\(trimmed)"))
+            }
+            if itemExistsAtPath(target.path, fm: fm) && !sourcePathsLower.contains(targetLower) {
+                return .failure(FileOpError(message: "已存在同名条目：\(trimmed)"))
+            }
+            normalizedItems.append((src, trimmed))
+        }
+
+        // Phase 1: move each source to a unique staging temp name in the same directory
+        var staged: [(temp: URL, final: URL, original: URL)] = []
+        var completedPairs: [(temp: URL, final: URL, original: URL)] = []
+        let batchToken = UUID().uuidString.prefix(8)
+        do {
+            for (index, item) in normalizedItems.enumerated() {
+                let dir = item.source.deletingLastPathComponent()
+                let tempURL = dir.appendingPathComponent(".gotoo-rename-\(batchToken)-\(index)")
+                let finalURL = dir.appendingPathComponent(item.trimmedName)
+                try fm.moveItem(at: item.source, to: tempURL)
+                staged.append((tempURL, finalURL, item.source))
+            }
+            var completed: [(from: URL, to: URL)] = []
+            for entry in staged {
+                try fm.moveItem(at: entry.temp, to: entry.final)
+                completedPairs.append(entry)
+                completed.append((entry.original, entry.final))
+            }
+            return .success(completed)
+        } catch {
+            // 先撤回 Phase 2 已完成的条目到 temp，再把所有 temp 恢复到 original
+            for entry in completedPairs.reversed() {
+                if itemExistsAtPath(entry.final.path, fm: fm) && !itemExistsAtPath(entry.temp.path, fm: fm) {
+                    try? fm.moveItem(at: entry.final, to: entry.temp)
+                }
+            }
+            for entry in staged.reversed() where itemExistsAtPath(entry.temp.path, fm: fm) {
+                try? fm.moveItem(at: entry.temp, to: entry.original)
+            }
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func delete(_ items: [FileEntry], directly: Bool = false) -> OpResult {
+        deleteURLs(items.map(\.url), directly: directly)
+    }
+
+    public static func deleteURLs(_ urls: [URL], directly: Bool = false) -> OpResult {
+        let fm = FileManager.default
+        var failures: [String] = []
+        for url in urls {
+            do {
+                if directly {
+                    try fm.removeItem(at: url)
+                } else {
+                    try fm.trashItem(at: url, resultingItemURL: nil)
+                }
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    public static func trashURLsReturningTrashed(_ urls: [URL]) -> Result<[(original: URL, trashed: URL)], FileOpError> {
+        let fm = FileManager.default
+        var trashed: [(original: URL, trashed: URL)] = []
+        var failures: [String] = []
+        for url in urls {
+            do {
+                var resulting: NSURL?
+                try fm.trashItem(at: url, resultingItemURL: &resulting)
+                if let res = resulting as URL? {
+                    trashed.append((url, res))
+                }
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        if failures.isEmpty {
+            return .success(trashed)
+        }
+        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    public static func copy(
+        _ items: [FileEntry],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        copyURLs(items.map(\.url), to: destination, conflict: conflict)
+    }
+
+    public static func copyURLs(
+        _ urls: [URL],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: destination.path) else {
+            return .failure(FileOpError(message: "目标目录不存在：\(destination.path)"))
+        }
+        var copied: [(from: URL, to: URL)] = []
+        var failures: [String] = []
+        for src in urls {
+            if isSelfOrDescendant(source: src, destination: destination) {
+                failures.append("\(src.lastPathComponent)：不能将文件夹复制到自身或子目录内")
+                continue
+            }
+            guard let target = resolveTarget(destination: destination, name: src.lastPathComponent, policy: conflict, fm: fm) else {
+                continue
+            }
+            do {
+                if isSameFile(src, target) {
+                    continue
+                }
+                if conflict == .overwrite && itemExistsAtPath(target.path, fm: fm) {
+                    try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                        try fm.copyItem(at: src, to: tempURL)
+                    }
+                } else {
+                    try fm.copyItem(at: src, to: target)
+                }
+                copied.append((src, target))
+            } catch {
+                failures.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        if failures.isEmpty {
+            return .success(copied)
+        }
+        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    public static func move(
+        _ items: [FileEntry],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        moveURLs(items.map(\.url), to: destination, conflict: conflict)
+    }
+
+    public static func moveURLs(
+        _ urls: [URL],
+        to destination: URL,
+        conflict: ConflictPolicy = .keepBoth
+    ) -> Result<[(from: URL, to: URL)], FileOpError> {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: destination.path) else {
+            return .failure(FileOpError(message: "目标目录不存在：\(destination.path)"))
+        }
+        var moved: [(from: URL, to: URL)] = []
+        var failures: [String] = []
+        for src in urls {
+            if isSelfOrDescendant(source: src, destination: destination) {
+                failures.append("\(src.lastPathComponent)：不能将文件夹移动到自身或子目录内")
+                continue
+            }
+            if src.deletingLastPathComponent().standardizedFileURL.path.lowercased() == destination.standardizedFileURL.path.lowercased() {
+                continue
+            }
+            guard let target = resolveTarget(destination: destination, name: src.lastPathComponent, policy: conflict, fm: fm) else {
+                continue
+            }
+            do {
+                if isSameFile(src, target) {
+                    if src.path != target.path {
+                        let tmp = atomicTempURL(nextTo: target)
+                        try fm.moveItem(at: src, to: tmp)
+                        try fm.moveItem(at: tmp, to: target)
+                    }
+                } else if conflict == .overwrite && itemExistsAtPath(target.path, fm: fm) {
+                    try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                        try fm.moveItem(at: src, to: tempURL)
+                    }
+                } else {
+                    try fm.moveItem(at: src, to: target)
+                }
+                moved.append((src, target))
+            } catch {
+                failures.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        if failures.isEmpty {
+            return .success(moved)
+        }
+        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    /// 「同磁盘移动、跨磁盘复制」判断。
+    public static func areOnSameVolume(_ a: URL, _ b: URL) -> Bool {
+        let v1 = (try? a.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
+        let v2 = (try? b.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
+        guard let v1, let v2 else { return false }
+        return v1.isEqual(v2)
+    }
+
+    public static func duplicate(_ entries: [FileEntry]) -> Result<[URL], FileOpError> {
+        let fm = FileManager.default
+        var created: [URL] = []
+        var failures: [String] = []
+        for entry in entries {
+            let parent = entry.url.deletingLastPathComponent()
+            let target = uniqueCopyName(parent, entry.name, fm)
+            do {
+                try fm.copyItem(at: entry.url, to: target)
+                created.append(target)
+            } catch {
+                failures.append("\(entry.name)：\(error.localizedDescription)")
+            }
+        }
+        return failures.isEmpty ? .success(created) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    // MARK: - 替身 / 链接 / 权限 / 时间戳 / 文件夹合并与扁平化
+
+    public static func makeAlias(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        let fm = FileManager.default
+        let parent = entry.url.deletingLastPathComponent()
+        let aliasURL = uniqueTarget(parent, "\(entry.name) 替身", fm)
+        do {
+            let bookmark = try entry.url.bookmarkData(
+                options: [.suitableForBookmarkFile],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            try URL.writeBookmarkData(bookmark, to: aliasURL)
+            return .success(aliasURL)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func makeSymbolicLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        let fm = FileManager.default
+        let parent = entry.url.deletingLastPathComponent()
+        let linkURL = uniqueTarget(parent, "\(entry.name) 符号链接", fm)
+        do {
+            try fm.createSymbolicLink(at: linkURL, withDestinationURL: entry.url)
+            return .success(linkURL)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func makeHardLink(_ entry: FileEntry) -> Result<URL, FileOpError> {
+        guard !entry.isDirectory else {
+            return .failure(FileOpError(message: "macOS 不支持对文件夹创建硬链接"))
+        }
+        let fm = FileManager.default
+        let parent = entry.url.deletingLastPathComponent()
+        let linkURL = uniqueCopyName(parent, entry.name, fm)
+        do {
+            try fm.linkItem(at: entry.url, to: linkURL)
+            return .success(linkURL)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func toggleExecutable(_ entry: FileEntry) -> Result<Bool, FileOpError> {
+        guard !entry.isDirectory else {
+            return .failure(FileOpError(message: "请选择普通文件"))
+        }
+        let fm = FileManager.default
+        do {
+            let attrs = try fm.attributesOfItem(atPath: entry.url.path)
+            let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0o644
+            let isExec = (perms & 0o111) != 0
+            let nextPerms = isExec ? (perms & ~0o111) : (perms | 0o755)
+            try fm.setAttributes([.posixPermissions: NSNumber(value: nextPerms)], ofItemAtPath: entry.url.path)
+            return .success(!isExec)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func touchModificationDate(_ entries: [FileEntry], date: Date = Date()) -> OpResult {
+        let fm = FileManager.default
+        var failures: [String] = []
+        for entry in entries {
+            do {
+                try fm.setAttributes([.modificationDate: date], ofItemAtPath: entry.url.path)
+            } catch {
+                failures.append("\(entry.name)：\(error.localizedDescription)")
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    /// 将多个文件夹的内容合并到目标文件夹（默认自动保留同名副本或覆盖）。
+    public static func mergeFolders(
+        _ folders: [FileEntry],
+        into destination: URL,
+        removeSources: Bool = false
+    ) -> Result<Int, FileOpError> {
+        let fm = FileManager.default
+        let dirs = folders.filter(\.isDirectory)
+        guard !dirs.isEmpty else { return .failure(FileOpError(message: "没有可合并的文件夹")) }
+        var movedCount = 0
+        do {
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            for folder in dirs {
+                if isSelfOrDescendant(source: folder.url, destination: destination) { continue }
+                let children = try fm.contentsOfDirectory(at: folder.url, includingPropertiesForKeys: nil, options: [])
+                for child in children {
+                    let target = uniqueTarget(destination, child.lastPathComponent, fm)
+                    try fm.moveItem(at: child, to: target)
+                    movedCount += 1
+                }
+                if removeSources {
+                    try? fm.removeItem(at: folder.url)
+                }
+            }
+            return .success(movedCount)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    /// 扁平化（解散）文件夹：将子孙文件（及包目录如 .app）提升到当前目录，并将原空文件夹移入废纸篓。
+    public static func flattenFolders(_ folders: [FileEntry]) -> Result<Int, FileOpError> {
+        let fm = FileManager.default
+        let dirs = folders.filter(\.isDirectory)
+        guard !dirs.isEmpty else { return .failure(FileOpError(message: "请选择至少一个文件夹")) }
+        var liftedCount = 0
+        do {
+            for folder in dirs {
+                let parent = folder.url.deletingLastPathComponent()
+                guard let enumerator = fm.enumerator(
+                    at: folder.url,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                    options: [.skipsPackageDescendants]
+                ) else { continue }
+                var itemsToMove: [URL] = []
+                while let item = enumerator.nextObject() as? URL {
+                    let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                    let isDir = vals?.isDirectory ?? false
+                    let isPkg = vals?.isPackage ?? false
+                    if !isDir || isPkg {
+                        itemsToMove.append(item)
+                    }
+                }
+                for fileURL in itemsToMove {
+                    let dest = uniqueTarget(parent, fileURL.lastPathComponent, fm)
+                    try fm.moveItem(at: fileURL, to: dest)
+                    liftedCount += 1
+                }
+                try fm.trashItem(at: folder.url, resultingItemURL: nil)
+            }
+            return .success(liftedCount)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    // MARK: - 统计 / 流式传输 / 冲突检测 / 权限 / 备注 / 文本预览 / 哈希 / Finder 标签 / 路径复制
+
+    public static func detectConflicts(sources: [URL], destination: URL) -> [(source: URL, existing: URL)] {
+        let fm = FileManager.default
+        let destStd = destination.standardizedFileURL.path.lowercased()
+        var out: [(source: URL, existing: URL)] = []
+        for src in sources {
+            let parentStd = src.deletingLastPathComponent().standardizedFileURL.path.lowercased()
+            if parentStd == destStd { continue }
+            let candidate = destination.appendingPathComponent(src.lastPathComponent)
+            if itemExistsAtPath(candidate.path, fm: fm) {
+                out.append((src, candidate))
+            }
+        }
+        return out
+    }
+
+    public static func totalByteSize(of urls: [URL]) -> Int64 {
+        var sum: Int64 = 0
+        for url in urls {
+            var st = stat()
+            guard lstat(url.path, &st) == 0 else { continue }
+            let isSymlink = (st.st_mode & S_IFMT) == S_IFLNK
+            let isDir = (st.st_mode & S_IFMT) == S_IFDIR
+            if isSymlink || !isDir {
+                let sz = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? Int(st.st_size)
+                sum += Int64(max(0, sz))
+            } else {
+                sum += calculateDirectorySize(at: url).bytes
+            }
+        }
+        return sum
+    }
+
+    public static func copyFileStreaming(
+        from source: URL,
+        to destination: URL,
+        chunkSize: Int = 256 * 1024,
+        isCancelled: @Sendable () -> Bool,
+        onChunk: @Sendable (Int64) -> Void
+    ) -> OpResult {
+        let fm = FileManager.default
+        if isSameFile(source, destination) {
+            return .success(())
+        }
+        let tempURL = atomicTempURL(nextTo: destination)
+        var keepTemp = false
+        defer {
+            if !keepTemp {
+                try? fm.removeItem(at: tempURL)
+            }
+        }
+        do {
+            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let reader = try FileHandle(forReadingFrom: source)
+            defer { try? reader.close() }
+
+            guard fm.createFile(atPath: tempURL.path, contents: nil) else {
+                return .failure(FileOpError(message: "无法创建临时文件：\(destination.lastPathComponent)"))
+            }
+            let writer = try FileHandle(forWritingTo: tempURL)
+            var closedWriter = false
+            defer {
+                if !closedWriter { try? writer.close() }
+            }
+
+            let blockSize = max(16 * 1024, chunkSize)
+            while true {
+                if isCancelled() {
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
+                guard let chunk = try reader.read(upToCount: blockSize), !chunk.isEmpty else {
+                    break
+                }
+                try writer.write(contentsOf: chunk)
+                onChunk(Int64(chunk.count))
+            }
+            try writer.synchronize()
+            try writer.close()
+            closedWriter = true
+
+            // 保留文件权限、时间戳与 Finder 标签
+            if let attrs = try? fm.attributesOfItem(atPath: source.path) {
+                var preserved: [FileAttributeKey: Any] = [:]
+                if let perms = attrs[.posixPermissions] { preserved[.posixPermissions] = perms }
+                if let mdate = attrs[.modificationDate] { preserved[.modificationDate] = mdate }
+                if let cdate = attrs[.creationDate] { preserved[.creationDate] = cdate }
+                if !preserved.isEmpty {
+                    try? fm.setAttributes(preserved, ofItemAtPath: tempURL.path)
+                }
+            }
+            if let tags = (try? source.resourceValues(forKeys: [.tagNamesKey]))?.tagNames, !tags.isEmpty {
+                try? (tempURL as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
+            }
+
+            if itemExistsAtPath(destination.path, fm: fm) {
+                var st = stat()
+                if lstat(destination.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+                    let backup = atomicTempURL(nextTo: destination)
+                    try fm.moveItem(at: destination, to: backup)
+                    do {
+                        try fm.moveItem(at: tempURL, to: destination)
+                        try? fm.removeItem(at: backup)
+                    } catch {
+                        try? fm.moveItem(at: backup, to: destination)
+                        throw error
+                    }
+                } else {
+                    _ = try fm.replaceItemAt(destination, withItemAt: tempURL)
+                }
+            } else {
+                try fm.moveItem(at: tempURL, to: destination)
+            }
+            keepTemp = true
+            return .success(())
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func copyItemWithProgress(
+        from source: URL,
+        to destination: URL,
+        isCancelled: @Sendable () -> Bool,
+        onBytesCopied: @Sendable (Int64) -> Void
+    ) -> OpResult {
+        let fm = FileManager.default
+        if isSelfOrDescendant(source: source, destination: destination) {
+            return .failure(FileOpError(message: "不能将文件夹复制到自身或子目录内"))
+        }
+        let vals = try? source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        if vals?.isSymbolicLink == true {
+            do {
+                if isSameFile(source, destination) { return .success(()) }
+                if itemExistsAtPath(destination.path, fm: fm) {
+                    try performAtomicOverwrite(at: destination, fm: fm) { tempURL in
+                        try fm.copyItem(at: source, to: tempURL)
+                    }
+                } else {
+                    try fm.copyItem(at: source, to: destination)
+                }
+                return .success(())
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+        }
+        if vals?.isDirectory != true {
+            return copyFileStreaming(from: source, to: destination, isCancelled: isCancelled, onChunk: onBytesCopied)
+        }
+
+        let createdFreshDest = !itemExistsAtPath(destination.path, fm: fm)
+        do {
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
+            let basePath = resolvedSource.path
+            let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+            guard let enumerator = fm.enumerator(
+                at: resolvedSource,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: []
+            ) else {
+                return .success(())
+            }
+            while let item = enumerator.nextObject() as? URL {
+                if isCancelled() {
+                    if createdFreshDest { try? fm.removeItem(at: destination) }
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
+                let itemPath = item.resolvingSymlinksInPath().standardizedFileURL.path
+                guard itemPath.hasPrefix(basePrefix) else { continue }
+                let rel = String(itemPath.dropFirst(basePrefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                guard !rel.isEmpty else { continue }
+                let target = destination.appendingPathComponent(rel)
+                let rv = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                if rv?.isSymbolicLink == true {
+                    if itemExistsAtPath(target.path, fm: fm) {
+                        try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                            try fm.copyItem(at: item, to: tempURL)
+                        }
+                    } else {
+                        try fm.copyItem(at: item, to: target)
+                    }
+                } else if rv?.isDirectory == true {
+                    try fm.createDirectory(at: target, withIntermediateDirectories: true)
+                } else {
+                    if case .failure(let err) = copyFileStreaming(from: item, to: target, isCancelled: isCancelled, onChunk: onBytesCopied) {
+                        if createdFreshDest { try? fm.removeItem(at: destination) }
+                        return .failure(err)
+                    }
+                }
+            }
+            return .success(())
+        } catch {
+            if createdFreshDest { try? fm.removeItem(at: destination) }
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    // MARK: - Finder 备注 (xattr) 与 POSIX 权限
+
+    private static let finderCommentAttr = "com.apple.metadata:kMDItemFinderComment"
+
+    public static func readFinderComment(for url: URL) -> String {
+        let len = getxattr(url.path, finderCommentAttr, nil, 0, 0, XATTR_NOFOLLOW)
+        guard len > 0 else { return "" }
+        var buf = Data(count: len)
+        let readLen = buf.withUnsafeMutableBytes { ptr -> Int in
+            guard let base = ptr.baseAddress else { return -1 }
+            return getxattr(url.path, finderCommentAttr, base, len, 0, XATTR_NOFOLLOW)
+        }
+        guard readLen > 0,
+              let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
+              let str = plist as? String else {
+            return ""
+        }
+        return str
+    }
+
+    public static func writeFinderComment(_ comment: String, for url: URL) -> OpResult {
+        let trimmed = comment.trimmingCharacters(in: .newlines)
+        if trimmed.isEmpty {
+            _ = removexattr(url.path, finderCommentAttr, XATTR_NOFOLLOW)
+            return .success(())
+        }
+        do {
+            let data = try PropertyListSerialization.data(fromPropertyList: trimmed, format: .binary, options: 0)
+            let rc = data.withUnsafeBytes { ptr -> Int32 in
+                guard let base = ptr.baseAddress else { return -1 }
+                return setxattr(url.path, finderCommentAttr, base, data.count, 0, XATTR_NOFOLLOW)
+            }
+            if rc != 0 {
+                return .failure(FileOpError(message: "保存 Finder 备注失败 (errno \(errno))"))
+            }
+            return .success(())
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func readPOSIXPermissions(for url: URL) -> Int? {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs?[.posixPermissions] as? NSNumber)?.intValue
+    }
+
+    public static func setPOSIXPermissions(_ mode: Int, for url: URL) -> OpResult {
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: mode & 0o777)], ofItemAtPath: url.path)
+            return .success(())
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func formatPOSIXPermissions(_ mode: Int) -> String {
+        let m = mode & 0o777
+        func triad(_ shift: Int) -> String {
+            let bits = (m >> shift) & 0b111
+            return ((bits & 4) != 0 ? "r" : "-")
+                + ((bits & 2) != 0 ? "w" : "-")
+                + ((bits & 1) != 0 ? "x" : "-")
+        }
+        return "\(triad(6))\(triad(3))\(triad(0)) (\(String(format: "%03o", m)))"
+    }
+
+    // MARK: - 文本 / 代码片段预览与终端发现
+
+    private static let previewableTextExtensions: Set<String> = [
+        "txt", "md", "markdown", "swift", "json", "yaml", "yml", "toml", "xml",
+        "html", "htm", "css", "scss", "js", "mjs", "ts", "tsx", "jsx", "py",
+        "rb", "go", "rs", "c", "h", "cpp", "hpp", "m", "mm", "sh", "zsh", "bash",
+        "sql", "csv", "log", "ini", "conf", "cfg", "env", "plist", "strings",
+        "pbxproj", "resolved", "gitignore", "gitattributes", "dockerfile",
+    ]
+
+    private static let previewableSpecialNames: Set<String> = [
+        "readme", "license", "makefile", "dockerfile", "gemfile", "podfile", "package", "todo",
+    ]
+
+    public static func isLikelyTextPreview(for url: URL) -> Bool {
+        let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+        if vals?.isDirectory == true {
+            return false
+        }
+        let ext = url.pathExtension.lowercased()
+        let nameLower = url.lastPathComponent.lowercased()
+        if previewableTextExtensions.contains(ext) || previewableSpecialNames.contains(nameLower) {
+            return true
+        }
+        let size = vals?.fileSize ?? 0
+        return ext.isEmpty && size > 0 && size <= 128 * 1024
+    }
+
+    public static func readTextSnippet(
+        for url: URL,
+        maxBytes: Int = 16 * 1024,
+        maxLines: Int = 80
+    ) -> (text: String, lineCount: Int, truncated: Bool)? {
+        guard isLikelyTextPreview(for: url) else {
+            return nil
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return nil
+        }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes + 1) else {
+            return nil
+        }
+        guard !data.isEmpty, !data.contains(0) else { return nil }
+
+        let byteTruncated = data.count > maxBytes
+        let clippedData = byteTruncated ? data.prefix(maxBytes) : data
+        var rawText: String?
+        for drop in 0..<min(4, clippedData.count) {
+            let sub = drop == 0 ? Data(clippedData) : Data(clippedData.dropLast(drop))
+            if let s = String(data: sub, encoding: .utf8) {
+                rawText = s
+                break
+            }
+        }
+        if rawText == nil {
+            rawText = String(data: clippedData, encoding: .isoLatin1)
+        }
+        guard let rawText else { return nil }
+
+        let allLines = rawText.components(separatedBy: .newlines)
+        let lineTruncated = allLines.count > maxLines
+        let visibleLines = lineTruncated ? Array(allLines.prefix(maxLines)) : allLines
+        return (visibleLines.joined(separator: "\n"), visibleLines.count, byteTruncated || lineTruncated)
+    }
+
+    public static func installedTerminalApps() -> [(name: String, path: String)] {
+        TerminalService.installedTerminalApps()
+    }
+
+    public static func calculateDirectorySize(
+        at url: URL,
+        isCancelled: (@Sendable () -> Bool)? = nil
+    ) -> (bytes: Int64, itemCount: Int) {
+        if isCancelled?() == true { return (0, 0) }
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey],
+            options: []
+        ) else {
+            return (0, 0)
+        }
+        var total: Int64 = 0
+        var count = 0
+        while let item = enumerator.nextObject() as? URL {
+            if isCancelled?() == true {
+                return (total, count)
+            }
+            count += 1
+            if let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true {
+                total += Int64(values.fileSize ?? 0)
+            }
+        }
+        return (total, count)
+    }
+
+    public static func computeHashes(for url: URL) -> Result<FileHashResult, FileOpError> {
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+
+            var md5 = Insecure.MD5()
+            var sha1 = Insecure.SHA1()
+            var sha256 = SHA256()
+            var sha384 = SHA384()
+            var sha512 = SHA512()
+            var crc: UInt32 = 0xFFFFFFFF
+            var totalBytes: Int64 = 0
+
+            while let chunk = try handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+                totalBytes += Int64(chunk.count)
+                md5.update(data: chunk)
+                sha1.update(data: chunk)
+                sha256.update(data: chunk)
+                sha384.update(data: chunk)
+                sha512.update(data: chunk)
+                crc = updateCRC32(crc, data: chunk)
+            }
+            let finalCRC = crc ^ 0xFFFFFFFF
+
+            return .success(FileHashResult(
+                fileName: url.lastPathComponent,
+                byteCount: totalBytes,
+                md5: md5.finalize().hexString,
+                sha1: sha1.finalize().hexString,
+                sha256: sha256.finalize().hexString,
+                sha384: sha384.finalize().hexString,
+                sha512: sha512.finalize().hexString,
+                crc32: String(format: "%08x", finalCRC)
+            ))
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    private static let crc32Table: [UInt32] = (0..<256).map { i -> UInt32 in
+        var c = UInt32(i)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
+        }
+        return c
+    }
+
+    private static func updateCRC32(_ initial: UInt32, data: Data) -> UInt32 {
+        var crc = initial
+        for byte in data {
+            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
+            crc = crc32Table[idx] ^ (crc >> 8)
+        }
+        return crc
+    }
+
+    public static func setFinderTags(_ tags: [String], for urls: [URL]) -> OpResult {
+        var failures: [String] = []
+        for url in urls {
+            do {
+                try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    public static let standardTagPalette: [(name: String, color: NSColor)] = [
+        ("红色", .systemRed),
+        ("橙色", .systemOrange),
+        ("黄色", .systemYellow),
+        ("绿色", .systemGreen),
+        ("蓝色", .systemBlue),
+        ("紫色", .systemPurple),
+        ("灰色", .systemGray),
+    ]
+
+    public static func isStandardColorOnlyTag(_ tagName: String) -> Bool {
+        let lower = tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let colorNames: Set<String> = [
+            "红色", "橙色", "黄色", "绿色", "蓝色", "紫色", "灰色",
+            "red", "orange", "yellow", "green", "blue", "purple", "gray", "grey"
+        ]
+        return colorNames.contains(lower)
+    }
+
+    public static func finderTagColor(for tagName: String) -> NSColor {
+        let lower = tagName.lowercased()
+        if lower.contains("红") || lower.contains("red") || lower.contains("urgent") || lower.contains("重要") {
+            return .systemRed
+        }
+        if lower.contains("橙") || lower.contains("orange") || lower.contains("work") || lower.contains("工作") || lower.contains("票据") || lower.contains("财务") {
+            return .systemOrange
+        }
+        if lower.contains("黄") || lower.contains("yellow") || lower.contains("压缩") || lower.contains("备份") {
+            return .systemYellow
+        }
+        if lower.contains("绿") || lower.contains("green") || lower.contains("归档") || lower.contains("软件") || lower.contains("代码") {
+            return .systemGreen
+        }
+        if lower.contains("蓝") || lower.contains("blue") || lower.contains("个人") || lower.contains("文档") || lower.contains("目录") {
+            return .systemBlue
+        }
+        if lower.contains("紫") || lower.contains("purple") || lower.contains("图片") || lower.contains("截图") || lower.contains("影音") || lower.contains("视频") || lower.contains("音频") {
+            return .systemPurple
+        }
+        if lower.contains("灰") || lower.contains("gray") || lower.contains("grey") || lower.contains("其他") {
+            return .systemGray
+        }
+        return .systemTeal
+    }
+
+    public static func copyPathString(for entries: [FileEntry], style: PathCopyStyle) -> String {
+        let lines = entries.map { entry -> String in
+            switch style {
+            case .posix:
+                return entry.url.path
+            case .shellEscaped:
+                let escaped = entry.url.path.replacingOccurrences(of: "'", with: "'\\''")
+                return "'\(escaped)'"
+            case .filename:
+                return entry.name
+            case .fileURL:
+                return entry.url.absoluteString
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - 压缩 / 解压
+
+    public static func compress(
+        _ items: [FileEntry],
+        to archiveURL: URL,
+        format: ArchiveFormat = .zip,
+        excludePatterns: [String] = [".DS_Store", "__MACOSX", "*/.DS_Store"],
+        password: String? = nil,
+        processHandler: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        guard !items.isEmpty else { return .failure(FileOpError(message: "没有选择要压缩的条目")) }
+        let fm = FileManager.default
+        let archiveDir = archiveURL.deletingLastPathComponent()
+        guard fm.fileExists(atPath: archiveDir.path) else {
+            return .failure(FileOpError(message: "目标目录不存在"))
+        }
+
+        let commonParent = items[0].url.deletingLastPathComponent()
+        let relativeNames = items.map(\.name)
+
+        let process = Process()
+        process.currentDirectoryURL = commonParent
+
+        switch format {
+        case .zip:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            var args = ["-r", "-y", "-q"]
+            if let password, !password.isEmpty {
+                args.append(contentsOf: ["-P", password])
+            }
+            args.append(archiveURL.path)
+            args.append(contentsOf: relativeNames)
+            if !excludePatterns.isEmpty {
+                args.append("-x")
+                args.append(contentsOf: excludePatterns)
+            }
+            process.arguments = args
+
+        case .tarGz:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            var args: [String] = []
+            for pat in excludePatterns {
+                args.append("--exclude=\(pat)")
+            }
+            args.append(contentsOf: ["-czf", archiveURL.path])
+            args.append(contentsOf: relativeNames)
+            process.arguments = args
+        }
+
+        let errPipe = Pipe()
+        process.standardError = errPipe
+        let errBox = LockedDataBox()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBox.append(chunk)
+            }
+        }
+        do {
+            processHandler?(process)
+            try process.run()
+            process.waitUntilExit()
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            let fullErrData = errBox.snapshot()
+            if process.terminationReason == .uncaughtSignal {
+                try? fm.removeItem(at: archiveURL)
+                return .failure(FileOpError(message: "压缩已取消"))
+            }
+            if process.terminationStatus != 0 {
+                let err = String(data: fullErrData, encoding: .utf8) ?? ""
+                let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .failure(FileOpError(message: msg.isEmpty ? "压缩失败 (exit \(process.terminationStatus))" : msg))
+            }
+            return .success(())
+        } catch {
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func extract(
+        _ archive: FileEntry,
+        to destination: URL,
+        processHandler: (@Sendable (Process) -> Void)? = nil
+    ) -> OpResult {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        } catch {
+            return .failure(FileOpError(message: "无法创建解压目录：\(error.localizedDescription)"))
+        }
+
+        let nameLower = archive.name.lowercased()
+        let process = Process()
+        if nameLower.hasSuffix(".tar.gz") || nameLower.hasSuffix(".tgz") || nameLower.hasSuffix(".tar") || nameLower.hasSuffix(".tar.bz2") || nameLower.hasSuffix(".tar.xz") {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            process.arguments = ["-xf", archive.url.path, "-C", destination.path]
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            process.arguments = ["-o", "-q", "-d", destination.path, archive.url.path]
+        }
+
+        let errPipe = Pipe()
+        process.standardError = errPipe
+        let errBox = LockedDataBox()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBox.append(chunk)
+            }
+        }
+        do {
+            processHandler?(process)
+            try process.run()
+            process.waitUntilExit()
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            let fullErrData = errBox.snapshot()
+            if process.terminationReason == .uncaughtSignal {
+                return .failure(FileOpError(message: "解压已取消"))
+            }
+            if process.terminationStatus != 0 {
+                let err = String(data: fullErrData, encoding: .utf8) ?? ""
+                let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .failure(FileOpError(message: msg.isEmpty ? "解压失败 (exit \(process.terminationStatus))" : msg))
+            }
+            return .success(())
+        } catch {
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    // MARK: - 卷 / 云盘 / 空间信息
+
+    public static func volumeCapacityInfo(for url: URL) -> (available: Int64, total: Int64)? {
+        guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
+              let avail = values.volumeAvailableCapacityForImportantUsage,
+              let total = values.volumeTotalCapacity else {
+            return nil
+        }
+        return (avail, Int64(total))
+    }
+
+    public static func mountedVolumes() -> [(name: String, url: URL, freeText: String?)] {
+        let keys: [URLResourceKey] = [
+            .volumeNameKey,
+            .volumeIsInternalKey,
+            .volumeIsBrowsableKey,
+            .volumeIsReadOnlyKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+        ]
+        guard let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) else {
+            return []
+        }
+        let fmt = ByteCountFormatter()
+        fmt.countStyle = .file
+        return urls.compactMap { url in
+            let p = url.path
+            guard p == "/" || p.hasPrefix("/Volumes/") else { return nil }
+            let vals = try? url.resourceValues(forKeys: Set(keys))
+            if vals?.volumeIsBrowsable == false { return nil }
+            let name = vals?.volumeName ?? url.lastPathComponent
+            let availImportant = vals?.volumeAvailableCapacityForImportantUsage ?? 0
+            let availLegacy = vals?.volumeAvailableCapacity.map(Int64.init) ?? 0
+            let avail = max(availImportant, availLegacy)
+            let freeText: String?
+            if avail > 0 {
+                freeText = fmt.string(fromByteCount: avail)
+            } else if vals?.volumeIsReadOnly == true {
+                freeText = "只读"
+            } else {
+                freeText = nil
+            }
+            return (name, url, freeText)
+        }
+    }
+
+    public static func mountedVolumeInfos() -> [VolumeInfo] {
+        let keys: [URLResourceKey] = [
+            .volumeNameKey,
+            .volumeUUIDStringKey,
+            .volumeIsInternalKey,
+            .volumeIsBrowsableKey,
+            .volumeIsEjectableKey,
+            .volumeIsRemovableKey,
+            .volumeIsReadOnlyKey,
+            .volumeLocalizedFormatDescriptionKey,
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+        ]
+        guard let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) else {
+            return []
+        }
+        let keySet = Set(keys)
+        var infos: [VolumeInfo] = urls.compactMap { url in
+            let p = url.path
+            guard p == "/" || p.hasPrefix("/Volumes/") else { return nil }
+            let vals = try? url.resourceValues(forKeys: keySet)
+            if vals?.volumeIsBrowsable == false { return nil }
+            let isStartupDisk = (p == "/")
+            let name = vals?.volumeName ?? (isStartupDisk ? "Macintosh HD" : url.lastPathComponent)
+            let volumeUUID = vals?.volumeUUIDString
+            let id = volumeUUID.map { "volume-uuid:\($0)" } ?? "volume-session:\(p)"
+            let totalBytes = vals?.volumeTotalCapacity.map { Int64($0) }
+            let availImportant = vals?.volumeAvailableCapacityForImportantUsage
+            let availLegacy = vals?.volumeAvailableCapacity.map(Int64.init)
+            let availableBytes: Int64?
+            if availImportant != nil || availLegacy != nil {
+                availableBytes = max(availImportant ?? 0, availLegacy ?? 0)
+            } else {
+                availableBytes = nil
+            }
+            return VolumeInfo(
+                id: id,
+                name: name,
+                url: url,
+                volumeUUID: volumeUUID,
+                isStartupDisk: isStartupDisk,
+                isInternal: vals?.volumeIsInternal ?? isStartupDisk,
+                isEjectable: vals?.volumeIsEjectable ?? false,
+                isRemovable: vals?.volumeIsRemovable ?? false,
+                isReadOnly: vals?.volumeIsReadOnly ?? false,
+                fileSystem: vals?.volumeLocalizedFormatDescription,
+                totalBytes: totalBytes,
+                availableBytes: availableBytes
+            )
+        }
+        infos.sort { lhs, rhs in
+            if lhs.isStartupDisk != rhs.isStartupDisk {
+                return lhs.isStartupDisk
+            }
+            return false
+        }
+        return infos
+    }
+
+    public static func ejectVolume(at url: URL) async throws {
+        try await MainActor.run {
+            try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+        }
+    }
+
+    /// 仅探测单个 URL 的 FileProvider / iCloud 同步状态，不递归遍历目录。
+    public nonisolated static func ubiquitousSyncState(for url: URL) -> CloudSyncState? {
+        guard url.isFileURL else { return nil }
+        let keys: Set<URLResourceKey> = [
+            .isUbiquitousItemKey,
+            .ubiquitousItemDownloadingStatusKey,
+            .ubiquitousItemIsDownloadingKey,
+            .ubiquitousItemIsUploadingKey,
+            .ubiquitousItemIsUploadedKey,
+            .ubiquitousItemHasUnresolvedConflictsKey,
+            .ubiquitousItemDownloadingErrorKey,
+            .ubiquitousItemUploadingErrorKey,
+        ]
+        guard let values = try? url.resourceValues(forKeys: keys) else {
+            return nil
+        }
+        let path = url.path
+        let isUnderCloudStorage = path.contains("/Library/Mobile Documents/") || path.contains("/Library/CloudStorage/")
+        let isUbiquitous = values.isUbiquitousItem == true
+        guard isUbiquitous || isUnderCloudStorage else { return nil }
+
+        if values.ubiquitousItemHasUnresolvedConflicts == true {
+            return .conflict
+        }
+        if let dlError = values.ubiquitousItemDownloadingError {
+            return .error(dlError.localizedDescription)
+        }
+        if let ulError = values.ubiquitousItemUploadingError {
+            return .error(ulError.localizedDescription)
+        }
+        if values.ubiquitousItemIsDownloading == true {
+            return .downloading(nil)
+        }
+        if values.ubiquitousItemIsUploading == true {
+            return .uploading(nil)
+        }
+        if let status = values.ubiquitousItemDownloadingStatus {
+            switch status {
+            case .notDownloaded:
+                return .cloudOnly
+            case .current, .downloaded:
+                return .materialized
+            default:
+                return .materialized
+            }
+        }
+        if isUbiquitous {
+            if values.ubiquitousItemIsUploaded == false {
+                return .uploading(nil)
+            }
+            return .materialized
+        }
+        return nil
+    }
+
+    public static func cloudStorageProviderRoots() -> [(name: String, url: URL, isICloud: Bool)] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        var result: [(name: String, url: URL, isICloud: Bool)] = []
+
+        let icloud = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+        let hasICloudDrive = fm.fileExists(atPath: icloud.path)
+        if hasICloudDrive {
+            result.append(("iCloud Drive", icloud, true))
+        }
+        let cloudStorage = home.appendingPathComponent("Library/CloudStorage")
+        if let items = try? fm.contentsOfDirectory(at: cloudStorage, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            for item in items {
+                let lowerName = item.lastPathComponent.lowercased()
+                if hasICloudDrive && (lowerName.contains("iclouddrive") || lowerName.contains("icloud")) {
+                    continue
+                }
+                let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                if isDir {
+                    result.append((item.lastPathComponent, item, false))
+                }
+            }
+        }
+        return result
+    }
+
+    public static func cloudStorageFolders() -> [(name: String, url: URL)] {
+        cloudStorageProviderRoots().map { ($0.name, $0.url) }
+    }
+
+    public static func materializeCloudItem(at url: URL) throws {
+        try FileManager.default.startDownloadingUbiquitousItem(at: url)
+    }
+
+    public static func evictCloudItem(at url: URL) throws {
+        try FileManager.default.evictUbiquitousItem(at: url)
+    }
+
+    // MARK: - 冲突与命名辅助
+
+    public static func resolveTarget(destination: URL, name: String, policy: ConflictPolicy, fm: FileManager = .default) -> URL? {
+        let candidate = destination.appendingPathComponent(name)
+        if !itemExistsAtPath(candidate.path, fm: fm) {
+            return candidate
+        }
+        switch policy {
+        case .keepBoth:
+            return uniqueTarget(destination, name, fm)
+        case .overwrite:
+            return candidate
+        case .skip:
+            return nil
+        }
+    }
+
+    public static func uniqueTarget(_ dest: URL, _ name: String, _ fm: FileManager = .default) -> URL {
+        let ext = (name as NSString).pathExtension
+        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let candidate = dest.appendingPathComponent(name)
+        if !itemExistsAtPath(candidate.path, fm: fm) { return candidate }
+        var i = 1
+        while true {
+            let alt = "\(base) \(i)" + (ext.isEmpty ? "" : ".\(ext)")
+            let url = dest.appendingPathComponent(alt)
+            if !itemExistsAtPath(url.path, fm: fm) { return url }
+            i += 1
+        }
+    }
+
+    public static func uniqueCopyName(_ dest: URL, _ name: String, _ fm: FileManager = .default) -> URL {
+        let ext = (name as NSString).pathExtension
+        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let firstAlt = "\(base) 副本" + (ext.isEmpty ? "" : ".\(ext)")
+        let firstURL = dest.appendingPathComponent(firstAlt)
+        if !itemExistsAtPath(firstURL.path, fm: fm) { return firstURL }
+        var i = 2
+        while true {
+            let alt = "\(base) 副本 \(i)" + (ext.isEmpty ? "" : ".\(ext)")
+            let url = dest.appendingPathComponent(alt)
+            if !itemExistsAtPath(url.path, fm: fm) { return url }
+            i += 1
+        }
+    }
+}
+
+private final class GlobRegexCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private let maxEntries = 512
+    private var entries: [String: NSRegularExpression] = [:]
+    private var order: [String] = []
+
+    func regex(for trimmedPattern: String) -> NSRegularExpression? {
+        if let cached = lock.withLock({ entries[trimmedPattern] }) {
+            return cached
+        }
+        var regex = "^"
+        for ch in trimmedPattern {
+            switch ch {
+            case "*": regex += ".*"
+            case "?": regex += "."
+            default: regex += NSRegularExpression.escapedPattern(for: String(ch))
+            }
+        }
+        regex += "$"
+        guard let compiled = try? NSRegularExpression(pattern: regex, options: [.caseInsensitive]) else {
+            return nil
+        }
+        lock.withLock {
+            if entries[trimmedPattern] == nil {
+                if order.count >= maxEntries, let oldest = order.first {
+                    order.removeFirst()
+                    entries.removeValue(forKey: oldest)
+                }
+                entries[trimmedPattern] = compiled
+                order.append(trimmedPattern)
+            }
+        }
+        return compiled
+    }
+}
+
+private final class LockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.withLock { data.append(chunk) }
+    }
+    func snapshot() -> Data {
+        lock.withLock { data }
+    }
+}
+
+private extension Digest {
+    var hexString: String {
+        self.map { String(format: "%02x", $0) }.joined()
+    }
+}

@@ -1,0 +1,921 @@
+import AppKit
+
+/// 连接云盘窗口（Google Drive 主推 + 123云盘 次选，凭据与令牌仅存 macOS Keychain）。
+@MainActor
+public final class CloudDriveWindowController: NSWindowController, NSWindowDelegate {
+
+    public var onAccountSaved: ((CloudDriveAccount) -> Void)?
+    public var onUserDidMove: (() -> Void)?
+
+    private var dockedMinHeight: CGFloat?
+    private var isProgrammaticFrameUpdate = false
+
+    private var selectedProvider: CloudProviderKind = .googleDrive
+    private var editingAccountID: UUID?
+    private var editingCreatedAt: Date?
+    private var editingRootFolderID: String?
+    private var lastQuota: CloudQuotaInfo?
+    private var resolvedIdentifier: String = ""
+    private var selectedColorHex: String?
+    private var authTask: Task<Void, Never>?
+
+    private var showGoogleManualSection = false
+    private var showPanManualSection = false
+    private var showAdvancedSection = false
+
+    private let providerSegmented = GotooSegmentedPill(titles: ["Google Drive (主推)", "123云盘 (次选)"])
+    private let formCard = GotooCardView(frame: .zero)
+
+    // Google Drive 表单控件
+    private let googleFormBox = NSView(frame: .zero)
+    private let googleNameField = GotooCapsuleTextField(frame: .zero)
+    private let googleClientIDField = GotooCapsuleTextField(frame: .zero)
+    private let googleClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let googleOAuthBtn = GotooPillButton(title: "使用浏览器授权 (OAuth PKCE)", symbol: "safari", style: .accent)
+    private let googleManualToggleBtn = GotooPillButton(title: "手动授权码 / Bearer Token（备用）", symbol: "chevron.right", style: .ghost)
+    private let googleManualBox = NSView(frame: .zero)
+    private let googleAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let googleRefreshTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
+
+    // 123云盘 表单控件
+    private let panFormBox = NSView(frame: .zero)
+    private let panNameField = GotooCapsuleTextField(frame: .zero)
+    private let panClientIDField = GotooCapsuleTextField(frame: .zero)
+    private let panClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private let panAuthBtn = GotooPillButton(title: "获取 Token 并测试连接", symbol: "checkmark.shield", style: .accent)
+    private let panManualToggleBtn = GotooPillButton(title: "直接填写 Bearer Token（备用）", symbol: "chevron.right", style: .ghost)
+    private let panManualBox = NSView(frame: .zero)
+    private let panAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
+
+    // 高级自定义端点
+    private let advancedToggleBtn = GotooPillButton(title: "高级选项（自定义 Base URL）", symbol: "chevron.right", style: .ghost)
+    private let advancedBox = NSView(frame: .zero)
+    private let customBaseURLField = GotooCapsuleTextField(frame: .zero)
+
+    // 位置颜色选择
+    private let colorLabel = NSTextField(labelWithString: "位置颜色")
+    private let colorStack = NSStackView()
+    private var colorButtons: [(hex: String?, button: NSButton)] = []
+
+    // 状态与配额预览
+    private let statusCard = BackgroundView(frame: .zero)
+    private let authSpinner = NSProgressIndicator(frame: .zero)
+    private let statusLabel = NSTextField(wrappingLabelWithString: "请选择云盘服务并完成授权连接")
+    private let quotaLabel = NSTextField(labelWithString: "")
+
+    // 底部操作按钮
+    private let testQuotaBtn = GotooPillButton(title: "测试连接并读取配额", symbol: "bolt.horizontal", style: .neutral)
+    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+    private let saveBtn = GotooPillButton(title: "保存并连接", style: .accent)
+
+    public init() {
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "连接云盘 (Google Drive / 123云盘)"
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = AppState.shared.resolvedTheme.windowBackground
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        win.delegate = self
+        buildUI()
+        applyTheme()
+        relayout()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func loadForEditing(_ account: CloudDriveAccount) {
+        authTask?.cancel()
+        editingAccountID = account.id
+        editingCreatedAt = account.createdAt
+        editingRootFolderID = account.rootFolderID
+        lastQuota = account.lastQuota
+        resolvedIdentifier = account.accountIdentifier
+        selectedColorHex = AppState.shared.locationColorHex(forLocationKey: "cloud:\(account.id.uuidString)")
+        customBaseURLField.stringValue = account.customBaseURL ?? ""
+        if let customBase = account.customBaseURL, !customBase.isEmpty {
+            showAdvancedSection = true
+        }
+
+        let service = AppState.shared.cloudDriveService
+        switch account.provider {
+        case .googleDrive:
+            selectedProvider = .googleDrive
+            providerSegmented.selectedIndex = 0
+            googleNameField.stringValue = account.displayName
+            googleClientIDField.stringValue = account.customClientID ?? ""
+            googleClientSecretField.stringValue = service.googleClient.loadClientSecret(accountID: account.id) ?? ""
+            if let token = service.googleClient.loadToken(accountID: account.id) {
+                googleAccessTokenField.stringValue = token.accessToken
+                googleRefreshTokenField.stringValue = token.refreshToken ?? ""
+            }
+        case .cloud123:
+            selectedProvider = .cloud123
+            providerSegmented.selectedIndex = 1
+            panNameField.stringValue = account.displayName
+            if let creds = service.pan123Client.loadCredentials(accountID: account.id) {
+                panClientIDField.stringValue = creds.clientID
+                panClientSecretField.stringValue = creds.clientSecret
+            } else {
+                panClientIDField.stringValue = account.customClientID ?? ""
+                panClientSecretField.stringValue = ""
+            }
+            if let token = service.pan123Client.loadToken(accountID: account.id) {
+                panAccessTokenField.stringValue = token.accessToken
+            }
+        }
+
+        updateColorSelectionUI()
+        if let quota = account.lastQuota {
+            setStatus("已加载账号「\(account.displayName)」", kind: .info)
+            updateQuotaPreview(quota)
+        } else if service.hasCredentialsOrToken(for: account) {
+            setStatus("已加载账号凭据，可测试连接或重新授权", kind: .info)
+            quotaLabel.stringValue = ""
+        } else {
+            setStatus("账号凭据缺失，请重新授权", kind: .warning)
+            quotaLabel.stringValue = ""
+        }
+        relayout()
+    }
+
+    public func applyTheme() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+        providerSegmented.applyTheme()
+        formCard.applyTheme()
+        googleOAuthBtn.applyTheme()
+        panAuthBtn.applyTheme()
+        googleManualToggleBtn.applyTheme()
+        panManualToggleBtn.applyTheme()
+        advancedToggleBtn.applyTheme()
+        statusCard.backgroundColor = theme.surfaceRaised
+        statusCard.borderColor = theme.paneBorderOuter
+        colorLabel.textColor = theme.inkSecondary
+        quotaLabel.textColor = theme.inkSecondary
+        testQuotaBtn.applyTheme()
+        cancelBtn.applyTheme()
+        saveBtn.applyTheme()
+        updateColorSelectionUI()
+    }
+
+    public func applyDockedFrame(_ frame: NSRect) {
+        guard let win = window else { return }
+        dockedMinHeight = frame.height
+        isProgrammaticFrameUpdate = true
+        win.setFrame(frame, display: win.isVisible)
+        isProgrammaticFrameUpdate = false
+        relayout()
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        guard !isProgrammaticFrameUpdate else { return }
+        onUserDidMove?()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        authTask?.cancel()
+        authTask = nil
+        authSpinner.stopAnimation(nil)
+        authSpinner.isHidden = true
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        window?.close()
+    }
+
+    // MARK: - 界面搭建
+
+    private func buildUI() {
+        guard let content = window?.contentView else { return }
+
+        providerSegmented.selectedIndex = 0
+        providerSegmented.onSelect = { [weak self] idx in
+            guard let self else { return }
+            self.selectedProvider = (idx == 0) ? .googleDrive : .cloud123
+            self.relayout()
+        }
+        content.addSubview(providerSegmented)
+        content.addSubview(formCard)
+
+        buildGoogleForm()
+        buildPanForm()
+        buildAdvancedSection()
+        buildColorPicker()
+
+        statusCard.cornerRadius = DesignTokens.paneCornerRadius
+        statusCard.borderWidth = 1.0
+        authSpinner.style = .spinning
+        authSpinner.controlSize = .small
+        authSpinner.isDisplayedWhenStopped = false
+        authSpinner.isHidden = true
+
+        statusLabel.font = DesignTokens.fontSmall(11.5)
+        statusLabel.lineBreakMode = .byWordWrapping
+        quotaLabel.font = DesignTokens.fontMonoDigits(11)
+        quotaLabel.lineBreakMode = .byTruncatingMiddle
+
+        statusCard.addSubview(authSpinner)
+        statusCard.addSubview(statusLabel)
+        statusCard.addSubview(quotaLabel)
+
+        testQuotaBtn.target = self
+        testQuotaBtn.action = #selector(testQuotaClicked)
+
+        cancelBtn.target = self
+        cancelBtn.action = #selector(cancelClicked)
+
+        saveBtn.keyEquivalent = "\r"
+        saveBtn.target = self
+        saveBtn.action = #selector(saveClicked)
+
+        for v: NSView in [
+            googleFormBox, panFormBox,
+            advancedToggleBtn, advancedBox,
+            colorLabel, colorStack,
+            statusCard,
+            testQuotaBtn, cancelBtn, saveBtn
+        ] {
+            content.addSubview(v)
+        }
+    }
+
+    private func buildGoogleForm() {
+        googleNameField.stringValue = "我的 Google Drive"
+        googleNameField.placeholderString = "例如：我的 Google Drive"
+        googleClientIDField.placeholderString = "OAuth Client ID（例如 xxx.apps.googleusercontent.com）"
+        googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
+
+        googleOAuthBtn.target = self
+        googleOAuthBtn.action = #selector(startGoogleOAuthClicked)
+
+        googleManualToggleBtn.symbolPosition = .trailing
+        googleManualToggleBtn.controlSize = .small
+        googleManualToggleBtn.font = DesignTokens.fontSmall(11.5)
+        googleManualToggleBtn.horizontalPadding = 8
+        googleManualToggleBtn.verticalPadding = 3
+        googleManualToggleBtn.target = self
+        googleManualToggleBtn.action = #selector(toggleGoogleManualSection)
+
+        googleAccessTokenField.placeholderString = "直接粘贴 Access Token (ya29.xxx)"
+        googleRefreshTokenField.placeholderString = "可选 Refresh Token (1//0gxxx)"
+
+        googleManualBox.addSubview(makeFormLabel("Access Token"))
+        googleManualBox.addSubview(googleAccessTokenField)
+        googleManualBox.addSubview(makeFormLabel("Refresh Token"))
+        googleManualBox.addSubview(googleRefreshTokenField)
+
+        for v: NSView in [
+            googleNameField, googleClientIDField, googleClientSecretField,
+            googleOAuthBtn, googleManualToggleBtn, googleManualBox
+        ] {
+            googleFormBox.addSubview(v)
+        }
+    }
+
+    private func buildPanForm() {
+        panNameField.stringValue = "我的 123云盘"
+        panNameField.placeholderString = "例如：我的 123云盘"
+        panClientIDField.placeholderString = "123云盘开放平台 Client ID"
+        panClientSecretField.placeholderString = "123云盘开放平台 Client Secret（存系统钥匙串）"
+
+        panAuthBtn.target = self
+        panAuthBtn.action = #selector(authenticatePan123Clicked)
+
+        panManualToggleBtn.symbolPosition = .trailing
+        panManualToggleBtn.controlSize = .small
+        panManualToggleBtn.font = DesignTokens.fontSmall(11.5)
+        panManualToggleBtn.horizontalPadding = 8
+        panManualToggleBtn.verticalPadding = 3
+        panManualToggleBtn.target = self
+        panManualToggleBtn.action = #selector(togglePanManualSection)
+
+        panAccessTokenField.placeholderString = "可选：直接粘贴开放平台 Bearer Token"
+        panManualBox.addSubview(makeFormLabel("Access Token"))
+        panManualBox.addSubview(panAccessTokenField)
+
+        for v: NSView in [
+            panNameField, panClientIDField, panClientSecretField,
+            panAuthBtn, panManualToggleBtn, panManualBox
+        ] {
+            panFormBox.addSubview(v)
+        }
+    }
+
+    private func buildAdvancedSection() {
+        advancedToggleBtn.symbolPosition = .trailing
+        advancedToggleBtn.controlSize = .small
+        advancedToggleBtn.font = DesignTokens.fontSmall(11.5)
+        advancedToggleBtn.horizontalPadding = 8
+        advancedToggleBtn.verticalPadding = 3
+        advancedToggleBtn.target = self
+        advancedToggleBtn.action = #selector(toggleAdvancedSection)
+
+        customBaseURLField.placeholderString = "可选自定义 Base URL（留空使用官方 API 端点）"
+        advancedBox.addSubview(makeFormLabel("Base URL"))
+        advancedBox.addSubview(customBaseURLField)
+    }
+
+    private func buildColorPicker() {
+        colorLabel.font = DesignTokens.fontSmall(11.5)
+        colorLabel.alignment = .right
+        colorStack.orientation = .horizontal
+        colorStack.spacing = 6
+        colorStack.alignment = .centerY
+
+        let defaultBtn = GotooPillButton(title: "默认", style: .neutral)
+        defaultBtn.controlSize = .mini
+        defaultBtn.font = DesignTokens.fontMicro(10)
+        defaultBtn.horizontalPadding = 8
+        defaultBtn.verticalPadding = 2
+        defaultBtn.target = self
+        defaultBtn.action = #selector(pickColor(_:))
+        defaultBtn.identifier = NSUserInterfaceItemIdentifier("")
+        colorStack.addArrangedSubview(defaultBtn)
+        colorButtons.append((nil, defaultBtn))
+
+        for opt in LocationColorPalette.options {
+            let btn = NSButton(title: "", target: self, action: #selector(pickColor(_:)))
+            btn.isBordered = false
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = 9
+            btn.layer?.backgroundColor = (LocationColorPalette.nsColor(fromHex: opt.hex) ?? .systemBlue).cgColor
+            btn.toolTip = opt.name
+            btn.identifier = NSUserInterfaceItemIdentifier(opt.hex)
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                btn.widthAnchor.constraint(equalToConstant: 18),
+                btn.heightAnchor.constraint(equalToConstant: 18),
+            ])
+            colorStack.addArrangedSubview(btn)
+            colorButtons.append((opt.hex, btn))
+        }
+    }
+
+    private func updateColorSelectionUI() {
+        let theme = AppState.shared.resolvedTheme
+        for (hex, btn) in colorButtons {
+            let isMatch: Bool
+            if let hex {
+                isMatch = selectedColorHex?.caseInsensitiveCompare(hex) == .orderedSame
+                btn.layer?.borderWidth = isMatch ? 2.0 : 0.75
+                btn.layer?.borderColor = isMatch ? theme.inkPrimary.cgColor : theme.hairline.cgColor
+            } else {
+                isMatch = (selectedColorHex == nil)
+                if let pill = btn as? GotooPillButton {
+                    pill.isToggledOn = isMatch
+                    pill.applyTheme()
+                } else {
+                    btn.contentTintColor = isMatch ? theme.accent : theme.inkSecondary
+                }
+            }
+        }
+    }
+
+    private func makeFormLabel(_ title: String) -> NSTextField {
+        let lbl = NSTextField(labelWithString: title)
+        lbl.font = DesignTokens.fontSmall(11.5)
+        lbl.alignment = .right
+        lbl.textColor = AppState.shared.resolvedTheme.inkSecondary
+        return lbl
+    }
+
+    private func relayout() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        let W: CGFloat = 540
+        let labelX: CGFloat = 32
+        let labelW: CGFloat = 84
+        let fieldX: CGFloat = 124
+        let fieldW: CGFloat = W - fieldX - 32
+
+        let googleManualH: CGFloat = showGoogleManualSection ? 68 : 0
+        let panManualH: CGFloat = showPanManualSection ? 36 : 0
+        let advH: CGFloat = showAdvancedSection ? 36 : 0
+
+        let formH: CGFloat = (selectedProvider == .googleDrive)
+            ? (166 + googleManualH)
+            : (166 + panManualH)
+        let cardContentH = formH + 4 + 24 + advH + 34
+        let totalH: CGFloat = 58 + cardContentH + 74 + 52
+
+        let requiredH = totalH + 28
+        let targetH = max(requiredH, dockedMinHeight ?? 0)
+        var frame = win.frame
+        if abs(frame.size.width - W) > 0.5 || abs(frame.size.height - targetH) > 0.5 {
+            let topY = frame.maxY
+            frame.size = NSSize(width: W, height: targetH)
+            frame.origin.y = topY - frame.height
+            isProgrammaticFrameUpdate = true
+            win.setFrame(frame, display: win.isVisible)
+            isProgrammaticFrameUpdate = false
+        }
+
+        let ch = content.bounds.height
+        var y = ch - 42
+
+        providerSegmented.frame = NSRect(x: 16, y: y, width: W - 32, height: 28)
+        y -= 12
+
+        let cardTop = y
+        let cardBottom = y - cardContentH - 10
+        formCard.frame = NSRect(x: 16, y: cardBottom, width: W - 32, height: cardTop - cardBottom)
+        y -= 10
+
+        // 表单区域
+        googleFormBox.isHidden = (selectedProvider != .googleDrive)
+        panFormBox.isHidden = (selectedProvider != .cloud123)
+
+        if selectedProvider == .googleDrive {
+            googleFormBox.frame = NSRect(x: 0, y: y - formH, width: W, height: formH)
+            layoutFormRows(
+                in: googleFormBox,
+                rows: [
+                    ("显示名称", googleNameField),
+                    ("Client ID", googleClientIDField),
+                    ("Client Secret", googleClientSecretField),
+                ],
+                labelX: labelX,
+                labelW: labelW,
+                fieldX: fieldX,
+                fieldW: fieldW,
+                theme: theme
+            )
+            let oauthY = formH - 126
+            googleOAuthBtn.frame = NSRect(x: fieldX, y: oauthY, width: 226, height: 26)
+            googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
+            let gManualW = ceil(googleManualToggleBtn.intrinsicContentSize.width)
+            googleManualToggleBtn.frame = NSRect(x: fieldX - 8, y: oauthY - 30, width: gManualW, height: 22)
+
+            googleManualBox.isHidden = !showGoogleManualSection
+            if showGoogleManualSection {
+                googleManualBox.frame = NSRect(x: 0, y: 0, width: W, height: googleManualH)
+                layoutSubBoxRows(
+                    in: googleManualBox,
+                    fields: [(googleAccessTokenField, 38), (googleRefreshTokenField, 4)],
+                    labelX: labelX,
+                    labelW: labelW,
+                    fieldX: fieldX,
+                    fieldW: fieldW,
+                    theme: theme
+                )
+            }
+        } else {
+            panFormBox.frame = NSRect(x: 0, y: y - formH, width: W, height: formH)
+            layoutFormRows(
+                in: panFormBox,
+                rows: [
+                    ("显示名称", panNameField),
+                    ("Client ID", panClientIDField),
+                    ("Client Secret", panClientSecretField),
+                ],
+                labelX: labelX,
+                labelW: labelW,
+                fieldX: fieldX,
+                fieldW: fieldW,
+                theme: theme
+            )
+            let btnY = formH - 126
+            panAuthBtn.frame = NSRect(x: fieldX, y: btnY, width: 188, height: 26)
+            panManualToggleBtn.symbolName = showPanManualSection ? "chevron.down" : "chevron.right"
+            let pManualW = ceil(panManualToggleBtn.intrinsicContentSize.width)
+            panManualToggleBtn.frame = NSRect(x: fieldX - 8, y: btnY - 30, width: pManualW, height: 22)
+
+            panManualBox.isHidden = !showPanManualSection
+            if showPanManualSection {
+                panManualBox.frame = NSRect(x: 0, y: 0, width: W, height: panManualH)
+                layoutSubBoxRows(
+                    in: panManualBox,
+                    fields: [(panAccessTokenField, 6)],
+                    labelX: labelX,
+                    labelW: labelW,
+                    fieldX: fieldX,
+                    fieldW: fieldW,
+                    theme: theme
+                )
+            }
+        }
+
+        y -= (formH + 4)
+
+        advancedToggleBtn.symbolName = showAdvancedSection ? "chevron.down" : "chevron.right"
+        let advW = ceil(advancedToggleBtn.intrinsicContentSize.width)
+        advancedToggleBtn.frame = NSRect(x: fieldX - 8, y: y - 22, width: advW, height: 22)
+        y -= 24
+
+        advancedBox.isHidden = !showAdvancedSection
+        if showAdvancedSection {
+            advancedBox.frame = NSRect(x: 0, y: y - advH, width: W, height: advH)
+            layoutSubBoxRows(
+                in: advancedBox,
+                fields: [(customBaseURLField, 6)],
+                labelX: labelX,
+                labelW: labelW,
+                fieldX: fieldX,
+                fieldW: fieldW,
+                theme: theme
+            )
+            y -= advH
+        }
+
+        y -= 8
+        colorLabel.frame = NSRect(x: labelX, y: y - 18, width: labelW, height: 16)
+        colorStack.frame = NSRect(x: fieldX, y: y - 20, width: fieldW, height: 20)
+        y = cardBottom - 10
+
+        let cardH: CGFloat = 54
+        statusCard.frame = NSRect(x: 16, y: y - cardH, width: W - 32, height: cardH)
+        authSpinner.frame = NSRect(x: 10, y: cardH - 24, width: 16, height: 16)
+        let textX: CGFloat = authSpinner.isHidden ? 12 : 32
+        statusLabel.frame = NSRect(x: textX, y: 24, width: statusCard.bounds.width - textX - 12, height: 22)
+        quotaLabel.frame = NSRect(x: 12, y: 7, width: statusCard.bounds.width - 24, height: 15)
+
+        testQuotaBtn.frame = NSRect(x: 16, y: 14, width: 170, height: 28)
+        cancelBtn.frame = NSRect(x: W - 196, y: 14, width: 76, height: 28)
+        saveBtn.frame = NSRect(x: W - 112, y: 14, width: 96, height: 28)
+    }
+
+    private func layoutFormRows(
+        in container: NSView,
+        rows: [(String, GotooCapsuleTextField)],
+        labelX: CGFloat,
+        labelW: CGFloat,
+        fieldX: CGFloat,
+        fieldW: CGFloat,
+        theme: ResolvedTheme
+    ) {
+        container.subviews.filter { ($0 as? NSTextField)?.isEditable == false }.forEach { $0.removeFromSuperview() }
+        var rowY = container.bounds.height - 28
+        for (title, field) in rows {
+            let lbl = makeFormLabel(title)
+            lbl.textColor = theme.inkSecondary
+            lbl.frame = NSRect(x: labelX, y: rowY + 4, width: labelW, height: 16)
+            container.addSubview(lbl)
+            field.frame = NSRect(x: fieldX, y: rowY, width: fieldW, height: 26)
+            rowY -= 34
+        }
+    }
+
+    private func layoutSubBoxRows(
+        in container: NSView,
+        fields: [(GotooCapsuleTextField, CGFloat)],
+        labelX: CGFloat,
+        labelW: CGFloat,
+        fieldX: CGFloat,
+        fieldW: CGFloat,
+        theme: ResolvedTheme
+    ) {
+        let labels = container.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
+        for (idx, (field, y)) in fields.enumerated() {
+            if let lbl = labels[safe: idx] {
+                lbl.textColor = theme.inkSecondary
+                lbl.frame = NSRect(x: labelX, y: y + 4, width: labelW, height: 16)
+            }
+            field.frame = NSRect(x: fieldX, y: y, width: fieldW, height: 26)
+        }
+    }
+
+    // MARK: - 事件与状态
+
+    private enum StatusTone {
+        case info, success, warning, error
+    }
+
+    private func setStatus(_ text: String, kind: StatusTone, spinning: Bool = false) {
+        let theme = AppState.shared.resolvedTheme
+        statusLabel.stringValue = text
+        switch kind {
+        case .info: statusLabel.textColor = theme.inkPrimary
+        case .success: statusLabel.textColor = theme.success
+        case .warning: statusLabel.textColor = theme.warning
+        case .error: statusLabel.textColor = theme.danger
+        }
+        if spinning {
+            authSpinner.isHidden = false
+            authSpinner.startAnimation(nil)
+        } else {
+            authSpinner.stopAnimation(nil)
+            authSpinner.isHidden = true
+        }
+        let cardW = statusCard.bounds.width
+        let textX: CGFloat = spinning ? 32 : 12
+        statusLabel.frame = NSRect(x: textX, y: 24, width: max(80, cardW - textX - 12), height: 22)
+    }
+
+    private func updateQuotaPreview(_ quota: CloudQuotaInfo) {
+        let usedStr = ByteCountFormatter.string(fromByteCount: quota.usedBytes, countStyle: .file)
+        let totalStr = quota.totalBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "未限制"
+        let who = (quota.accountEmailOrName?.isEmpty == false) ? "\(quota.accountEmailOrName!) · " : ""
+        quotaLabel.stringValue = "\(who)已用 \(usedStr) / 总计 \(totalStr)"
+    }
+
+    private func currentAccountDraft(id: UUID) -> CloudDriveAccount {
+        let customBase = customBaseURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch selectedProvider {
+        case .googleDrive:
+            let name = googleNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientID = googleClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CloudDriveAccount(
+                id: id,
+                provider: .googleDrive,
+                displayName: name.isEmpty ? "我的 Google Drive" : name,
+                accountIdentifier: resolvedIdentifier,
+                customClientID: clientID.isEmpty ? nil : clientID,
+                customBaseURL: customBase.isEmpty ? nil : customBase,
+                rootFolderID: editingRootFolderID ?? CloudProviderKind.googleDrive.rootFolderID,
+                isEnabled: true,
+                lastQuota: lastQuota,
+                createdAt: editingCreatedAt ?? Date()
+            )
+        case .cloud123:
+            let name = panNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CloudDriveAccount(
+                id: id,
+                provider: .cloud123,
+                displayName: name.isEmpty ? "我的 123云盘" : name,
+                accountIdentifier: resolvedIdentifier,
+                customClientID: clientID.isEmpty ? nil : clientID,
+                customBaseURL: customBase.isEmpty ? nil : customBase,
+                rootFolderID: editingRootFolderID ?? CloudProviderKind.cloud123.rootFolderID,
+                isEnabled: true,
+                lastQuota: lastQuota,
+                createdAt: editingCreatedAt ?? Date()
+            )
+        }
+    }
+
+    @objc private func toggleGoogleManualSection() {
+        showGoogleManualSection.toggle()
+        relayout()
+    }
+
+    @objc private func togglePanManualSection() {
+        showPanManualSection.toggle()
+        relayout()
+    }
+
+    @objc private func toggleAdvancedSection() {
+        showAdvancedSection.toggle()
+        relayout()
+    }
+
+    @objc private func pickColor(_ sender: NSButton) {
+        let raw = sender.identifier?.rawValue ?? ""
+        selectedColorHex = raw.isEmpty ? nil : raw
+        updateColorSelectionUI()
+    }
+
+    @objc private func cancelClicked() {
+        authTask?.cancel()
+        window?.close()
+    }
+
+    @objc private func startGoogleOAuthClicked() {
+        let clientID = googleClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientID.isEmpty else {
+            setStatus("请先填写 Google OAuth Client ID", kind: .error)
+            return
+        }
+        let accountID = editingAccountID ?? UUID()
+        editingAccountID = accountID
+        let secret = googleClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = currentAccountDraft(id: accountID)
+        let service = AppState.shared.cloudDriveService
+        service.googleClient.saveClientSecret(secret.isEmpty ? nil : secret, accountID: accountID)
+
+        authTask?.cancel()
+        setStatus("正在打开浏览器进行 Google OAuth PKCE 授权…", kind: .info, spinning: true)
+        quotaLabel.stringValue = ""
+
+        authTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let authRes = await service.authenticateGoogleDrive(
+                account: draft,
+                clientID: clientID,
+                clientSecret: secret.isEmpty ? nil : secret
+            )
+            if Task.isCancelled { return }
+            switch authRes {
+            case .failure(let err):
+                self.setStatus("Google 授权失败：\(err.message)", kind: .error)
+            case .success:
+                self.setStatus("授权成功，正在读取 Google Drive 配额…", kind: .info, spinning: true)
+                let quotaRes = await service.fetchQuota(account: draft)
+                if Task.isCancelled { return }
+                switch quotaRes {
+                case .success(let quota):
+                    self.lastQuota = quota
+                    if let email = quota.accountEmailOrName, !email.isEmpty {
+                        self.resolvedIdentifier = email
+                    }
+                    self.updateQuotaPreview(quota)
+                    self.setStatus("✓ Google Drive 授权并验证成功", kind: .success)
+                case .failure(let err):
+                    self.setStatus("✓ 已获取授权令牌，但读取配额失败：\(err.message)", kind: .warning)
+                }
+            }
+        }
+    }
+
+    @objc private func authenticatePan123Clicked() {
+        let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clientID.isEmpty, !clientSecret.isEmpty else {
+            setStatus("请先填写 123云盘 Client ID 与 Client Secret", kind: .error)
+            return
+        }
+        let accountID = editingAccountID ?? UUID()
+        editingAccountID = accountID
+        let draft = currentAccountDraft(id: accountID)
+        let service = AppState.shared.cloudDriveService
+
+        authTask?.cancel()
+        setStatus("正在向 123云盘开放平台申请 Access Token…", kind: .info, spinning: true)
+        quotaLabel.stringValue = ""
+
+        authTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let authRes = await service.authenticatePan123(
+                account: draft,
+                clientID: clientID,
+                clientSecret: clientSecret
+            )
+            if Task.isCancelled { return }
+            switch authRes {
+            case .failure(let err):
+                self.setStatus("123云盘认证失败：\(err.message)", kind: .error)
+            case .success:
+                self.setStatus("已获取 Token，正在读取配额…", kind: .info, spinning: true)
+                let quotaRes = await service.fetchQuota(account: draft)
+                if Task.isCancelled { return }
+                switch quotaRes {
+                case .success(let quota):
+                    self.lastQuota = quota
+                    if let name = quota.accountEmailOrName, !name.isEmpty {
+                        self.resolvedIdentifier = name
+                    }
+                    self.updateQuotaPreview(quota)
+                    self.setStatus("✓ 123云盘连接并验证成功", kind: .success)
+                case .failure(let err):
+                    self.setStatus("✓ Token 有效，但读取配额失败：\(err.message)", kind: .warning)
+                }
+            }
+        }
+    }
+
+    @objc private func testQuotaClicked() {
+        let accountID = editingAccountID ?? UUID()
+        editingAccountID = accountID
+        let service = AppState.shared.cloudDriveService
+
+        if selectedProvider == .googleDrive {
+            let manualAccess = googleAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let manualRefresh = googleRefreshTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = googleClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = currentAccountDraft(id: accountID)
+            if !manualAccess.isEmpty {
+                service.saveGoogleDirectToken(
+                    account: draft,
+                    accessToken: manualAccess,
+                    refreshToken: manualRefresh.isEmpty ? nil : manualRefresh,
+                    clientSecret: secret.isEmpty ? nil : secret
+                )
+            } else if !secret.isEmpty {
+                service.googleClient.saveClientSecret(secret, accountID: accountID)
+            }
+            guard service.hasCredentialsOrToken(for: draft) else {
+                setStatus("请先完成浏览器 OAuth 授权或填写 Access Token", kind: .error)
+                return
+            }
+            runQuotaCheck(for: draft)
+        } else {
+            let directToken = panAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = currentAccountDraft(id: accountID)
+
+            if !directToken.isEmpty {
+                service.savePan123DirectToken(account: draft, accessToken: directToken)
+                runQuotaCheck(for: draft)
+            } else if !clientID.isEmpty && !clientSecret.isEmpty {
+                authenticatePan123Clicked()
+            } else if service.hasCredentialsOrToken(for: draft) {
+                runQuotaCheck(for: draft)
+            } else {
+                setStatus("请先填写 123云盘 Client ID/Secret 或 Access Token", kind: .error)
+            }
+        }
+    }
+
+    private func runQuotaCheck(for draft: CloudDriveAccount) {
+        let service = AppState.shared.cloudDriveService
+        authTask?.cancel()
+        setStatus("正在测试连接并读取配额…", kind: .info, spinning: true)
+        authTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let res = await service.fetchQuota(account: draft)
+            if Task.isCancelled { return }
+            switch res {
+            case .success(let quota):
+                self.lastQuota = quota
+                if let who = quota.accountEmailOrName, !who.isEmpty {
+                    self.resolvedIdentifier = who
+                }
+                self.updateQuotaPreview(quota)
+                self.setStatus("✓ 连接正常，配额读取成功", kind: .success)
+            case .failure(let err):
+                self.setStatus("连接测试失败：\(err.message)", kind: .error)
+            }
+        }
+    }
+
+    @objc private func saveClicked() {
+        let accountID = editingAccountID ?? UUID()
+        editingAccountID = accountID
+        let service = AppState.shared.cloudDriveService
+
+        if selectedProvider == .googleDrive {
+            let manualAccess = googleAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let manualRefresh = googleRefreshTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = googleClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = currentAccountDraft(id: accountID)
+
+            if !manualAccess.isEmpty {
+                service.saveGoogleDirectToken(
+                    account: draft,
+                    accessToken: manualAccess,
+                    refreshToken: manualRefresh.isEmpty ? nil : manualRefresh,
+                    clientSecret: secret.isEmpty ? nil : secret
+                )
+            } else {
+                service.googleClient.saveClientSecret(secret.isEmpty ? nil : secret, accountID: accountID)
+            }
+
+            guard service.hasCredentialsOrToken(for: draft) else {
+                setStatus("请先点击「使用浏览器授权」或在备用栏填写 Access Token", kind: .error)
+                return
+            }
+            finalizeSave(account: draft)
+        } else {
+            let directToken = panAccessTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            var draft = currentAccountDraft(id: accountID)
+
+            if !directToken.isEmpty {
+                service.savePan123DirectToken(account: draft, accessToken: directToken)
+            }
+            if !clientID.isEmpty && !clientSecret.isEmpty {
+                service.pan123Client.saveCredentials(clientID: clientID, clientSecret: clientSecret, accountID: accountID)
+            }
+
+            if service.pan123Client.loadToken(accountID: accountID) != nil {
+                finalizeSave(account: draft)
+                return
+            }
+
+            guard !clientID.isEmpty && !clientSecret.isEmpty else {
+                setStatus("请填写 123云盘 Client ID 与 Client Secret，或填写 Access Token", kind: .error)
+                return
+            }
+
+            authTask?.cancel()
+            setStatus("正在验证 123云盘凭据并保存…", kind: .info, spinning: true)
+            authTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let authRes = await service.authenticatePan123(account: draft, clientID: clientID, clientSecret: clientSecret)
+                if Task.isCancelled { return }
+                switch authRes {
+                case .failure(let err):
+                    self.setStatus("保存前认证失败：\(err.message)", kind: .error)
+                case .success:
+                    if case .success(let quota) = await service.fetchQuota(account: draft) {
+                        draft.lastQuota = quota
+                        if let who = quota.accountEmailOrName, !who.isEmpty {
+                            draft.accountIdentifier = who
+                        }
+                    }
+                    self.finalizeSave(account: draft)
+                }
+            }
+        }
+    }
+
+    private func finalizeSave(account: CloudDriveAccount) {
+        AppState.shared.saveCloudAccount(account)
+        AppState.shared.setLocationColor(selectedColorHex, forLocationKey: "cloud:\(account.id.uuidString)")
+        AppState.shared.setStatus("已连接云盘：\(account.displayName)", severity: .success)
+        onAccountSaved?(account)
+        window?.close()
+    }
+}

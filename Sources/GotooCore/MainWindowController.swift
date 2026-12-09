@@ -1,0 +1,4951 @@
+import AppKit
+import GotooAI
+@preconcurrency import Quartz
+import UniformTypeIdentifiers
+
+/// 主窗口控制器：统一布局编排、窗格导航、文件操作、同步浏览、Quick Look、命令面板与工具窗口。
+@MainActor
+public final class MainWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
+
+    private let state = AppState.shared
+
+    public let toolbarView = ToolbarView(frame: .zero)
+    public let workspaceSwitcher = WorkspaceSwitcherButton(frame: .zero)
+    public let tabBarView = TabBarView(frame: .zero)
+    public let mainSplitView = GotooCanvasSplitView(frame: .zero, dividerThickness: 2)
+    public let contentSplitView = GotooCanvasSplitView(frame: .zero, dividerThickness: DesignTokens.paneGutter)
+    public let sidebarView = SidebarView(frame: .zero)
+    public let workspaceGrid = WorkspaceGridView(frame: .zero)
+    public let previewPanel = PreviewPanelView(frame: .zero)
+    public let terminalPanel = EmbeddedTerminalPanelView(frame: .zero)
+    public let rightPanelContainer: RightPanelContainerView
+    public let stashShelf = StashShelfView(frame: .zero)
+    public let statusBar = StatusBarView(frame: .zero)
+    public let palette = CommandPaletteView()
+
+    private let rightColumnView = RightColumnContainerView(frame: .zero)
+    private let workspaceContainer = NSView(frame: .zero)
+    private let contextMenuHelper = FileContextMenu()
+    private let spotlightSession = SpotlightSearchSession()
+    private var directorySearchToken = UUID()
+    private var directorySearchCancellation: CancellationToken?
+    private var remoteLoadTokenByPane: [UUID: UUID] = [:]
+    private var similarSearchToken = UUID()
+    nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
+    private let paneProxy = PaneViewActionProxy()
+
+    private var sidebarVisible: Bool = true
+    private var previewVisible: Bool = true
+    private var rightPanelMode: RightPanelMode = .preview
+    private var stashVisible: Bool = false
+    private var workspacePopover: WorkspacePopoverController?
+    private var sessionBaselineTabs: [SavedWorkspaceTab] = []
+    private var sessionBaselineLayout: WorkspaceWindowLayout?
+    private var isApplyingWorkspaceLayout = false
+
+    private var batchRenameWindow: BatchRenameWindowController?
+    private var taskListWindow: TaskListWindowController?
+    private var hashWindow: FileHashWindowController?
+    private var matchSelectWindow: MatchSelectWindowController?
+    private var syncSelectWindow: SyncSelectWindowController?
+    private var folderSyncWindow: FolderSyncWindowController?
+    private var archiveInspectorWindow: ArchiveInspectorWindowController?
+    private var compressWindow: CompressOptionsWindowController?
+    private var serverWindow: ConnectServerWindowController?
+    private var cloudDriveController: CloudDriveWindowController?
+    private var preferencesWindow: PreferencesWindowController?
+    private var preferencesDockedToMainWindow = true
+    private var cloudDriveDockedToMainWindow = true
+    private var serverDockedToMainWindow = true
+    private var autoInboxDockedToMainWindow = true
+    private var isRepositioningDockedDialog = false
+    private struct PendingGhostDiffRequest {
+        let plan: AIActionPlan
+        let onAfterApprove: (@MainActor @Sendable () -> Void)?
+    }
+
+    private var fileInfoWindow: FileInfoWindowController?
+    private var convertImageWindow: ConvertImageWindowController?
+    private var ghostDiffWindow: GhostDiffWindowController?
+    private var pendingGhostDiffQueue: [PendingGhostDiffRequest] = []
+    private var timelineWindow: TransactionTimelineWindowController?
+    private var dedupeWindow: DedupeStudioWindowController?
+    private var autoInboxWindow: AutoInboxRulesWindowController?
+
+    private var observerIDs: [UUID] = []
+    private var taskListenerID: UUID?
+    nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
+
+    public init() {
+        let size = DesignTokens.defaultWindowSize
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Gotoo"
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("GotooMainToolbar"))
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
+        window.titlebarSeparatorStyle = .none
+        window.minSize = DesignTokens.minWindowSize
+        window.collectionBehavior = [.fullScreenPrimary]
+        self.rightPanelContainer = RightPanelContainerView(previewPanel: previewPanel, terminalPanel: terminalPanel)
+        super.init(window: window)
+        window.delegate = self
+
+        sidebarVisible = state.settings.showSidebar
+        previewVisible = state.settings.showPreview
+
+        buildWindowHierarchy()
+        wireUpEvents()
+        setupObservers()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        splitSaveDebounceWork?.cancel()
+        if let windowCloseObserver {
+            NotificationCenter.default.removeObserver(windowCloseObserver)
+        }
+        let obs = observerIDs
+        let tid = taskListenerID
+        Task { @MainActor in
+            for id in obs {
+                AppState.shared.removeObserver(id)
+            }
+            if let tid {
+                TaskQueue.shared.removeChangeListener(tid)
+            }
+        }
+    }
+
+    // MARK: - 窗口层级构建
+
+    private func buildWindowHierarchy() {
+        guard let window, let root = window.contentView else { return }
+        root.wantsLayer = true
+
+        mainSplitView.isVertical = true
+        mainSplitView.dividerStyle = .thin
+        mainSplitView.delegate = self
+
+        contentSplitView.isVertical = true
+        contentSplitView.dividerStyle = .thin
+        contentSplitView.delegate = self
+
+        workspaceGrid.frame = workspaceContainer.bounds
+        workspaceGrid.autoresizingMask = [.width, .height]
+        workspaceContainer.addSubview(workspaceGrid)
+
+        contentSplitView.addArrangedSubview(workspaceContainer)
+        contentSplitView.addArrangedSubview(rightPanelContainer)
+        contentSplitView.setHoldingPriority(.defaultLow - 10, forSubviewAt: 0)
+        contentSplitView.setHoldingPriority(.defaultLow + 10, forSubviewAt: 1)
+
+        rightColumnView.onDidLayout = { [weak self] in
+            self?.layoutRightColumn()
+        }
+        for v: NSView in [toolbarView, tabBarView, contentSplitView, stashShelf, statusBar] {
+            rightColumnView.addSubview(v)
+        }
+
+        mainSplitView.addArrangedSubview(sidebarView)
+        mainSplitView.addArrangedSubview(rightColumnView)
+        mainSplitView.setHoldingPriority(.defaultLow + 10, forSubviewAt: 0)
+        mainSplitView.setHoldingPriority(.defaultLow - 10, forSubviewAt: 1)
+        mainSplitView.autoresizingMask = [.width, .height]
+        root.addSubview(mainSplitView)
+        root.addSubview(workspaceSwitcher)
+
+        tabBarView.isHidden = state.tabs.count <= 1
+        stashShelf.isHidden = !stashVisible
+        sidebarView.isHidden = !sidebarVisible
+        rightPanelContainer.isHidden = !previewVisible
+        rightPanelContainer.setMode(rightPanelMode, notify: false)
+        toolbarView.setSidebarVisible(sidebarVisible)
+
+        window.setContentSize(DesignTokens.defaultWindowSize)
+        window.center()
+        window.layoutIfNeeded()
+        layoutWindowSubtree()
+
+        let sw = CGFloat(state.settings.sidebarWidth)
+        mainSplitView.setPosition(sw, ofDividerAt: 0)
+        mainSplitView.layoutSubtreeIfNeeded()
+
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        layoutRightColumn()
+        let pw = CGFloat(state.settings.previewWidth)
+        let divT = contentSplitView.dividerThickness
+        contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
+        contentSplitView.layoutSubtreeIfNeeded()
+        syncWorkspaceSwitcher()
+    }
+
+    public func windowDidResize(_ notification: Notification) {
+        layoutWindowSubtree()
+        syncDockedDialogs()
+        if !isApplyingWorkspaceLayout {
+            syncWorkspaceSwitcher()
+        }
+    }
+
+    public func windowDidMove(_ notification: Notification) {
+        syncDockedDialogs()
+        if !isApplyingWorkspaceLayout {
+            syncWorkspaceSwitcher()
+        }
+    }
+
+    public func windowDidEnterFullScreen(_ notification: Notification) {
+        layoutWindowSubtree()
+    }
+
+    public func windowDidExitFullScreen(_ notification: Notification) {
+        layoutWindowSubtree()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        terminalPanel.terminateSession()
+    }
+
+    private func trafficLightsTrailingX() -> CGFloat {
+        guard let window, !window.styleMask.contains(.fullScreen) else {
+            return 0
+        }
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        return types.compactMap { window.standardWindowButton($0) }
+            .filter { !$0.isHidden }
+            .map { $0.convert($0.bounds, to: nil).maxX }
+            .max() ?? 0
+    }
+
+    private func layoutWorkspaceSwitcher() {
+        guard let root = window?.contentView else { return }
+        let h = root.bounds.height
+        guard h > 0 else { return }
+        let toolH = effectiveToolbarHeight
+        let midY = h - toolH + floor((toolH - 26) / 2)
+
+        let isFullScreen = window?.styleMask.contains(.fullScreen) == true
+        let trafficMaxX = trafficLightsTrailingX()
+        let startX: CGFloat
+        if isFullScreen {
+            startX = DesignTokens.windowEdgeMargin
+        } else if trafficMaxX > 0 {
+            startX = ceil(trafficMaxX) + 12
+        } else {
+            startX = DesignTokens.trafficLightsClearance
+        }
+
+        let idealW = max(68, workspaceSwitcher.intrinsicContentSize.width)
+        let width: CGFloat
+        if sidebarVisible {
+            let sidebarW = sidebarView.bounds.width >= DesignTokens.sidebarMinWidth
+                ? sidebarView.bounds.width
+                : CGFloat(state.settings.sidebarWidth)
+            let maxAllowed = max(72, floor(sidebarW) - startX - 10)
+            width = min(min(176, idealW), maxAllowed)
+        } else {
+            width = min(168, idealW)
+        }
+
+        workspaceSwitcher.frame = NSRect(x: startX, y: midY, width: width, height: 26)
+    }
+
+    private var effectiveToolbarHeight: CGFloat {
+        guard let window, !window.styleMask.contains(.fullScreen) else {
+            return DesignTokens.titleToolbarHeight
+        }
+        let topInset = window.frame.height - window.contentLayoutRect.maxY
+        if topInset >= 34 && topInset <= 52 {
+            return round(topInset)
+        }
+        return DesignTokens.titleToolbarHeight
+    }
+
+    private var effectiveToolbarLeadingInset: CGFloat {
+        if sidebarVisible {
+            return DesignTokens.spacingS
+        }
+        if workspaceSwitcher.frame.width > 0 {
+            return ceil(workspaceSwitcher.frame.maxX) + 8
+        }
+        if window?.styleMask.contains(.fullScreen) == true {
+            return DesignTokens.windowEdgeMargin
+        }
+        let trafficMaxX = trafficLightsTrailingX()
+        if trafficMaxX > 0 {
+            return ceil(trafficMaxX) + 12
+        }
+        return DesignTokens.trafficLightsClearance
+    }
+
+    public func layoutWindowSubtree() {
+        guard let root = window?.contentView else { return }
+        sidebarView.headerHeight = effectiveToolbarHeight
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        mainSplitView.frame = root.bounds
+        mainSplitView.layoutSubtreeIfNeeded()
+        layoutRightColumn()
+    }
+
+    private func layoutRightColumn() {
+        let w = rightColumnView.bounds.width
+        let h = rightColumnView.bounds.height
+        guard w > 0 && h > 0 else { return }
+
+        let toolH = effectiveToolbarHeight
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        let showTabs = state.tabs.count > 1
+        let tabH: CGFloat = showTabs ? DesignTokens.tabBarHeight : 0
+        let statusH = DesignTokens.statusBarHeight
+        let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
+
+        toolbarView.frame = NSRect(x: 0, y: h - toolH, width: w, height: toolH)
+        tabBarView.isHidden = !showTabs
+        tabBarView.frame = NSRect(x: 0, y: h - toolH - tabH, width: w, height: tabH)
+        statusBar.frame = NSRect(x: 0, y: 0, width: w, height: statusH)
+        stashShelf.isHidden = !stashVisible
+        stashShelf.frame = NSRect(x: 0, y: statusH, width: w, height: stashH)
+
+        let bodyH = max(120, h - toolH - tabH - statusH - stashH)
+        contentSplitView.frame = NSRect(x: 0, y: statusH + stashH, width: w, height: bodyH)
+    }
+
+    // MARK: - NSSplitViewDelegate（保证最小栏宽 & 记住用户拖拽宽度）
+
+    public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        if splitView === mainSplitView {
+            return DesignTokens.sidebarMinWidth
+        }
+        return DesignTokens.centerMinWidth
+    }
+
+    public func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        if splitView === mainSplitView {
+            let previewMin = previewVisible ? DesignTokens.previewMinWidth : 0
+            return min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarMinWidth, splitView.bounds.width - DesignTokens.centerMinWidth - previewMin))
+        }
+        return max(DesignTokens.centerMinWidth, splitView.bounds.width - DesignTokens.previewMinWidth)
+    }
+
+    public func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
+        subview === sidebarView || subview === rightPanelContainer
+    }
+
+    public func splitViewDidResizeSubviews(_ notification: Notification) {
+        let newSidebarW: Double? = (sidebarVisible && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+            ? Double(sidebarView.bounds.width) : nil
+        let newPreviewW: Double? = (previewVisible && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+            ? Double(rightPanelContainer.bounds.width) : nil
+        guard newSidebarW != nil || newPreviewW != nil else { return }
+        if newSidebarW != nil {
+            layoutWorkspaceSwitcher()
+        }
+
+        splitSaveDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.state.updateSettings { s in
+                if let sw = newSidebarW { s.sidebarWidth = sw }
+                if let pw = newPreviewW { s.previewWidth = pw }
+            }
+            if !self.isApplyingWorkspaceLayout {
+                self.syncWorkspaceSwitcher()
+            }
+        }
+        splitSaveDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    // MARK: - 事件绑定
+
+    private func wireUpEvents() {
+        workspaceSwitcher.onClick = { [weak self] in
+            self?.toggleWorkspacePopover()
+        }
+        toolbarView.onBack = { [weak self] in self?.goBack() }
+        toolbarView.onForward = { [weak self] in self?.goForward() }
+        toolbarView.onUp = { [weak self] in self?.goUp() }
+        toolbarView.onNavigate = { [weak self] url in self?.navigate(to: url) }
+        toolbarView.onSelectCloudFolder = { [weak self] accountID, folderID in
+            self?.navigateToCloudFolder(accountID: accountID, folderID: folderID)
+        }
+        toolbarView.onDropURLsToDirectory = { [weak self] urls, dest, isCopy in
+            guard let self, let pid = self.state.activePane?.id else { return }
+            self.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid)
+        }
+        toolbarView.onViewModeChanged = { [weak self] mode in self?.setViewMode(mode) }
+        toolbarView.onSortChanged = { [weak self] key in self?.sortBy(key) }
+        toolbarView.onSortDirectionChanged = { [weak self] asc in self?.setSortAscending(asc) }
+        toolbarView.onGroupByChanged = { [weak self] grp in self?.setGroupBy(grp) }
+        toolbarView.onFolderPlacementChanged = { [weak self] fp in self?.setFolderPlacement(fp) }
+        toolbarView.onToggleRememberFolderSort = { [weak self] in self?.toggleRememberFolderSort() }
+        toolbarView.onSaveCurrentSortAsDefault = { [weak self] in self?.saveCurrentSortAsDefault() }
+        toolbarView.onResetFolderSortToDefault = { [weak self] in self?.resetFolderSortToDefault() }
+        toolbarView.onLayoutSelected = { [weak self] layout in self?.setPaneLayout(layout) }
+        toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
+        toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
+        toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }
+        toolbarView.onOpenTerminal = { [weak self] in self?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
+        toolbarView.onOpenEmbeddedTerminal = { [weak self] in self?.openEmbeddedTerminal(toggleIfAlreadyActive: false) }
+        toolbarView.onOpenExternalTerminal = { [weak self] appPath in self?.openExternalTerminal(appPath: appPath) }
+        toolbarView.onSelectTerminalLaunchMode = { [weak self] mode in
+            guard let self else { return }
+            self.state.updateSettings { $0.terminalLaunchMode = mode }
+            self.state.notifyTerminalSettingsChanged()
+            self.state.setStatus("默认终端调用方式：\(mode.rawValue)", severity: .info)
+        }
+        toolbarView.onSelectExternalTerminalApp = { [weak self] path in
+            guard let self else { return }
+            self.state.updateSettings {
+                $0.customTerminalApp = path
+                $0.terminalLaunchMode = .externalApp
+            }
+            self.state.notifyTerminalSettingsChanged()
+            self.state.setStatus("已将默认终端设为：\(TerminalService.displayNameForApp(at: path))", severity: .success)
+        }
+        toolbarView.onBrowseCustomTerminalApp = { [weak self] in self?.browseCustomTerminalApp() }
+        toolbarView.onOpenTerminalPreferences = { [weak self] in self?.showPreferences(category: 2) }
+        toolbarView.onToggleDarkMode = { [weak self] in self?.state.toggleDarkMode() }
+        toolbarView.onSelectAppearance = { [weak self] mode in self?.state.applyTheme(appearance: mode) }
+        toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
+        toolbarView.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
+
+        tabBarView.onSelectTab = { [weak self] id in self?.state.selectTab(id: id) }
+        tabBarView.onCloseTab = { [weak self] id in self?.state.closeTab(id: id) }
+        tabBarView.onDuplicateTab = { [weak self] id in self?.state.duplicateTab(id: id) }
+        tabBarView.onPinTab = { [weak self] id in self?.state.togglePinTab(id: id) }
+        tabBarView.onCloseOtherTabs = { [weak self] id in self?.state.closeOtherTabs(keeping: id) }
+        tabBarView.onCloseTabsToRight = { [weak self] id in self?.state.closeTabsToRight(of: id) }
+        tabBarView.onSaveTabGroup = { [weak self] in self?.promptSaveTabGroup() }
+        tabBarView.onRestoreTabGroup = { [weak self] id in self?.state.restoreTabGroup(id: id) }
+        tabBarView.onNewTab = { [weak self] in self?.newTab() }
+        tabBarView.onMoveTab = { [weak self] f, t in self?.state.moveTab(from: f, to: t) }
+        tabBarView.onDropURLsToTab = { [weak self] tabID, urls, isCopy in
+            guard let self,
+                  let tab = self.state.tabs.first(where: { $0.id == tabID }),
+                  let pane = tab.activePane else { return }
+            self.handleDrop(urls: urls, to: pane.currentURL, forceCopy: isCopy, paneID: pane.id)
+        }
+
+        sidebarView.onSelectNode = { [weak self] node in self?.handleSidebarNode(node) }
+        sidebarView.onSaveWorkspace = { [weak self] in self?.promptSaveWorkspace() }
+        sidebarView.onDeleteWorkspace = { [weak self] id in self?.state.deleteWorkspace(id: id) }
+        sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
+        sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
+        sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
+        sidebarView.onConnectServer = { [weak self] id in self?.connectSavedServer(id: id) }
+        sidebarView.onDeleteServer = { [weak self] id in self?.state.deleteServer(id: id) }
+        sidebarView.onDropFiles = { [weak self] urls, node, isCopy in self?.handleSidebarDrop(urls: urls, node: node, forceCopy: isCopy) }
+        sidebarView.onAddCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
+        sidebarView.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
+        sidebarView.onRefreshCloudQuota = { [weak self] accountID in
+            guard let self else { return }
+            self.state.refreshCloudQuota(for: accountID)
+            self.state.setStatus("正在刷新云端配额…", severity: .info)
+        }
+        sidebarView.onReconnectCloudAccount = { [weak self] accountID in
+            guard let self, let account = self.state.cloudAccount(id: accountID) else { return }
+            self.openConnectCloudDrive(editing: account)
+        }
+        sidebarView.onSignOutCloudAccount = { [weak self] accountID in
+            self?.confirmAndSignOutCloudAccount(id: accountID)
+        }
+        sidebarView.onEjectVolume = { [weak self] url in
+            self?.ejectVolume(at: url)
+        }
+        sidebarView.onSetLocationColor = { [weak self] key, hex in
+            guard let self else { return }
+            self.state.setLocationColor(hex, forLocationKey: key)
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
+        }
+        sidebarView.onDropToCloudAccount = { [weak self] accountID, urls in
+            self?.handleDropToCloudAccount(accountID: accountID, urls: urls)
+        }
+        sidebarView.onOpenInNewTab = { [weak self] node in
+            self?.openSidebarNodeInNewTab(node)
+        }
+        sidebarView.onShowVolumeInfo = { [weak self] url in
+            let entry = FileService.makeEntry(for: url)
+            self?.showInfoDialog(for: entry)
+        }
+
+        paneProxy.onActivated = { [weak self] pid in self?.state.setActivePane(id: pid) }
+        paneProxy.onNavigate = { [weak self] pid, url in self?.navigatePane(pid, to: url) }
+        paneProxy.onBack = { [weak self] pid in self?.goBack(paneID: pid) }
+        paneProxy.onForward = { [weak self] pid in self?.goForward(paneID: pid) }
+        paneProxy.onUp = { [weak self] pid in self?.goUp(paneID: pid) }
+        paneProxy.onViewModeChanged = { [weak self] pid, mode in self?.setViewMode(mode, paneID: pid) }
+        paneProxy.onOpenEntry = { [weak self] pid, entry in self?.openEntry(entry, inPane: pid) }
+        paneProxy.onSelectionChanged = { [weak self] pid, sel in self?.handleSelectionChanged(paneID: pid, entries: sel) }
+        paneProxy.onSortChanged = { [weak self] pid, key in self?.sortBy(key, paneID: pid) }
+        paneProxy.onInlineRename = { [weak self] pid, entry, newName in self?.commitInlineRename(entry: entry, to: newName, paneID: pid) }
+        paneProxy.onInlineRenameInColumn = { [weak self] pid, entry, newName, depth in
+            self?.commitInlineRenameInColumn(entry: entry, to: newName, paneID: pid, depth: depth)
+        }
+        paneProxy.onRenameRequested = { [weak self] _ in self?.renameSelected() }
+        paneProxy.onQuickLook = { [weak self] _ in self?.toggleQuickLookPanel() }
+        paneProxy.onDeleteRequested = { [weak self] _ in self?.moveToTrash() }
+        paneProxy.onDropURLs = { [weak self] pid, urls, dest, isCopy in self?.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid) }
+        paneProxy.onContextMenuRequested = { [weak self] pid, entries in self?.buildContextMenu(for: entries, paneID: pid) ?? NSMenu() }
+        paneProxy.onCopyToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: false) }
+        paneProxy.onMoveToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: true) }
+        paneProxy.onToggleMaximize = { [weak self] pid in
+            self?.workspaceGrid.toggleMaximize(paneID: pid)
+            self?.syncWorkspace()
+        }
+        paneProxy.onDirectoryChangedExternally = { [weak self] pid in self?.reloadPane(pid) }
+        paneProxy.onOrganizeFolder = { [weak self] _ in self?.promptAIOrganizeActiveFolder() }
+        paneProxy.onDedupeFolder = { [weak self] _ in self?.showDedupeStudio() }
+        paneProxy.onStashEntries = { [weak self] ents in self?.state.addToStash(ents) }
+        paneProxy.onMaterializeCluster = { [weak self] _, cl, dir in self?.materializeCluster(cl, in: dir) }
+        paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
+        workspaceGrid.paneActionProxy = paneProxy
+
+        previewPanel.onOpenEntry = { [weak self] entry in
+            guard let self, let pid = self.state.activePane?.id else { return }
+            self.openEntry(entry, inPane: pid)
+        }
+        previewPanel.onQuickLook = { [weak self] in self?.toggleQuickLookPanel() }
+        previewPanel.onShowInfo = { [weak self] entry in self?.showInfoDialog(for: entry) }
+        previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
+        previewPanel.onSetTag = { [weak self] entries, tag in self?.applyTag(tag, to: entries) }
+        previewPanel.onBatchRename = { [weak self] entries in self?.showBatchRename(entries: entries) }
+        previewPanel.onCompress = { [weak self] entries in self?.compressEntries(entries) }
+        previewPanel.onFindSimilar = { [weak self] _ in self?.findSimilarForSelection() }
+        previewPanel.onDownloadForPreview = { [weak self] entry in self?.downloadForPreview(entry: entry) }
+
+        rightPanelContainer.onModeChanged = { [weak self] mode in
+            self?.handleRightPanelModeChanged(mode)
+        }
+        terminalPanel.onOpenInExternalTerminal = { [weak self] dir in
+            self?.openExternalTerminal(in: dir)
+        }
+        terminalPanel.onFontSizeChanged = { [weak self] size in
+            self?.state.updateSettings { $0.embeddedTerminalFontSize = Double(size) }
+        }
+
+        stashShelf.onCopyHere = { [weak self] in self?.transferStashHere(isMove: false) }
+        stashShelf.onMoveHere = { [weak self] in self?.transferStashHere(isMove: true) }
+        stashShelf.onCompress = { [weak self] in
+            let items = AppState.shared.stashEntries
+            self?.compressEntries(items)
+        }
+        stashShelf.onBatchRename = { [weak self] in
+            self?.showBatchRename(entries: AppState.shared.stashEntries)
+        }
+        stashShelf.onCalculateHash = { [weak self] in
+            if let first = AppState.shared.stashEntries.first(where: { !$0.isDirectory && !$0.isRemote }) {
+                self?.showHashWindow(for: first)
+            } else {
+                self?.state.setStatus("暂存架中没有可计算哈希值的本地文件", severity: .info)
+            }
+        }
+        stashShelf.onShare = { [weak self] anchorView in
+            let urls = AppState.shared.stashEntries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+            guard !urls.isEmpty else {
+                self?.state.setStatus("暂存架中没有可分享的本地文件", severity: .info)
+                return
+            }
+            let picker = NSSharingServicePicker(items: urls)
+            picker.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
+        }
+        stashShelf.onPasteClipboard = { [weak self] in
+            self?.pasteClipboardIntoStash()
+        }
+        stashShelf.onClear = { [weak self] in self?.state.clearStash() }
+        stashShelf.onRemoveItem = { [weak self] id in self?.state.removeFromStash(id: id) }
+        stashShelf.onDropURLs = { [weak self] urls in
+            let entries = urls.map { FileService.makeEntry(for: $0) }
+            self?.state.addToStash(entries)
+        }
+
+        statusBar.onToggleHidden = { [weak self] in self?.state.toggleShowHiddenFiles() }
+        statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
+
+        palette.onCommand = { [weak self] cmd in self?.executePaletteCommand(cmd) }
+        palette.onConnectCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
+        palette.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
+        palette.onEjectActiveVolume = { [weak self] in self?.ejectActiveVolume() }
+        palette.onAsyncSemanticSearch = { [weak self] query in
+            guard let self else { return [] }
+            return await self.state.aiCoordinator.searchSemantic(query: query, scopeDirectory: nil, limit: 8)
+        }
+
+        state.aiCoordinator.onIndexActivityChanged = { [weak self] active in
+            self?.toolbarView.setAIActivity(active)
+        }
+        state.aiCoordinator.onInboxUpdated = { [weak self] count in
+            self?.state.cachedPendingInboxCount = count
+        }
+
+        SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
+            self?.presentGhostDiff(for: plan)
+        }
+
+        contextMenuHelper.onAction = { [weak self] action in
+            self?.handleContextAction(action)
+        }
+
+        TaskQueue.shared.onDestinationUpdated = { [weak self] dest in
+            self?.reloadVisiblePanesMatching(url: dest)
+        }
+        TaskQueue.shared.onTransferCompleted = { [weak self] kind, pairs in
+            guard let self else { return }
+            switch kind {
+            case .move:
+                self.state.undoService.record(.moves(pairs, label: "移动 \(pairs.count) 项"))
+            case .copy:
+                self.state.undoService.record(.createdCopies(pairs.map(\.to), label: "复制 \(pairs.count) 项"))
+            default:
+                break
+            }
+        }
+        TaskQueue.shared.onTaskFailed = { [weak self] _, message in
+            self?.state.setStatus(message, severity: .error)
+        }
+    }
+
+    private func setupObservers() {
+        observerIDs.append(state.observe(.theme) { [weak self] in
+            self?.applyThemeToAll()
+        })
+        observerIDs.append(state.observe(.terminalSettings) { [weak self] in
+            guard let self else { return }
+            self.terminalPanel.applyFontSize(CGFloat(self.state.settings.embeddedTerminalFontSize))
+            self.syncToolbarAndStatus()
+        })
+        observerIDs.append(state.observe(.sidebar, fireImmediately: true) { [weak self] in
+            guard let self else { return }
+            self.sidebarView.setNodes(self.state.sidebarNodes)
+        })
+        observerIDs.append(state.observe(.tabs) { [weak self] in
+            self?.syncTabBar()
+            self?.syncWorkspace()
+            self?.syncToolbarAndStatus()
+        })
+        observerIDs.append(state.observe(.activeTab) { [weak self] in
+            self?.syncTabBar()
+            self?.syncWorkspace()
+            self?.syncToolbarAndStatus()
+        })
+        observerIDs.append(state.observe(.layout) { [weak self] in
+            self?.reloadAllVisiblePanes()
+            self?.syncTabBar()
+            self?.syncWorkspace()
+            self?.syncToolbarAndStatus()
+        })
+        observerIDs.append(state.observe(.workspace) { [weak self] in
+            self?.syncWorkspaceSwitcher()
+        })
+        observerIDs.append(state.observe(.status) { [weak self] in
+            self?.syncStatusBarOnly()
+        })
+        observerIDs.append(state.observe(.stash) { [weak self] in
+            guard let self else { return }
+            self.stashShelf.setEntries(self.state.stashEntries)
+            if !self.state.stashEntries.isEmpty && !self.stashVisible {
+                self.setStashVisible(true)
+            }
+            self.syncToolbarAndStatus()
+        })
+
+        taskListenerID = TaskQueue.shared.addChangeListener { [weak self] in
+            self?.syncStatusBarOnly()
+        }
+
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let closedObjectID = note.object.map { ObjectIdentifier($0 as AnyObject) }
+            MainActor.assumeIsolated {
+                guard let self, let closedObjectID else { return }
+                if self.batchRenameWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.batchRenameWindow = nil }
+                else if self.hashWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.hashWindow = nil }
+                else if self.matchSelectWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.matchSelectWindow = nil }
+                else if self.syncSelectWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.syncSelectWindow = nil }
+                else if self.compressWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.compressWindow = nil }
+                else if self.serverWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.serverWindow = nil }
+                else if self.cloudDriveController?.window.map(ObjectIdentifier.init) == closedObjectID { self.cloudDriveController = nil }
+                else if self.fileInfoWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.fileInfoWindow = nil }
+                else if self.convertImageWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.convertImageWindow = nil }
+                else if self.ghostDiffWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.ghostDiffWindow = nil
+                    self.presentNextQueuedGhostDiff()
+                }
+                else if self.timelineWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.timelineWindow = nil }
+                else if self.dedupeWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.dedupeWindow = nil }
+                else if self.autoInboxWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.autoInboxWindow = nil }
+            }
+        }
+    }
+
+    public func bootstrap() {
+        state.undoService.journal = state.aiCoordinator.journal
+        if state.tabs.isEmpty {
+            if let activeWS = state.activeWorkspace {
+                state.activateWorkspace(id: activeWS.id)
+                if let wl = activeWS.windowLayout {
+                    applyWorkspaceWindowLayout(wl)
+                }
+            } else {
+                let startURL = state.settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+                state.addTab(url: startURL)
+            }
+        }
+        layoutWindowSubtree()
+        mainSplitView.layoutSubtreeIfNeeded()
+        contentSplitView.layoutSubtreeIfNeeded()
+        sessionBaselineTabs = state.currentWorkspaceTabsSnapshot()
+        sessionBaselineLayout = captureCurrentWindowLayout()
+        applyThemeToAll()
+        reloadAllVisiblePanes()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        syncWorkspaceSwitcher()
+        if let activeURL = state.activePane?.currentURL {
+            sidebarView.highlightMatching(path: activeURL.isFileURL ? activeURL.path : activeURL.absoluteString)
+            if activeURL.isFileURL {
+                state.aiCoordinator.scheduleBackgroundIndex(for: activeURL, settings: state.settings.ai)
+            }
+        }
+        state.aiCoordinator.refreshAutoInboxWatchers(settings: state.settings.ai)
+        SystemIntegrationService.shared.startWatchingPendingMCPPlans()
+        SystemIntegrationService.shared.indexWorkspacesInSpotlight(state.settings.workspaces)
+        publishExternalContext()
+    }
+
+    private func publishExternalContext() {
+        let openDirs = state.tabs.flatMap { $0.panes.prefix($0.layout.paneCount).map(\.currentURL) }
+        SystemIntegrationService.shared.publishWorkspaceContext(
+            activeDirectory: state.activePane?.currentURL,
+            selection: activeSelection,
+            stash: state.stashEntries,
+            openDirectories: openDirs
+        )
+    }
+
+    // MARK: - 主题与 UI 同步
+
+    public func applyThemeToAll() {
+        let theme = state.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        toolbarView.applyTheme()
+        workspaceSwitcher.applyTheme()
+        workspacePopover?.applyTheme()
+        tabBarView.needsDisplay = true
+        sidebarView.applyTheme()
+        rightPanelContainer.applyTheme()
+        stashShelf.applyTheme()
+        statusBar.applyTheme()
+        let isMulti = (state.activeTab?.layout.paneCount ?? 1) > 1
+        workspaceGrid.applyTheme(isMultiPane: isMulti)
+        palette.applyTheme()
+        mainSplitView.needsDisplay = true
+        contentSplitView.needsDisplay = true
+        preferencesWindow?.applyTheme()
+        taskListWindow?.applyTheme()
+        cloudDriveController?.applyTheme()
+        ghostDiffWindow?.applyTheme()
+        syncWorkspace()
+    }
+
+    private func syncTabBar() {
+        tabBarView.setTabs(state.tabs, activeID: state.activeTabID)
+        layoutRightColumn()
+    }
+
+    private func syncWorkspace() {
+        guard let tab = state.activeTab else { return }
+        workspaceGrid.sync(
+            tab: tab,
+            alwaysShowHeaders: state.settings.alwaysShowPaneHeaders,
+            hasSidebar: sidebarVisible,
+            hasPreview: previewVisible
+        )
+        for pane in tab.panes.prefix(tab.layout.paneCount) {
+            if let pv = workspaceGrid.paneView(for: pane.id) {
+                let locKey = state.locationKey(forPane: pane)
+                let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
+                pv.updateLocationAppearance(
+                    colorHex: colorHex,
+                    mode: state.settings.locationIndicationMode,
+                    isExternalOrRemote: locKey != nil
+                )
+            }
+        }
+        previewPanel.setEntries(tab.activePane?.selectedEntries ?? [])
+        updateEmbeddedTerminalDirectoryIfNeeded(pane: tab.activePane)
+        refreshFolderBriefForVisiblePanes(tab: tab)
+        refreshSpatialClustersIfNeeded(tab: tab)
+        publishExternalContext()
+    }
+
+    private func refreshSpatialClustersIfNeeded(tab: WindowTab) {
+        for pane in tab.panes.prefix(tab.layout.paneCount)
+        where pane.viewMode == .spatial && pane.activeCloudAccountID == nil && pane.activeServerID == nil && pane.currentURL.isFileURL {
+            let pid = pane.id
+            let dir = pane.currentURL
+            let urls = pane.entries.map(\.url)
+            Task { [weak self] in
+                guard let self else { return }
+                let clusters = await self.state.aiCoordinator.clusterFiles(urls: urls)
+                await MainActor.run {
+                    guard self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.path == dir.path else { return }
+                    self.workspaceGrid.paneView(for: pid)?.browserView.spatialView.applyAsyncClusters(clusters)
+                }
+            }
+        }
+    }
+
+    private func refreshSpatialRelations(paneID: UUID, focus: FileEntry, directory: URL) {
+        Task { [weak self] in
+            guard let self else { return }
+            let edges = await self.state.aiCoordinator.findRelatedFiles(to: focus.url, inDirectory: directory, limit: 8)
+            await MainActor.run {
+                self.workspaceGrid.paneView(for: paneID)?.browserView.spatialView.applyAsyncRelations(edges, for: focus.url)
+            }
+        }
+    }
+
+    public static func buildMaterializePlan(for cluster: SemanticCluster, in directory: URL) -> AIActionPlan {
+        let targetDir = directory.appendingPathComponent(cluster.suggestedFolderName, isDirectory: true)
+        let dirExists = FileManager.default.fileExists(atPath: targetDir.path)
+        let shortTag = cluster.suggestedShortTag
+        var ops: [AIFileOperation] = []
+
+        if !dirExists {
+            ops.append(AIFileOperation(
+                kind: .createDirectory,
+                destinationURL: targetDir,
+                rationale: "物化语义簇「\(cluster.title)」目标目录",
+                confidence: 0.96
+            ))
+        }
+
+        let existingTags: [String]
+        if dirExists,
+           let values = try? targetDir.resourceValues(forKeys: [.tagNamesKey]),
+           let tags = values.tagNames {
+            existingTags = tags
+        } else {
+            existingTags = []
+        }
+
+        if !shortTag.isEmpty && !existingTags.contains(shortTag) {
+            ops.append(AIFileOperation(
+                kind: .updateFinderTags,
+                sourceURL: targetDir,
+                commentOrTags: existingTags + [shortTag],
+                rationale: "为新建目录自动添加超短识别标签「\(shortTag)」",
+                confidence: 0.96
+            ))
+        }
+
+        for src in cluster.urls {
+            ops.append(AIFileOperation(
+                kind: .move,
+                sourceURL: src,
+                destinationURL: targetDir.appendingPathComponent(src.lastPathComponent),
+                rationale: "将语义相关条目移入「\(cluster.suggestedFolderName)」",
+                confidence: 0.92
+            ))
+        }
+
+        return AIActionPlan(
+            origin: .spatialMaterialize,
+            title: "物化语义簇：\(cluster.title)",
+            summary: "拟在 \(directory.lastPathComponent) 创建「\(cluster.suggestedFolderName)」（标签：\(shortTag)）并归入 \(cluster.urls.count) 项",
+            providerName: "Gotoo 空间语义引擎",
+            isCloudSuggestion: false,
+            operations: ops
+        )
+    }
+
+    private func materializeCluster(_ cluster: SemanticCluster, in directory: URL) {
+        let plan = Self.buildMaterializePlan(for: cluster, in: directory)
+        presentGhostDiff(for: plan)
+    }
+
+    private func refreshFolderBriefForVisiblePanes(tab: WindowTab) {
+        guard state.settings.ai.showFolderBrief else { return }
+        for pane in tab.panes.prefix(tab.layout.paneCount)
+        where !pane.isSearching && pane.activeServerID == nil && pane.activeCloudAccountID == nil && pane.currentURL.isFileURL {
+            let pid = pane.id
+            let dir = pane.currentURL
+            let urls = pane.entries.map(\.url)
+            Task { [weak self] in
+                guard let self else { return }
+                let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
+                await MainActor.run {
+                    guard self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.path == dir.path else { return }
+                    self.workspaceGrid.paneView(for: pid)?.browserView.updateFolderBrief(brief)
+                }
+            }
+        }
+    }
+
+    private func syncToolbarAndStatus() {
+        let pane = state.activePane
+        let tab = state.activeTab
+        toolbarView.setSidebarVisible(sidebarVisible)
+        toolbarView.sync(
+            pane: pane,
+            tab: tab,
+            sidebarVisible: sidebarVisible,
+            previewVisible: previewVisible,
+            stashVisible: stashVisible,
+            stashCount: state.stashEntries.count,
+            rightPanelMode: rightPanelMode
+        )
+        if let pane {
+            let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
+            sidebarView.highlightMatching(path: highlightKey)
+        }
+        syncWorkspaceSwitcher()
+        syncStatusBarOnly()
+    }
+
+    private func syncStatusBarOnly() {
+        statusBar.update(
+            pane: state.activePane,
+            statusText: state.statusMessage,
+            activeTasks: TaskQueue.shared.activeCount,
+            totalTasks: TaskQueue.shared.tasks.count,
+            showHidden: state.settings.showHiddenFiles
+        )
+    }
+
+    // MARK: - 导航与同步浏览
+
+    public func navigate(to url: URL) {
+        guard let pane = state.activePane else { return }
+        navigatePane(pane.id, to: url)
+    }
+
+    public func navigatePane(
+        _ paneID: UUID,
+        to url: URL,
+        recordHistory: Bool = true,
+        propagateSync: Bool = true,
+        fromSync: Bool = false
+    ) {
+        spotlightSession.stop()
+        directorySearchCancellation?.cancel()
+        directorySearchToken = UUID()
+        remoteLoadTokenByPane[paneID] = UUID()
+
+        if let parsed = CloudLocationURL.parse(url) {
+            loadCloudDirectory(
+                paneID: paneID,
+                accountID: parsed.accountID,
+                folderID: parsed.remoteID,
+                folderName: nil,
+                recordHistory: recordHistory,
+                fromSync: fromSync
+            )
+            return
+        }
+
+        let std = url.isFileURL ? url.standardizedFileURL : url
+        if std.isFileURL {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: std.path, isDirectory: &isDir) else {
+                state.setStatus("路径不存在：\(std.path)", severity: .error)
+                return
+            }
+            if !isDir.boolValue {
+                NSWorkspace.shared.open(std)
+                return
+            }
+        }
+
+        var oldFolderName: String?
+        state.updatePane(id: paneID) { pane in
+            oldFolderName = pane.currentURL.lastPathComponent
+            if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
+                pane.backStack.append(pane.currentURL)
+                pane.forwardStack.removeAll()
+            }
+            pane.currentURL = std
+            pane.isSearching = false
+            pane.searchQuery = ""
+            pane.selection = []
+            pane.activeServerID = nil
+            pane.remotePath = nil
+            pane.activeCloudAccountID = nil
+            pane.cloudFolderID = nil
+            pane.cloudBreadcrumbs = []
+            pane.cloudErrorMessage = nil
+            if state.settings.rememberFolderSort {
+                let pref = state.settings.resolvedSortPreference(for: std)
+                pane.sortKey = pref.sortKey
+                pane.sortAscending = pref.sortAscending
+                pane.groupBy = pref.groupBy
+            }
+            pane.entries = FileService.loadEntries(
+                at: std,
+                showHidden: state.settings.showHiddenFiles,
+                sortKey: pane.sortKey,
+                ascending: pane.sortAscending,
+                folderPlacement: state.settings.folderPlacement,
+                customHiddenPatterns: state.settings.customHiddenPatterns
+            )
+        }
+        if !fromSync {
+            state.setActivePane(id: paneID)
+        }
+        state.recordRecentLocation(std)
+
+        // 双窗格同步浏览：若另一侧窗格也存在同名子目录或共同父目录，自动跟随导航（不抢占焦点）
+        if propagateSync, let tab = state.activeTab, tab.syncBrowsing, tab.layout.paneCount > 1,
+           let folder = oldFolderName {
+            let newName = std.lastPathComponent
+            for other in tab.panes.prefix(tab.layout.paneCount)
+            where other.id != paneID && other.activeCloudAccountID == nil && other.activeServerID == nil && other.currentURL.isFileURL {
+                let candidate = other.currentURL.appendingPathComponent(newName)
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+                    navigatePane(other.id, to: candidate, recordHistory: true, propagateSync: false, fromSync: true)
+                } else if std.lastPathComponent == other.currentURL.deletingLastPathComponent().lastPathComponent || newName != folder {
+                    let parent = other.currentURL.deletingLastPathComponent()
+                    if parent.lastPathComponent == newName {
+                        navigatePane(other.id, to: parent, recordHistory: true, propagateSync: false, fromSync: true)
+                    }
+                }
+            }
+        }
+
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        if std.isFileURL {
+            state.aiCoordinator.scheduleBackgroundIndex(for: std, settings: state.settings.ai)
+            if paneID == state.activePane?.id {
+                terminalPanel.updateActiveFolder(std, autoFollow: state.settings.embeddedTerminalFollowFolder)
+            }
+        }
+        let count = state.activePane?.entries.count ?? 0
+        state.setStatus("\(count) 个项目 · \(std.lastPathComponent)", severity: .info)
+    }
+
+    public func reloadPane(_ paneID: UUID) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        if let cloudID = pane.activeCloudAccountID {
+            let folderID = pane.cloudFolderID
+                ?? CloudLocationURL.parse(pane.currentURL)?.remoteID
+                ?? state.cloudAccount(id: cloudID)?.rootFolderID
+                ?? "root"
+            loadCloudDirectory(
+                paneID: paneID,
+                accountID: cloudID,
+                folderID: folderID,
+                folderName: pane.cloudBreadcrumbs.last?.name,
+                recordHistory: false,
+                fromSync: true
+            )
+            return
+        }
+        if let srvID = pane.activeServerID,
+           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+            loadRemoteDirectory(config: cfg, path: pane.remotePath ?? cfg.basePath, into: paneID)
+            return
+        }
+        if pane.isSearching {
+            performSearch(query: pane.searchQuery, scope: pane.searchScope)
+            return
+        }
+        state.updatePane(id: paneID) { p in
+            p.entries = FileService.loadEntries(
+                at: p.currentURL,
+                showHidden: state.settings.showHiddenFiles,
+                sortKey: p.sortKey,
+                ascending: p.sortAscending,
+                folderPlacement: state.settings.folderPlacement,
+                customHiddenPatterns: state.settings.customHiddenPatterns
+            )
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func reloadAllVisiblePanes() {
+        guard let tab = state.activeTab else { return }
+        for pane in tab.panes.prefix(tab.layout.paneCount) {
+            if pane.activeCloudAccountID != nil {
+                reloadPane(pane.id)
+            } else if pane.activeServerID == nil && !pane.isSearching && pane.currentURL.isFileURL {
+                state.updatePane(id: pane.id) { p in
+                    p.entries = FileService.loadEntries(
+                        at: p.currentURL,
+                        showHidden: state.settings.showHiddenFiles,
+                        sortKey: p.sortKey,
+                        ascending: p.sortAscending,
+                        folderPlacement: state.settings.folderPlacement,
+                        customHiddenPatterns: state.settings.customHiddenPatterns
+                    )
+                }
+            } else {
+                state.updatePane(id: pane.id) { p in
+                    p.entries = FileService.sortEntries(
+                        p.entries,
+                        by: p.sortKey,
+                        ascending: p.sortAscending,
+                        folderPlacement: state.settings.folderPlacement
+                    )
+                }
+            }
+        }
+    }
+
+    private func reloadVisiblePanesMatching(url: URL) {
+        guard let tab = state.activeTab else { return }
+        if let parsed = CloudLocationURL.parse(url) {
+            for pane in tab.panes.prefix(tab.layout.paneCount) {
+                if pane.activeCloudAccountID == parsed.accountID,
+                   (pane.cloudFolderID ?? CloudLocationURL.parse(pane.currentURL)?.remoteID) == parsed.remoteID {
+                    reloadPane(pane.id)
+                }
+            }
+            syncStatusBarOnly()
+            return
+        }
+        let target = url.standardizedFileURL.path
+        for pane in tab.panes.prefix(tab.layout.paneCount) {
+            if let accID = pane.activeCloudAccountID {
+                if target.contains("/CloudCache/\(accID.uuidString)/") {
+                    reloadPane(pane.id)
+                }
+                continue
+            }
+            guard pane.currentURL.isFileURL else { continue }
+            let cur = pane.currentURL.standardizedFileURL.path
+            if cur == target || target.hasPrefix(cur) || cur.hasPrefix(target) {
+                reloadPane(pane.id)
+            }
+            if pane.viewMode == .columns {
+                workspaceGrid.paneView(for: pane.id)?.browserView.columnsView.reloadColumnsMatching(url: url)
+            }
+        }
+        syncStatusBarOnly()
+    }
+
+    public func goBack(paneID: UUID? = nil) {
+        let pid = paneID ?? state.activePane?.id
+        guard let pid, let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+              let prev = pane.backStack.last else { return }
+        state.updatePane(id: pid) { p in
+            p.forwardStack.append(p.currentURL)
+            p.backStack.removeLast()
+        }
+        navigatePane(pid, to: prev, recordHistory: false)
+    }
+
+    public func goForward(paneID: UUID? = nil) {
+        let pid = paneID ?? state.activePane?.id
+        guard let pid, let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+              let next = pane.forwardStack.last else { return }
+        state.updatePane(id: pid) { p in
+            p.backStack.append(p.currentURL)
+            p.forwardStack.removeLast()
+        }
+        navigatePane(pid, to: next, recordHistory: false)
+    }
+
+    public func goUp(paneID: UUID? = nil) {
+        let pid = paneID ?? state.activePane?.id
+        guard let pid, let pane = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+        if let cloudID = pane.activeCloudAccountID, pane.cloudBreadcrumbs.count > 1 {
+            let parentCrumb = pane.cloudBreadcrumbs[pane.cloudBreadcrumbs.count - 2]
+            loadCloudDirectory(
+                paneID: pid,
+                accountID: cloudID,
+                folderID: parentCrumb.id,
+                folderName: parentCrumb.name,
+                recordHistory: true
+            )
+            return
+        }
+        if let srvID = pane.activeServerID,
+           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+            let curRemote = pane.remotePath ?? "/"
+            let trimmed = curRemote == "/" ? "/" : (curRemote as NSString).deletingLastPathComponent
+            let parentRemote = trimmed.isEmpty ? "/" : trimmed
+            guard parentRemote != curRemote else { return }
+            loadRemoteDirectory(config: cfg, path: parentRemote, into: pid)
+            return
+        }
+        guard pane.currentURL.isFileURL else { return }
+        let parent = pane.currentURL.deletingLastPathComponent()
+        guard parent.path != pane.currentURL.path else { return }
+        navigatePane(pid, to: parent)
+    }
+
+    public func refresh() {
+        guard let pid = state.activePane?.id else { return }
+        reloadPane(pid)
+        state.setStatus("已刷新", severity: .info)
+    }
+
+    public func openEntry(_ entry: FileEntry, inPane paneID: UUID) {
+        if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+           let cloudID = pane.activeCloudAccountID ?? CloudLocationURL.parse(entry.url)?.accountID {
+            openCloudEntry(entry, accountID: cloudID, inPane: paneID)
+            return
+        }
+        if entry.isRemote {
+            guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+                  let srvID = pane.activeServerID,
+                  let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) else { return }
+            if entry.isDirectory {
+                let remotePath = entry.url.path.isEmpty ? "/" : entry.url.path
+                loadRemoteDirectory(config: cfg, path: remotePath, into: paneID)
+            } else {
+                openRemoteFilePreview(entry: entry, config: cfg)
+            }
+            return
+        }
+        if entry.isDirectory && !entry.isPackage {
+            navigatePane(paneID, to: entry.url)
+        } else {
+            NSWorkspace.shared.open(entry.url)
+        }
+    }
+
+    public func cycleActivePane(reverse: Bool = false) {
+        state.cycleActivePane(reverse: reverse)
+        workspaceGrid.activePaneView(for: state.activeTab)?.browserView.focusContentView()
+    }
+
+    public func swapDualPanes() {
+        state.swapFirstTwoPanes()
+    }
+
+    public func syncFolderToOtherPane() {
+        state.syncActiveFolderToOtherPane()
+        reloadAllVisiblePanes()
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func toggleMaximizeActivePane() {
+        guard let pid = state.activePane?.id else { return }
+        workspaceGrid.toggleMaximize(paneID: pid)
+        syncWorkspace()
+    }
+
+    public func openQuickFilter() {
+        workspaceGrid.activePaneView(for: state.activeTab)?.browserView.openQuickFilter()
+    }
+
+    // MARK: - 视图 / 排序 / 面板显隐
+
+    public func setViewMode(_ mode: ViewMode, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id else { return }
+        state.updatePane(id: pid) { $0.viewMode = mode }
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    private func persistSortPreferenceIfEnabled(for pane: PaneState) {
+        guard state.settings.rememberFolderSort, !pane.isSearching else { return }
+        let pref = FolderSortPreference(
+            sortKey: pane.sortKey,
+            sortAscending: pane.sortAscending,
+            groupBy: pane.groupBy
+        )
+        let targetURL = pane.currentURL
+        state.updateSettings { s in
+            s.setFolderSortPreference(pref, for: targetURL)
+        }
+    }
+
+    public func sortBy(_ key: SortKey, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id else { return }
+        var updatedPane: PaneState?
+        state.updatePane(id: pid) { pane in
+            if pane.sortKey == key {
+                pane.sortAscending.toggle()
+            } else {
+                pane.sortKey = key
+                pane.sortAscending = key.defaultAscending
+            }
+            pane.entries = FileService.sortEntries(
+                pane.entries,
+                by: pane.sortKey,
+                ascending: pane.sortAscending,
+                folderPlacement: state.settings.folderPlacement
+            )
+            updatedPane = pane
+        }
+        if let p = updatedPane {
+            persistSortPreferenceIfEnabled(for: p)
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        if let p = state.activePane {
+            state.setStatus("按\(p.sortKey.rawValue)\(p.sortAscending ? "升序" : "降序")", severity: .info)
+        }
+    }
+
+    public func setSortAscending(_ ascending: Bool, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id else { return }
+        var updatedPane: PaneState?
+        state.updatePane(id: pid) { pane in
+            pane.sortAscending = ascending
+            pane.entries = FileService.sortEntries(
+                pane.entries,
+                by: pane.sortKey,
+                ascending: pane.sortAscending,
+                folderPlacement: state.settings.folderPlacement
+            )
+            updatedPane = pane
+        }
+        if let p = updatedPane {
+            persistSortPreferenceIfEnabled(for: p)
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        if let p = state.activePane {
+            state.setStatus("按\(p.sortKey.rawValue)\(p.sortAscending ? "升序" : "降序")", severity: .info)
+        }
+    }
+
+    public func toggleSortDirection(paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id,
+              let current = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+        setSortAscending(!current.sortAscending, paneID: pid)
+    }
+
+    public func setGroupBy(_ groupBy: GroupByKey, paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id else { return }
+        var updatedPane: PaneState?
+        state.updatePane(id: pid) { pane in
+            pane.groupBy = groupBy
+            updatedPane = pane
+        }
+        if let p = updatedPane {
+            persistSortPreferenceIfEnabled(for: p)
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus(groupBy == .none ? "已取消分组显示" : "已按\(groupBy.rawValue)分组显示", severity: .info)
+    }
+
+    public func toggleGroupByKind(paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id,
+              let current = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+        setGroupBy(current.groupBy == .kind ? .none : .kind, paneID: pid)
+    }
+
+    public func setFolderPlacement(_ placement: FolderPlacement) {
+        state.updateSettings { $0.folderPlacement = placement }
+        reloadAllVisiblePanes()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("文件夹位置：\(placement.rawValue)", severity: .info)
+    }
+
+    public func toggleRememberFolderSort() {
+        state.updateSettings { $0.rememberFolderSort.toggle() }
+        let on = state.settings.rememberFolderSort
+        if on, let p = state.activePane {
+            persistSortPreferenceIfEnabled(for: p)
+        }
+        state.setStatus(on ? "已开启按文件夹记住排序" : "已关闭按文件夹记住排序", severity: .info)
+    }
+
+    public func saveCurrentSortAsDefault() {
+        guard let pane = state.activePane else { return }
+        state.updateSettings { s in
+            s.defaultSortKey = pane.sortKey
+            s.defaultSortAscending = pane.sortAscending
+            s.defaultGroupBy = pane.groupBy
+        }
+        state.applyGlobalSortDefaults(applyToActivePane: false)
+        let grpText = pane.groupBy == .none ? "" : " · 按\(pane.groupBy.rawValue)分组"
+        state.setStatus("已将「\(pane.sortKey.rawValue)\(pane.sortAscending ? "升序" : "降序")\(grpText)」设为全局默认", severity: .success)
+    }
+
+    public func resetFolderSortToDefault(paneID: UUID? = nil) {
+        guard let pid = paneID ?? state.activePane?.id,
+              let pane = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+        let targetURL = pane.currentURL
+        state.updateSettings { $0.clearFolderSortPreference(for: targetURL) }
+        let def = state.settings.defaultSortPreference
+        state.updatePane(id: pid) { p in
+            p.sortKey = def.sortKey
+            p.sortAscending = def.sortAscending
+            p.groupBy = def.groupBy
+            p.entries = FileService.sortEntries(
+                p.entries,
+                by: p.sortKey,
+                ascending: p.sortAscending,
+                folderPlacement: state.settings.folderPlacement
+            )
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("已恢复当前目录为默认排序", severity: .info)
+    }
+
+    public func setPaneLayout(_ layout: PaneLayout) {
+        state.setActiveTabLayout(layout)
+        state.setStatus("窗格布局：\(layout.displayName)", severity: .info)
+    }
+
+    public func cyclePaneLayout() {
+        let all = PaneLayout.allCases
+        let current = state.activeTab?.layout ?? .single
+        let idx = all.firstIndex(of: current) ?? 0
+        let next = all[(idx + 1) % all.count]
+        setPaneLayout(next)
+    }
+
+    public func toggleSidebar() {
+        sidebarVisible.toggle()
+        state.updateSettings { $0.showSidebar = sidebarVisible }
+        let dur = state.settings.motionSpeed.effectiveDuration
+        if dur > 0 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = dur
+                sidebarView.animator().isHidden = !sidebarVisible
+            }
+        } else {
+            sidebarView.isHidden = !sidebarVisible
+        }
+        if sidebarVisible {
+            mainSplitView.setPosition(CGFloat(state.settings.sidebarWidth), ofDividerAt: 0)
+        }
+        toolbarView.setSidebarVisible(sidebarVisible)
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        layoutRightColumn()
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func togglePreview() {
+        if previewVisible && rightPanelMode == .terminal {
+            rightPanelMode = .preview
+            rightPanelContainer.setMode(.preview, notify: false)
+            syncWorkspace()
+            syncToolbarAndStatus()
+            return
+        }
+        let nextVisible = !previewVisible
+        if nextVisible {
+            rightPanelMode = .preview
+            rightPanelContainer.setMode(.preview, notify: false)
+        }
+        setRightPanelVisible(nextVisible)
+    }
+
+    private func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
+        previewVisible = visible
+        state.updateSettings { $0.showPreview = visible }
+        let dur = state.settings.motionSpeed.effectiveDuration
+        if dur > 0 {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = dur
+                rightPanelContainer.animator().isHidden = !visible
+            }
+        } else {
+            rightPanelContainer.isHidden = !visible
+        }
+        if visible {
+            let baseW = CGFloat(state.settings.previewWidth)
+            let desiredW = preferredMinWidth.map { max(baseW, $0) } ?? baseW
+            let maxAllowed = max(DesignTokens.previewMinWidth, contentSplitView.bounds.width - DesignTokens.centerMinWidth)
+            let clampedW = min(maxAllowed, desiredW)
+            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - clampedW), ofDividerAt: 0)
+        }
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func toggleStashShelf() {
+        setStashVisible(!stashVisible)
+    }
+
+    private func setStashVisible(_ visible: Bool) {
+        stashVisible = visible
+        layoutWindowSubtree()
+        syncToolbarAndStatus()
+    }
+
+    // MARK: - 搜索
+
+    public func focusSearchField() { toolbarView.focusSearch() }
+    public func focusPathEditor() { toolbarView.focusPathEditor() }
+
+    public func performSearch(query: String, scope: SearchScope) {
+        guard let pane = state.activePane else { return }
+        let pid = pane.id
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if trimmed.isEmpty {
+            spotlightSession.stop()
+            directorySearchCancellation?.cancel()
+            directorySearchToken = UUID()
+            state.updatePane(id: pid) { p in
+                p.isSearching = false
+                p.searchQuery = ""
+                p.searchScope = scope
+            }
+            reloadPane(pid)
+            return
+        }
+
+        state.updatePane(id: pid) { p in
+            p.isSearching = true
+            p.searchQuery = trimmed
+            p.searchScope = scope
+        }
+
+        if let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            spotlightSession.stop()
+            state.setStatus("正在云端搜索「\(trimmed)」…", severity: .info)
+            Task { [weak self] in
+                guard let self else { return }
+                let res = await self.state.cloudDriveService.search(account: account, query: trimmed)
+                await MainActor.run {
+                    guard self.directorySearchToken == token else { return }
+                    switch res {
+                    case .success(let items):
+                        let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                        let sorted = FileService.sortEntries(
+                            items,
+                            by: activeP?.sortKey ?? .name,
+                            ascending: activeP?.sortAscending ?? true,
+                            folderPlacement: self.state.settings.folderPlacement
+                        )
+                        self.state.updatePane(id: pid) { p in
+                            p.entries = sorted
+                            p.cloudErrorMessage = nil
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus("云端搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                    case .failure(let err):
+                        self.state.updatePane(id: pid) { $0.cloudErrorMessage = err.message }
+                        self.state.setStatus("云端搜索失败：\(err.message)", severity: .error)
+                    }
+                }
+            }
+            return
+        }
+
+        if scope == .spotlight {
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            spotlightSession.search(queryText: trimmed, scopeURL: nil) { [weak self] results in
+                guard let self, self.directorySearchToken == token else { return }
+                let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                let sorted = FileService.sortEntries(
+                    results,
+                    by: activeP?.sortKey ?? .name,
+                    ascending: activeP?.sortAscending ?? true,
+                    folderPlacement: self.state.settings.folderPlacement
+                )
+                self.state.updatePane(id: pid) { $0.entries = sorted }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("Spotlight 命中 \(sorted.count) 项", severity: .info)
+            }
+        } else if scope == .semantic {
+            let rootURL = pane.currentURL
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            spotlightSession.stop()
+            toolbarView.setAIActivity(true)
+            Task { [weak self] in
+                guard let self else { return }
+                await self.state.aiCoordinator.indexStore?.indexDirectory(
+                    rootURL, settings: self.state.settings.ai, recursive: true, maxFiles: 400, respectAllowedRoots: true
+                )
+                let hits = await self.state.aiCoordinator.searchSemantic(query: trimmed, scopeDirectory: nil, limit: 80)
+                let entries = hits.map { FileService.makeEntry(for: $0.url) }
+                await MainActor.run {
+                    self.toolbarView.setAIActivity(false)
+                    guard self.directorySearchToken == token else { return }
+                    self.state.updatePane(id: pid) { $0.entries = entries }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    self.state.setStatus("语义检索「\(trimmed)」命中 \(entries.count) 项", severity: .info)
+                }
+            }
+        } else {
+            let parsed = SearchQuery(rawQuery: trimmed)
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            let cancelToken = CancellationToken()
+            directorySearchCancellation = cancelToken
+            spotlightSession.stop()
+            let rootURL = pane.currentURL
+            let showHidden = state.settings.showHiddenFiles
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let hits = SearchService.searchDirectory(
+                    at: rootURL,
+                    query: parsed,
+                    showHidden: showHidden,
+                    isCancelled: { cancelToken.isCancelled }
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
+                    let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                    let sorted = FileService.sortEntries(
+                        hits,
+                        by: activeP?.sortKey ?? .name,
+                        ascending: activeP?.sortAscending ?? true,
+                        folderPlacement: self.state.settings.folderPlacement
+                    )
+                    self.state.updatePane(id: pid) { $0.entries = sorted }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    self.state.setStatus("搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                }
+            }
+        }
+    }
+
+    // MARK: - 选择与 Quick Look
+
+    private func handleSelectionChanged(paneID: UUID, entries: [FileEntry]) {
+        state.updatePane(id: paneID) { $0.selection = Set(entries.map(\.url)) }
+        if paneID == state.activePane?.id {
+            previewPanel.setEntries(entries)
+            syncStatusBarOnly()
+            if QLPreviewPanel.sharedPreviewPanelExists(),
+               let panel = QLPreviewPanel.shared(),
+               panel.isVisible {
+                panel.reloadData()
+            }
+        }
+    }
+
+    public func selectAllEntries() {
+        workspaceGrid.activePaneView(for: state.activeTab)?.browserView.selectAllEntries()
+    }
+
+    public func deselectAllEntries() {
+        workspaceGrid.activePaneView(for: state.activeTab)?.browserView.deselectAllEntries()
+    }
+
+    public func invertSelection() {
+        workspaceGrid.activePaneView(for: state.activeTab)?.browserView.invertSelection()
+    }
+
+    public func selectSameType() {
+        workspaceGrid.activePaneView(for: state.activeTab)?.browserView.selectSameType()
+    }
+
+    public func toggleQuickLookPanel() {
+        guard let panel = QLPreviewPanel.shared() else { return }
+        if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
+            panel.orderOut(nil)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    // MARK: - 文件操作（全量接入撤销栈与任务队列）
+
+    private var activeSelection: [FileEntry] {
+        state.activePane?.selectedEntries ?? []
+    }
+
+    public func newTab() {
+        let active = state.activePane
+        let cur = active?.currentURL
+        let tab = state.addTab(url: cur)
+        if let active, let firstPaneID = tab.panes.first?.id {
+            if active.activeCloudAccountID != nil || active.activeServerID != nil {
+                state.updatePane(id: firstPaneID) { p in
+                    p.activeCloudAccountID = active.activeCloudAccountID
+                    p.cloudFolderID = active.cloudFolderID
+                    p.cloudBreadcrumbs = active.cloudBreadcrumbs
+                    p.cloudErrorMessage = active.cloudErrorMessage
+                    p.activeServerID = active.activeServerID
+                    p.remotePath = active.remotePath
+                    p.entries = active.entries
+                }
+            }
+        }
+        reloadAllVisiblePanes()
+        syncWorkspace()
+    }
+
+    public func closeCurrentTab() {
+        guard let id = state.activeTabID else { return }
+        state.closeTab(id: id)
+        reloadAllVisiblePanes()
+        syncWorkspace()
+    }
+
+    public func newFolder() {
+        guard let pane = state.activePane else { return }
+        guard let name = promptInput(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+        if let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let parentID = pane.cloudFolderID ?? account.rootFolderID
+            createCloudFolder(name: name, account: account, parentFolderID: parentID, paneID: pane.id)
+            return
+        }
+        if let srvID = pane.activeServerID,
+           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+            createRemoteDirectory(name: name, config: cfg, parentRemotePath: pane.remotePath ?? "/", paneID: pane.id)
+            return
+        }
+        let dir = pane.currentURL
+        switch FileService.createNewFolder(at: dir, name: name) {
+        case .success(let created):
+            state.undoService.record(.createdCopies([created], label: "新建文件夹 \(name)"))
+            state.setStatus("已创建文件夹：\(name)", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func newFile() {
+        guard let pane = state.activePane else { return }
+        if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
+            state.setStatus("云端/远程目录不支持直接新建空白文件，请上传本地文件", severity: .info)
+            return
+        }
+        let dir = pane.currentURL
+        guard let name = promptInput(title: "新建文件", message: "输入文件名（含扩展名）", initial: "untitled.txt") else { return }
+        switch FileService.createNewFile(at: dir, name: name) {
+        case .success(let created):
+            state.undoService.record(.createdCopies([created], label: "新建文件 \(name)"))
+            state.setStatus("已创建文件：\(name)", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func newFolderWithSelection() {
+        guard let pane = state.activePane else { return }
+        if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
+            state.setStatus("云端/远程目录暂不支持用所选项目新建文件夹", severity: .info)
+            return
+        }
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        guard let name = promptInput(title: "用所选项目新建文件夹", message: "将 \(sel.count) 项移入新文件夹：", initial: "新建文件夹") else { return }
+        newFolderWithSelection(named: name)
+    }
+
+    public func newFolderWithSelection(named folderName: String) {
+        guard let pane = state.activePane else { return }
+        if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
+            state.setStatus("云端/远程目录暂不支持用所选项目新建文件夹", severity: .info)
+            return
+        }
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        let dir = pane.currentURL
+        switch FileService.newFolderWithSelectionMoving(sel, in: dir, folderName: folderName) {
+        case .success(let result):
+            if !result.moved.isEmpty {
+                state.undoService.record(.moves(result.moved, label: "用所选项目新建文件夹 \(result.folder.lastPathComponent)"))
+            }
+            state.setStatus("已移入新文件夹：\(result.folder.lastPathComponent)", severity: .success)
+            reloadPane(pane.id)
+            let createdSelection: Set<URL> = [result.folder]
+            state.updatePane(id: pane.id) { $0.selection = createdSelection }
+            workspaceGrid.paneView(for: pane.id)?.browserView.selectURLs(createdSelection)
+            syncWorkspace()
+            syncToolbarAndStatus()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func renameSelected() {
+        if let pane = state.activePane,
+           pane.activeCloudAccountID == nil,
+           pane.activeServerID == nil,
+           (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns),
+           let pv = workspaceGrid.activePaneView(for: state.activeTab),
+           pv.browserView.startInlineRename() {
+            return
+        }
+        if let pane = state.activePane, pane.activeServerID != nil {
+            renameRemoteEntry()
+            return
+        }
+        guard let first = activeSelection.first else {
+            state.setStatus("请先选择要重命名的条目", severity: .error)
+            return
+        }
+        if let pane = state.activePane,
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            guard let newName = promptInput(title: "重命名云端项目", message: "当前名称：\(first.name)", initial: first.name) else { return }
+            renameCloudEntry(first, to: newName, account: account, paneID: pane.id)
+            return
+        }
+        guard let newName = promptInput(title: "重命名", message: "当前名称：\(first.name)", initial: first.name) else { return }
+        commitInlineRename(entry: first, to: newName, paneID: state.activePane?.id)
+    }
+
+    private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
+        if let pid = paneID,
+           let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            renameCloudEntry(entry, to: newName, account: account, paneID: pid)
+            return
+        }
+        if let parsed = CloudLocationURL.parse(entry.url),
+           let account = state.cloudAccount(id: parsed.accountID) {
+            renameCloudEntry(entry, to: newName, account: account, paneID: paneID)
+            return
+        }
+        switch FileService.rename(entry, to: newName) {
+        case .success(let newURL):
+            state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
+            state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
+            if let pid = paneID { reloadPane(pid) }
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    private func commitInlineRenameInColumn(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) {
+        if depth == 0 {
+            commitInlineRename(entry: entry, to: newName, paneID: paneID)
+            return
+        }
+        switch FileService.rename(entry, to: newName) {
+        case .success(let newURL):
+            state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
+            state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
+            if let pv = workspaceGrid.paneView(for: paneID) {
+                let parentDir = entry.url.deletingLastPathComponent()
+                pv.browserView.columnsView.reloadColumn(at: depth, directory: parentDir, selecting: newURL)
+                let updatedSelection = pv.browserView.columnsView.selectedEntries
+                handleSelectionChanged(paneID: paneID, entries: updatedSelection)
+            } else {
+                reloadPane(paneID)
+            }
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func copySelected() {
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        state.clipboardService.copy(sel.map(\.url))
+        state.setStatus("已拷贝 \(sel.count) 个项目", severity: .info)
+    }
+
+    public func cutSelected() {
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        state.clipboardService.cut(sel.map(\.url))
+        state.setStatus("已剪切 \(sel.count) 个项目（粘贴时移动）", severity: .info)
+    }
+
+    public func pasteHere(forceMove: Bool = false) {
+        guard let pane = state.activePane else { return }
+        let urls = state.clipboardService.effectiveURLs()
+        guard !urls.isEmpty else {
+            state.setStatus("剪贴板中没有文件", severity: .info)
+            return
+        }
+        let mode = state.clipboardService.effectiveModeForPaste(forceMove: forceMove)
+        let isMove = (mode == .cut)
+
+        if let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let folderID = pane.cloudFolderID ?? account.rootFolderID
+            let localFiles = urls.filter { $0.isFileURL }
+            let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
+            if !localFiles.isEmpty {
+                uploadLocalURLsToCloud(localFiles, account: account, folderID: folderID, paneID: pane.id)
+            }
+            if !cloudURLs.isEmpty {
+                if isMove {
+                    moveCloudURLs(cloudURLs, toAccount: account, folderID: folderID, paneID: pane.id)
+                    state.clipboardService.consumeCut()
+                } else {
+                    state.setStatus("云端目录间暂不支持直接粘贴复制，可使用移动", severity: .info)
+                }
+            }
+            return
+        }
+
+        guard pane.activeServerID == nil, pane.currentURL.isFileURL else {
+            state.setStatus("当前远程目录不支持剪贴板粘贴", severity: .info)
+            return
+        }
+
+        let dir = pane.currentURL
+        let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
+        let localURLs = urls.filter { $0.isFileURL }
+        if !cloudURLs.isEmpty {
+            downloadCloudURLs(cloudURLs, toLocalDirectory: dir)
+        }
+        if !localURLs.isEmpty {
+            let entries = localURLs.map { FileService.makeEntry(for: $0) }
+            enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dir)
+            state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
+        }
+        if isMove {
+            state.clipboardService.consumeCut()
+        }
+    }
+
+    private func resolveTransferBatches(urls: [URL], destination: URL) -> [(policy: ConflictPolicy, urls: [URL])] {
+        if let fixed = state.settings.defaultConflictPolicy.directPolicy {
+            return [(fixed, urls)]
+        }
+        let conflicts = FileService.detectConflicts(sources: urls, destination: destination)
+        if conflicts.isEmpty {
+            return [(.keepBoth, urls)]
+        }
+
+        let conflictMap = Dictionary(
+            conflicts.map { ($0.source.standardizedFileURL.path, $0.existing) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var buckets: [(ConflictPolicy, [URL])] = []
+        var nonConflicting: [URL] = []
+        for u in urls where conflictMap[u.standardizedFileURL.path] == nil {
+            nonConflicting.append(u)
+        }
+        if !nonConflicting.isEmpty {
+            buckets.append((.keepBoth, nonConflicting))
+        }
+
+        var remaining = conflicts.count - 1
+        var cachedApplyAllPolicy: ConflictPolicy?
+        for (src, existing) in conflicts {
+            let policy: ConflictPolicy
+            if let cached = cachedApplyAllPolicy {
+                policy = cached
+            } else {
+                let res = ConflictResolutionWindowController.presentModal(
+                    source: src,
+                    existing: existing,
+                    remainingCount: remaining
+                )
+                let chosen: ConflictPolicy
+                switch res.decision {
+                case .cancel:
+                    state.setStatus("已取消传输", severity: .info)
+                    return []
+                case .overwrite: chosen = .overwrite
+                case .keepBoth: chosen = .keepBoth
+                case .skip: chosen = .skip
+                }
+                if res.applyToAll {
+                    cachedApplyAllPolicy = chosen
+                }
+                policy = chosen
+            }
+            if policy != .skip {
+                buckets.append((policy, [src]))
+            }
+            remaining -= 1
+        }
+        return buckets
+    }
+
+    public func undoLastFileOp() {
+        switch state.undoService.undo() {
+        case .success(let msg):
+            state.setStatus(msg, severity: .success)
+            reloadAllVisiblePanes()
+            syncWorkspace()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func redoLastFileOp() {
+        switch state.undoService.redo() {
+        case .success(let msg):
+            state.setStatus(msg, severity: .success)
+            reloadAllVisiblePanes()
+            syncWorkspace()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func duplicateSelected() {
+        if let pane = state.activePane, (pane.activeCloudAccountID != nil || pane.activeServerID != nil) {
+            state.setStatus("云端/远程目录暂不支持制作副本", severity: .info)
+            return
+        }
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        switch FileService.duplicate(sel) {
+        case .success(let created):
+            state.undoService.record(.createdCopies(created, label: "制作副本 \(created.count) 项"))
+            state.setStatus("已制作副本 \(created.count) 项", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func moveToTrash() {
+        if let pane = state.activePane,
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let sel = activeSelection
+            guard !sel.isEmpty else { return }
+            trashCloudEntries(sel, account: account, paneID: pane.id)
+            return
+        }
+        if let pane = state.activePane, pane.activeServerID != nil {
+            deleteRemoteEntry()
+            return
+        }
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        if state.settings.confirmDelete {
+            let alert = NSAlert()
+            alert.messageText = "移到废纸篓？"
+            alert.informativeText = "将把 \(sel.count) 个项目移到废纸篓：\(sel.prefix(5).map(\.name).joined(separator: "、"))"
+            alert.addButton(withTitle: "移到废纸篓")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        switch FileService.trashURLsReturningTrashed(sel.map(\.url)) {
+        case .success(let trashedPairs):
+            if !trashedPairs.isEmpty {
+                state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+            }
+            state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func deleteDirectly() {
+        if let pane = state.activePane,
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let sel = activeSelection
+            guard !sel.isEmpty else { return }
+            deleteCloudEntriesPermanently(sel, account: account, paneID: pane.id)
+            return
+        }
+        if let pane = state.activePane, pane.activeServerID != nil {
+            deleteRemoteEntry()
+            return
+        }
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "永久删除 \(sel.count) 个项目？"
+        alert.informativeText = "此操作不可恢复，将直接从磁盘抹除。"
+        alert.addButton(withTitle: "立即删除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        switch FileService.delete(sel, directly: true) {
+        case .success:
+            state.setStatus("已永久删除 \(sel.count) 项", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    private func transferToOtherPane(from paneID: UUID, isMove: Bool) {
+        guard let tab = state.activeTab, tab.layout.paneCount > 1 else { return }
+        let panes = Array(tab.panes.prefix(tab.layout.paneCount))
+        guard let srcIdx = panes.firstIndex(where: { $0.id == paneID }) else { return }
+        let src = panes[srcIdx]
+        let dst = panes[(srcIdx + 1) % panes.count]
+        let entries = src.selectedEntries
+        guard !entries.isEmpty else {
+            state.setStatus("请先选择要传输的项目", severity: .error)
+            return
+        }
+
+        // 云端目标：本地 -> 云端上传 或 同账号云端移动
+        if let dstCloudID = dst.activeCloudAccountID,
+           let dstAccount = state.cloudAccount(id: dstCloudID) {
+            let dstFolderID = dst.cloudFolderID ?? dstAccount.rootFolderID
+            if src.activeCloudAccountID == nil && src.activeServerID == nil {
+                uploadLocalURLsToCloud(entries.map(\.url), account: dstAccount, folderID: dstFolderID, paneID: dst.id)
+                return
+            }
+            if src.activeCloudAccountID == dstCloudID, isMove {
+                moveCloudEntries(entries, toAccount: dstAccount, folderID: dstFolderID, paneID: dst.id, sourcePaneID: src.id)
+                return
+            }
+            state.setStatus("暂不支持跨云端账号直接传输，请先下载到本地", severity: .info)
+            return
+        }
+
+        // 云端源 -> 本地目标下载
+        if let srcCloudID = src.activeCloudAccountID,
+           let srcAccount = state.cloudAccount(id: srcCloudID) {
+            guard dst.activeServerID == nil && dst.currentURL.isFileURL else {
+                state.setStatus("目标窗格不支持接收云端下载", severity: .error)
+                return
+            }
+            let files = entries.filter { !$0.isDirectory }
+            guard !files.isEmpty else {
+                state.setStatus("请选择文件进行下载（暂不支持直接下载整个云端文件夹）", severity: .info)
+                return
+            }
+            for entry in files {
+                let rawName = state.cloudDriveService.resolvedDownloadFilename(account: srcAccount, entry: entry)
+                let safeName = sanitizedLocalDownloadFilename(rawName)
+                let target = FileService.uniqueTarget(dst.currentURL, safeName)
+                guard target.deletingLastPathComponent().standardizedFileURL == dst.currentURL.standardizedFileURL else {
+                    continue
+                }
+                state.cloudDriveService.downloadWithTaskQueue(account: srcAccount, entry: entry, to: target)
+            }
+            state.setStatus("已加入任务队列：下载 \(files.count) 项 → \(dst.currentURL.lastPathComponent)", severity: .info)
+            return
+        }
+
+        guard dst.activeServerID == nil, dst.currentURL.isFileURL else {
+            state.setStatus("目标窗格不是本地目录", severity: .error)
+            return
+        }
+        enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dst.currentURL)
+        state.setStatus("已加入任务队列：\(isMove ? "移动" : "复制")到 \(dst.currentURL.lastPathComponent)", severity: .info)
+    }
+
+    private func transferStashHere(isMove: Bool) {
+        guard let pane = state.activePane else { return }
+        let items = state.stashEntries
+        guard !items.isEmpty else { return }
+        if let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let localURLs = items.map(\.url).filter { $0.isFileURL }
+            guard !localURLs.isEmpty else {
+                state.setStatus("暂存架中没有可上传的本地文件", severity: .info)
+                return
+            }
+            uploadLocalURLsToCloud(localURLs, account: account, folderID: pane.cloudFolderID ?? account.rootFolderID, paneID: pane.id)
+            if isMove { state.clearStash() }
+            return
+        }
+        guard pane.activeServerID == nil, pane.currentURL.isFileURL else {
+            state.setStatus("当前远程目录不支持传输暂存架项目", severity: .info)
+            return
+        }
+        let dir = pane.currentURL
+        let cloudURLs = items.map(\.url).filter { CloudLocationURL.parse($0) != nil }
+        let localItems = items.filter { $0.url.isFileURL && !$0.isRemote }
+        if !cloudURLs.isEmpty {
+            downloadCloudURLs(cloudURLs, toLocalDirectory: dir)
+        }
+        if !localItems.isEmpty {
+            enqueueTransferWithConflictCheck(entries: localItems, isMove: isMove, destination: dir)
+        }
+        if isMove { state.clearStash() }
+        state.setStatus("暂存架 \(items.count) 项已加入任务队列", severity: .info)
+    }
+
+    public func pasteClipboardIntoStash() {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            let entries = urls.filter { FileManager.default.fileExists(atPath: $0.path) }.map { FileService.makeEntry(for: $0) }
+            if !entries.isEmpty {
+                state.addToStash(entries)
+                state.setStatus("已从剪贴板添加 \(entries.count) 个文件到暂存架", severity: .success)
+                return
+            }
+        }
+        if let img = NSImage(pasteboard: pb),
+           let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooStashClipboard", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = "yyyyMMdd_HHmmss"
+            let url = FileService.uniqueTarget(dir, "剪贴板图片_\(df.string(from: Date())).png")
+            do {
+                try png.write(to: url, options: .atomic)
+                state.addToStash([FileService.makeEntry(for: url)])
+                state.setStatus("已捕获剪贴板图片至暂存架：\(url.lastPathComponent)", severity: .success)
+                return
+            } catch {
+                state.setStatus("写入剪贴板图片失败：\(error.localizedDescription)", severity: .error)
+                return
+            }
+        }
+        state.setStatus("剪贴板中没有文件或图片可暂存", severity: .info)
+    }
+
+    private func handleDrop(urls: [URL], to dest: URL, forceCopy: Bool, paneID: UUID) {
+        if let parsedDest = CloudLocationURL.parse(dest),
+           let account = state.cloudAccount(id: parsedDest.accountID) {
+            let localURLs = urls.filter(\.isFileURL)
+            if !localURLs.isEmpty {
+                uploadLocalURLsToCloud(localURLs, account: account, folderID: parsedDest.remoteID, paneID: paneID)
+                return
+            }
+            let sameAccountCloud = urls.filter { CloudLocationURL.parse($0)?.accountID == parsedDest.accountID }
+            if !sameAccountCloud.isEmpty {
+                moveCloudURLs(sameAccountCloud, toAccount: account, folderID: parsedDest.remoteID, paneID: paneID)
+                return
+            }
+            return
+        }
+
+        if let pane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }),
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let folderID = pane.cloudFolderID ?? account.rootFolderID
+            let localURLs = urls.filter(\.isFileURL)
+            if !localURLs.isEmpty {
+                uploadLocalURLsToCloud(localURLs, account: account, folderID: folderID, paneID: paneID)
+            }
+            return
+        }
+
+        guard dest.isFileURL else { return }
+        enqueueDroppedURLs(urls, to: dest, forceCopy: forceCopy)
+    }
+
+    private func handleSidebarDrop(urls: [URL], node: SidebarNode, forceCopy: Bool) {
+        if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
+            handleDropToCloudAccount(accountID: accountID, urls: urls)
+            return
+        }
+        if node.kind == .trash {
+            let fileURLs = urls.filter(\.isFileURL)
+            guard !fileURLs.isEmpty else {
+                state.setStatus("云端项目请使用右键「移到云端废纸篓」", severity: .info)
+                return
+            }
+            switch FileService.trashURLsReturningTrashed(fileURLs) {
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            case .success(let trashedPairs):
+                if !trashedPairs.isEmpty {
+                    state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
+                }
+                state.setStatus("已移到废纸篓：\(fileURLs.count) 项", severity: .success)
+                reloadAllVisiblePanes()
+                syncWorkspace()
+                syncToolbarAndStatus()
+            }
+            return
+        }
+        guard let path = node.path else { return }
+        enqueueDroppedURLs(urls, to: URL(fileURLWithPath: path), forceCopy: forceCopy)
+    }
+
+    private func enqueueDroppedURLs(_ urls: [URL], to dest: URL, forceCopy: Bool) {
+        let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
+        if !cloudURLs.isEmpty {
+            downloadCloudURLs(cloudURLs, toLocalDirectory: dest)
+        }
+        let localURLs = urls.filter(\.isFileURL)
+        guard !localURLs.isEmpty else { return }
+        let useMove = FileDragDrop.shouldUseMove(
+            urls: localURLs,
+            destination: dest,
+            forceCopy: forceCopy,
+            sameVolumeMove: state.settings.sameVolumeMove
+        )
+        let validURLs = localURLs.filter { src in
+            if FileService.isSelfOrDescendant(source: src, destination: dest) {
+                return false
+            }
+            if useMove && FileDragDrop.isSameParentDirectory(src, destination: dest) {
+                return false
+            }
+            return true
+        }
+        guard !validURLs.isEmpty else {
+            if localURLs.contains(where: { FileService.isSelfOrDescendant(source: $0, destination: dest) }) {
+                state.setStatus("不能将文件夹\(useMove ? "移动" : "复制")到自身或子目录内", severity: .error)
+            }
+            return
+        }
+        let entries = validURLs.map { FileService.makeEntry(for: $0) }
+        enqueueTransferWithConflictCheck(entries: entries, isMove: useMove, destination: dest)
+        state.setStatus("\(useMove ? "移动" : "复制") \(entries.count) 项 → \(dest.lastPathComponent)", severity: .info)
+    }
+
+    private func enqueueTransferWithConflictCheck(entries: [FileEntry], isMove: Bool, destination: URL) {
+        let entriesForConflictCheck: [FileEntry]
+        if isMove {
+            entriesForConflictCheck = entries
+        } else {
+            let sameDirEntries = entries.filter { FileDragDrop.isSameParentDirectory($0.url, destination: destination) }
+            if !sameDirEntries.isEmpty {
+                TaskQueue.shared.enqueue(sameDirEntries, kind: .copy, destination: destination, conflictPolicy: .keepBoth)
+            }
+            entriesForConflictCheck = entries.filter { !FileDragDrop.isSameParentDirectory($0.url, destination: destination) }
+        }
+        guard !entriesForConflictCheck.isEmpty else { return }
+        let batches = resolveTransferBatches(urls: entriesForConflictCheck.map(\.url), destination: destination)
+        let entryByPath = Dictionary(
+            entriesForConflictCheck.map { ($0.url.standardizedFileURL.path, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for (policy, batchURLs) in batches {
+            let batchEntries = batchURLs.compactMap { entryByPath[$0.standardizedFileURL.path] }
+            if !batchEntries.isEmpty {
+                TaskQueue.shared.enqueue(batchEntries, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: policy)
+            }
+        }
+    }
+
+    private func applyTag(_ tag: String?, to entries: [FileEntry]) {
+        let urls = entries.map(\.url)
+        let tags = tag.map { [$0] } ?? []
+        switch FileService.setFinderTags(tags, for: urls) {
+        case .success:
+            state.setStatus(tag.map { "已添加标签「\($0)」" } ?? "已清除标签", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func compressEntries(_ entries: [FileEntry]) {
+        guard !entries.isEmpty, let dir = state.activePane?.currentURL else { return }
+        TaskQueue.shared.enqueue(entries, kind: .compress, destination: dir)
+        state.setStatus("已加入压缩任务队列", severity: .info)
+    }
+
+    public func compressWithOptions() {
+        let sel = activeSelection
+        guard !sel.isEmpty, let dir = state.activePane?.currentURL else { return }
+        let defName = sel.count == 1 ? sel[0].name : "GotooArchive"
+        let win = CompressOptionsWindowController(defaultName: defName)
+        win.onConfirm = { name, format, excludes, pwd in
+            TaskQueue.shared.enqueue(sel, kind: .compress, destination: dir, archiveFormat: format, archiveName: name, excludePatterns: excludes, password: pwd)
+        }
+        compressWindow = win
+        win.showWindow(nil)
+        win.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func extractSelected() {
+        guard let first = activeSelection.first, first.isArchive, let dir = state.activePane?.currentURL else {
+            state.setStatus("请选择压缩归档文件", severity: .error)
+            return
+        }
+        TaskQueue.shared.enqueue([first], kind: .extract, destination: dir)
+        state.setStatus("已加入解压任务队列", severity: .info)
+    }
+
+    public func extractToFolder() {
+        guard let first = activeSelection.first, first.isArchive else {
+            state.setStatus("请选择压缩归档文件", severity: .error)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.message = "选择解压目标文件夹"
+        panel.prompt = "解压到此处"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        TaskQueue.shared.enqueue([first], kind: .extract, destination: dest)
+        state.setStatus("已加入解压任务队列 → \(dest.lastPathComponent)", severity: .info)
+    }
+
+    public var currentArchiveInspectorWindow: ArchiveInspectorWindowController? { archiveInspectorWindow }
+
+    public func showArchiveInspector(for url: URL? = nil) {
+        let target: URL?
+        if let url {
+            target = url
+        } else if let first = activeSelection.first, first.isArchive, !first.isRemote {
+            target = first.url
+        } else {
+            target = nil
+        }
+        guard let target else {
+            state.setStatus("请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ）", severity: .info)
+            return
+        }
+        guard ArchiveBrowseService.isSupportedArchive(target) else {
+            state.setStatus("暂不支持浏览该压缩格式，可使用「解压到此处」解包", severity: .info)
+            return
+        }
+        let ctrl = ArchiveInspectorWindowController(archiveURL: target)
+        ctrl.onExtracted = { [weak self] msg in
+            self?.state.setStatus(msg, severity: .success)
+            self?.refresh()
+        }
+        archiveInspectorWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - 侧栏点击 & 远程服务器
+
+    private func handleSidebarNode(_ node: SidebarNode) {
+        switch node.kind {
+        case .workspace:
+            if let wid = node.workspaceID {
+                activateWorkspace(id: wid)
+            }
+        case .tag:
+            guard let pid = state.activePane?.id else { return }
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            spotlightSession.search(queryText: "", scopeURL: nil, tagFilter: node.title) { [weak self] results in
+                guard let self, self.directorySearchToken == token else { return }
+                let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                let sorted = FileService.sortEntries(
+                    results,
+                    by: activeP?.sortKey ?? .name,
+                    ascending: activeP?.sortAscending ?? true,
+                    folderPlacement: self.state.settings.folderPlacement
+                )
+                self.state.updatePane(id: pid) { p in
+                    p.isSearching = true
+                    p.searchQuery = "tag:\(node.title)"
+                    p.entries = sorted
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("标签「\(node.title)」：找到 \(sorted.count) 项", severity: .info)
+            }
+        case .server:
+            if let sid = node.serverID {
+                connectSavedServer(id: sid)
+            }
+        case .cloudAccount:
+            if let accID = node.cloudAccountID {
+                selectCloudAccount(id: accID)
+            }
+        case .aiInbox:
+            showAutoInbox()
+        case .aiDedupe:
+            showDedupeStudio()
+        case .aiTimeline:
+            showTransactionTimeline()
+        default:
+            if let path = node.path {
+                navigate(to: URL(fileURLWithPath: path))
+            }
+        }
+    }
+
+    private func connectSavedServer(id: UUID) {
+        guard let cfg = state.settings.savedServers.first(where: { $0.id == id }),
+              let pid = state.activePane?.id else { return }
+        loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
+    }
+
+    private func loadRemoteDirectory(config: ServerConnectionConfig, path: String, into paneID: UUID) {
+        let reqToken = UUID()
+        remoteLoadTokenByPane[paneID] = reqToken
+
+        switch config.kind {
+        case .smb, .ftp:
+            let res = NetworkService.openNativeMount(config: config)
+            if case .failure(let err) = res { state.setStatus(err.message, severity: .error) }
+            else { state.setStatus("已通过系统挂载：\(config.name)", severity: .info) }
+
+        case .webdav:
+            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+            state.setStatus("正在连接 WebDAV：\(config.name)…", severity: .info)
+            Task { [weak self] in
+                let res = await NetworkService.listWebDAV(config: config, remotePath: path, password: pwd)
+                guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                switch res {
+                case .success(let items):
+                    let url = NetworkService.buildWebDAVURL(config: config, remotePath: path)
+                        ?? URL(string: config.displayURL)
+                        ?? FileManager.default.homeDirectoryForCurrentUser
+                    var resultCount = 0
+                    self.state.updatePane(id: paneID) { p in
+                        p.currentURL = url
+                        p.activeServerID = config.id
+                        p.remotePath = path
+                        p.activeCloudAccountID = nil
+                        p.cloudFolderID = nil
+                        p.cloudBreadcrumbs = []
+                        p.cloudErrorMessage = nil
+                        if self.state.settings.rememberFolderSort {
+                            let pref = self.state.settings.resolvedSortPreference(for: url)
+                            p.sortKey = pref.sortKey
+                            p.sortAscending = pref.sortAscending
+                            p.groupBy = pref.groupBy
+                        }
+                        let sorted = FileService.sortEntries(
+                            items,
+                            by: p.sortKey,
+                            ascending: p.sortAscending,
+                            folderPlacement: self.state.settings.folderPlacement
+                        )
+                        p.entries = sorted
+                        resultCount = sorted.count
+                    }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    self.state.setStatus("WebDAV 已连接 · \(resultCount) 项", severity: .success)
+                case .failure(let err):
+                    self.state.setStatus(err.message, severity: .error)
+                }
+            }
+
+        case .sftp:
+            state.setStatus("正在读取 SFTP 目录…", severity: .info)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.listSFTP(config: config, remotePath: path)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                    switch res {
+                    case .success(let items):
+                        let url = URL(string: config.displayURL) ?? FileManager.default.homeDirectoryForCurrentUser
+                        var resultCount = 0
+                        self.state.updatePane(id: paneID) { p in
+                            p.currentURL = url
+                            p.activeServerID = config.id
+                            p.remotePath = path
+                            p.activeCloudAccountID = nil
+                            p.cloudFolderID = nil
+                            p.cloudBreadcrumbs = []
+                            p.cloudErrorMessage = nil
+                            if self.state.settings.rememberFolderSort {
+                                let pref = self.state.settings.resolvedSortPreference(for: url)
+                                p.sortKey = pref.sortKey
+                                p.sortAscending = pref.sortAscending
+                                p.groupBy = pref.groupBy
+                            }
+                            let sorted = FileService.sortEntries(
+                                items,
+                                by: p.sortKey,
+                                ascending: p.sortAscending,
+                                folderPlacement: self.state.settings.folderPlacement
+                            )
+                            p.entries = sorted
+                            resultCount = sorted.count
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus("SFTP 已连接 · \(resultCount) 项", severity: .success)
+                    case .failure(let err):
+                        self.state.setStatus(err.message, severity: .error)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 远程文件读写操作
+
+    private func activeRemoteContext() -> (pane: PaneState, config: ServerConnectionConfig)? {
+        guard let pane = state.activePane,
+              let srvID = pane.activeServerID,
+              let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) else { return nil }
+        return (pane, cfg)
+    }
+
+    private func joinedRemotePath(parent: String, child: String) -> String {
+        let base = parent == "/" ? "" : (parent.hasSuffix("/") ? String(parent.dropLast()) : parent)
+        return "\(base)/\(child)"
+    }
+
+    private func openRemoteFilePreview(entry: FileEntry, config: ServerConnectionConfig) {
+        let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooRemotePreview", isDirectory: true)
+        let localURL = FileService.uniqueTarget(tempDir, sanitizedLocalDownloadFilename(entry.name))
+        guard localURL.deletingLastPathComponent().standardizedFileURL == tempDir.standardizedFileURL else {
+            state.setStatus("无效的远程文件名：\(entry.name)", severity: .error)
+            return
+        }
+        let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        state.setStatus("已加入队列下载预览：\(entry.name)…", severity: .info)
+        enqueueRemoteDownload(
+            config: config,
+            remotePath: remotePath,
+            password: pwd,
+            destination: localURL,
+            title: "预览下载 \(entry.name)"
+        ) { [weak self] res in
+            guard let self else { return }
+            switch res {
+            case .success:
+                self.state.setStatus("已打开远程文件：\(entry.name)", severity: .success)
+                NSWorkspace.shared.open(localURL)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private func downloadRemoteEntry() {
+        guard let (pane, cfg) = activeRemoteContext(),
+              let entry = activeSelection.first, !entry.isDirectory else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = entry.name
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+        let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: pane.remotePath ?? "/", child: entry.name) : entry.url.path
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        state.setStatus("已加入任务队列下载：\(entry.name)…", severity: .info)
+        enqueueRemoteDownload(
+            config: cfg,
+            remotePath: remotePath,
+            password: pwd,
+            destination: destURL,
+            title: "下载 \(entry.name)"
+        ) { [weak self] res in
+            guard let self else { return }
+            switch res {
+            case .success: self.state.setStatus("已下载到：\(destURL.lastPathComponent)", severity: .success)
+            case .failure(let err): self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private func enqueueRemoteDownload(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        destination: URL,
+        title: String,
+        onComplete: @MainActor @Sendable @escaping (OpResult) -> Void
+    ) {
+        _ = TaskQueue.shared.enqueueRemoteTransfer(
+            kind: .download,
+            title: title,
+            destination: destination
+        ) { taskItem, onProgress in
+            let res: OpResult
+            switch config.kind {
+            case .webdav:
+                res = NetworkService.downloadWebDAVStreaming(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: destination,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        taskItem.cancelHook = { urlTask.cancel() }
+                        if taskItem.isCancelled { urlTask.cancel() }
+                    }
+                )
+            case .sftp:
+                res = NetworkService.downloadSFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: destination,
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        taskItem.activeProcess = proc
+                        if taskItem.isCancelled { proc.terminate() }
+                    }
+                )
+            default:
+                res = .failure(FileOpError(message: "当前协议请通过访达挂载卷下载"))
+            }
+            DispatchQueue.main.async {
+                if !taskItem.isCancelled {
+                    onComplete(res)
+                }
+            }
+            return res
+        }
+    }
+
+    private func uploadToRemoteDirectory() {
+        guard let (pane, cfg) = activeRemoteContext() else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = cfg.kind == .sftp
+        panel.allowsMultipleSelection = true
+        panel.prompt = "上传"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        let parentPath = pane.remotePath ?? "/"
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pid = pane.id
+        let urls = panel.urls
+        let targets = urls.map { ($0, joinedRemotePath(parent: parentPath, child: $0.lastPathComponent)) }
+        state.setStatus("已加入任务队列上传 \(urls.count) 个项目…", severity: .info)
+
+        _ = TaskQueue.shared.enqueueRemoteTransfer(
+            kind: .upload,
+            title: "上传 \(urls.count) 项 → \(cfg.name)",
+            destination: FileManager.default.temporaryDirectory
+        ) { [weak self] taskItem, onProgress in
+            let totalBytesAll = max(1, targets.reduce(Int64(0)) { acc, pair in
+                let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
+                return acc + sz
+            })
+            var completedBefore: Int64 = 0
+            for (localURL, remoteTarget) in targets {
+                if taskItem.isCancelled {
+                    return .failure(FileOpError(message: "已取消"))
+                }
+                let itemSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+                let baseBytes = completedBefore
+                let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                    let overallDone = baseBytes + min(itemSize, itemDone)
+                    let ratio = min(0.99, Double(overallDone) / Double(totalBytesAll))
+                    onProgress(ratio, overallDone, totalBytesAll)
+                }
+                let res: OpResult
+                if cfg.kind == .webdav {
+                    res = NetworkService.uploadWebDAVStreaming(
+                        localURL: localURL,
+                        config: cfg,
+                        remotePath: remoteTarget,
+                        password: pwd,
+                        onProgress: itemProgress,
+                        onTaskCreated: { urlTask in
+                            taskItem.cancelHook = { urlTask.cancel() }
+                            if taskItem.isCancelled { urlTask.cancel() }
+                        }
+                    )
+                } else {
+                    res = NetworkService.uploadSFTP(
+                        localURL: localURL,
+                        config: cfg,
+                        remotePath: remoteTarget,
+                        onProgress: itemProgress,
+                        onProcessCreated: { proc in
+                            taskItem.activeProcess = proc
+                            if taskItem.isCancelled { proc.terminate() }
+                        }
+                    )
+                }
+                if case .failure(let err) = res {
+                    DispatchQueue.main.async {
+                        if !taskItem.isCancelled {
+                            self?.state.setStatus(err.message, severity: .error)
+                        }
+                    }
+                    return .failure(err)
+                }
+                completedBefore += itemSize
+            }
+            onProgress(1.0, totalBytesAll, totalBytesAll)
+            DispatchQueue.main.async {
+                if !taskItem.isCancelled {
+                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(urls.count) 项", severity: .success)
+                    self?.reloadPane(pid)
+                }
+            }
+            return .success(())
+        }
+    }
+
+    private func createRemoteDirectory(name: String, config: ServerConnectionConfig, parentRemotePath: String, paneID: UUID) {
+        let remoteTarget = joinedRemotePath(parent: parentRemotePath, child: name)
+        let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        if config.kind == .webdav {
+            Task { [weak self] in
+                let res = await NetworkService.createWebDAVDirectory(config: config, remotePath: remoteTarget, password: pwd)
+                guard let self else { return }
+                switch res {
+                case .success: self.state.setStatus("已创建远程文件夹：\(name)", severity: .success); self.reloadPane(paneID)
+                case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                }
+            }
+        } else if config.kind == .sftp {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.createSFTPDirectory(config: config, remotePath: remoteTarget)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    switch res {
+                    case .success: self.state.setStatus("已创建远程文件夹：\(name)", severity: .success); self.reloadPane(paneID)
+                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func renameRemoteEntry() {
+        guard let (pane, cfg) = activeRemoteContext(), let entry = activeSelection.first else { return }
+        guard let newName = promptInput(title: "重命名远程项目", message: "当前名称：\(entry.name)", initial: entry.name) else { return }
+        let parentPath = pane.remotePath ?? "/"
+        let fromPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+        let toPath = joinedRemotePath(parent: parentPath, child: newName)
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pid = pane.id
+
+        if cfg.kind == .webdav {
+            Task { [weak self] in
+                let res = await NetworkService.moveWebDAV(config: cfg, fromPath: fromPath, toPath: toPath, password: pwd)
+                guard let self else { return }
+                switch res {
+                case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
+                case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                }
+            }
+        } else if cfg.kind == .sftp {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.renameSFTP(config: cfg, fromPath: fromPath, toPath: toPath)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    switch res {
+                    case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
+                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func deleteRemoteEntry() {
+        guard let (pane, cfg) = activeRemoteContext(), let entry = activeSelection.first else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "删除远程项目「\(entry.name)」？"
+        alert.informativeText = "将直接从远程服务器移除。"
+        alert.addButton(withTitle: "删除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let parentPath = pane.remotePath ?? "/"
+        let targetPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+        let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let pid = pane.id
+        let isDir = entry.isDirectory
+
+        if cfg.kind == .webdav {
+            Task { [weak self] in
+                let res = await NetworkService.deleteWebDAV(config: cfg, remotePath: targetPath, password: pwd)
+                guard let self else { return }
+                switch res {
+                case .success: self.state.setStatus("已删除远程项目：\(entry.name)", severity: .success); self.reloadPane(pid)
+                case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                }
+            }
+        } else if cfg.kind == .sftp {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.deleteSFTP(config: cfg, remotePath: targetPath, isDirectory: isDir)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    switch res {
+                    case .success: self.state.setStatus("已删除远程项目：\(entry.name)", severity: .success); self.reloadPane(pid)
+                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 上下文菜单分派
+
+    private func buildContextMenu(for entries: [FileEntry], paneID: UUID) -> NSMenu {
+        let tab = state.activeTab
+        let pane = tab?.panes.first(where: { $0.id == paneID })
+        let hasOther = (tab?.layout.paneCount ?? 1) > 1
+        return contextMenuHelper.buildMenu(
+            for: entries,
+            directory: pane?.currentURL,
+            hasClipboard: state.clipboardService.hasItems,
+            hasOtherPane: hasOther,
+            isRemoteDirectory: pane?.activeServerID != nil,
+            isCloudDirectory: pane?.activeCloudAccountID != nil,
+            pane: pane
+        )
+    }
+
+    private func handleContextAction(_ action: FileContextMenu.ContextAction) {
+        guard let pid = state.activePane?.id else { return }
+        let sel = activeSelection
+        switch action {
+        case .open:
+            if let first = sel.first { openEntry(first, inPane: pid) }
+        case .openInNewTab:
+            if let first = sel.first {
+                let tab = state.addTab(url: first.url)
+                if let firstPaneID = tab.panes.first?.id,
+                   let parsed = CloudLocationURL.parse(first.url) {
+                    loadCloudDirectory(
+                        paneID: firstPaneID,
+                        accountID: parsed.accountID,
+                        folderID: parsed.remoteID,
+                        folderName: first.name,
+                        recordHistory: false
+                    )
+                } else {
+                    reloadAllVisiblePanes()
+                }
+                syncTabBar(); syncWorkspace(); syncToolbarAndStatus()
+            }
+        case .openInTerminal:
+            if let dir = sel.first?.isDirectory == true ? sel.first?.url : state.activePane?.currentURL {
+                openInTerminal(dir)
+            }
+        case .openInEmbeddedTerminal:
+            if let dir = sel.first?.isDirectory == true ? sel.first?.url : state.activePane?.currentURL {
+                openEmbeddedTerminal(in: dir, toggleIfAlreadyActive: false)
+            }
+        case .openInExternalTerminal:
+            if let dir = sel.first?.isDirectory == true ? sel.first?.url : state.activePane?.currentURL {
+                openExternalTerminal(in: dir)
+            }
+        case .openInEditor:
+            openActiveOrSelectionInEditor()
+        case .runQuickLaunch(let id):
+            runQuickLaunch(id: id)
+        case .quickLook: toggleQuickLookPanel()
+        case .rename: renameSelected()
+        case .batchRename: showBatchRename(entries: sel)
+        case .copy: copySelected()
+        case .cut: cutSelected()
+        case .paste: pasteHere()
+        case .moveTo: moveSelectedWithPanel()
+        case .copyToOtherPane: transferToOtherPane(from: pid, isMove: false)
+        case .moveToOtherPane: transferToOtherPane(from: pid, isMove: true)
+        case .duplicate: duplicateSelected()
+        case .makeAlias:
+            if let f = sel.first, case .success = FileService.makeAlias(f) { refresh() }
+        case .makeSymlink:
+            if let f = sel.first, case .success = FileService.makeSymbolicLink(f) { refresh() }
+        case .makeHardlink:
+            if let f = sel.first, case .success = FileService.makeHardLink(f) { refresh() }
+        case .toggleExecutable:
+            if let f = sel.first {
+                switch FileService.toggleExecutable(f) {
+                case .success(let isExec):
+                    state.setStatus(isExec ? "已赋予可执行权限 (+x)" : "已移除可执行权限", severity: .success)
+                    refresh()
+                case .failure(let err): state.setStatus(err.message, severity: .error)
+                }
+            }
+        case .touchDate:
+            if case .success = FileService.touchModificationDate(sel) {
+                state.setStatus("已更新修改时间", severity: .success)
+                refresh()
+            }
+        case .newFolder: newFolder()
+        case .newFile: newFile()
+        case .newFileFromTemplate(let id): newFileFromTemplate(id: id)
+        case .newFolderWithSelection: newFolderWithSelection()
+        case .addToStash: state.addToStash(sel)
+        case .mergeFolders:
+            let dirs = sel.filter(\.isDirectory)
+            guard let target = dirs.first?.url else { return }
+            if case .success(let n) = FileService.mergeFolders(Array(dirs.dropFirst()), into: target, removeSources: true) {
+                state.setStatus("已合并 \(n) 个项目至 \(target.lastPathComponent)", severity: .success)
+                refresh()
+            }
+        case .flattenFolders:
+            if case .success(let n) = FileService.flattenFolders(sel) {
+                state.setStatus("已扁平化提取 \(n) 个文件", severity: .success)
+                refresh()
+            }
+        case .setTag(let tag): applyTag(tag, to: sel)
+        case .invertSelection: invertSelection()
+        case .selectSameType: selectSameType()
+        case .imageTransform(let tr): transformSelectedImages(tr)
+        case .convertImages: showConvertImages(entries: sel)
+        case .compress: compressEntries(sel)
+        case .compressWithOptions: compressWithOptions()
+        case .browseArchive:
+            if let f = sel.first { showArchiveInspector(for: f.url) }
+        case .extract: extractSelected()
+        case .extractToFolder: extractToFolder()
+        case .calculateHash:
+            if let f = sel.first { showHashWindow(for: f) }
+        case .copyPath(let style):
+            let text = FileService.copyPathString(for: sel, style: style)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            state.setStatus("已复制路径", severity: .success)
+        case .revealInFinder:
+            NSWorkspace.shared.activateFileViewerSelecting(sel.map(\.url))
+        case .showInfo: showInfoDialog()
+        case .moveToTrash: moveToTrash()
+        case .deleteDirectly: deleteDirectly()
+        case .refresh: refresh()
+        case .addBookmark:
+            if let dir = state.activePane?.currentURL { state.addBookmark(url: dir) }
+        case .sortBy(let key): sortBy(key)
+        case .setSortAscending(let asc): setSortAscending(asc)
+        case .setGroupBy(let grp): setGroupBy(grp)
+        case .setFolderPlacement(let fp): setFolderPlacement(fp)
+        case .toggleRememberFolderSort: toggleRememberFolderSort()
+        case .saveCurrentSortAsDefault: saveCurrentSortAsDefault()
+        case .resetFolderSortToDefault: resetFolderSortToDefault()
+        case .toggleDualPane: cyclePaneLayout()
+        case .aiOrganizeFolder: promptAIOrganizeActiveFolder()
+        case .aiFindSimilar: findSimilarForSelection()
+        case .aiDedupeStudio: showDedupeStudio()
+        case .aiSemanticRename: showBatchRename(entries: sel.isEmpty ? state.activePane?.entries : sel)
+        case .aiIndexFolder:
+            if let dir = state.activePane?.currentURL {
+                state.aiCoordinator.scheduleBackgroundIndex(for: dir, settings: state.settings.ai, force: true)
+                state.setStatus("正在后台更新 \(dir.lastPathComponent) 多模态语义索引…", severity: .info)
+            }
+        case .remoteDownload: downloadRemoteEntry()
+        case .remoteUpload: uploadToRemoteDirectory()
+        case .remoteNewFolder: newFolder()
+        case .remoteRename: renameRemoteEntry()
+        case .remoteDelete: deleteRemoteEntry()
+        case .cloudDownloadNow: downloadCloudEntriesNow(sel, paneID: pid)
+        case .cloudRemoveDownload: evictCloudEntries(sel, paneID: pid)
+        case .cloudUpload: uploadToCloudDirectory(paneID: pid)
+        case .cloudNewFolder: newFolder()
+        case .cloudRename: renameSelected()
+        case .cloudTrash: moveToTrash()
+        case .cloudDelete: deleteDirectly()
+        }
+    }
+
+    private func activeLocalDirectoryForTerminal(override: URL? = nil) -> URL? {
+        if let override {
+            guard override.isFileURL else { return nil }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: override.path, isDirectory: &isDir), !isDir.boolValue {
+                return override.deletingLastPathComponent().standardizedFileURL
+            }
+            return override.standardizedFileURL
+        }
+        guard let pane = state.activePane,
+              pane.activeCloudAccountID == nil,
+              pane.activeServerID == nil,
+              pane.currentURL.isFileURL else {
+            return nil
+        }
+        return pane.currentURL.standardizedFileURL
+    }
+
+    private func updateEmbeddedTerminalDirectoryIfNeeded(pane: PaneState?) {
+        guard let pane,
+              pane.activeCloudAccountID == nil,
+              pane.activeServerID == nil,
+              pane.currentURL.isFileURL else {
+            return
+        }
+        terminalPanel.updateActiveFolder(pane.currentURL, autoFollow: state.settings.embeddedTerminalFollowFolder)
+    }
+
+    private func handleRightPanelModeChanged(_ mode: RightPanelMode) {
+        rightPanelMode = mode
+        if mode == .terminal {
+            let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
+            if !terminalPanel.isSessionRunning {
+                terminalPanel.activate(
+                    for: dir,
+                    shell: state.settings.embeddedTerminalShell,
+                    fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                    forceChangeDirectory: false
+                )
+            } else {
+                terminalPanel.updateActiveFolder(dir, autoFollow: state.settings.embeddedTerminalFollowFolder)
+            }
+            terminalPanel.focusTerminal()
+        }
+        syncToolbarAndStatus()
+    }
+
+    public func invokeTerminalInCurrentFolder(targetDirectory: URL? = nil, toggleIfAlreadyActive: Bool = true) {
+        switch state.settings.terminalLaunchMode {
+        case .embedded:
+            openEmbeddedTerminal(in: targetDirectory, toggleIfAlreadyActive: toggleIfAlreadyActive)
+        case .externalApp, .customCommand:
+            guard let dir = activeLocalDirectoryForTerminal(override: targetDirectory) else {
+                state.setStatus("仅支持在本地文件夹中调用外部终端", severity: .info)
+                return
+            }
+            switch TerminalService.launchExternal(at: dir, settings: state.settings) {
+            case .success(let msg):
+                state.setStatus(msg, severity: .success)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    public func openEmbeddedTerminal(in directory: URL? = nil, toggleIfAlreadyActive: Bool = false) {
+        let resolvedDir: URL
+        if let local = activeLocalDirectoryForTerminal(override: directory) {
+            resolvedDir = local
+        } else {
+            resolvedDir = FileManager.default.homeDirectoryForCurrentUser
+            if directory != nil || state.activePane?.currentURL.isFileURL == false || state.activePane?.activeCloudAccountID != nil || state.activePane?.activeServerID != nil {
+                state.setStatus("云端/远程目录暂不支持本地终端，已打开主目录终端", severity: .info)
+            }
+        }
+
+        if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal && terminalPanel.isSessionRunning {
+            if terminalPanel.currentDirectoryPath == resolvedDir.standardizedFileURL.path {
+                setRightPanelVisible(false)
+                return
+            }
+        }
+
+        rightPanelMode = .terminal
+        rightPanelContainer.setMode(.terminal, notify: false)
+        setRightPanelVisible(true, preferredMinWidth: 340)
+        terminalPanel.activate(
+            for: resolvedDir,
+            shell: state.settings.embeddedTerminalShell,
+            fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+            forceChangeDirectory: true
+        )
+        terminalPanel.focusTerminal()
+    }
+
+    public func toggleRightTerminal() {
+        if previewVisible && rightPanelMode == .terminal {
+            setRightPanelVisible(false)
+        } else {
+            openEmbeddedTerminal(in: nil, toggleIfAlreadyActive: false)
+        }
+    }
+
+    public func openExternalTerminal(in directory: URL? = nil, appPath: String? = nil) {
+        guard let dir = activeLocalDirectoryForTerminal(override: directory) else {
+            state.setStatus("仅支持在本地文件夹中调用外部终端", severity: .info)
+            return
+        }
+        switch TerminalService.launchExternal(at: dir, settings: state.settings, forceAppPath: appPath) {
+        case .success(let msg):
+            state.setStatus(msg, severity: .success)
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func browseCustomTerminalApp() {
+        let panel = NSOpenPanel()
+        panel.title = "选择自定义终端应用"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        state.updateSettings {
+            $0.customTerminalApp = url.path
+            $0.terminalLaunchMode = .externalApp
+        }
+        state.notifyTerminalSettingsChanged()
+        state.setStatus("已将默认终端设为：\(TerminalService.displayNameForApp(at: url.path))", severity: .success)
+    }
+
+    private func openInTerminal(_ url: URL) {
+        invokeTerminalInCurrentFolder(targetDirectory: url, toggleIfAlreadyActive: false)
+    }
+
+    public func openActiveOrSelectionInEditor() {
+        guard let pane = state.activePane,
+              pane.activeCloudAccountID == nil,
+              pane.activeServerID == nil,
+              pane.currentURL.isFileURL else {
+            state.setStatus("仅支持在编辑器中打开本地目录或文件", severity: .info)
+            return
+        }
+        let localSel = activeSelection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let targets = localSel.isEmpty ? [pane.currentURL] : localSel
+        _ = QuickLaunchService.openInEditor(urls: targets, configuredPath: state.settings.customEditorApp)
+        state.setStatus("已在编辑器中打开 \(targets.count) 项", severity: .success)
+    }
+
+    public func newFileFromTemplate(id: UUID) {
+        guard let pane = state.activePane,
+              pane.activeCloudAccountID == nil,
+              pane.activeServerID == nil,
+              pane.currentURL.isFileURL else {
+            state.setStatus("云端/远程目录暂不支持模板创建文件", severity: .info)
+            return
+        }
+        guard let template = state.settings.newFileTemplates.first(where: { $0.id == id }) else { return }
+        switch FileService.createFileFromTemplate(template, in: pane.currentURL) {
+        case .success(let created):
+            state.undoService.record(.createdCopies([created], label: "新建文件 \(created.lastPathComponent)"))
+            state.setStatus("已由模板「\(template.name)」创建：\(created.lastPathComponent)", severity: .success)
+            refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func runQuickLaunch(id: UUID) {
+        guard let pane = state.activePane,
+              pane.activeCloudAccountID == nil,
+              pane.activeServerID == nil,
+              pane.currentURL.isFileURL else {
+            state.setStatus("快捷启动仅支持本地工作区上下文", severity: .info)
+            return
+        }
+        guard let item = state.settings.quickLaunchItems.first(where: { $0.id == id }) else { return }
+        switch QuickLaunchService.launch(item, folder: pane.currentURL, selection: activeSelection, stash: state.stashEntries) {
+        case .success(let msg):
+            state.setStatus(msg, severity: .success)
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    private func moveSelectedWithPanel() {
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = "选择目标文件夹"
+        panel.prompt = "移动到此处"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        enqueueTransferWithConflictCheck(entries: sel, isMove: true, destination: dest)
+    }
+
+    public func showInfoDialog(for overrideEntry: FileEntry? = nil) {
+        guard let entry = overrideEntry ?? activeSelection.first else {
+            state.setStatus("请先选择项目", severity: .info)
+            return
+        }
+        let ctrl = FileInfoWindowController(entry: entry)
+        ctrl.onRenamed = { [weak self] target, newName in
+            self?.commitInlineRename(entry: target, to: newName, paneID: self?.state.activePane?.id)
+        }
+        ctrl.onMetadataChanged = { [weak self] in
+            self?.refresh()
+        }
+        ctrl.onCalculateHash = { [weak self] target in
+            self?.showHashWindow(for: target)
+        }
+        fileInfoWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showConvertImages(entries: [FileEntry]? = nil) {
+        let targets = (entries ?? activeSelection).filter { $0.isImage && !$0.isRemote }
+        guard !targets.isEmpty else {
+            state.setStatus("请选择本地图片文件（PNG / JPEG / HEIC / TIFF）", severity: .info)
+            return
+        }
+        let ctrl = ConvertImageWindowController(entries: targets)
+        ctrl.onFinished = { [weak self] okCount, failures in
+            guard let self else { return }
+            if failures.isEmpty {
+                self.state.setStatus("已完成 \(okCount) 张图像格式转换", severity: .success)
+            } else {
+                self.state.setStatus("转换完成 \(okCount) 张，失败 \(failures.count) 张：\(failures.first ?? "")", severity: .error)
+            }
+            self.refresh()
+        }
+        convertImageWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func transformSelectedImages(_ transform: ImageTransform) {
+        let imgs = activeSelection.filter { $0.isImage && !$0.isRemote }
+        guard !imgs.isEmpty else {
+            state.setStatus("请选择本地图片文件", severity: .info)
+            return
+        }
+        let urls = imgs.map(\.url)
+        state.setStatus("正在处理 \(urls.count) 张图片…", severity: .info)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var ok = 0
+            for url in urls {
+                if case .success = ImageToolsService.transformImage(at: url, transform: transform, overwrite: true) {
+                    ok += 1
+                }
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.state.setStatus("已\(transform.rawValue)：\(ok)/\(urls.count) 张图片", severity: ok > 0 ? .success : .error)
+                self.refresh()
+            }
+        }
+    }
+
+    // MARK: - 工具窗口与弹层
+
+    public func openPalette() {
+        palette.open(relativeTo: window, activeEntries: state.activePane?.entries ?? [])
+    }
+
+    private func executePaletteCommand(_ cmd: CommandPaletteView.Command) {
+        switch cmd.payload {
+        case .navigate(let url): navigate(to: url)
+        case .workspace(let id):
+            activateWorkspace(id: id)
+        case .viewMode(let m): setViewMode(m)
+        case .sortKey(let k): sortBy(k)
+        case .groupBy(let g): setGroupBy(g)
+        case .folderPlacement(let fp): setFolderPlacement(fp)
+        case .theme(let preset): state.applyTheme(preset: preset)
+        case .appearance(let app): state.applyTheme(appearance: app)
+        case .toggleDarkMode: state.toggleDarkMode()
+        case .density(let d): state.applyDensity(d)
+        case .layout(let l): setPaneLayout(l)
+        case .aiIntent(let intent): runAIIntent(intent)
+        case .action(let key):
+            switch key {
+            case "newFolder": newFolder()
+            case "newFile": newFile()
+            case "batchRename": showBatchRename()
+            case "aiOrganize": promptAIOrganizeActiveFolder()
+            case "aiDedupe": showDedupeStudio()
+            case "aiInbox": showAutoInbox()
+            case "aiTimeline": showTransactionTimeline()
+            case "cycleLayout": cyclePaneLayout()
+            case "cyclePane": cycleActivePane()
+            case "swapPanes": swapDualPanes()
+            case "syncPaneFolder": syncFolderToOtherPane()
+            case "maximizePane": toggleMaximizeActivePane()
+            case "toggleSync": state.toggleSyncBrowsing()
+            case "syncSelect": showSyncSelect()
+            case "folderSync": showFolderSync()
+            case "browseArchive": showArchiveInspector()
+            case "matchSelect": showMatchSelect()
+            case "invertSelection": invertSelection()
+            case "selectSameType": selectSameType()
+            case "quickFilter": openQuickFilter()
+            case "showInfo": showInfoDialog()
+            case "convertImages": showConvertImages()
+            case "rotateLeft": transformSelectedImages(.rotateLeft90)
+            case "rotateRight": transformSelectedImages(.rotateRight90)
+            case "toggleStash": toggleStashShelf()
+            case "toggleSidebar": toggleSidebar()
+            case "togglePreview": togglePreview()
+            case "toggleHidden": state.toggleShowHiddenFiles()
+            case "connectServer": showConnectServer()
+            case "connectCloudDrive": openConnectCloudDrive()
+            case "ejectActiveVolume": ejectActiveVolume()
+            case "showTasks": showTaskList()
+            case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
+            case "saveWorkspace": promptSaveWorkspace()
+            case "openPrefs": showPreferences()
+            case "openTerminal": invokeTerminalInCurrentFolder(toggleIfAlreadyActive: false)
+            case "toggleRightTerminal": toggleRightTerminal()
+            case "openExternalTerminal": openExternalTerminal()
+            case "openEditor": openActiveOrSelectionInEditor()
+            case "editPath": focusPathEditor()
+            case "refresh": refresh()
+            case "toggleSortDirection": toggleSortDirection()
+            case "saveSortAsDefault": saveCurrentSortAsDefault()
+            case "resetFolderSort": resetFolderSortToDefault()
+            default:
+                if key.hasPrefix("cloudAccount:"),
+                   let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))) {
+                    selectCloudAccount(id: id)
+                } else if key.hasPrefix("quickLaunch:"),
+                          let id = UUID(uuidString: String(key.dropFirst("quickLaunch:".count))) {
+                    runQuickLaunch(id: id)
+                } else if key.hasPrefix("newTemplate:"),
+                          let id = UUID(uuidString: String(key.dropFirst("newTemplate:".count))) {
+                    newFileFromTemplate(id: id)
+                }
+            }
+        }
+    }
+
+    public func showBatchRename(entries: [FileEntry]? = nil) {
+        let targets = entries ?? activeSelection
+        guard !targets.isEmpty else {
+            state.setStatus("请先选择要批量重命名的项目", severity: .info)
+            return
+        }
+        let ctrl = BatchRenameWindowController(entries: targets)
+        ctrl.onComplete = { [weak self] pairs in
+            guard let self else { return }
+            self.state.undoService.record(.renames(pairs, label: "批量重命名 \(pairs.count) 项"))
+            self.state.setStatus("批量重命名完成：\(pairs.count) 项", severity: .success)
+            self.refresh()
+        }
+        batchRenameWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showTaskList() {
+        if taskListWindow == nil {
+            taskListWindow = TaskListWindowController()
+        }
+        taskListWindow?.refresh()
+        taskListWindow?.showWindow(nil)
+        taskListWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showHashWindow(for entry: FileEntry? = nil) {
+        guard let target = entry ?? activeSelection.first, !target.isDirectory else {
+            state.setStatus("请选择单个普通文件计算哈希", severity: .info)
+            return
+        }
+        let ctrl = FileHashWindowController(url: target.url)
+        hashWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showMatchSelect() {
+        let ctrl = MatchSelectWindowController()
+        ctrl.onApplySelection = { [weak self] query in
+            guard let self, let pane = self.state.activePane else { return }
+            let matched = Set(pane.entries.filter { query.matches($0) }.map(\.url))
+            self.state.updatePane(id: pane.id) { $0.selection = matched }
+            self.workspaceGrid.activePaneView(for: self.state.activeTab)?.browserView.selectURLs(matched)
+            self.syncStatusBarOnly()
+            self.state.setStatus("条件匹配选中 \(matched.count) 项", severity: .info)
+        }
+        matchSelectWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showSyncSelect() {
+        guard let tab = state.activeTab, tab.layout.paneCount >= 2 else {
+            state.setStatus("同步选择需要至少双窗格布局", severity: .info)
+            return
+        }
+        let ctrl = SyncSelectWindowController()
+        ctrl.onSelectCriterion = { [weak self] crit in
+            guard let self, let t = self.state.activeTab, t.panes.count >= 2 else { return }
+            let left = t.panes[0]
+            let right = t.panes[1]
+            let res = SyncCompareService.compare(left: left.entries, right: right.entries, criterion: crit)
+            self.state.updatePane(id: left.id) { $0.selection = res.leftSelection }
+            self.state.updatePane(id: right.id) { $0.selection = res.rightSelection }
+            self.workspaceGrid.paneViews[left.id]?.browserView.selectURLs(res.leftSelection)
+            self.workspaceGrid.paneViews[right.id]?.browserView.selectURLs(res.rightSelection)
+            self.state.setStatus("同步选择完成：左 \(res.leftSelection.count) 项 / 右 \(res.rightSelection.count) 项", severity: .success)
+        }
+        syncSelectWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public var currentFolderSyncWindow: FolderSyncWindowController? { folderSyncWindow }
+
+    public func showFolderSync(left: URL? = nil, right: URL? = nil) {
+        let fallback = state.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+        let panes = state.activeTab?.panes ?? []
+        let resolvedLeft = left ?? (panes.first?.currentURL.isFileURL == true ? panes[0].currentURL : fallback)
+        let resolvedRight = right ?? ((panes.count >= 2 && panes[1].currentURL.isFileURL) ? panes[1].currentURL : resolvedLeft.deletingLastPathComponent())
+        let ctrl = FolderSyncWindowController(leftURL: resolvedLeft, rightURL: resolvedRight)
+        ctrl.onSyncCompleted = { [weak self] result in
+            guard let self else { return }
+            self.state.setStatus("文件夹同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项", severity: result.failed == 0 ? .success : .error)
+            self.refresh()
+        }
+        folderSyncWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showConnectServer() {
+        serverWindow?.close()
+        let ctrl = ConnectServerWindowController()
+        ctrl.onConnect = { [weak self] cfg, _ in
+            guard let self, let pid = self.state.activePane?.id else { return }
+            self.loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
+        }
+        ctrl.onUserDidMove = { [weak self] in
+            guard let self, !self.isRepositioningDockedDialog else { return }
+            self.serverDockedToMainWindow = false
+        }
+        serverWindow = ctrl
+        serverDockedToMainWindow = true
+        positionDockedWindow(ctrl.window)
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public static func preferencesDockedFrame(
+        mainFrame: NSRect,
+        dialogWidth: CGFloat,
+        visibleScreenFrame: NSRect?
+    ) -> NSRect {
+        var x = mainFrame.maxX
+        if let screen = visibleScreenFrame, x + dialogWidth > screen.maxX {
+            x = max(screen.minX, screen.maxX - dialogWidth)
+        }
+        return NSRect(x: x, y: mainFrame.minY, width: dialogWidth, height: mainFrame.height)
+    }
+
+    private func positionDockedWindow(_ win: NSWindow?) {
+        guard let win, let mainWin = window else { return }
+        let screen = mainWin.screen ?? NSScreen.main
+        let targetFrame = Self.preferencesDockedFrame(
+            mainFrame: mainWin.frame,
+            dialogWidth: win.frame.width,
+            visibleScreenFrame: screen?.visibleFrame
+        )
+        isRepositioningDockedDialog = true
+        defer { isRepositioningDockedDialog = false }
+        win.setFrame(targetFrame, display: win.isVisible)
+    }
+
+    private func positionCloudDriveWindow() {
+        guard let ctrl = cloudDriveController, let win = ctrl.window, let mainWin = window else { return }
+        let screen = mainWin.screen ?? NSScreen.main
+        let targetFrame = Self.preferencesDockedFrame(
+            mainFrame: mainWin.frame,
+            dialogWidth: win.frame.width,
+            visibleScreenFrame: screen?.visibleFrame
+        )
+        isRepositioningDockedDialog = true
+        defer { isRepositioningDockedDialog = false }
+        ctrl.applyDockedFrame(targetFrame)
+    }
+
+    private func syncDockedDialogs() {
+        if preferencesDockedToMainWindow && preferencesWindow?.window?.isVisible == true {
+            positionDockedWindow(preferencesWindow?.window)
+        }
+        if cloudDriveDockedToMainWindow && cloudDriveController?.window?.isVisible == true {
+            positionCloudDriveWindow()
+        }
+        if serverDockedToMainWindow && serverWindow?.window?.isVisible == true {
+            positionDockedWindow(serverWindow?.window)
+        }
+        if autoInboxDockedToMainWindow && autoInboxWindow?.window?.isVisible == true {
+            positionDockedWindow(autoInboxWindow?.window)
+        }
+    }
+
+    public func showPreferences(category: Int? = nil) {
+        if preferencesWindow == nil {
+            let ctrl = PreferencesWindowController()
+            ctrl.onOpenCloudDriveManager = { [weak self] in
+                self?.openConnectCloudDrive()
+            }
+            ctrl.onOpenConnectServer = { [weak self] in
+                self?.showConnectServer()
+            }
+            ctrl.onRebuildSemanticIndex = { [weak self] in
+                guard let self, let url = self.state.activePane?.currentURL, url.isFileURL else { return }
+                self.state.aiCoordinator.scheduleBackgroundIndex(for: url, settings: self.state.settings.ai, force: true)
+            }
+            ctrl.onUserDidMove = { [weak self] in
+                guard let self, !self.isRepositioningDockedDialog else { return }
+                self.preferencesDockedToMainWindow = false
+            }
+            preferencesWindow = ctrl
+        }
+        if let category {
+            preferencesWindow?.selectCategory(category)
+        }
+        preferencesDockedToMainWindow = true
+        positionDockedWindow(preferencesWindow?.window)
+        preferencesWindow?.applyTheme()
+        preferencesWindow?.showWindow(nil)
+        preferencesWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)? = nil) {
+        let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai)
+        guard !validated.operations.isEmpty else {
+            state.setStatus("当前规划没有可执行的安全文件变更（已屏蔽敏感路径）", severity: .info)
+            return
+        }
+        if ghostDiffWindow != nil {
+            pendingGhostDiffQueue.append(PendingGhostDiffRequest(plan: plan, onAfterApprove: onAfterApprove))
+            state.setStatus("已加入 Ghost-Diff 审批队列（待处理 \(pendingGhostDiffQueue.count) 项）", severity: .info)
+            return
+        }
+        showGhostDiffWindow(for: validated, onAfterApprove: onAfterApprove)
+    }
+
+    private func presentNextQueuedGhostDiff() {
+        while !pendingGhostDiffQueue.isEmpty {
+            let next = pendingGhostDiffQueue.removeFirst()
+            let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai)
+            guard !validated.operations.isEmpty else {
+                continue
+            }
+            showGhostDiffWindow(for: validated, onAfterApprove: next.onAfterApprove)
+            return
+        }
+    }
+
+    private func showGhostDiffWindow(for validated: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)?) {
+        let ctrl = GhostDiffWindowController(plan: validated)
+        ctrl.onApprove = { [weak self] approvedPlan in
+            guard let self else { return }
+            let journal = self.state.aiCoordinator.journal
+            let aiSettings = self.state.settings.ai
+            self.state.setStatus("正在执行批准的 \(approvedPlan.approvedCount) 项文件变更…", severity: .info)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let report = AIPlanExecutor.execute(
+                    plan: approvedPlan,
+                    journal: journal,
+                    settings: aiSettings
+                )
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    onAfterApprove?()
+                    if report.errors.isEmpty {
+                        self.state.setStatus("已执行 \(report.succeededCount) 项变更并写入时间轴（可随时回滚）", severity: .success)
+                    } else {
+                        self.state.setStatus("完成 \(report.succeededCount) 项，失败 \(report.errors.count) 项", severity: .error)
+                    }
+                    self.refresh()
+                }
+            }
+        }
+        ghostDiffWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showTransactionTimeline() {
+        guard let journal = state.aiCoordinator.journal else {
+            state.setStatus("事务日志尚未初始化", severity: .error)
+            return
+        }
+        let ctrl = TransactionTimelineWindowController(journal: journal)
+        ctrl.onRolledBack = { [weak self] msg in
+            self?.state.setStatus(msg, severity: .success)
+            self?.refresh()
+        }
+        timelineWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func promptAIOrganizeActiveFolder() {
+        guard let dir = state.activePane?.currentURL else { return }
+        let defaultPrompt = "按文件类型与 OCR 主题智能分类整理当前目录"
+        guard let intent = promptInput(
+            title: "AI 整理规划（先看 Ghost-Diff 再执行）",
+            message: "描述「\(dir.lastPathComponent)」的整理目标（如：按发票年份归档 / 把超过90天草稿移入 _Archive）",
+            initial: defaultPrompt
+        ) else { return }
+        runAIIntent(intent)
+    }
+
+    public func runAIIntent(_ intent: String) {
+        guard let pane = state.activePane else { return }
+        let targetDir = pane.currentURL
+        let urls = activeSelection.isEmpty ? pane.entries.map(\.url) : activeSelection.map(\.url)
+        toolbarView.setAIActivity(true)
+        state.setStatus("AI 正在生成 Ghost-Diff 规划：\(intent)…", severity: .info)
+        Task { [weak self] in
+            guard let self else { return }
+            let plan = await self.state.aiCoordinator.planOrganization(
+                intent: intent,
+                targetDirectory: targetDir,
+                urls: urls,
+                origin: .intentOmnibar,
+                settings: self.state.settings.ai
+            )
+            await MainActor.run {
+                self.toolbarView.setAIActivity(false)
+                self.presentGhostDiff(for: plan)
+            }
+        }
+    }
+
+    public func showDedupeStudio(directory: URL? = nil, precomputedGroups: [DuplicateGroup]? = nil) {
+        guard let dir = directory ?? state.activePane?.currentURL else { return }
+        let ctrl = DedupeStudioWindowController(directory: dir, precomputedGroups: precomputedGroups)
+        ctrl.onProposePlan = { [weak self] plan in
+            self?.presentGhostDiff(for: plan)
+        }
+        dedupeWindow = ctrl
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func showAutoInbox(tabIndex: Int = 0) {
+        guard let engine = state.aiCoordinator.inboxEngine else {
+            state.setStatus("自动收件箱引擎尚未就绪", severity: .error)
+            return
+        }
+        let ctrl = AutoInboxRulesWindowController(engine: engine)
+        ctrl.switchTab(tabIndex)
+        ctrl.onProposePlan = { [weak self] plan in
+            self?.presentGhostDiff(for: plan)
+        }
+        ctrl.onProposePendingPlan = { [weak self, weak engine] plan, itemIDs in
+            self?.presentGhostDiff(for: plan) {
+                guard let self, let engine else { return }
+                for id in itemIDs {
+                    try? engine.dismissPendingItem(id: id)
+                }
+                self.state.cachedPendingInboxCount = engine.pendingCount()
+                self.autoInboxWindow?.reloadData()
+            }
+        }
+        ctrl.onPendingChanged = { [weak self] in
+            guard let self else { return }
+            self.state.cachedPendingInboxCount = engine.pendingCount()
+            self.state.aiCoordinator.refreshAutoInboxWatchers(settings: self.state.settings.ai)
+        }
+        ctrl.onUserDidMove = { [weak self] in
+            guard let self, !self.isRepositioningDockedDialog else { return }
+            self.autoInboxDockedToMainWindow = false
+        }
+        autoInboxWindow = ctrl
+        autoInboxDockedToMainWindow = true
+        positionDockedWindow(ctrl.window)
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    public func findSimilarForSelection() {
+        guard let target = activeSelection.first, let pid = state.activePane?.id else {
+            state.setStatus("请先选择一个图片或文件", severity: .info)
+            return
+        }
+        let reqToken = UUID()
+        similarSearchToken = reqToken
+        let scopeDir = state.activePane?.currentURL
+        toolbarView.setAIActivity(true)
+        Task { [weak self] in
+            guard let self else { return }
+            let results: [FileEntry]
+            let title: String
+            if target.isImage {
+                let hits = await self.state.aiCoordinator.findSimilarImages(to: target.url, limit: 24)
+                results = await Task.detached(priority: .userInitiated) {
+                    hits.map { FileService.makeEntry(for: $0.url) }
+                }.value
+                title = "视觉相似于 \(target.name)"
+            } else {
+                let edges = await self.state.aiCoordinator.findRelatedFiles(
+                    to: target.url,
+                    inDirectory: scopeDir,
+                    limit: 24
+                )
+                results = await Task.detached(priority: .userInitiated) {
+                    edges.map { FileService.makeEntry(for: $0.targetURL) }
+                }.value
+                title = "语义关联 \(target.name)"
+            }
+            await MainActor.run {
+                self.toolbarView.setAIActivity(false)
+                guard self.similarSearchToken == reqToken else { return }
+                self.state.updatePane(id: pid) { p in
+                    p.isSearching = true
+                    p.searchQuery = title
+                    p.entries = [target] + results
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("找到 \(results.count) 个与「\(target.name)」相似或关联项目", severity: .info)
+            }
+        }
+    }
+
+    public func promptSaveWorkspace() {
+        guard let name = promptInput(
+            title: "保存当前工作区",
+            message: "将所有标签页、分栏与窗口布局保存为命名工作区",
+            initial: state.activeWorkspace?.name ?? "我的工作区"
+        ) else { return }
+        saveCurrentWorkspace(
+            name: name,
+            iconName: state.activeWorkspace?.iconName ?? SavedWorkspace.defaultIconName
+        )
+    }
+
+    // MARK: - 工作区切换、布局记忆与变动恢复
+
+    public func captureCurrentWindowLayout() -> WorkspaceWindowLayout {
+        let savedSidebarW: Double = (sidebarVisible && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+            ? Double(sidebarView.bounds.width)
+            : state.settings.sidebarWidth
+        let savedPreviewW: Double = (previewVisible && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+            ? Double(rightPanelContainer.bounds.width)
+            : state.settings.previewWidth
+        let activeTabIdx = state.activeTabIndex ?? 0
+        let frame = (window != nil && !(window!.styleMask.contains(.fullScreen)))
+            ? SavedWindowFrame(rect: window!.frame)
+            : nil
+        return WorkspaceWindowLayout(
+            windowFrame: frame,
+            showSidebar: sidebarVisible,
+            sidebarWidth: savedSidebarW,
+            showPreview: previewVisible,
+            previewWidth: savedPreviewW,
+            rightPanelMode: rightPanelMode,
+            showStash: stashVisible,
+            activeTabIndex: activeTabIdx
+        )
+    }
+
+    public func applyWorkspaceWindowLayout(_ layout: WorkspaceWindowLayout) {
+        isApplyingWorkspaceLayout = true
+        defer { isApplyingWorkspaceLayout = false }
+
+        if let savedFrame = layout.windowFrame,
+           let window,
+           !window.styleMask.contains(.fullScreen) {
+            var rect = savedFrame.nsRect
+            let minSz = window.minSize
+            rect.size.width = max(minSz.width, rect.size.width)
+            rect.size.height = max(minSz.height, rect.size.height)
+            if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+                rect.size.width = min(rect.size.width, visible.width)
+                rect.size.height = min(rect.size.height, visible.height)
+                rect.origin.x = max(visible.minX, min(rect.origin.x, visible.maxX - rect.width))
+                rect.origin.y = max(visible.minY, min(rect.origin.y, visible.maxY - rect.height))
+            }
+            window.setFrame(rect, display: true)
+        }
+
+        let targetSidebarW = max(Double(DesignTokens.sidebarMinWidth), min(Double(DesignTokens.sidebarMaxWidth), layout.sidebarWidth))
+        let targetPreviewW = max(Double(DesignTokens.previewMinWidth), min(Double(DesignTokens.previewMaxWidth), layout.previewWidth))
+
+        sidebarVisible = layout.showSidebar
+        previewVisible = layout.showPreview
+        rightPanelMode = layout.rightPanelMode
+        stashVisible = layout.showStash
+
+        state.updateSettings { s in
+            s.showSidebar = layout.showSidebar
+            s.sidebarWidth = targetSidebarW
+            s.showPreview = layout.showPreview
+            s.previewWidth = targetPreviewW
+        }
+
+        sidebarView.isHidden = !sidebarVisible
+        rightPanelContainer.isHidden = !previewVisible
+        rightPanelContainer.setMode(rightPanelMode, notify: false)
+        stashShelf.isHidden = !stashVisible
+        toolbarView.setSidebarVisible(sidebarVisible)
+
+        layoutWindowSubtree()
+
+        if sidebarVisible {
+            mainSplitView.setPosition(CGFloat(targetSidebarW), ofDividerAt: 0)
+        }
+        mainSplitView.layoutSubtreeIfNeeded()
+        layoutRightColumn()
+        if previewVisible {
+            let divT = contentSplitView.dividerThickness
+            let maxAllowed = max(DesignTokens.previewMinWidth, contentSplitView.bounds.width - DesignTokens.centerMinWidth - divT)
+            let clampedW = min(maxAllowed, CGFloat(targetPreviewW))
+            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
+            contentSplitView.layoutSubtreeIfNeeded()
+        }
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        if previewVisible && rightPanelMode == .terminal && window?.isVisible == true {
+            let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
+            if !terminalPanel.isSessionRunning {
+                terminalPanel.activate(
+                    for: dir,
+                    shell: state.settings.embeddedTerminalShell,
+                    fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                    forceChangeDirectory: false
+                )
+            } else {
+                terminalPanel.updateActiveFolder(dir, autoFollow: state.settings.embeddedTerminalFollowFolder)
+            }
+        }
+    }
+
+    public func activateWorkspace(id: UUID) {
+        guard let ws = state.activateWorkspace(id: id) else { return }
+        if let wl = ws.windowLayout {
+            applyWorkspaceWindowLayout(wl)
+        }
+        reloadAllVisiblePanes()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        syncWorkspaceSwitcher()
+    }
+
+    @discardableResult
+    public func saveCurrentWorkspace(name: String, iconName: String = SavedWorkspace.defaultIconName) -> SavedWorkspace? {
+        let layout = captureCurrentWindowLayout()
+        let saved = state.saveCurrentWorkspace(name: name, iconName: iconName, windowLayout: layout)
+        syncWorkspaceSwitcher()
+        return saved
+    }
+
+    @discardableResult
+    public func updateActiveWorkspace() -> SavedWorkspace? {
+        let layout = captureCurrentWindowLayout()
+        let updated = state.updateActiveWorkspace(windowLayout: layout)
+        syncWorkspaceSwitcher()
+        return updated
+    }
+
+    public func restoreWorkspaceChanges() {
+        if let activeWS = state.activeWorkspace {
+            let activeTabIndex = activeWS.windowLayout?.activeTabIndex ?? 0
+            state.revertToWorkspaceSnapshot(tabs: activeWS.tabs, activeTabIndex: activeTabIndex)
+            if let wl = activeWS.windowLayout {
+                applyWorkspaceWindowLayout(wl)
+            }
+            reloadAllVisiblePanes()
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            syncWorkspaceSwitcher()
+            state.setStatus("已恢复工作区「\(activeWS.name)」的初始布局", severity: .info)
+        } else if !sessionBaselineTabs.isEmpty {
+            let activeTabIndex = sessionBaselineLayout?.activeTabIndex ?? 0
+            state.revertToWorkspaceSnapshot(tabs: sessionBaselineTabs, activeTabIndex: activeTabIndex)
+            if let wl = sessionBaselineLayout {
+                applyWorkspaceWindowLayout(wl)
+            }
+            reloadAllVisiblePanes()
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            syncWorkspaceSwitcher()
+            state.setStatus("已恢复到初始窗口布局", severity: .info)
+        }
+    }
+
+    public func currentWorkspaceChangeSummary() -> WorkspaceChangeSummary {
+        let currentLayout = captureCurrentWindowLayout()
+        if let activeWS = state.activeWorkspace {
+            return state.workspaceChangeSummary(
+                against: activeWS.tabs,
+                savedLayout: activeWS.windowLayout,
+                currentLayout: currentLayout
+            )
+        }
+        if !sessionBaselineTabs.isEmpty {
+            var baselineLayout = sessionBaselineLayout
+            baselineLayout?.windowFrame = nil
+            return state.workspaceChangeSummary(
+                against: sessionBaselineTabs,
+                savedLayout: baselineLayout,
+                currentLayout: currentLayout
+            )
+        }
+        return WorkspaceChangeSummary()
+    }
+
+    private func currentLayoutSummaryText() -> String {
+        let tabCount = max(1, state.tabs.count)
+        let firstLayout = state.activeTab?.layout.displayName ?? PaneLayout.single.displayName
+        var parts: [String] = ["\(tabCount) 标签", firstLayout]
+        var panels: [String] = []
+        if sidebarVisible { panels.append("侧栏") }
+        if previewVisible {
+            panels.append(rightPanelMode == .terminal ? "终端" : "检查器")
+        }
+        if stashVisible { panels.append("暂存架") }
+        if !panels.isEmpty {
+            parts.append(panels.joined(separator: "/"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public func syncWorkspaceSwitcher() {
+        let summary = currentWorkspaceChangeSummary()
+        if let activeWS = state.activeWorkspace {
+            workspaceSwitcher.configure(
+                title: activeWS.name,
+                iconName: activeWS.iconName,
+                isNamedWorkspace: true,
+                isModified: summary.hasChanges,
+                changeHint: summary.hasChanges ? summary.shortDescription : nil
+            )
+        } else {
+            workspaceSwitcher.configure(
+                title: "工作区",
+                iconName: SavedWorkspace.defaultIconName,
+                isNamedWorkspace: false,
+                isModified: summary.hasChanges,
+                changeHint: summary.hasChanges ? summary.shortDescription : nil
+            )
+        }
+        layoutWorkspaceSwitcher()
+        if !sidebarVisible {
+            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        }
+        workspacePopover?.reloadData()
+    }
+
+    private func toggleWorkspacePopover() {
+        let pop: WorkspacePopoverController
+        if let existing = workspacePopover {
+            pop = existing
+        } else {
+            pop = WorkspacePopoverController()
+            pop.onActivateWorkspace = { [weak self] id in
+                self?.activateWorkspace(id: id)
+            }
+            pop.onSaveNewWorkspace = { [weak self] name, iconName in
+                self?.saveCurrentWorkspace(name: name, iconName: iconName)
+            }
+            pop.onUpdateActiveWorkspace = { [weak self] in
+                self?.updateActiveWorkspace()
+            }
+            pop.onRestoreChanges = { [weak self] in
+                self?.restoreWorkspaceChanges()
+            }
+            pop.onRenameWorkspace = { [weak self] id, name, iconName in
+                self?.state.renameWorkspace(id: id, name: name, iconName: iconName)
+                self?.syncWorkspaceSwitcher()
+            }
+            pop.onDeleteWorkspace = { [weak self] id in
+                self?.state.deleteWorkspace(id: id)
+                self?.syncWorkspaceSwitcher()
+            }
+            pop.onLayoutSummaryRequested = { [weak self] in
+                self?.currentLayoutSummaryText() ?? ""
+            }
+            pop.onChangeSummaryRequested = { [weak self] in
+                self?.currentWorkspaceChangeSummary() ?? WorkspaceChangeSummary()
+            }
+            pop.onPopoverClosed = { [weak self] in
+                self?.workspaceSwitcher.isPopoverOpen = false
+            }
+            workspacePopover = pop
+        }
+        if pop.isShown {
+            pop.closePopover()
+            workspaceSwitcher.isPopoverOpen = false
+            return
+        }
+        if pop.shouldSuppressImmediateReopen {
+            workspaceSwitcher.isPopoverOpen = false
+            return
+        }
+        workspaceSwitcher.isPopoverOpen = true
+        pop.present(from: workspaceSwitcher)
+    }
+
+    public func promptSaveTabGroup() {
+        guard let name = promptInput(title: "保存标签页组", message: "为当前标签页集合命名", initial: "日常浏览") else { return }
+        state.saveTabGroup(name: name)
+    }
+
+    private func promptInput(title: String, message: String, initial: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = initial
+        alert.accessoryView = field
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    // MARK: - 供截屏自检调用的引用访问
+
+    public var currentPreferencesWindow: PreferencesWindowController? { preferencesWindow }
+    public var currentBatchRenameWindow: BatchRenameWindowController? { batchRenameWindow }
+    public var currentFileInfoWindow: FileInfoWindowController? { fileInfoWindow }
+    public var currentHashWindow: FileHashWindowController? { hashWindow }
+    public var currentConvertImageWindow: ConvertImageWindowController? { convertImageWindow }
+    public var currentTaskListWindow: TaskListWindowController? { taskListWindow }
+    public var currentGhostDiffWindow: GhostDiffWindowController? { ghostDiffWindow }
+    public var currentTimelineWindow: TransactionTimelineWindowController? { timelineWindow }
+    public var currentDedupeWindow: DedupeStudioWindowController? { dedupeWindow }
+    public var currentAutoInboxWindow: AutoInboxRulesWindowController? { autoInboxWindow }
+    public var currentCloudDriveWindow: CloudDriveWindowController? { cloudDriveController }
+    public var currentServerWindow: ConnectServerWindowController? { serverWindow }
+
+    // MARK: - 云端存储管理与磁盘卷控制
+
+    public func openConnectCloudDrive(editing account: CloudDriveAccount? = nil) {
+        cloudDriveController?.close()
+        let ctrl = CloudDriveWindowController()
+        let isEditing = (account != nil)
+        if let account {
+            ctrl.loadForEditing(account)
+        }
+        ctrl.onAccountSaved = { [weak self] savedAccount in
+            guard let self else { return }
+            self.state.saveCloudAccount(savedAccount)
+            self.state.refreshCloudQuota(for: savedAccount.id)
+            self.preferencesWindow?.applyTheme()
+            if !isEditing || self.state.activePane?.activeCloudAccountID == savedAccount.id {
+                let rootURL = CloudLocationURL.make(
+                    provider: savedAccount.provider,
+                    accountID: savedAccount.id,
+                    remoteID: savedAccount.rootFolderID
+                )
+                self.navigate(to: rootURL)
+            } else {
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+            }
+        }
+        ctrl.onUserDidMove = { [weak self] in
+            guard let self, !self.isRepositioningDockedDialog else { return }
+            self.cloudDriveDockedToMainWindow = false
+        }
+        cloudDriveController = ctrl
+        cloudDriveDockedToMainWindow = true
+        positionCloudDriveWindow()
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func selectCloudAccount(id: UUID) {
+        guard let account = state.cloudAccount(id: id) else {
+            state.setStatus("未找到云盘账号配置", severity: .error)
+            return
+        }
+        let rootURL = CloudLocationURL.make(
+            provider: account.provider,
+            accountID: account.id,
+            remoteID: account.rootFolderID
+        )
+        navigate(to: rootURL)
+    }
+
+    private func navigateToCloudFolder(accountID: UUID, folderID: String) {
+        guard let pid = state.activePane?.id,
+              let account = state.cloudAccount(id: accountID) else { return }
+        let url = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: folderID)
+        navigatePane(pid, to: url)
+    }
+
+    private func loadCloudDirectory(
+        paneID: UUID,
+        accountID: UUID,
+        folderID: String,
+        folderName: String?,
+        recordHistory: Bool,
+        fromSync: Bool = false
+    ) {
+        let reqToken = UUID()
+        remoteLoadTokenByPane[paneID] = reqToken
+
+        guard let account = state.cloudAccount(id: accountID) else {
+            let fallbackURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: folderID)
+            state.updatePane(id: paneID) { p in
+                p.currentURL = fallbackURL
+                p.activeCloudAccountID = accountID
+                p.cloudFolderID = folderID
+                p.cloudErrorMessage = "云盘账号不存在或已断开，请重新连接"
+                p.activeServerID = nil
+                p.remotePath = nil
+                p.isSearching = false
+                p.searchQuery = ""
+                p.entries = []
+                p.selection = []
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            state.setStatus("云盘账号不存在或已断开，请重新连接", severity: .error)
+            return
+        }
+
+        let resolvedFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+        let targetURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: resolvedFolderID)
+
+        guard account.isEnabled else {
+            state.updatePane(id: paneID) { p in
+                p.currentURL = targetURL
+                p.activeCloudAccountID = account.id
+                p.cloudFolderID = resolvedFolderID
+                p.cloudBreadcrumbs = [CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)]
+                p.cloudErrorMessage = "云盘账号已断开或停用，请重新连接"
+                p.activeServerID = nil
+                p.remotePath = nil
+                p.isSearching = false
+                p.searchQuery = ""
+                p.entries = []
+                p.selection = []
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            state.setStatus("云盘账号「\(account.displayName)」已断开，请重新连接", severity: .error)
+            return
+        }
+
+        var nextBreadcrumbs: [CloudBreadcrumb] = []
+        state.updatePane(id: paneID) { p in
+            if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
+                p.backStack.append(p.currentURL)
+                p.forwardStack.removeAll()
+            }
+            let rootCrumb = CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)
+            let existing = (p.activeCloudAccountID == account.id) ? p.cloudBreadcrumbs : []
+            if resolvedFolderID == account.rootFolderID {
+                nextBreadcrumbs = [rootCrumb]
+            } else if let idx = existing.firstIndex(where: { $0.id == resolvedFolderID }) {
+                nextBreadcrumbs = Array(existing[0...idx])
+            } else if resolvedFolderID == GoogleDriveClient.sharedDrivesVirtualID {
+                nextBreadcrumbs = [rootCrumb, CloudBreadcrumb(id: resolvedFolderID, name: folderName ?? "共享云端硬盘")]
+            } else if let folderName, !folderName.isEmpty {
+                let base = existing.isEmpty ? [rootCrumb] : existing
+                nextBreadcrumbs = base + [CloudBreadcrumb(id: resolvedFolderID, name: folderName)]
+            } else {
+                nextBreadcrumbs = [rootCrumb, CloudBreadcrumb(id: resolvedFolderID, name: resolvedFolderID)]
+            }
+
+            p.currentURL = targetURL
+            if state.settings.rememberFolderSort {
+                let pref = state.settings.resolvedSortPreference(for: targetURL)
+                p.sortKey = pref.sortKey
+                p.sortAscending = pref.sortAscending
+                p.groupBy = pref.groupBy
+            }
+            p.activeCloudAccountID = account.id
+            p.cloudFolderID = resolvedFolderID
+            p.cloudBreadcrumbs = nextBreadcrumbs
+            p.cloudErrorMessage = nil
+            p.activeServerID = nil
+            p.remotePath = nil
+            p.isSearching = false
+            p.searchQuery = ""
+            p.selection = []
+        }
+
+        if !fromSync {
+            state.setActivePane(id: paneID)
+        }
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("正在读取 \(nextBreadcrumbs.last?.name ?? account.displayName)…", severity: .info)
+
+        if state.cloudQuotas[account.id] == nil {
+            state.refreshCloudQuota(for: account.id)
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            let res = await self.state.cloudDriveService.listDirectory(account: account, folderID: resolvedFolderID)
+            await MainActor.run {
+                guard self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                switch res {
+                case .success(let items):
+                    let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
+                    let sorted = FileService.sortEntries(
+                        items,
+                        by: pane?.sortKey ?? .name,
+                        ascending: pane?.sortAscending ?? true,
+                        folderPlacement: self.state.settings.folderPlacement
+                    )
+                    self.state.updatePane(id: paneID) { p in
+                        p.entries = sorted
+                        p.cloudErrorMessage = nil
+                    }
+                    self.syncTabBar()
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    let folderTitle = nextBreadcrumbs.last?.name ?? account.displayName
+                    self.state.setStatus("\(sorted.count) 个项目 · \(folderTitle)", severity: .info)
+                case .failure(let err):
+                    self.state.updatePane(id: paneID) { p in
+                        p.cloudErrorMessage = err.message
+                    }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    self.state.setStatus("读取云端目录失败：\(err.message)", severity: .error)
+                }
+            }
+        }
+    }
+
+    private func openCloudEntry(_ entry: FileEntry, accountID: UUID, inPane paneID: UUID) {
+        guard let account = state.cloudAccount(id: accountID) else {
+            state.setStatus("云盘账号不存在或已断开，请重新连接", severity: .error)
+            return
+        }
+        let remoteID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? account.rootFolderID
+        if entry.isDirectory {
+            loadCloudDirectory(
+                paneID: paneID,
+                accountID: accountID,
+                folderID: remoteID,
+                folderName: entry.name,
+                recordHistory: true
+            )
+            return
+        }
+
+        let largeThreshold: Int64 = 256 * 1024 * 1024
+        if (entry.fileSize ?? 0) > largeThreshold {
+            let alert = NSAlert()
+            alert.messageText = "文件超过 256 MB，确定要下载并打开吗？"
+            alert.informativeText = "「\(entry.name)」大小为 \(entry.formattedSize)，下载将占用本地缓存空间。"
+            alert.addButton(withTitle: "下载并打开")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+
+        let service = state.cloudDriveService
+        if service.isMaterialized(account: account, entry: entry) {
+            let cachedURL = service.cachedFileURL(account: account, entry: entry)
+            NSWorkspace.shared.open(cachedURL)
+            state.setStatus("已打开本地缓存文件：\(entry.name)", severity: .success)
+            return
+        }
+
+        let cachedURL = service.cachedFileURL(account: account, entry: entry)
+        state.setStatus("正在下载并打开：\(entry.name)…", severity: .info)
+        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+            kind: .download,
+            title: "打开云端文件 \(entry.name)",
+            destination: cachedURL
+        ) { [weak self] taskItem, report in
+            let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
+                let previous = taskItem.cancelHook
+                taskItem.cancelHook = {
+                    sessionTask.cancel()
+                    previous?()
+                }
+                if taskItem.isCancelled {
+                    sessionTask.cancel()
+                }
+            }
+            let res = await service.materializeToCache(
+                account: account,
+                entry: entry,
+                onProgress: report,
+                onTaskCreated: onTask
+            )
+            await MainActor.run { [weak self] in
+                guard let self, !taskItem.isCancelled else { return }
+                switch res {
+                case .success(let localURL):
+                    self.state.setStatus("已打开云端文件：\(entry.name)", severity: .success)
+                    self.reloadPane(paneID)
+                    NSWorkspace.shared.open(localURL)
+                case .failure(let err):
+                    self.state.setStatus("下载失败：\(err.message)", severity: .error)
+                }
+            }
+            return res.map { _ in () }
+        }
+    }
+
+    private func downloadForPreview(entry: FileEntry) {
+        let maxPreviewBytes: Int64 = 8 * 1024 * 1024
+        if let parsed = CloudLocationURL.parse(entry.url) {
+            guard !entry.isDirectory else { return }
+            guard entry.isGoogleWorkspaceDoc || (entry.fileSize ?? 0) <= maxPreviewBytes else {
+                state.setStatus("文件超过 8 MB 预览限制，请直接打开或下载到本地", severity: .info)
+                return
+            }
+            guard let account = state.cloudAccount(id: parsed.accountID) else {
+                state.setStatus("未找到对应的云盘账号配置", severity: .error)
+                return
+            }
+            let service = state.cloudDriveService
+            let cacheURL = service.cachedFileURL(account: account, entry: entry)
+            let activePaneID = state.activePane?.id
+            state.setStatus("正在下载预览：\(entry.name)…", severity: .info)
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .download,
+                title: "预览下载 \(entry.name)",
+                destination: cacheURL
+            ) { [weak self] taskItem, report in
+                let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
+                    let previous = taskItem.cancelHook
+                    taskItem.cancelHook = {
+                        sessionTask.cancel()
+                        previous?()
+                    }
+                    if taskItem.isCancelled {
+                        sessionTask.cancel()
+                    }
+                }
+                let res = await service.materializeToCache(
+                    account: account,
+                    entry: entry,
+                    onProgress: report,
+                    onTaskCreated: onTask
+                )
+                await MainActor.run { [weak self] in
+                    guard let self, !taskItem.isCancelled else { return }
+                    switch res {
+                    case .success(let localURL):
+                        let diskSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64)
+                        let updatedEntry = FileEntry(
+                            url: entry.url,
+                            name: entry.name,
+                            isDirectory: entry.isDirectory,
+                            isPackage: entry.isPackage,
+                            isSymlink: entry.isSymlink,
+                            isHidden: entry.isHidden,
+                            fileSize: entry.fileSize ?? diskSize,
+                            modificationDate: entry.modificationDate,
+                            creationDate: entry.creationDate,
+                            localizedKind: entry.localizedKind,
+                            tagNames: entry.tagNames,
+                            isExecutable: entry.isExecutable,
+                            isRemote: entry.isRemote,
+                            remoteID: entry.remoteID,
+                            mimeType: entry.mimeType,
+                            cloudSyncState: .materialized,
+                            sizeOnDisk: diskSize
+                        )
+                        self.state.setStatus("预览下载完成：\(entry.name)", severity: .success)
+                        self.previewPanel.setEntries([updatedEntry])
+                        if let activePaneID {
+                            self.reloadPane(activePaneID)
+                        }
+                    case .failure(let err):
+                        self.state.setStatus("预览下载失败：\(err.message)", severity: .error)
+                    }
+                }
+                return res.map { _ in () }
+            }
+            return
+        }
+
+        if !entry.isRemote && entry.cloudSyncState == .cloudOnly {
+            do {
+                try FileService.materializeCloudItem(at: entry.url)
+                state.setStatus("已请求系统从 iCloud/云盘下载：\(entry.name)", severity: .info)
+                if let pid = state.activePane?.id {
+                    reloadPane(pid)
+                }
+                let refreshed = FileService.makeEntry(for: entry.url)
+                previewPanel.setEntries([refreshed])
+            } catch {
+                state.setStatus("触发云端下载失败：\(error.localizedDescription)", severity: .error)
+            }
+            return
+        }
+
+        if entry.isRemote,
+           let pane = state.activePane,
+           let srvID = pane.activeServerID,
+           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+            guard (entry.fileSize ?? 0) <= maxPreviewBytes else {
+                state.setStatus("远程文件超过 8 MB 预览限制，请下载到本地后查看", severity: .info)
+                return
+            }
+            let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooRemotePreview", isDirectory: true)
+            let localURL = FileService.uniqueTarget(tempDir, sanitizedLocalDownloadFilename(entry.name))
+            guard localURL.deletingLastPathComponent().standardizedFileURL == tempDir.standardizedFileURL else {
+                state.setStatus("无效的远程文件名：\(entry.name)", severity: .error)
+                return
+            }
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            state.setStatus("正在下载远程预览：\(entry.name)…", severity: .info)
+            enqueueRemoteDownload(
+                config: cfg,
+                remotePath: remotePath,
+                password: pwd,
+                destination: localURL,
+                title: "预览下载 \(entry.name)"
+            ) { [weak self] res in
+                guard let self else { return }
+                switch res {
+                case .success:
+                    let localEntry = FileService.makeEntry(for: localURL)
+                    self.previewPanel.setEntries([localEntry])
+                    self.state.setStatus("远程预览已就绪：\(entry.name)", severity: .success)
+                case .failure(let err):
+                    self.state.setStatus("远程预览下载失败：\(err.message)", severity: .error)
+                }
+            }
+        }
+    }
+
+    private func downloadCloudEntriesNow(_ entries: [FileEntry], paneID: UUID) {
+        guard !entries.isEmpty else { return }
+        if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            let files = entries.filter { !$0.isDirectory }
+            guard !files.isEmpty else {
+                state.setStatus("请选择云端文件进行下载", severity: .info)
+                return
+            }
+            for entry in files {
+                state.cloudDriveService.materializeWithTaskQueue(account: account, entry: entry)
+            }
+            state.setStatus("已加入任务队列下载到本地：\(files.count) 项", severity: .info)
+            return
+        }
+
+        var succeeded = 0
+        var lastError: String?
+        for entry in entries where entry.url.isFileURL {
+            do {
+                try FileService.materializeCloudItem(at: entry.url)
+                succeeded += 1
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if let lastError {
+            state.setStatus("请求下载失败：\(lastError)", severity: .error)
+        } else if succeeded > 0 {
+            state.setStatus("已开始下载到本地：\(succeeded) 项", severity: .info)
+            reloadPane(paneID)
+        }
+    }
+
+    private func evictCloudEntries(_ entries: [FileEntry], paneID: UUID) {
+        guard !entries.isEmpty else { return }
+        if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+           let cloudID = pane.activeCloudAccountID,
+           let account = state.cloudAccount(id: cloudID) {
+            var removed = 0
+            for entry in entries {
+                let remoteID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? ""
+                guard !remoteID.isEmpty else { continue }
+                if case .success = state.cloudDriveService.evictFromCache(accountID: account.id, remoteID: remoteID) {
+                    removed += 1
+                }
+            }
+            reloadPane(paneID)
+            state.setStatus("已移除本地缓存：\(removed) 项（云端保留）", severity: .success)
+            return
+        }
+
+        var evicted = 0
+        var lastError: String?
+        for entry in entries where entry.url.isFileURL {
+            do {
+                try FileService.evictCloudItem(at: entry.url)
+                evicted += 1
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if let lastError {
+            state.setStatus("移除本地下载失败：\(lastError)", severity: .error)
+        } else if evicted > 0 {
+            state.setStatus("已移除本地下载：\(evicted) 项", severity: .success)
+            reloadPane(paneID)
+        }
+    }
+
+    private func uploadToCloudDirectory(paneID: UUID) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+              let cloudID = pane.activeCloudAccountID,
+              let account = state.cloudAccount(id: cloudID) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "上传到云盘"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let folderID = pane.cloudFolderID ?? account.rootFolderID
+        uploadLocalURLsToCloud(panel.urls, account: account, folderID: folderID, paneID: paneID)
+    }
+
+    private func uploadLocalURLsToCloud(_ urls: [URL], account: CloudDriveAccount, folderID: String, paneID: UUID?) {
+        let fm = FileManager.default
+        let files = urls.filter { url in
+            var isDir: ObjCBool = false
+            return url.isFileURL && fm.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        }
+        guard !files.isEmpty else {
+            state.setStatus("请选择文件进行上传（暂不支持直接上传文件夹）", severity: .info)
+            return
+        }
+        let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+        for fileURL in files {
+            state.cloudDriveService.uploadWithTaskQueue(
+                account: account,
+                localURL: fileURL,
+                parentFolderID: targetFolderID
+            )
+        }
+        state.setStatus("已加入任务队列上传 \(files.count) 个文件 → \(account.displayName)", severity: .info)
+    }
+
+    private func sanitizedLocalDownloadFilename(_ raw: String) -> String {
+        let replaced = raw
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if replaced.isEmpty || replaced == "." || replaced == ".." {
+            return "untitled"
+        }
+        return replaced
+    }
+
+    private func downloadCloudURLs(_ urls: [URL], toLocalDirectory destination: URL) {
+        var count = 0
+        for url in urls {
+            guard let parsed = CloudLocationURL.parse(url),
+                  let account = state.cloudAccount(id: parsed.accountID) else { continue }
+            let matchedEntry = state.tabs
+                .flatMap(\.panes)
+                .flatMap(\.entries)
+                .first(where: { $0.url == url })
+                ?? FileEntry(
+                    url: url,
+                    name: parsed.remoteID,
+                    isDirectory: false,
+                    isRemote: true,
+                    remoteID: parsed.remoteID,
+                    cloudSyncState: .cloudOnly
+                )
+            guard !matchedEntry.isDirectory else { continue }
+            let rawName = state.cloudDriveService.resolvedDownloadFilename(account: account, entry: matchedEntry)
+            let safeName = sanitizedLocalDownloadFilename(rawName)
+            let localTarget = FileService.uniqueTarget(destination, safeName)
+            guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
+                continue
+            }
+            state.cloudDriveService.downloadWithTaskQueue(account: account, entry: matchedEntry, to: localTarget)
+            count += 1
+        }
+        if count > 0 {
+            state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
+        }
+    }
+
+    private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
+        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
+        let entries = urls.compactMap { url in
+            allEntries.first(where: { $0.url == url }) ?? CloudLocationURL.parse(url).map { parsed in
+                FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
+            }
+        }
+        moveCloudEntries(entries, toAccount: account, folderID: folderID, paneID: paneID, sourcePaneID: nil)
+    }
+
+    private func moveCloudEntries(
+        _ entries: [FileEntry],
+        toAccount account: CloudDriveAccount,
+        folderID: String,
+        paneID: UUID,
+        sourcePaneID: UUID?
+    ) {
+        let targets = entries.compactMap { entry -> String? in
+            entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
+        }
+        guard !targets.isEmpty else { return }
+        state.setStatus("正在云端移动 \(targets.count) 项…", severity: .info)
+        Task { [weak self] in
+            guard let self else { return }
+            var moved = 0
+            var lastError: String?
+            for fileID in targets {
+                let res = await self.state.cloudDriveService.move(account: account, fileID: fileID, toParentID: folderID)
+                switch res {
+                case .success: moved += 1
+                case .failure(let err): lastError = err.message
+                }
+            }
+            await MainActor.run {
+                if let lastError {
+                    self.state.setStatus("云端移动失败：\(lastError)", severity: .error)
+                } else {
+                    self.state.setStatus("云端已移动 \(moved) 项", severity: .success)
+                }
+                self.reloadPane(paneID)
+                if let sourcePaneID, sourcePaneID != paneID {
+                    self.reloadPane(sourcePaneID)
+                }
+            }
+        }
+    }
+
+    private func createCloudFolder(name: String, account: CloudDriveAccount, parentFolderID: String, paneID: UUID) {
+        state.setStatus("正在云端创建文件夹「\(name)」…", severity: .info)
+        Task { [weak self] in
+            guard let self else { return }
+            let res = await self.state.cloudDriveService.createFolder(
+                account: account,
+                parentFolderID: parentFolderID,
+                name: name
+            )
+            await MainActor.run {
+                switch res {
+                case .success:
+                    self.state.setStatus("已创建云端文件夹：\(name)", severity: .success)
+                    self.reloadPane(paneID)
+                case .failure(let err):
+                    self.state.setStatus("创建云端文件夹失败：\(err.message)", severity: .error)
+                }
+            }
+        }
+    }
+
+    private func renameCloudEntry(_ entry: FileEntry, to newName: String, account: CloudDriveAccount, paneID: UUID?) {
+        guard let fileID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID else { return }
+        state.setStatus("正在重命名云端项目…", severity: .info)
+        Task { [weak self] in
+            guard let self else { return }
+            let res = await self.state.cloudDriveService.rename(account: account, fileID: fileID, newName: newName)
+            await MainActor.run {
+                switch res {
+                case .success:
+                    self.state.setStatus("已重命名：\(newName)", severity: .success)
+                    if let paneID { self.reloadPane(paneID) }
+                case .failure(let err):
+                    self.state.setStatus("重命名失败：\(err.message)", severity: .error)
+                }
+            }
+        }
+    }
+
+    private func trashCloudEntries(_ entries: [FileEntry], account: CloudDriveAccount, paneID: UUID) {
+        if state.settings.confirmDelete {
+            let alert = NSAlert()
+            alert.messageText = "移到云端废纸篓？"
+            alert.informativeText = "将把 \(entries.count) 个云端项目移到废纸篓：\(entries.prefix(5).map(\.name).joined(separator: "、"))"
+            alert.addButton(withTitle: "移到废纸篓")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        let ids = entries.compactMap { $0.remoteID ?? CloudLocationURL.parse($0.url)?.remoteID }
+        guard !ids.isEmpty else { return }
+        state.setStatus("正在移到云端废纸篓…", severity: .info)
+        Task { [weak self] in
+            guard let self else { return }
+            var ok = 0
+            var lastError: String?
+            for fileID in ids {
+                switch await self.state.cloudDriveService.trash(account: account, fileID: fileID) {
+                case .success: ok += 1
+                case .failure(let err): lastError = err.message
+                }
+            }
+            await MainActor.run {
+                if let lastError {
+                    self.state.setStatus("移到云端废纸篓失败：\(lastError)", severity: .error)
+                } else {
+                    self.state.setStatus("已移到云端废纸篓：\(ok) 项", severity: .success)
+                }
+                self.reloadPane(paneID)
+            }
+        }
+    }
+
+    private func deleteCloudEntriesPermanently(_ entries: [FileEntry], account: CloudDriveAccount, paneID: UUID) {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "永久删除 \(entries.count) 个云端项目？"
+        alert.informativeText = "此操作将直接从云端彻底删除，不可恢复。"
+        alert.addButton(withTitle: "立即删除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let ids = entries.compactMap { $0.remoteID ?? CloudLocationURL.parse($0.url)?.remoteID }
+        guard !ids.isEmpty else { return }
+        state.setStatus("正在永久删除云端项目…", severity: .info)
+        Task { [weak self] in
+            guard let self else { return }
+            var ok = 0
+            var lastError: String?
+            for fileID in ids {
+                switch await self.state.cloudDriveService.deletePermanently(account: account, fileID: fileID) {
+                case .success: ok += 1
+                case .failure(let err): lastError = err.message
+                }
+            }
+            await MainActor.run {
+                if let lastError {
+                    self.state.setStatus("永久删除失败：\(lastError)", severity: .error)
+                } else {
+                    self.state.setStatus("已永久删除云端项目：\(ok) 项", severity: .success)
+                }
+                self.reloadPane(paneID)
+            }
+        }
+    }
+
+    private func confirmAndSignOutCloudAccount(id: UUID) {
+        guard let account = state.cloudAccount(id: id) else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "退出并移除云盘「\(account.displayName)」？"
+        alert.informativeText = "将清除钥匙串中的授权令牌及本地离线缓存，云端文件不会被删除。"
+        alert.addButton(withTitle: "退出并移除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        state.deleteCloudAccount(id: id)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let matchingPaneIDs = state.tabs.flatMap(\.panes)
+            .filter { $0.activeCloudAccountID == id }
+            .map(\.id)
+        for pid in matchingPaneIDs {
+            navigatePane(pid, to: home, recordHistory: false, propagateSync: false, fromSync: true)
+        }
+        state.setStatus("已退出并移除云盘账号：\(account.displayName)", severity: .info)
+    }
+
+    private func ejectVolume(at url: URL) {
+        let volumePath = url.standardizedFileURL.path
+        let volumeName = url.lastPathComponent
+        state.setStatus("正在推出磁盘 \(volumeName)…", severity: .info)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await FileService.ejectVolume(at: url)
+                self.state.refreshVolumesAndCloudsAsync(force: true)
+                let home = FileManager.default.homeDirectoryForCurrentUser
+                let affectedPaneIDs = self.state.tabs.flatMap(\.panes).compactMap { pane -> UUID? in
+                    guard pane.activeCloudAccountID == nil,
+                          pane.activeServerID == nil,
+                          pane.currentURL.isFileURL else { return nil }
+                    let p = pane.currentURL.standardizedFileURL.path
+                    if p == volumePath || p.hasPrefix(volumePath + "/") {
+                        return pane.id
+                    }
+                    return nil
+                }
+                for pid in affectedPaneIDs {
+                    self.navigatePane(pid, to: home, recordHistory: false, propagateSync: false, fromSync: true)
+                }
+                self.state.setStatus("已安全推出磁盘：\(volumeName)", severity: .success)
+            } catch {
+                let msg = "无法推出磁盘: \(error.localizedDescription)"
+                self.state.setStatus(msg, severity: .error)
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "无法推出磁盘「\(volumeName)」"
+                alert.informativeText = msg
+                alert.addButton(withTitle: "好")
+                alert.runModal()
+            }
+        }
+    }
+
+    private func ejectActiveVolume() {
+        guard let pane = state.activePane,
+              pane.activeCloudAccountID == nil,
+              pane.activeServerID == nil,
+              pane.currentURL.isFileURL else {
+            state.setStatus("当前窗格不在可推出的外接磁盘中", severity: .info)
+            return
+        }
+        let panePath = pane.currentURL.standardizedFileURL.path
+        let matched = state.cachedVolumeInfos
+            .filter { vol in
+                let vp = vol.url.standardizedFileURL.path
+                if vp == "/" { return panePath.hasPrefix("/") }
+                return panePath == vp || panePath.hasPrefix(vp + "/")
+            }
+            .max { $0.url.standardizedFileURL.path.count < $1.url.standardizedFileURL.path.count }
+        guard let matched, matched.isEjectable && !matched.isStartupDisk else {
+            state.setStatus("当前磁盘不可推出", severity: .info)
+            return
+        }
+        ejectVolume(at: matched.url)
+    }
+
+    private func handleDropToCloudAccount(accountID: UUID, urls: [URL]) {
+        guard let account = state.cloudAccount(id: accountID) else {
+            state.setStatus("未找到云盘账号配置", severity: .error)
+            return
+        }
+        uploadLocalURLsToCloud(urls, account: account, folderID: account.rootFolderID, paneID: state.activePane?.id)
+    }
+
+    private func openSidebarNodeInNewTab(_ node: SidebarNode) {
+        if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
+            guard let account = state.cloudAccount(id: accountID) else { return }
+            let rootURL = CloudLocationURL.make(
+                provider: account.provider,
+                accountID: account.id,
+                remoteID: account.rootFolderID
+            )
+            let tab = state.addTab(url: rootURL)
+            if let firstPaneID = tab.panes.first?.id {
+                loadCloudDirectory(
+                    paneID: firstPaneID,
+                    accountID: account.id,
+                    folderID: account.rootFolderID,
+                    folderName: account.displayName,
+                    recordHistory: false
+                )
+            }
+            return
+        }
+        if let path = node.path {
+            let url = URL(fileURLWithPath: path)
+            state.addTab(url: url)
+            reloadAllVisiblePanes()
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+    }
+}
+
+// MARK: - Spacebar QuickLook Panel Support
+
+extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+
+    public override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        true
+    }
+
+    public override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = self
+            panel.delegate = self
+        }
+    }
+
+    public override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = nil
+            panel.delegate = nil
+        }
+    }
+
+    private func resolvedQuickLookURLs() -> [URL] {
+        activeSelection.compactMap { entry in
+            if let parsed = CloudLocationURL.parse(entry.url),
+               let acc = state.cloudAccount(id: parsed.accountID),
+               state.cloudDriveService.isMaterialized(account: acc, entry: entry) {
+                return state.cloudDriveService.cachedFileURL(account: acc, entry: entry)
+            }
+            return (!entry.isRemote && entry.url.isFileURL) ? entry.url : nil
+        }
+    }
+
+    public func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        resolvedQuickLookURLs().count
+    }
+
+    public func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        resolvedQuickLookURLs()[safe: index] as NSURL?
+    }
+}
+
+@MainActor
+private final class RightColumnContainerView: NSView {
+    var onDidLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onDidLayout?()
+    }
+}

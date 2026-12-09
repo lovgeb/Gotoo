@@ -1,0 +1,427 @@
+import AppKit
+import GotooAI
+
+/// 统一文件浏览视图容器：承载 列表 / 图标 / 画廊 / 分栏 视图 + Living Folder Brief 摘要条 + 零磁盘 I/O 行内快速筛选条 (`/`)。
+@MainActor
+public final class FileBrowserView: NSView, NSTextFieldDelegate {
+
+    public var onOpen: ((FileEntry) -> Void)?
+    public var onSelectionChanged: (([FileEntry]) -> Void)?
+    public var onSortChanged: ((SortKey) -> Void)?
+    public var onInlineRename: ((FileEntry, String) -> Void)?
+    public var onInlineRenameInColumn: ((FileEntry, String, Int) -> Void)?
+    public var onRenameRequested: (() -> Void)?
+    public var onQuickLook: (() -> Void)?
+    public var onGoUp: (() -> Void)?
+    public var onDeleteRequested: (() -> Void)?
+    public var onDropURLs: (([URL], URL, Bool) -> Void)?
+    public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
+    public var onFocused: (() -> Void)?
+    public var onOrganizeFolder: (() -> Void)?
+    public var onDedupeFolder: (() -> Void)?
+    public var onStashEntries: (([FileEntry]) -> Void)?
+    public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
+    public var onRequestSpatialRelations: ((FileEntry, URL) -> Void)?
+
+    public let listView = FileListView(frame: .zero)
+    public let iconsView = FileIconsView(frame: .zero)
+    public let galleryView = FileGalleryView(frame: .zero)
+    public let columnsView = FileColumnsView(frame: .zero)
+    public let spatialView = SpatialCanvasView(frame: .zero)
+    public let folderBriefBar = FolderBriefBarView(frame: .zero)
+
+    private let quickFilterBar = BackgroundView(frame: .zero)
+    private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
+    private let quickFilterField = NSTextField(frame: .zero)
+    private let quickFilterCount = NSTextField(labelWithString: "")
+    private let quickFilterCloseBtn = GotooHoverButton(title: "✕", target: nil, action: nil)
+
+    private var currentMode: ViewMode = .list
+    private var lastPane: PaneState?
+    private var lastDirectoryPath: String = ""
+    private var unfilteredEntries: [FileEntry] = []
+    private var filterText: String = ""
+    private var isQuickFilterOpen = false
+    private var currentBrief: FolderBrief?
+    private var briefDismissedForDir = false
+    private var isActivePane = true
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        clipsToBounds = true
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
+            v.isHidden = true
+            addSubview(v)
+        }
+
+        // 行内快速筛选条
+        quickFilterBar.cornerRadius = 0
+        quickFilterBar.isHidden = true
+
+        quickFilterField.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        quickFilterField.isEditable = true
+        quickFilterField.isSelectable = true
+        quickFilterField.isBordered = false
+        quickFilterField.drawsBackground = false
+        quickFilterField.focusRingType = .none
+        quickFilterField.cell?.usesSingleLineMode = true
+        quickFilterField.cell?.lineBreakMode = .byTruncatingTail
+        quickFilterField.font = DesignTokens.fontSmall(12)
+        quickFilterField.placeholderString = "快速筛选当前目录 (Esc 清除)…"
+        quickFilterField.delegate = self
+
+        quickFilterCount.font = DesignTokens.fontMonoDigits(10.5)
+        quickFilterCount.alignment = .right
+
+        quickFilterCloseBtn.isBordered = false
+        quickFilterCloseBtn.font = DesignTokens.fontSmall(11)
+        quickFilterCloseBtn.toolTip = "关闭筛选"
+        quickFilterCloseBtn.target = self
+        quickFilterCloseBtn.action = #selector(closeQuickFilter)
+
+        for v: NSView in [quickFilterIcon, quickFilterField, quickFilterCount, quickFilterCloseBtn] {
+            quickFilterBar.addSubview(v)
+        }
+        addSubview(quickFilterBar)
+
+        folderBriefBar.isHidden = true
+        folderBriefBar.onOrganizeClicked = { [weak self] in self?.onOrganizeFolder?() }
+        folderBriefBar.onDedupeClicked = { [weak self] in self?.onDedupeFolder?() }
+        folderBriefBar.onDismissClicked = { [weak self] in
+            self?.briefDismissedForDir = true
+            self?.needsLayout = true
+        }
+        addSubview(folderBriefBar)
+
+        listView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        listView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
+        listView.onSortChanged = { [weak self] k in self?.onSortChanged?(k) }
+        listView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        listView.onQuickLook = { [weak self] in self?.onQuickLook?() }
+        listView.onGoUp = { [weak self] in self?.onGoUp?() }
+        listView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
+        listView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+        listView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        listView.onFocused = { [weak self] in self?.onFocused?() }
+        listView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
+
+        iconsView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        iconsView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
+        iconsView.onQuickLook = { [weak self] in self?.onQuickLook?() }
+        iconsView.onGoUp = { [weak self] in self?.onGoUp?() }
+        iconsView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
+        iconsView.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
+        iconsView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        iconsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
+        iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+        iconsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        iconsView.onFocused = { [weak self] in self?.onFocused?() }
+
+        galleryView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        galleryView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
+        galleryView.onQuickLook = { [weak self] in self?.onQuickLook?() }
+        galleryView.onGoUp = { [weak self] in self?.onGoUp?() }
+        galleryView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
+        galleryView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
+        galleryView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        galleryView.onFocused = { [weak self] in self?.onFocused?() }
+        galleryView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+
+        columnsView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        columnsView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
+        columnsView.onQuickLook = { [weak self] in self?.onQuickLook?() }
+        columnsView.onGoUp = { [weak self] in self?.onGoUp?() }
+        columnsView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
+        columnsView.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
+        columnsView.onInlineRename = { [weak self] e, n, depth in
+            if let handler = self?.onInlineRenameInColumn {
+                handler(e, n, depth)
+            } else {
+                self?.onInlineRename?(e, n)
+            }
+        }
+        columnsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
+        columnsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
+        columnsView.onFocused = { [weak self] in self?.onFocused?() }
+        columnsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+
+        spatialView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        spatialView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
+        spatialView.onQuickLook = { [weak self] in self?.onQuickLook?() }
+        spatialView.onFocused = { [weak self] in self?.onFocused?() }
+        spatialView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+        spatialView.onStashEntries = { [weak self] ents in self?.onStashEntries?(ents) }
+        spatialView.onMaterializeCluster = { [weak self] cl, dir in self?.onMaterializeCluster?(cl, dir) }
+        spatialView.onRequestRelations = { [weak self] entry, dir in self?.onRequestSpatialRelations?(entry, dir) }
+
+        showMode(.list)
+    }
+
+    public func setActivePane(_ active: Bool) {
+        guard isActivePane != active else { return }
+        isActivePane = active
+        needsLayout = true
+    }
+
+    public override func layout() {
+        super.layout()
+        let barH: CGFloat = isQuickFilterOpen ? 30 : 0
+        let showBrief = AppState.shared.settings.ai.showFolderBrief
+            && isActivePane
+            && !briefDismissedForDir
+            && (currentBrief?.totalCount ?? 0) > 0
+            && !(lastPane?.isSearching ?? false)
+        let briefH: CGFloat = showBrief ? 26 : 0
+        folderBriefBar.isHidden = !showBrief
+        folderBriefBar.frame = NSRect(x: 0, y: bounds.height - briefH, width: bounds.width, height: briefH)
+
+        quickFilterBar.isHidden = !isQuickFilterOpen
+        quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
+        if isQuickFilterOpen {
+            quickFilterIcon.frame = NSRect(x: 10, y: 0, width: 16, height: barH)
+            quickFilterCloseBtn.frame = NSRect(x: bounds.width - 26, y: 5, width: 20, height: 20)
+            let showCount = bounds.width >= 180
+            quickFilterCount.isHidden = !showCount
+            if showCount {
+                quickFilterCount.frame = NSRect(x: bounds.width - 98, y: 7, width: 66, height: 15)
+                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(60, bounds.width - 136), height: barH)
+            } else {
+                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, bounds.width - 64), height: barH)
+            }
+        }
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - briefH))
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
+            v.frame = contentFrame
+        }
+    }
+
+    public func updateFolderBrief(_ brief: FolderBrief?) {
+        currentBrief = (brief?.totalCount ?? 0) > 0 ? brief : nil
+        folderBriefBar.update(brief: currentBrief)
+        needsLayout = true
+    }
+
+    public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
+        let modeChanged = (currentMode != mode)
+        currentMode = mode
+        listView.isHidden = (mode != .list)
+        iconsView.isHidden = (mode != .icons)
+        galleryView.isHidden = (mode != .gallery)
+        columnsView.isHidden = (mode != .columns)
+        spatialView.isHidden = (mode != .spatial)
+        if pushEntries && modeChanged {
+            pushEntriesToActiveView()
+        }
+    }
+
+    public func update(pane: PaneState) {
+        let newPath = pane.currentURL.path
+        if newPath != lastDirectoryPath {
+            briefDismissedForDir = false
+            currentBrief = nil
+            folderBriefBar.update(brief: nil)
+        }
+        if newPath != lastDirectoryPath && isQuickFilterOpen {
+            lastDirectoryPath = newPath
+            filterText = ""
+            quickFilterField.stringValue = ""
+            isQuickFilterOpen = false
+        } else {
+            lastDirectoryPath = newPath
+        }
+        lastPane = pane
+        unfilteredEntries = pane.entries
+        listView.currentDirectory = pane.currentURL
+        iconsView.currentDirectory = pane.currentURL
+        galleryView.currentDirectory = pane.currentURL
+        columnsView.currentDirectory = pane.currentURL
+        showMode(pane.viewMode, pushEntries: false)
+        pushEntriesToActiveView()
+        needsLayout = true
+    }
+
+    private func pushEntriesToActiveView() {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayed: [FileEntry]
+        let emptyHint: String?
+        if q.isEmpty {
+            displayed = unfilteredEntries
+            emptyHint = nil
+        } else {
+            displayed = unfilteredEntries.filter { $0.name.localizedCaseInsensitiveContains(q) }
+            emptyHint = "没有匹配「\(q)」的项目"
+        }
+        quickFilterCount.stringValue = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
+
+        let sortKey = lastPane?.sortKey ?? .name
+        let asc = lastPane?.sortAscending ?? true
+        let groupBy = lastPane?.groupBy ?? .none
+        let placement = AppState.shared.settings.folderPlacement
+
+        switch currentMode {
+        case .list:
+            listView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
+        case .icons:
+            iconsView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
+        case .gallery:
+            galleryView.setEntries(displayed)
+        case .columns:
+            columnsView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement)
+        case .spatial:
+            let dir = lastPane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+            spatialView.setEntries(displayed, directory: dir)
+        }
+    }
+
+    public func openQuickFilter() {
+        onFocused?()
+        isQuickFilterOpen = true
+        applyQuickFilterTheme()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        window?.makeFirstResponder(quickFilterField)
+        quickFilterField.selectText(nil)
+        pushEntriesToActiveView()
+    }
+
+    @objc public func closeQuickFilter() {
+        isQuickFilterOpen = false
+        filterText = ""
+        quickFilterField.stringValue = ""
+        pushEntriesToActiveView()
+        needsLayout = true
+        focusContentView()
+    }
+
+    public func controlTextDidChange(_ obj: Notification) {
+        if obj.object as? NSTextField === quickFilterField {
+            filterText = quickFilterField.stringValue
+            pushEntriesToActiveView()
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            closeQuickFilter()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            focusContentView()
+            return true
+        }
+        return false
+    }
+
+    public func selectURLs(_ urls: Set<URL>) {
+        switch currentMode {
+        case .list: listView.selectURLs(urls)
+        case .icons: iconsView.selectURLs(urls)
+        case .gallery: galleryView.selectURLs(urls)
+        case .columns: columnsView.selectURLs(urls)
+        case .spatial: spatialView.selectURLs(urls)
+        }
+    }
+
+    public var selectedEntries: [FileEntry] {
+        switch currentMode {
+        case .list: return listView.selectedEntries
+        case .icons: return iconsView.selectedEntries
+        case .gallery: return galleryView.selectedEntries
+        case .columns: return columnsView.selectedEntries
+        case .spatial: return spatialView.selectedEntries
+        }
+    }
+
+    @discardableResult
+    public func startInlineRename() -> Bool {
+        switch currentMode {
+        case .list:
+            listView.startInlineRename()
+            return true
+        case .icons:
+            return iconsView.startInlineRename()
+        case .columns:
+            return columnsView.startInlineRename()
+        case .gallery, .spatial:
+            return false
+        }
+    }
+
+    public func selectAllEntries() {
+        switch currentMode {
+        case .list: listView.selectAllEntries()
+        case .icons: iconsView.selectAllEntries()
+        case .spatial: spatialView.selectAllEntries()
+        default: break
+        }
+    }
+
+    public func deselectAllEntries() {
+        switch currentMode {
+        case .list: listView.deselectAllEntries()
+        case .icons: iconsView.deselectAllEntries()
+        case .spatial: spatialView.deselectAllEntries()
+        default: break
+        }
+    }
+
+    public func invertSelection() {
+        switch currentMode {
+        case .list: listView.invertSelection()
+        case .icons: iconsView.invertSelection()
+        case .spatial: spatialView.invertSelection()
+        default: break
+        }
+    }
+
+    public func selectSameType() {
+        switch currentMode {
+        case .list: listView.selectSameType()
+        case .icons: iconsView.selectSameType()
+        case .spatial: spatialView.selectSameType()
+        default: break
+        }
+    }
+
+    public func focusContentView() {
+        switch currentMode {
+        case .list: listView.focusTable()
+        case .icons: iconsView.focusCollection()
+        case .gallery: galleryView.focusStrip()
+        case .columns: columnsView.focusActiveColumn()
+        case .spatial: spatialView.focusCanvas()
+        }
+    }
+
+    public func applyTheme() {
+        listView.applyTheme()
+        iconsView.applyTheme()
+        galleryView.applyTheme()
+        columnsView.applyTheme()
+        spatialView.applyTheme()
+        folderBriefBar.applyTheme()
+        applyQuickFilterTheme()
+    }
+
+    private func applyQuickFilterTheme() {
+        let theme = AppState.shared.resolvedTheme
+        quickFilterBar.backgroundColor = theme.toolbarBackground
+        quickFilterIcon.tintColor = theme.accent
+        quickFilterField.textColor = theme.inkPrimary
+        quickFilterField.placeholderAttributedString = NSAttributedString(
+            string: "快速筛选当前目录 (Esc 清除)…",
+            attributes: [
+                .font: DesignTokens.fontSmall(12),
+                .foregroundColor: theme.inkTertiary,
+            ]
+        )
+        quickFilterCount.textColor = theme.inkSecondary
+        quickFilterCloseBtn.contentTintColor = theme.inkSecondary
+    }
+}

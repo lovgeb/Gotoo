@@ -1,0 +1,380 @@
+import Foundation
+
+/// 声明式自动收件箱守护引擎：
+/// - 确定性 AST 预过滤（99% 不匹配文件零 AI 开销）；
+/// - 死循环保护（永不触发已在目标目录树内的文件）；
+/// - 将匹配动作封装为可审阅的 `PendingInboxItem` + `AIActionPlan`，或按配置自动记入事务日志执行。
+public final class AutoInboxEngine: Sendable {
+
+    private static let transientDownloadExtensions: Set<String> = [
+        "crdownload", "download", "part", "partial", "tmp"
+    ]
+
+    private let db: SQLiteDatabase
+
+    public init(database: SQLiteDatabase) {
+        self.db = database
+    }
+
+    private func makeEncoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }
+
+    private func makeDecoder() -> JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+
+    // MARK: - 规则 CRUD
+
+    public func saveRule(_ rule: WatchRule) throws {
+        let astJSON = String(data: try makeEncoder().encode(rule.ast), encoding: .utf8) ?? "{}"
+        try db.execute(
+            """
+            INSERT OR REPLACE INTO watch_rules
+            (rule_id, name, natural_prompt, watch_dir, compiled_ast, execution_mode, enabled, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            bindings: [
+                .text(rule.id.uuidString),
+                .text(rule.name),
+                .text(rule.naturalPrompt),
+                .text(rule.watchDirectory),
+                .text(astJSON),
+                .text(rule.executionMode.rawValue),
+                .int(rule.isEnabled ? 1 : 0),
+                .double(rule.createdAt.timeIntervalSince1970)
+            ]
+        )
+    }
+
+    public func listRules() throws -> [WatchRule] {
+        let dec = makeDecoder()
+        return try db.query(
+            """
+            SELECT rule_id, name, natural_prompt, watch_dir, compiled_ast, execution_mode, enabled, created_at
+            FROM watch_rules
+            ORDER BY created_at DESC;
+            """
+        ) { row in
+            let id = UUID(uuidString: row.text(0) ?? "") ?? UUID()
+            let astText = row.text(4) ?? "{}"
+            let ast = (try? dec.decode(WatchRuleAST.self, from: Data(astText.utf8))) ?? WatchRuleAST()
+            let mode = RuleExecutionMode(rawValue: row.text(5) ?? "") ?? .reviewFirst
+            return WatchRule(
+                id: id,
+                name: row.text(1) ?? "规则",
+                naturalPrompt: row.text(2) ?? "",
+                watchDirectory: row.text(3) ?? "",
+                ast: ast,
+                executionMode: mode,
+                isEnabled: row.int(6) != 0,
+                createdAt: Date(timeIntervalSince1970: row.double(7))
+            )
+        }
+    }
+
+    public func deleteRule(id: UUID) throws {
+        try db.inTransaction {
+            try db.execute("DELETE FROM watch_rules WHERE rule_id = ?;", bindings: [.text(id.uuidString)])
+            try db.execute("DELETE FROM pending_inbox_items WHERE rule_id = ?;", bindings: [.text(id.uuidString)])
+        }
+    }
+
+    public func toggleRule(id: UUID, enabled: Bool) throws {
+        try db.execute(
+            "UPDATE watch_rules SET enabled = ? WHERE rule_id = ?;",
+            bindings: [.int(enabled ? 1 : 0), .text(id.uuidString)]
+        )
+    }
+
+    // MARK: - 待审收件箱 CRUD
+
+    public func listPendingItems() throws -> [PendingInboxItem] {
+        let dec = makeDecoder()
+        var staleIDs: [String] = []
+        let items = try db.query(
+            """
+            SELECT item_id, rule_id, rule_name, matched_path, plan_json, created_at
+            FROM pending_inbox_items
+            ORDER BY created_at DESC;
+            """
+        ) { row -> PendingInboxItem? in
+            let rawID = row.text(0) ?? UUID().uuidString
+            let id = UUID(uuidString: rawID) ?? UUID()
+            let ruleID = UUID(uuidString: row.text(1) ?? "") ?? UUID()
+            let ruleName = row.text(2) ?? ""
+            let path = row.text(3) ?? ""
+            guard FileManager.default.fileExists(atPath: path) else {
+                staleIDs.append(rawID)
+                return nil
+            }
+            guard let planText = row.text(4),
+                  let plan = try? dec.decode(AIActionPlan.self, from: Data(planText.utf8)) else {
+                return nil
+            }
+            return PendingInboxItem(
+                id: id,
+                ruleID: ruleID,
+                ruleName: ruleName,
+                matchedURL: URL(fileURLWithPath: path),
+                proposedPlan: plan,
+                createdAt: Date(timeIntervalSince1970: row.double(5))
+            )
+        }
+        if !staleIDs.isEmpty {
+            _ = try? db.inTransaction {
+                for sid in staleIDs {
+                    try db.execute("DELETE FROM pending_inbox_items WHERE item_id = ?;", bindings: [.text(sid)])
+                }
+            }
+        }
+        return items.compactMap { $0 }
+    }
+
+    public func pendingCount() -> Int {
+        (try? listPendingItems().count) ?? 0
+    }
+
+    public func dismissPendingItem(id: UUID) throws {
+        try db.execute("DELETE FROM pending_inbox_items WHERE item_id = ?;", bindings: [.text(id.uuidString)])
+    }
+
+    public func dismissAllPending() throws {
+        try db.execute("DELETE FROM pending_inbox_items;")
+    }
+
+    // MARK: - 确定性匹配与方案构建
+
+    public func evaluateRule(_ rule: WatchRule, settings: AISettings = AISettings()) async -> (queued: [PendingInboxItem], autoPlans: [AIActionPlan]) {
+        guard rule.isEnabled else { return ([], []) }
+        let fm = FileManager.default
+        let watchURL = URL(fileURLWithPath: rule.watchDirectory).standardizedFileURL
+        guard let children = try? fm.contentsOfDirectory(
+            at: watchURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ([], [])
+        }
+
+        let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: watchURL)
+        let enc = makeEncoder()
+        var queued: [PendingInboxItem] = []
+        var autoPlans: [AIActionPlan] = []
+
+        for fileURL in children {
+            let std = fileURL.standardizedFileURL
+            if Self.transientDownloadExtensions.contains(std.pathExtension.lowercased()) {
+                continue
+            }
+            let vals = try? std.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+            let isDir = vals?.isDirectory ?? false
+            guard !isDir else { continue }
+            guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignorePatterns) else { continue }
+
+            // 死循环保护：如果规则目标目录树位于监听目录下且与监听目录不同，跳过已在目标树里的文件
+            let destRoot = expandDestinationPrefix(rule.ast.destinationTemplate)
+            if destRoot.lowercased() != watchURL.path.lowercased(),
+               std.path.lowercased().hasPrefix(destRoot.lowercased() + "/") {
+                continue
+            }
+
+            guard await matchesFile(std, values: vals, ast: rule.ast) else { continue }
+            let plan = await buildPlan(for: std, rule: rule, modDate: vals?.contentModificationDate ?? Date(), settings: settings)
+            guard !plan.operations.isEmpty else { continue }
+
+            if rule.executionMode == .autoWithJournal {
+                autoPlans.append(plan)
+            } else {
+                let alreadyQueued = (try? db.query(
+                    "SELECT 1 FROM pending_inbox_items WHERE matched_path = ? LIMIT 1;",
+                    bindings: [.text(std.path)],
+                    mapRow: { $0.int(0) }
+                ))?.isEmpty == false
+                if alreadyQueued { continue }
+
+                let item = PendingInboxItem(
+                    ruleID: rule.id,
+                    ruleName: rule.name,
+                    matchedURL: std,
+                    proposedPlan: plan
+                )
+                if let planData = try? enc.encode(plan),
+                   let planStr = String(data: planData, encoding: .utf8) {
+                    _ = try? db.execute(
+                        """
+                        INSERT OR IGNORE INTO pending_inbox_items
+                        (item_id, rule_id, rule_name, matched_path, plan_json, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?);
+                        """,
+                        bindings: [
+                            .text(item.id.uuidString),
+                            .text(item.ruleID.uuidString),
+                            .text(item.ruleName),
+                            .text(std.path),
+                            .text(planStr),
+                            .double(item.createdAt.timeIntervalSince1970)
+                        ]
+                    )
+                    queued.append(item)
+                }
+            }
+        }
+        return (queued, autoPlans)
+    }
+
+    public func matchesFile(_ url: URL, values: URLResourceValues? = nil, ast: WatchRuleAST) async -> Bool {
+        // 拒绝没有任何过滤条件的空 AST 误匹配目录中的全部文件
+        if ast.extensions.isEmpty &&
+            ast.nameKeywords.isEmpty &&
+            ast.contentKeywords.isEmpty &&
+            ast.minAgeDays == nil &&
+            ast.minSizeBytes == nil {
+            return false
+        }
+
+        let ext = url.pathExtension.lowercased()
+        if !ast.extensions.isEmpty && !ast.extensions.contains(ext) {
+            return false
+        }
+        let resVals = values ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]))
+        if let minDays = ast.minAgeDays {
+            let mod = resVals?.contentModificationDate ?? Date()
+            let cutoff = Date().addingTimeInterval(-Double(minDays) * 86400)
+            if mod > cutoff { return false }
+        }
+        if let minBytes = ast.minSizeBytes {
+            let sz = Int64(resVals?.fileSize ?? 0)
+            if sz < minBytes { return false }
+        }
+
+        let nameLower = url.lastPathComponent.lowercased()
+        let nameHit = !ast.nameKeywords.isEmpty && ast.nameKeywords.contains(where: { nameLower.contains($0.lowercased()) })
+        if !ast.nameKeywords.isEmpty && !nameHit && ast.contentKeywords.isEmpty {
+            return false
+        }
+
+        // 惰性内容检查：仅当配置了 contentKeywords 且文件名尚未命中时才触发内容/OCR 抽取
+        if !ast.contentKeywords.isEmpty && !nameHit {
+            let extracted = ContentExtractor.extract(url: url, includeVision: true)
+            let hay = (extracted.text + " " + (extracted.ocrText ?? "")).lowercased()
+            let contentHit = ast.contentKeywords.contains(where: { hay.contains($0.lowercased()) })
+            if !contentHit { return false }
+        }
+        return true
+    }
+
+    private func buildPlan(for fileURL: URL, rule: WatchRule, modDate: Date, settings: AISettings) async -> AIActionPlan {
+        let yFmt = DateFormatter()
+        yFmt.locale = Locale(identifier: "en_US_POSIX")
+        yFmt.calendar = Calendar(identifier: .gregorian)
+        yFmt.dateFormat = "yyyy"
+        let mFmt = DateFormatter()
+        mFmt.locale = Locale(identifier: "en_US_POSIX")
+        mFmt.calendar = Calendar(identifier: .gregorian)
+        mFmt.dateFormat = "MM"
+
+        let year = yFmt.string(from: modDate)
+        let month = mFmt.string(from: modDate)
+
+        if rule.ast.actionKind == .addFinderTag {
+            let tag = rule.ast.tagName ?? "蓝色"
+            let existingTags = (try? fileURL.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+            if existingTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                return AIActionPlan(
+                    origin: .autoInbox(ruleName: rule.name),
+                    title: "收件箱打标：\(fileURL.lastPathComponent)",
+                    summary: "已含标签「\(tag)」",
+                    providerName: "AutoInbox AST 规则",
+                    operations: []
+                )
+            }
+            return PrivacyGuard.validatePlan(AIActionPlan(
+                origin: .autoInbox(ruleName: rule.name),
+                title: "收件箱打标：\(fileURL.lastPathComponent)",
+                summary: "命中规则「\(rule.name)」，添加标签「\(tag)」",
+                providerName: "AutoInbox AST 规则",
+                operations: [
+                    AIFileOperation(
+                        kind: .updateFinderTags,
+                        sourceURL: fileURL,
+                        commentOrTags: [tag],
+                        rationale: "匹配监控规则「\(rule.name)」",
+                        confidence: 0.94
+                    )
+                ]
+            ), settings: settings)
+        }
+
+        let resolvedDirPath = rule.ast.destinationTemplate
+            .replacingOccurrences(of: "{YYYY}", with: year)
+            .replacingOccurrences(of: "{MM}", with: month)
+        let destDir = URL(fileURLWithPath: (resolvedDirPath as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+
+        var targetName = fileURL.lastPathComponent
+        if rule.ast.actionKind == .renameAndMove, let pat = rule.ast.renameTemplate {
+            let planner = DeterministicPlanner()
+            let summary = FileContextSummary(
+                path: fileURL.path,
+                name: fileURL.lastPathComponent,
+                isDirectory: false,
+                kind: ContentExtractor.classifyKind(for: fileURL),
+                sizeBytes: 0,
+                modifiedAt: modDate
+            )
+            if let sug = try? await planner.suggestSemanticRenames(files: [summary], pattern: pat).first {
+                targetName = sug.suggestedName
+            }
+        }
+
+        let targetFileURL = destDir.appendingPathComponent(targetName).standardizedFileURL
+        if targetFileURL.path.lowercased() == fileURL.standardizedFileURL.path.lowercased() {
+            return AIActionPlan(
+                origin: .autoInbox(ruleName: rule.name),
+                title: "收件箱归档：\(fileURL.lastPathComponent)",
+                summary: "已在目标位置",
+                providerName: "AutoInbox AST 规则",
+                operations: []
+            )
+        }
+
+        var ops: [AIFileOperation] = []
+        if !FileManager.default.fileExists(atPath: destDir.path) {
+            ops.append(AIFileOperation(
+                kind: .createDirectory,
+                destinationURL: destDir,
+                rationale: "收件箱规则自动建档目录",
+                confidence: 0.95
+            ))
+        }
+        ops.append(AIFileOperation(
+            kind: .move,
+            sourceURL: fileURL,
+            destinationURL: targetFileURL,
+            rationale: "命中规则「\(rule.name)」",
+            confidence: 0.92
+        ))
+
+        return PrivacyGuard.validatePlan(AIActionPlan(
+            origin: .autoInbox(ruleName: rule.name),
+            title: "收件箱归档：\(fileURL.lastPathComponent)",
+            summary: "规则「\(rule.name)」建议移至 \(destDir.lastPathComponent)",
+            providerName: "AutoInbox AST 规则",
+            operations: ops
+        ), settings: settings)
+    }
+
+    private func expandDestinationPrefix(_ template: String) -> String {
+        if let braceIdx = template.firstIndex(of: "{") {
+            let prefix = String(template[..<braceIdx])
+            let url = URL(fileURLWithPath: (prefix as NSString).expandingTildeInPath)
+            let dirURL = prefix.hasSuffix("/") ? url : url.deletingLastPathComponent()
+            return dirURL.standardizedFileURL.path
+        }
+        return URL(fileURLWithPath: (template as NSString).expandingTildeInPath).standardizedFileURL.path
+    }
+}

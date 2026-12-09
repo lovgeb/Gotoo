@@ -1,0 +1,593 @@
+import AppKit
+
+/// 文件与文件夹完整上下文菜单。
+@MainActor
+public final class FileContextMenu: NSObject {
+
+    public enum ContextAction {
+        case open
+        case openInNewTab
+        case openInTerminal
+        case openInEmbeddedTerminal
+        case openInExternalTerminal
+        case openInEditor
+        case runQuickLaunch(UUID)
+        case quickLook
+        case rename
+        case batchRename
+        case copy
+        case cut
+        case paste
+        case moveTo
+        case copyToOtherPane
+        case moveToOtherPane
+        case duplicate
+        case makeAlias
+        case makeSymlink
+        case makeHardlink
+        case toggleExecutable
+        case touchDate
+        case newFolder
+        case newFile
+        case newFileFromTemplate(UUID)
+        case newFolderWithSelection
+        case addToStash
+        case mergeFolders
+        case flattenFolders
+        case invertSelection
+        case selectSameType
+        case imageTransform(ImageTransform)
+        case convertImages
+        case setTag(String?)
+        case compress
+        case compressWithOptions
+        case browseArchive
+        case extract
+        case extractToFolder
+        case calculateHash
+        case copyPath(PathCopyStyle)
+        case revealInFinder
+        case showInfo
+        case moveToTrash
+        case deleteDirectly
+        case refresh
+        case addBookmark
+        case sortBy(SortKey)
+        case setSortAscending(Bool)
+        case setGroupBy(GroupByKey)
+        case setFolderPlacement(FolderPlacement)
+        case toggleRememberFolderSort
+        case saveCurrentSortAsDefault
+        case resetFolderSortToDefault
+        case toggleDualPane
+        case aiOrganizeFolder
+        case aiFindSimilar
+        case aiDedupeStudio
+        case aiSemanticRename
+        case aiIndexFolder
+        case remoteDownload
+        case remoteUpload
+        case remoteNewFolder
+        case remoteRename
+        case remoteDelete
+        case cloudDownloadNow
+        case cloudRemoveDownload
+        case cloudUpload
+        case cloudNewFolder
+        case cloudRename
+        case cloudTrash
+        case cloudDelete
+    }
+
+    public typealias FileContextAction = ContextAction
+
+    public var onAction: ((ContextAction) -> Void)?
+
+    public func buildMenu(
+        for entries: [FileEntry],
+        directory: URL?,
+        hasClipboard: Bool,
+        hasOtherPane: Bool,
+        isRemoteDirectory: Bool = false,
+        isCloudDirectory: Bool = false,
+        pane: PaneState? = nil
+    ) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let hasSel = !entries.isEmpty
+        let single = entries.count == 1
+        let effectiveCloudDir = isCloudDirectory || (directory?.scheme?.lowercased() == CloudLocationURL.scheme)
+        let isRemoteContext = !effectiveCloudDir && (isRemoteDirectory || (entries.first?.isRemote == true))
+
+        if effectiveCloudDir {
+            if hasSel {
+                let openTitle = (single && entries[0].isDirectory) ? "打开云端文件夹" : "打开"
+                add(menu, openTitle, #selector(actOpen), enabled: true)
+
+                let canDownloadNow = entries.contains { !$0.isDirectory && $0.cloudSyncState != .materialized }
+                let canRemoveDownload = entries.contains { !$0.isDirectory && $0.cloudSyncState == .materialized }
+                if canDownloadNow {
+                    add(menu, "立即下载到本地", #selector(actCloudDownloadNow), enabled: true)
+                }
+                if canRemoveDownload {
+                    add(menu, "移除本地下载", #selector(actCloudRemoveDownload), enabled: true)
+                }
+
+                menu.addItem(.separator())
+                add(menu, "重命名…", #selector(actCloudRename), enabled: single)
+                add(menu, "移到云端废纸篓", #selector(actCloudTrash), enabled: true)
+                add(menu, "永久删除…", #selector(actCloudDelete), enabled: true)
+
+                menu.addItem(.separator())
+                let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
+                let copyPathSub = NSMenu()
+                add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
+                add(copyPathSub, "复制云端 URL", #selector(actCopyURL), enabled: true)
+                copyPathItem.submenu = copyPathSub
+                menu.addItem(copyPathItem)
+                menu.addItem(.separator())
+            }
+            add(menu, "上传文件到此云端文件夹…", #selector(actCloudUpload), enabled: true)
+            add(menu, "新建云端文件夹…", #selector(actCloudNewFolder), enabled: true)
+            add(menu, "刷新", #selector(actRefresh), enabled: true)
+            return menu
+        }
+
+        if isRemoteContext {
+            if hasSel {
+                if single && entries[0].isDirectory {
+                    add(menu, "打开远程目录", #selector(actOpen), enabled: true)
+                } else {
+                    add(menu, "下载到本地…", #selector(actRemoteDownload), enabled: single && !entries[0].isDirectory)
+                }
+                add(menu, "重命名远程项目…", #selector(actRemoteRename), enabled: single)
+                add(menu, "删除远程项目…", #selector(actRemoteDelete), enabled: single)
+                menu.addItem(.separator())
+            }
+            add(menu, "上传本地文件到此远程目录…", #selector(actRemoteUpload), enabled: true)
+            add(menu, "新建远程文件夹…", #selector(actRemoteNewFolder), enabled: true)
+            add(menu, "刷新", #selector(actRefresh), enabled: true)
+            return menu
+        }
+
+        if hasSel {
+            add(menu, "打开", #selector(actOpen), enabled: true)
+            if single && entries[0].isDirectory {
+                add(menu, "在新标签页中打开", #selector(actOpenNewTab), enabled: true)
+                add(menu, "在终端中打开", #selector(actOpenTerminal), enabled: true)
+                if AppState.shared.settings.terminalLaunchMode == .embedded {
+                    add(menu, "在外部终端中打开", #selector(actOpenExternalTerminal), enabled: true)
+                } else {
+                    add(menu, "在右栏内置终端打开", #selector(actOpenEmbeddedTerminal), enabled: true)
+                }
+                add(menu, "在编辑器中打开", #selector(actOpenEditor), enabled: true)
+            } else {
+                add(menu, "在终端中打开所在目录", #selector(actOpenTerminal), enabled: true)
+                if AppState.shared.settings.terminalLaunchMode == .embedded {
+                    add(menu, "在外部终端中打开所在目录", #selector(actOpenExternalTerminal), enabled: true)
+                } else {
+                    add(menu, "在右栏内置终端打开所在目录", #selector(actOpenEmbeddedTerminal), enabled: true)
+                }
+                add(menu, "在编辑器中打开", #selector(actOpenEditor), enabled: true)
+            }
+            addQuickLaunchSubmenu(to: menu)
+            add(menu, "快速查看 (空格)", #selector(actQuickLook), enabled: true)
+
+            let hasCloudOnly = entries.contains { !$0.isRemote && $0.cloudSyncState == .cloudOnly }
+            let hasMaterialized = entries.contains { !$0.isRemote && $0.cloudSyncState == .materialized }
+            if hasCloudOnly {
+                add(menu, "立即下载到本地", #selector(actCloudDownloadNow), enabled: true)
+            }
+            if hasMaterialized {
+                add(menu, "移除本地下载", #selector(actCloudRemoveDownload), enabled: true)
+            }
+
+            if single && !entries[0].isDirectory {
+                let openWithItem = NSMenuItem(title: "打开方式", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                let appURLs = cachedApplicationsToOpen(entries[0].url)
+                if appURLs.isEmpty {
+                    let none = NSMenuItem(title: "无可用应用", action: nil, keyEquivalent: "")
+                    none.isEnabled = false
+                    sub.addItem(none)
+                } else {
+                    for appURL in appURLs.prefix(12) {
+                        let name = appURL.deletingPathExtension().lastPathComponent
+                        let ai = NSMenuItem(title: name, action: #selector(actOpenWithApp(_:)), keyEquivalent: "")
+                        ai.target = self
+                        ai.representedObject = [entries[0].url, appURL]
+                        let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+                        icon.size = NSSize(width: 16, height: 16)
+                        ai.image = icon
+                        sub.addItem(ai)
+                    }
+                }
+                openWithItem.submenu = sub
+                menu.addItem(openWithItem)
+            }
+
+            menu.addItem(.separator())
+            add(menu, "重命名", #selector(actRename), enabled: single)
+            add(menu, "批量重命名…", #selector(actBatchRename), enabled: entries.count > 1)
+            add(menu, "用所选新建文件夹", #selector(actNewFolderWithSel), enabled: true)
+            add(menu, "添加到暂存架", #selector(actAddToStash), enabled: true)
+
+            menu.addItem(.separator())
+            add(menu, "拷贝", #selector(actCopy), enabled: true)
+            add(menu, "剪切", #selector(actCut), enabled: true)
+            add(menu, "制作副本", #selector(actDuplicate), enabled: true)
+            add(menu, "移动到…", #selector(actMoveTo), enabled: true)
+            if hasOtherPane {
+                add(menu, "复制到另一窗格", #selector(actCopyOtherPane), enabled: true)
+                add(menu, "移动到另一窗格", #selector(actMoveOtherPane), enabled: true)
+            }
+
+            menu.addItem(.separator())
+            let linkMenuItem = NSMenuItem(title: "链接与属性", action: nil, keyEquivalent: "")
+            let linkMenu = NSMenu()
+            add(linkMenu, "制作替身 (Alias)", #selector(actMakeAlias), enabled: single)
+            add(linkMenu, "制作符号链接 (Symlink)", #selector(actMakeSymlink), enabled: single)
+            add(linkMenu, "制作硬链接 (Hardlink)", #selector(actMakeHardlink), enabled: single && !entries[0].isDirectory)
+            linkMenu.addItem(.separator())
+            add(linkMenu, "切换可执行权限 (chmod +x/-x)", #selector(actToggleExec), enabled: single && !entries[0].isDirectory)
+            add(linkMenu, "更新修改时间为当前", #selector(actTouchDate), enabled: true)
+            if entries.filter(\.isDirectory).count >= 2 {
+                linkMenu.addItem(.separator())
+                add(linkMenu, "合并所选文件夹…", #selector(actMergeFolders), enabled: true)
+            }
+            if entries.contains(where: \.isDirectory) {
+                add(linkMenu, "解散文件夹 (扁平化)", #selector(actFlattenFolders), enabled: true)
+            }
+            linkMenuItem.submenu = linkMenu
+            menu.addItem(linkMenuItem)
+
+            // Finder 标签子菜单
+            let tagItem = NSMenuItem(title: "标签", action: nil, keyEquivalent: "")
+            let tagSub = NSMenu()
+            for pair in FileService.standardTagPalette {
+                let ti = NSMenuItem(title: pair.name, action: #selector(actSetTag(_:)), keyEquivalent: "")
+                ti.target = self
+                ti.representedObject = pair.name
+                let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: pair.name)
+                img?.isTemplate = false
+                ti.image = tintedCircle(color: pair.color)
+                tagSub.addItem(ti)
+            }
+            tagSub.addItem(.separator())
+            let clearTag = NSMenuItem(title: "清除标签", action: #selector(actClearTag), keyEquivalent: "")
+            clearTag.target = self
+            tagSub.addItem(clearTag)
+            tagItem.submenu = tagSub
+            menu.addItem(tagItem)
+
+            menu.addItem(.separator())
+            add(menu, "压缩为 ZIP", #selector(actCompress), enabled: true)
+            add(menu, "压缩选项…", #selector(actCompressOpts), enabled: true)
+            if single && entries[0].isArchive {
+                add(menu, "浏览压缩包内容…", #selector(actBrowseArchive), enabled: !entries[0].isRemote && ArchiveBrowseService.isSupportedArchive(entries[0].url))
+                add(menu, "解压到此处", #selector(actExtract), enabled: true)
+                add(menu, "解压到指定文件夹…", #selector(actExtractToFolder), enabled: true)
+            }
+
+            if entries.contains(where: { $0.isImage && !$0.isRemote }) {
+                let imgItem = NSMenuItem(title: "图像处理", action: nil, keyEquivalent: "")
+                let imgSub = NSMenu()
+                add(imgSub, "转换格式与尺寸…", #selector(actConvertImages), enabled: true)
+                imgSub.addItem(.separator())
+                for tr in ImageTransform.allCases {
+                    let ti = NSMenuItem(title: tr.rawValue, action: #selector(actImageTransform(_:)), keyEquivalent: "")
+                    ti.target = self
+                    ti.representedObject = tr.rawValue
+                    imgSub.addItem(ti)
+                }
+                imgItem.submenu = imgSub
+                menu.addItem(imgItem)
+            }
+
+            menu.addItem(.separator())
+            let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
+            let copyPathSub = NSMenu()
+            add(copyPathSub, "复制路径 (POSIX)", #selector(actCopyPosix), enabled: true)
+            add(copyPathSub, "复制终端转义路径", #selector(actCopyShell), enabled: true)
+            add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
+            add(copyPathSub, "复制 File URL", #selector(actCopyURL), enabled: true)
+            copyPathItem.submenu = copyPathSub
+            menu.addItem(copyPathItem)
+
+            add(menu, "计算哈希值 (MD5 / SHA / CRC32)…", #selector(actCalcHash), enabled: single && !entries[0].isDirectory)
+            add(menu, "在访达中显示", #selector(actReveal), enabled: true)
+            add(menu, "显示简介", #selector(actShowInfo), enabled: single)
+
+            menu.addItem(.separator())
+            let aiItem = NSMenuItem(title: "AI 智能", action: nil, keyEquivalent: "")
+            let aiSub = NSMenu()
+            add(aiSub, "整理所选或当前目录…", #selector(actAIOrganize), enabled: true)
+            if single && entries[0].isImage {
+                add(aiSub, "查找视觉相似图片", #selector(actAIFindSimilar), enabled: true)
+            } else {
+                add(aiSub, "查找语义关联文件", #selector(actAIFindSimilar), enabled: single)
+            }
+            add(aiSub, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: true)
+            add(aiSub, "AI 语义批量重命名…", #selector(actAISemanticRename), enabled: true)
+            add(aiSub, "立即更新本地语义索引", #selector(actAIIndexFolder), enabled: true)
+            aiItem.submenu = aiSub
+            menu.addItem(aiItem)
+
+            menu.addItem(.separator())
+            add(menu, "移到废纸篓", #selector(actTrash), enabled: true)
+            add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true)
+        } else {
+            add(menu, "新建文件夹", #selector(actNewFolder), enabled: directory != nil)
+            addNewFileSubmenu(to: menu, enabled: directory != nil)
+            add(menu, "在编辑器中打开当前目录", #selector(actOpenEditor), enabled: directory != nil)
+            addQuickLaunchSubmenu(to: menu)
+            add(menu, "粘贴", #selector(actPaste), enabled: directory != nil && hasClipboard)
+            menu.addItem(.separator())
+            add(menu, "添加当前目录到书签", #selector(actAddBookmark), enabled: directory != nil)
+            add(menu, "AI 整理当前目录…", #selector(actAIOrganize), enabled: directory != nil)
+            add(menu, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: directory != nil)
+            add(menu, "立即更新当前目录语义索引", #selector(actAIIndexFolder), enabled: directory != nil)
+            add(menu, "反向选择", #selector(actInvertSelection), enabled: directory != nil)
+            add(menu, "在终端中打开当前目录", #selector(actOpenTerminal), enabled: directory != nil)
+            if AppState.shared.settings.terminalLaunchMode == .embedded {
+                add(menu, "在外部终端中打开当前目录", #selector(actOpenExternalTerminal), enabled: directory != nil)
+            } else {
+                add(menu, "在右栏内置终端打开当前目录", #selector(actOpenEmbeddedTerminal), enabled: directory != nil)
+            }
+            add(menu, "刷新", #selector(actRefresh), enabled: true)
+            add(menu, "切换多窗格布局", #selector(actToggleDualPane), enabled: true)
+            menu.addItem(.separator())
+            let activePane = pane ?? AppState.shared.activePane
+            let settings = AppState.shared.settings
+            let currentSort = activePane?.sortKey ?? settings.defaultSortKey
+            let currentAsc = activePane?.sortAscending ?? settings.defaultSortAscending
+            let currentGroup = activePane?.groupBy ?? settings.defaultGroupBy
+
+            let sortItem = NSMenuItem(title: "排序方式", action: nil, keyEquivalent: "")
+            let sortSub = NSMenu()
+            sortSub.autoenablesItems = false
+            for key in SortKey.allCases {
+                let si = NSMenuItem(title: key.rawValue, action: #selector(actSort(_:)), keyEquivalent: "")
+                si.target = self
+                si.representedObject = key.rawValue
+                si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)
+                if key == currentSort { si.state = .on }
+                sortSub.addItem(si)
+            }
+            sortSub.addItem(.separator())
+            let ascItem = NSMenuItem(title: currentSort.ascendingLabel, action: #selector(actSortDirection(_:)), keyEquivalent: "")
+            ascItem.target = self
+            ascItem.tag = 1
+            ascItem.state = currentAsc ? .on : .off
+            sortSub.addItem(ascItem)
+
+            let descItem = NSMenuItem(title: currentSort.descendingLabel, action: #selector(actSortDirection(_:)), keyEquivalent: "")
+            descItem.target = self
+            descItem.tag = 0
+            descItem.state = !currentAsc ? .on : .off
+            sortSub.addItem(descItem)
+
+            sortSub.addItem(.separator())
+            let groupParent = NSMenuItem(title: "分组显示", action: nil, keyEquivalent: "")
+            let groupSub = NSMenu()
+            for g in GroupByKey.allCases {
+                let gi = NSMenuItem(title: g.rawValue, action: #selector(actGroupBy(_:)), keyEquivalent: "")
+                gi.target = self
+                gi.representedObject = g.rawValue
+                gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.rawValue)
+                if g == currentGroup { gi.state = .on }
+                groupSub.addItem(gi)
+            }
+            groupParent.submenu = groupSub
+            sortSub.addItem(groupParent)
+
+            let placeParent = NSMenuItem(title: "文件夹位置", action: nil, keyEquivalent: "")
+            let placeSub = NSMenu()
+            for fp in FolderPlacement.allCases {
+                let fi = NSMenuItem(title: fp.rawValue, action: #selector(actFolderPlacement(_:)), keyEquivalent: "")
+                fi.target = self
+                fi.representedObject = fp.rawValue
+                if fp == settings.folderPlacement { fi.state = .on }
+                placeSub.addItem(fi)
+            }
+            placeParent.submenu = placeSub
+            sortSub.addItem(placeParent)
+
+            sortSub.addItem(.separator())
+            let rememberItem = NSMenuItem(title: "按文件夹记住排序", action: #selector(actToggleRememberFolderSort), keyEquivalent: "")
+            rememberItem.target = self
+            rememberItem.state = settings.rememberFolderSort ? .on : .off
+            sortSub.addItem(rememberItem)
+
+            let saveDefItem = NSMenuItem(title: "将当前排序设为全局默认", action: #selector(actSaveSortAsDefault), keyEquivalent: "")
+            saveDefItem.target = self
+            sortSub.addItem(saveDefItem)
+
+            let resetItem = NSMenuItem(title: "恢复此目录为默认排序", action: #selector(actResetFolderSort), keyEquivalent: "")
+            resetItem.target = self
+            resetItem.isEnabled = directory.map { settings.hasCustomSortPreference(for: $0) } ?? false
+            sortSub.addItem(resetItem)
+
+            sortItem.submenu = sortSub
+            menu.addItem(sortItem)
+        }
+        return menu
+    }
+
+    private static var openWithCache: [String: (timestamp: TimeInterval, apps: [URL])] = [:]
+
+    private func cachedApplicationsToOpen(_ url: URL) -> [URL] {
+        let key = url.pathExtension.isEmpty ? "__noext__" : url.pathExtension.lowercased()
+        let now = ProcessInfo.processInfo.systemUptime
+        if let hit = Self.openWithCache[key], (now - hit.timestamp) < 15 {
+            return hit.apps
+        }
+        let apps = NSWorkspace.shared.urlsForApplications(toOpen: url)
+        Self.openWithCache[key] = (now, apps)
+        return apps
+    }
+
+    private func tintedCircle(color: NSColor) -> NSImage {
+        let size = NSSize(width: 12, height: 12)
+        return NSImage(size: size, flipped: false) { _ in
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 1, y: 1, width: 10, height: 10)).fill()
+            return true
+        }
+    }
+
+    private func add(_ menu: NSMenu, _ title: String, _ sel: Selector, enabled: Bool) {
+        let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = enabled
+        menu.addItem(item)
+    }
+
+    private func addNewFileSubmenu(to menu: NSMenu, enabled: Bool) {
+        let templates = AppState.shared.settings.newFileTemplates.filter(\.isEnabled)
+        let rootItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
+        rootItem.isEnabled = enabled
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        for tpl in templates {
+            let item = NSMenuItem(title: tpl.name, action: #selector(actNewFileTemplate(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = tpl.id.uuidString
+            item.isEnabled = enabled
+            sub.addItem(item)
+        }
+        if !templates.isEmpty {
+            sub.addItem(.separator())
+        }
+        add(sub, "自定义空白文件…", #selector(actNewFile), enabled: enabled)
+        rootItem.submenu = sub
+        menu.addItem(rootItem)
+    }
+
+    private func addQuickLaunchSubmenu(to menu: NSMenu) {
+        let items = AppState.shared.settings.quickLaunchItems.filter(\.isEnabled)
+        guard !items.isEmpty else { return }
+        let rootItem = NSMenuItem(title: "快捷启动", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        for item in items {
+            let mi = NSMenuItem(title: "\(item.name) (\(item.kind.rawValue))", action: #selector(actRunQuickLaunch(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = item.id.uuidString
+            sub.addItem(mi)
+        }
+        rootItem.submenu = sub
+        menu.addItem(rootItem)
+    }
+
+    @objc private func actOpen() { onAction?(.open) }
+    @objc private func actOpenNewTab() { onAction?(.openInNewTab) }
+    @objc private func actOpenTerminal() { onAction?(.openInTerminal) }
+    @objc private func actOpenEmbeddedTerminal() { onAction?(.openInEmbeddedTerminal) }
+    @objc private func actOpenExternalTerminal() { onAction?(.openInExternalTerminal) }
+    @objc private func actOpenEditor() { onAction?(.openInEditor) }
+    @objc private func actNewFileTemplate(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) {
+            onAction?(.newFileFromTemplate(id))
+        }
+    }
+    @objc private func actRunQuickLaunch(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) {
+            onAction?(.runQuickLaunch(id))
+        }
+    }
+    @objc private func actQuickLook() { onAction?(.quickLook) }
+    @objc private func actOpenWithApp(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [URL], pair.count == 2 else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open([pair[0]], withApplicationAt: pair[1], configuration: cfg)
+    }
+    @objc private func actRename() { onAction?(.rename) }
+    @objc private func actBatchRename() { onAction?(.batchRename) }
+    @objc private func actNewFolderWithSel() { onAction?(.newFolderWithSelection) }
+    @objc private func actAddToStash() { onAction?(.addToStash) }
+    @objc private func actCopy() { onAction?(.copy) }
+    @objc private func actCut() { onAction?(.cut) }
+    @objc private func actPaste() { onAction?(.paste) }
+    @objc private func actMoveTo() { onAction?(.moveTo) }
+    @objc private func actCopyOtherPane() { onAction?(.copyToOtherPane) }
+    @objc private func actMoveOtherPane() { onAction?(.moveToOtherPane) }
+    @objc private func actDuplicate() { onAction?(.duplicate) }
+    @objc private func actMakeAlias() { onAction?(.makeAlias) }
+    @objc private func actMakeSymlink() { onAction?(.makeSymlink) }
+    @objc private func actMakeHardlink() { onAction?(.makeHardlink) }
+    @objc private func actToggleExec() { onAction?(.toggleExecutable) }
+    @objc private func actTouchDate() { onAction?(.touchDate) }
+    @objc private func actMergeFolders() { onAction?(.mergeFolders) }
+    @objc private func actFlattenFolders() { onAction?(.flattenFolders) }
+    @objc private func actSetTag(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String { onAction?(.setTag(name)) }
+    }
+    @objc private func actClearTag() { onAction?(.setTag(nil)) }
+    @objc private func actCompress() { onAction?(.compress) }
+    @objc private func actCompressOpts() { onAction?(.compressWithOptions) }
+    @objc private func actBrowseArchive() { onAction?(.browseArchive) }
+    @objc private func actExtract() { onAction?(.extract) }
+    @objc private func actExtractToFolder() { onAction?(.extractToFolder) }
+    @objc private func actInvertSelection() { onAction?(.invertSelection) }
+    @objc private func actSelectSameType() { onAction?(.selectSameType) }
+    @objc private func actConvertImages() { onAction?(.convertImages) }
+    @objc private func actImageTransform(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let tr = ImageTransform(rawValue: raw) {
+            onAction?(.imageTransform(tr))
+        }
+    }
+    @objc private func actRemoteDownload() { onAction?(.remoteDownload) }
+    @objc private func actRemoteUpload() { onAction?(.remoteUpload) }
+    @objc private func actRemoteNewFolder() { onAction?(.remoteNewFolder) }
+    @objc private func actRemoteRename() { onAction?(.remoteRename) }
+    @objc private func actRemoteDelete() { onAction?(.remoteDelete) }
+    @objc private func actCloudDownloadNow() { onAction?(.cloudDownloadNow) }
+    @objc private func actCloudRemoveDownload() { onAction?(.cloudRemoveDownload) }
+    @objc private func actCloudUpload() { onAction?(.cloudUpload) }
+    @objc private func actCloudNewFolder() { onAction?(.cloudNewFolder) }
+    @objc private func actCloudRename() { onAction?(.cloudRename) }
+    @objc private func actCloudTrash() { onAction?(.cloudTrash) }
+    @objc private func actCloudDelete() { onAction?(.cloudDelete) }
+    @objc private func actCalcHash() { onAction?(.calculateHash) }
+    @objc private func actCopyPosix() { onAction?(.copyPath(.posix)) }
+    @objc private func actCopyShell() { onAction?(.copyPath(.shellEscaped)) }
+    @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }
+    @objc private func actCopyURL() { onAction?(.copyPath(.fileURL)) }
+    @objc private func actReveal() { onAction?(.revealInFinder) }
+    @objc private func actShowInfo() { onAction?(.showInfo) }
+    @objc private func actTrash() { onAction?(.moveToTrash) }
+    @objc private func actDeleteDirect() { onAction?(.deleteDirectly) }
+    @objc private func actNewFolder() { onAction?(.newFolder) }
+    @objc private func actNewFile() { onAction?(.newFile) }
+    @objc private func actRefresh() { onAction?(.refresh) }
+    @objc private func actAddBookmark() { onAction?(.addBookmark) }
+    @objc private func actToggleDualPane() { onAction?(.toggleDualPane) }
+    @objc private func actAIOrganize() { onAction?(.aiOrganizeFolder) }
+    @objc private func actAIFindSimilar() { onAction?(.aiFindSimilar) }
+    @objc private func actAIDedupe() { onAction?(.aiDedupeStudio) }
+    @objc private func actAISemanticRename() { onAction?(.aiSemanticRename) }
+    @objc private func actAIIndexFolder() { onAction?(.aiIndexFolder) }
+    @objc private func actSort(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let k = SortKey(rawValue: raw) {
+            onAction?(.sortBy(k))
+        }
+    }
+    @objc private func actSortDirection(_ sender: NSMenuItem) {
+        onAction?(.setSortAscending(sender.tag == 1))
+    }
+    @objc private func actGroupBy(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let g = GroupByKey(rawValue: raw) {
+            onAction?(.setGroupBy(g))
+        }
+    }
+    @objc private func actFolderPlacement(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let fp = FolderPlacement(rawValue: raw) {
+            onAction?(.setFolderPlacement(fp))
+        }
+    }
+    @objc private func actToggleRememberFolderSort() { onAction?(.toggleRememberFolderSort) }
+    @objc private func actSaveSortAsDefault() { onAction?(.saveCurrentSortAsDefault) }
+    @objc private func actResetFolderSort() { onAction?(.resetFolderSortToDefault) }
+}

@@ -1,0 +1,23 @@
+# Build & IDE artifacts
+.build/
+.swiftpm/
+dist/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+
+# macOS & editor files
+.DS_Store
+*.swp
+*~
+
+# Local workspace, research & internal notes
+research/
+.dsh-project-memory/
+Gotoo/
+AGENTS.md
+TODO.md
+docs/ui-design-spec.md
+docs/qspace-features.md
+docs/qspace-design-tokens.md
+scripts/nibscan.py

@@ -1,0 +1,669 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import ImageIO
+import PDFKit
+import Testing
+import UniformTypeIdentifiers
+@testable import GotooAI
+
+@Suite("GotooAI Core Tests")
+struct GotooAITests {
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-ai-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    // MARK: - M0: SQLite WAL/FTS5, PrivacyGuard, TransactionJournal Rollback
+
+    @Test("SQLiteDatabase initializes WAL, FTS5, and schema cleanly")
+    func sqliteDatabaseInitAndFTS5() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbURL = dir.appendingPathComponent("test.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+
+        let rowID = try db.execute(
+            "INSERT INTO indexed_files (path, inode, parent_path, file_name, ext, size_bytes, modified_at, content_hash, kind, ocr_text, summary_brief, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            bindings: [
+                .text("/tmp/invoice_acme.pdf"), .int(1001), .text("/tmp"),
+                .text("invoice_acme.pdf"), .text("pdf"), .int(4096),
+                .double(Date().timeIntervalSince1970), .null, .text("pdf"),
+                .text("Acme Corp Total $420"), .text("Acme 发票"), .double(Date().timeIntervalSince1970)
+            ]
+        )
+        try db.execute(
+            "INSERT INTO files_fts (rowid, file_name, path_tokens, extracted_text, finder_comment) VALUES (?, ?, ?, ?, ?);",
+            bindings: [.int(rowID), .text("invoice_acme.pdf"), .text("tmp invoice acme"), .text("Acme Corp Total 420"), .text("")]
+        )
+
+        let hits = try db.query("SELECT rowid FROM files_fts WHERE files_fts MATCH 'Acme';") { $0.int(0) }
+        #expect(hits == [rowID])
+    }
+
+    @Test("PrivacyGuard blocks credentials, .gotooignore, and flags conflicts")
+    func privacyGuardAndValidation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let envFile = dir.appendingPathComponent(".env.production")
+        let sshKey = dir.appendingPathComponent("id_rsa")
+        let normalA = dir.appendingPathComponent("report.pdf")
+        let existingConflict = dir.appendingPathComponent("existing.pdf")
+        try Data("SECRET=1".utf8).write(to: envFile)
+        try Data("PRIVATE".utf8).write(to: sshKey)
+        try Data("REPORT".utf8).write(to: normalA)
+        try Data("EXISTING".utf8).write(to: existingConflict)
+
+        let ignoreFile = dir.appendingPathComponent(".gotooignore")
+        try Data("draft_*.txt\n".utf8).write(to: ignoreFile)
+        let draftFile = dir.appendingPathComponent("draft_notes.txt")
+        try Data("draft".utf8).write(to: draftFile)
+
+        #expect(PrivacyGuard.isSensitive(url: envFile))
+        #expect(PrivacyGuard.isSensitive(url: sshKey))
+        #expect(!PrivacyGuard.isSensitive(url: normalA))
+
+        let loadedIgnore = PrivacyGuard.loadGotooIgnore(around: dir)
+        #expect(PrivacyGuard.isSensitive(url: draftFile, ignorePatterns: loadedIgnore))
+
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+        #expect(!PrivacyGuard.shouldIndex(url: envFile, settings: settings))
+        #expect(!PrivacyGuard.shouldIndex(url: draftFile, settings: settings))
+        #expect(PrivacyGuard.shouldIndex(url: normalA, settings: settings))
+
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "测试归档",
+            summary: "校验敏感过滤与冲突检测",
+            operations: [
+                AIFileOperation(kind: .move, sourceURL: envFile, destinationURL: dir.appendingPathComponent("Archive/.env.production"), rationale: "应被拦截"),
+                AIFileOperation(kind: .move, sourceURL: normalA, destinationURL: existingConflict, rationale: "冲突目标")
+            ]
+        )
+        let validated = PrivacyGuard.validatePlan(plan, settings: settings)
+        #expect(validated.operations.count == 1)
+        #expect(validated.operations[0].hasConflict)
+        #expect(!validated.operations[0].isApproved)
+    }
+
+    @Test("TransactionJournal persists across reload and performs full rollback")
+    func transactionJournalPersistenceAndRollback() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("journal.sqlite")
+        let srcFile = dir.appendingPathComponent("invoice.pdf")
+        let archiveDir = dir.appendingPathComponent("Archive", isDirectory: true)
+        let movedFile = archiveDir.appendingPathComponent("2026_invoice.pdf")
+        try Data("invoice".utf8).write(to: srcFile)
+        try FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: srcFile, to: movedFile)
+
+        let txID: UUID
+        do {
+            let db1 = try SQLiteDatabase(url: dbURL)
+            let journal1 = TransactionJournal(database: db1)
+            let rec = try journal1.recordTransaction(
+                origin: PlanOrigin.intentOmnibar.displayTitle,
+                title: "归档发票",
+                ops: [
+                    TransactionOpRecord(txID: UUID(), seq: 0, kind: .createDirectory, srcPath: nil, dstPath: archiveDir.path),
+                    TransactionOpRecord(txID: UUID(), seq: 1, kind: .rename, srcPath: srcFile.path, dstPath: movedFile.path)
+                ]
+            )
+            txID = rec.id
+        }
+
+        // Reopen DB from disk (simulating app restart) and roll back
+        let db2 = try SQLiteDatabase(url: dbURL)
+        let journal2 = TransactionJournal(database: db2)
+        let list = try journal2.listTransactions()
+        #expect(list.count == 1)
+        #expect(list[0].operations.count == 2)
+
+        switch journal2.rollback(transactionID: txID) {
+        case .success: break
+        case .failure(let err): Issue.record("Rollback failed: \(err.message)")
+        }
+
+        #expect(FileManager.default.fileExists(atPath: srcFile.path))
+        #expect(!FileManager.default.fileExists(atPath: movedFile.path))
+        #expect(!FileManager.default.fileExists(atPath: archiveDir.path))
+        let after = try journal2.listTransactions()
+        #expect(after.first?.status == .rolledBack)
+    }
+
+    // MARK: - M1: VectorMath, ContentExtractor (OCR / PDF / FeaturePrint), SemanticIndexStore
+
+    private func renderTextPNG(text: String, to url: URL, backgroundColor: CGColor) throws {
+        let w = 640
+        let h = 240
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw NSError(domain: "Test", code: 1)
+        }
+        ctx.setFillColor(backgroundColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 44, nil)
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
+        ]
+        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(attrStr)
+        ctx.textPosition = CGPoint(x: 40, y: 100)
+        CTLineDraw(line, ctx)
+
+        guard let img = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            throw NSError(domain: "Test", code: 2)
+        }
+        CGImageDestinationAddImage(dest, img, nil)
+        CGImageDestinationFinalize(dest)
+    }
+
+    @Test("VectorMath vDSP cosine similarity and cross-lingual semantic embedding")
+    func vectorMathAndCrossLingualEmbedding() {
+        let vInvoiceEN = SemanticEmbedder.embed(text: "Acme invoice PDF quote payment")
+        let vInvoiceZH = SemanticEmbedder.embed(text: "发票 报价单 报销")
+        let vCode = SemanticEmbedder.embed(text: "Swift actor MainWindowController NSSplitView")
+
+        #expect(vInvoiceEN.count == SemanticEmbedder.dimension)
+        #expect(abs(VectorMath.cosineSimilarity(vInvoiceEN, vInvoiceEN) - 1.0) < 0.001)
+        #expect(VectorMath.cosineSimilarity(vInvoiceEN, vInvoiceZH) > VectorMath.cosineSimilarity(vInvoiceEN, vCode))
+
+        let raw: [Float] = [3, 4]
+        let norm = VectorMath.l2Normalize(raw)
+        #expect(abs(norm[0] - 0.6) < 0.001)
+        #expect(abs(norm[1] - 0.8) < 0.001)
+        let roundTrip = VectorMath.decodeFloat32(VectorMath.encodeFloat32(norm))
+        #expect(roundTrip.count == 2)
+        #expect(abs(roundTrip[0] - 0.6) < 0.001)
+    }
+
+    @Test("ContentExtractor OCR, Vision FeaturePrint visual similarity, and PDF extraction")
+    func contentExtractorOCRVisualAndPDF() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let imgA = dir.appendingPathComponent("capture_a.png")
+        let imgB = dir.appendingPathComponent("capture_b.png")
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let blue = CGColor(red: 0.72, green: 0.85, blue: 1.0, alpha: 1)
+
+        try renderTextPNG(text: "INVOICE ACME 2026", to: imgA, backgroundColor: white)
+        try renderTextPNG(text: "INVOICE ACME 2026", to: imgB, backgroundColor: white)
+        let imgC = dir.appendingPathComponent("capture_c.png")
+        try renderTextPNG(text: "SWIFT RUNTIME KERNEL", to: imgC, backgroundColor: blue)
+
+        let extA = ContentExtractor.extract(url: imgA, includeVision: true)
+        let extB = ContentExtractor.extract(url: imgB, includeVision: true)
+        let extC = ContentExtractor.extract(url: imgC, includeVision: true)
+
+        #expect(extA.kind == "image")
+        #expect(extA.pixelWidth == 640 && extA.pixelHeight == 240)
+        #expect((extA.ocrText ?? "").uppercased().contains("ACME"))
+        #expect(extA.visualPrintData != nil && extB.visualPrintData != nil && extC.visualPrintData != nil)
+
+        if let pa = extA.visualPrintData, let pb = extB.visualPrintData, let pc = extC.visualPrintData,
+           let distSame = ContentExtractor.visualDistance(printDataA: pa, printDataB: pb),
+           let distDiff = ContentExtractor.visualDistance(printDataA: pa, printDataB: pc) {
+            #expect(distSame < distDiff)
+        } else {
+            Issue.record("Missing FeaturePrint distance")
+        }
+
+        // PDF generation via PDFKit
+        let pdfURL = dir.appendingPathComponent("quote.pdf")
+        let pdfData = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 400, height: 200)
+        if let consumer = CGDataConsumer(data: pdfData as CFMutableData),
+           let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil) {
+            pdfCtx.beginPDFPage(nil)
+            let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+            let str = CFAttributedStringCreate(kCFAllocatorDefault, "Gotoo Architecture Proposal 2026" as CFString, [kCTFontAttributeName: font] as CFDictionary)!
+            let line = CTLineCreateWithAttributedString(str)
+            pdfCtx.textPosition = CGPoint(x: 24, y: 120)
+            CTLineDraw(line, pdfCtx)
+            pdfCtx.endPDFPage()
+            pdfCtx.closePDF()
+            try (pdfData as Data).write(to: pdfURL)
+        }
+        let pdfExt = ContentExtractor.extract(url: pdfURL, includeVision: true)
+        #expect(pdfExt.kind == "pdf")
+        #expect(pdfExt.text.contains("Gotoo Architecture Proposal"))
+    }
+
+    @Test("SemanticIndexStore indexes incrementally, retrieves via hybrid search, clusters, and briefs")
+    func semanticIndexSearchClusterAndBrief() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("index.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+        let store = SemanticIndexStore(database: db)
+
+        let docsDir = dir.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let screenShot = docsDir.appendingPathComponent("ScreenShot_Payment.png")
+        try renderTextPNG(text: "BILLING TOKEN 8842", to: screenShot, backgroundColor: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+
+        let swiftFile = docsDir.appendingPathComponent("ParserEngine.swift")
+        try Data("struct TokenizerEngine { func parse() {} }\n".utf8).write(to: swiftFile)
+
+        let invoiceTxt = docsDir.appendingPathComponent("2026_receipt_cloud.txt")
+        try Data("Cloud hosting invoice amount $249 for March 2026.\n".utf8).write(to: invoiceTxt)
+
+        var settings = AISettings()
+        settings.indexedRoots = [docsDir.path]
+
+        let stats1 = await store.indexDirectory(docsDir, settings: settings, recursive: true)
+        #expect(stats1.indexed == 3)
+        #expect(stats1.skippedUnchanged == 0)
+
+        let stats2 = await store.indexDirectory(docsDir, settings: settings, recursive: true)
+        #expect(stats2.indexed == 0)
+        #expect(stats2.skippedUnchanged == 3)
+
+        let ocrHits = await store.search(query: "BILLING TOKEN", scopeDirectory: docsDir)
+        #expect(ocrHits.first?.url.standardizedFileURL == screenShot.standardizedFileURL)
+
+        let semHits = await store.search(query: "发票 云服务", scopeDirectory: docsDir)
+        #expect(semHits.contains(where: { $0.url.standardizedFileURL == invoiceTxt.standardizedFileURL }))
+
+        let clusters = await store.clusterFiles(fileURLs: [screenShot, swiftFile, invoiceTxt])
+        #expect(clusters.count >= 2)
+
+        let brief = await store.computeFolderBrief(for: docsDir, fileURLs: [screenShot, swiftFile, invoiceTxt])
+        #expect(brief.totalCount == 3)
+        #expect(!brief.summaryText.isEmpty)
+    }
+
+    // MARK: - M2: DeterministicPlanner, AIProviderRouter, DedupeAnalyzer, OpenAICompatible JSON
+
+    @Test("DeterministicPlanner generates finance, archive-old, type-sort, and semantic rename plans")
+    func deterministicPlannerAndRenames() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fInv = dir.appendingPathComponent("scan_01.pdf")
+        let fOld = dir.appendingPathComponent("old_mockup.png")
+        let fCode = dir.appendingPathComponent("Helper.swift")
+        try Data("pdf".utf8).write(to: fInv)
+        try Data("png".utf8).write(to: fOld)
+        try Data("swift".utf8).write(to: fCode)
+
+        let files = [
+            FileContextSummary(path: fInv.path, name: fInv.lastPathComponent, isDirectory: false, kind: "pdf", sizeBytes: 100, modifiedAt: Date(), ocrSnippet: "Acme 发票 2026-08-19 金额 999"),
+            FileContextSummary(path: fOld.path, name: fOld.lastPathComponent, isDirectory: false, kind: "image", sizeBytes: 200, modifiedAt: Date().addingTimeInterval(-120 * 86400), ocrSnippet: nil),
+            FileContextSummary(path: fCode.path, name: fCode.lastPathComponent, isDirectory: false, kind: "code", sizeBytes: 80, modifiedAt: Date(), ocrSnippet: nil)
+        ]
+
+        let router = AIProviderRouter()
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+
+        // 1. 发票/财务整理意图
+        let finPlan = await router.planOrganization(
+            request: AIPlanningRequest(intent: "整理发票按年份并重命名", targetDirectory: dir, files: files),
+            settings: settings
+        )
+        #expect(finPlan.operations.contains(where: { $0.destinationURL?.path.contains("Finance/2026") == true }))
+        #expect(finPlan.operations.contains(where: { $0.destinationURL?.lastPathComponent.contains("2026-08-19_Acme") == true }))
+
+        // 2. 长期未修改归档意图
+        let archPlan = await router.planOrganization(
+            request: AIPlanningRequest(intent: "把超过 90 天的旧文件移到归档", targetDirectory: dir, files: files),
+            settings: settings
+        )
+        #expect(archPlan.operations.contains(where: { $0.sourceURL?.path == fOld.path && $0.destinationURL?.path.contains("_Archive") == true }))
+
+        // 3. 语义重命名建议
+        let renames = await router.suggestRenames(files: [files[0]], pattern: "{date}_{vendor}_{kind}", settings: settings)
+        #expect(renames.count == 1)
+        #expect(renames[0].suggestedName == "2026-08-19_Acme_发票.pdf")
+    }
+
+    @Test("OpenAICompatibleProvider JSON decoders and Cloud PrivacyGuard blocking")
+    func jsonDecodersAndPrivacyRouting() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let secret = dir.appendingPathComponent(".env")
+        try Data("SECRET=1".utf8).write(to: secret)
+
+        var strictSettings = AISettings()
+        strictSettings.privacyMode = .strictLocal
+        #expect(!PrivacyGuard.canSendToCloud(urls: [secret], settings: strictSettings))
+
+        var hybridSettings = AISettings()
+        hybridSettings.privacyMode = .hybridOptIn
+        #expect(!PrivacyGuard.canSendToCloud(urls: [secret], settings: hybridSettings))
+
+        let jsonStr = """
+        {"summary":"整理到 Invoices","operations":[{"op_kind":"move","source_path":"\(dir.path)/a.pdf","destination_path":"\(dir.path)/Invoices/a.pdf","rationale":"发票归档","confidence":0.95}]}
+        """
+        let decoded = try OpenAICompatibleProvider.decodePlanJSON(
+            Data(jsonStr.utf8),
+            origin: .intentOmnibar,
+            title: "Test",
+            providerName: "TestModel",
+            isCloud: false
+        )
+        #expect(decoded.operations.count == 1)
+        #expect(decoded.operations[0].kind == .move)
+        #expect(decoded.operations[0].confidence == 0.95)
+    }
+
+    @Test("DedupeAnalyzer detects exact SHA-256 duplicates and visually similar images")
+    func dedupeAnalyzerExactAndVisual() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let txt1 = dir.appendingPathComponent("copy_one.txt")
+        let txt2 = dir.appendingPathComponent("copy_two.txt")
+        let txt3 = dir.appendingPathComponent("unique.txt")
+        try Data("identical-payload-123".utf8).write(to: txt1)
+        try Data("identical-payload-123".utf8).write(to: txt2)
+        try Data("completely-different".utf8).write(to: txt3)
+
+        let img1 = dir.appendingPathComponent("shot1.png")
+        let img2 = dir.appendingPathComponent("shot2.png")
+        try renderTextPNG(text: "GOTOOTEST 2026", to: img1, backgroundColor: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        // Different content/padding slightly so SHA-256 differs, while visually nearly identical
+        try renderTextPNG(text: "GOTOOTEST 2026 ", to: img2, backgroundColor: CGColor(red: 0.99, green: 0.99, blue: 0.99, alpha: 1))
+
+        let groups = DedupeAnalyzer.analyze(directory: dir, visualSimilarityThreshold: 0.80)
+        let hasExact = groups.contains { $0.kind == .exactByte && $0.items.count == 2 }
+        let hasVisual = groups.contains { $0.kind == .visualSimilar && $0.items.count == 2 }
+        #expect(hasExact)
+        #expect(hasVisual)
+
+        let plan = DedupeAnalyzer.buildTrashPlan(from: groups)
+        #expect(plan.operations.allSatisfy { $0.kind == .moveToTrash })
+        #expect(plan.operations.count >= 2)
+    }
+
+    // MARK: - M4: WatchRuleCompiler & AutoInboxEngine
+
+    @Test("WatchRuleCompiler compiles Chinese/English rules and AutoInboxEngine prevents loops")
+    func watchRuleCompilerAndAutoInbox() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Downloads", isDirectory: true)
+        let sortedDir = watchDir.appendingPathComponent("Sorted/2026", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sortedDir, withIntermediateDirectories: true)
+
+        let invPDF = watchDir.appendingPathComponent("invoice_acme_2026.pdf")
+        let randomNote = watchDir.appendingPathComponent("notes.txt")
+        let alreadySorted = sortedDir.appendingPathComponent("invoice_old.pdf")
+        try Data("pdf".utf8).write(to: invPDF)
+        try Data("note".utf8).write(to: randomNote)
+        try Data("old".utf8).write(to: alreadySorted)
+
+        let prompt = "监控 \(watchDir.path) 中的 PDF 发票并重命名归档到 \(watchDir.path)/Sorted/{YYYY}"
+        let compiled = WatchRuleCompiler.compile(prompt: prompt)
+        #expect(compiled.ast.extensions.contains("pdf"))
+        #expect(compiled.ast.actionKind == .renameAndMove)
+        #expect(!compiled.ast.nameKeywords.isEmpty)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        try engine.saveRule(compiled)
+        let loadedRules = try engine.listRules()
+        #expect(loadedRules.count == 1)
+
+        let res = await engine.evaluateRule(compiled)
+        #expect(res.queued.count == 1)
+        #expect(res.queued.first?.matchedURL.lastPathComponent == "invoice_acme_2026.pdf")
+        #expect(engine.pendingCount() == 1)
+    }
+
+    // MARK: - M5: MCPServerBridge JSON-RPC 2.0
+
+    @Test("MCPServerBridge handles initialize, tools/list, semantic search, workspace context, and plan proposal safely")
+    func mcpServerBridgeJSONRPC() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("Work", isDirectory: true)
+        let pendingDir = dir.appendingPathComponent("PendingPlans", isDirectory: true)
+        let ctxURL = dir.appendingPathComponent("workspace-context.json")
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let doc = docsDir.appendingPathComponent("acme_invoice_april.txt")
+        let secret = docsDir.appendingPathComponent(".env")
+        try Data("Acme Corp April 2026 Invoice #992".utf8).write(to: doc)
+        try Data("TOKEN=supersecret".utf8).write(to: secret)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        var settings = AISettings()
+        settings.indexedRoots = [docsDir.path]
+        _ = await store.indexDirectory(docsDir, settings: settings, recursive: true)
+
+        let snap = MCPServerBridge.WorkspaceContextSnapshot(
+            activeDirectory: docsDir.path,
+            selectedPaths: [doc.path],
+            stashPaths: [doc.path],
+            openDirectories: [docsDir.path]
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode(snap).write(to: ctxURL)
+
+        let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: settings)
+
+        let initResp = await bridge.handleJSONLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        #expect(initResp?.contains("gotoo-mcp") == true)
+
+        let toolsResp = await bridge.handleJSONLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+        #expect(toolsResp?.contains("gotoo_search_semantic") == true)
+        #expect(toolsResp?.contains("gotoo_propose_file_plan") == true)
+
+        let ctxResp = await bridge.handleJSONLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gotoo_get_workspace_context","arguments":{}}}"#)
+        #expect(ctxResp?.contains("acme_invoice_april.txt") == true)
+
+        let searchResp = await bridge.handleJSONLine(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gotoo_search_semantic","arguments":{"query":"Acme"}}}"#)
+        #expect(searchResp?.contains("acme_invoice_april.txt") == true)
+
+        let proposeJSON = """
+        {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"归档发票","client_name":"TestAgent","operations":[{"kind":"move","source_path":"\(secret.path)","destination_path":"\(docsDir.path)/Finance/.env","rationale":"应被屏蔽"},{"kind":"move","source_path":"\(doc.path)","destination_path":"\(docsDir.path)/Finance/acme_invoice_april.txt","rationale":"归档 Acme 发票"}]}}}
+        """
+        let propResp = await bridge.handleJSONLine(proposeJSON)
+        #expect(propResp != nil)
+        if let propResp,
+           let outerData = propResp.data(using: .utf8),
+           let outerObj = try JSONSerialization.jsonObject(with: outerData) as? [String: Any],
+           let resObj = outerObj["result"] as? [String: Any],
+           let content = resObj["content"] as? [[String: Any]],
+           let textStr = content.first?["text"] as? String,
+           let innerData = textStr.data(using: .utf8),
+           let innerObj = try JSONSerialization.jsonObject(with: innerData) as? [String: Any] {
+            #expect(innerObj["status"] as? String == "pending_human_approval")
+            #expect(innerObj["accepted_operations"] as? Int == 1)
+            #expect(innerObj["rejected_sensitive"] as? Int == 1)
+        } else {
+            Issue.record("Invalid MCP propose response JSON: \(propResp ?? "nil")")
+        }
+
+        let stagedFiles = try FileManager.default.contentsOfDirectory(atPath: pendingDir.path)
+        #expect(stagedFiles.count == 1)
+    }
+
+    @Test("SQLiteDatabase nested savepoints and empty Data blob round-trip")
+    func sqliteSavepointsAndEmptyBlob() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("nested.sqlite"))
+        try db.execute("CREATE TABLE blobs (id INTEGER PRIMARY KEY, payload BLOB NOT NULL);")
+
+        try db.inTransaction {
+            try db.execute("INSERT INTO blobs (id, payload) VALUES (?, ?);", bindings: [.int(1), .blob(Data())])
+            do {
+                try db.inTransaction {
+                    try db.execute("INSERT INTO blobs (id, payload) VALUES (?, ?);", bindings: [.int(2), .blob(Data([0xAB]))])
+                    throw NSError(domain: "test", code: 1)
+                }
+                Issue.record("Inner transaction should have thrown")
+            } catch {}
+        }
+
+        let ids = try db.query("SELECT id, payload FROM blobs ORDER BY id;") { row in
+            (row.int(0), row.blob(1))
+        }
+        #expect(ids.count == 1)
+        #expect(ids.first?.0 == 1)
+        #expect(ids.first?.1?.isEmpty == true)
+    }
+
+    @Test("PrivacyGuard blocks symlink escape and disallowed allowedRoot")
+    func privacyGuardSymlinkAndAllowedRoot() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let root = dir.appendingPathComponent("SafeRoot", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        let secret = outside.appendingPathComponent(".env")
+        let linkInside = root.appendingPathComponent("escape_env")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("SECRET=1".utf8).write(to: secret)
+        try FileManager.default.createSymbolicLink(at: linkInside, withDestinationURL: secret)
+
+        #expect(PrivacyGuard.isSensitive(url: linkInside))
+
+        let validFile = root.appendingPathComponent("note.txt")
+        try Data("ok".utf8).write(to: validFile)
+        let badDest = outside.appendingPathComponent("moved.txt")
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "越界检查",
+            summary: "test",
+            operations: [
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: badDest, rationale: "逃逸根目录"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: root.appendingPathComponent("Docs/note.txt"), rationale: "合法目标")
+            ]
+        )
+        let checked = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoot: root)
+        #expect(checked.operations.count == 1)
+        #expect(checked.operations.first?.destinationURL?.lastPathComponent == "note.txt")
+    }
+
+    @Test("TransactionJournal partial rollback is idempotent and handles dir with .DS_Store")
+    func journalIdempotentPartialAndDSStoreRollback() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let createdDir = dir.appendingPathComponent("Archive2026", isDirectory: true)
+        let src = dir.appendingPathComponent("doc.txt")
+        let dst = createdDir.appendingPathComponent("doc.txt")
+        try FileManager.default.createDirectory(at: createdDir, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: dst)
+        try Data("finder".utf8).write(to: createdDir.appendingPathComponent(".DS_Store"))
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("journal_idem.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let tx = try journal.recordTransaction(
+            origin: "Test",
+            title: "partial test",
+            ops: [
+                TransactionOpRecord(txID: UUID(), seq: 0, kind: .createDirectory, srcPath: nil, dstPath: createdDir.path),
+                TransactionOpRecord(txID: UUID(), seq: 1, kind: .move, srcPath: src.path, dstPath: dst.path)
+            ]
+        )
+
+        if case .failure(let err) = journal.rollback(transactionID: tx.id) {
+            Issue.record("Rollback failed: \(err.message)")
+        }
+        #expect(FileManager.default.fileExists(atPath: src.path))
+        #expect(!FileManager.default.fileExists(atPath: createdDir.path))
+        // 第二次调用应幂等成功或返回已回滚状态而不误伤恢复后的 src
+        _ = journal.rollback(transactionID: tx.id)
+        #expect(FileManager.default.fileExists(atPath: src.path))
+
+        // FolderBrief 比较应包含 topCategories
+        let a = FolderBrief(directoryURL: dir, summaryText: "s", totalCount: 1, recentCount: 1, visualDuplicateHintCount: 0, topCategories: [(label: "发票", count: 1)])
+        let b = FolderBrief(directoryURL: dir, summaryText: "s", totalCount: 1, recentCount: 1, visualDuplicateHintCount: 0, topCategories: [(label: "图片", count: 1)])
+        #expect(a != b)
+    }
+
+    @Test("VectorMath unaligned Float32 decode and CJK bigram + acronym FTS normalization")
+    func vectorMathUnalignedAndFTS() throws {
+        let vec: [Float] = [1, 2, 3, 4]
+        let raw = VectorMath.encodeFloat32(vec)
+        var unaligned = Data([0xFF])
+        unaligned.append(raw)
+        let sliced = unaligned.dropFirst()
+        let decoded = VectorMath.decodeFloat32(sliced)
+        #expect(decoded == vec)
+
+        let ftsText = SemanticEmbedder.ftsSearchableText(from: "发票归档2026")
+        #expect(ftsText.contains("发票"))
+        #expect(ftsText.contains("票归"))
+        let toks = Set(SemanticEmbedder.tokenizeMultilingual("XMLHttpRequest").map(\.0))
+        #expect(toks.contains("xml"))
+        #expect(toks.contains("http"))
+    }
+
+    @Test("OpenAICompatibleProvider strips think tags and WatchRuleCompiler parses audio/video and age")
+    func thinkTagStripAndRuleExtensions() throws {
+        let wrapped = """
+        <think>
+        internal chain of thought {broken json}
+        </think>
+        {"summary":"按扩展名分类","operations":[{"op_kind":"rename","source_path":"/tmp/a.txt","destination_path":"/tmp/b.txt","rationale":"更清晰","confidence":0.9}]}
+        """
+        let extracted = OpenAICompatibleProvider.extractJSONObjectData(from: wrapped)
+        #expect(extracted != nil)
+        let decoded = try OpenAICompatibleProvider.decodePlanJSON(
+            extracted!,
+            origin: .intentOmnibar,
+            title: "整理项目",
+            providerName: "TestLLM",
+            isCloud: false
+        )
+        #expect(decoded.operations.count == 1)
+        #expect(decoded.operations.first?.kind == .rename)
+
+        let compiled = WatchRuleCompiler.compile(prompt: "把超过30天的视频和音频文件移到 ~/Movies/Archive")
+        #expect(compiled.ast.extensions.contains("mp4"))
+        #expect(compiled.ast.extensions.contains("mp3"))
+        #expect(compiled.ast.minAgeDays == 30)
+    }
+
+    @Test("SemanticIndexStore indexedDocumentCount and clearAll wipe indexed data cleanly")
+    func semanticIndexCountAndClear() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("Docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let f1 = docsDir.appendingPathComponent("alpha.txt")
+        let f2 = docsDir.appendingPathComponent("beta.md")
+        try Data("hello semantic search alpha".utf8).write(to: f1)
+        try Data("# Beta notes".utf8).write(to: f2)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("idx.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        var settings = AISettings()
+        settings.indexedRoots = [docsDir.path]
+        await store.indexDirectory(docsDir, settings: settings, recursive: true)
+        #expect(await store.indexedDocumentCount() == 2)
+
+        try await store.clearAll()
+        #expect(await store.indexedDocumentCount() == 0)
+    }
+}

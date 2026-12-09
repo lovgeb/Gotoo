@@ -1,0 +1,603 @@
+import Foundation
+
+// MARK: - AI 配置与隐私模型
+
+public enum AIPrivacyMode: String, CaseIterable, Codable, Sendable {
+    case strictLocal = "仅限本地（严格隐私）"
+    case hybridOptIn = "允许授权云端（BYOK）"
+}
+
+public enum AIProviderPreference: String, CaseIterable, Codable, Sendable {
+    case auto = "自动路由（Apple 智能 → 本地模型 → 规则引擎）"
+    case appleOnDevice = "Apple 端侧模型 (macOS 26+)"
+    case localOpenAICompatible = "本地 Ollama / MLX"
+    case cloudBYOK = "自带密钥云端 (OpenAI 兼容)"
+}
+
+public struct AISettings: Codable, Sendable, Equatable {
+    public var privacyMode: AIPrivacyMode = .strictLocal
+    public var providerPreference: AIProviderPreference = .auto
+    public var ollamaBaseURL: String = "http://127.0.0.1:11434/v1"
+    public var ollamaModel: String = "qwen2.5:7b"
+    public var cloudBaseURL: String = "https://api.openai.com/v1"
+    public var cloudModel: String = "gpt-4o-mini"
+    public var indexedRoots: [String] = AISettings.defaultIndexedRoots()
+    public var showFolderBrief: Bool = true
+    public var enableLiquidGlass: Bool = true
+    public var backgroundIndexingEnabled: Bool = true
+    public var customIgnorePatterns: [String] = []
+
+    public init() {}
+
+    public static func defaultIndexedRoots() -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return ["Desktop", "Documents", "Downloads"].map {
+            home.appendingPathComponent($0, isDirectory: true).standardizedFileURL.path
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        privacyMode = try c.decodeIfPresent(AIPrivacyMode.self, forKey: .privacyMode) ?? .strictLocal
+        providerPreference = try c.decodeIfPresent(AIProviderPreference.self, forKey: .providerPreference) ?? .auto
+        ollamaBaseURL = try c.decodeIfPresent(String.self, forKey: .ollamaBaseURL) ?? "http://127.0.0.1:11434/v1"
+        ollamaModel = try c.decodeIfPresent(String.self, forKey: .ollamaModel) ?? "qwen2.5:7b"
+        cloudBaseURL = try c.decodeIfPresent(String.self, forKey: .cloudBaseURL) ?? "https://api.openai.com/v1"
+        cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "gpt-4o-mini"
+        indexedRoots = try c.decodeIfPresent([String].self, forKey: .indexedRoots) ?? AISettings.defaultIndexedRoots()
+        showFolderBrief = try c.decodeIfPresent(Bool.self, forKey: .showFolderBrief) ?? true
+        enableLiquidGlass = try c.decodeIfPresent(Bool.self, forKey: .enableLiquidGlass) ?? true
+        backgroundIndexingEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundIndexingEnabled) ?? true
+        customIgnorePatterns = try c.decodeIfPresent([String].self, forKey: .customIgnorePatterns) ?? []
+    }
+}
+
+// MARK: - Ghost-Diff 不可变计划与事务模型
+
+public enum PlanOrigin: Codable, Sendable, Equatable {
+    case intentOmnibar
+    case autoInbox(ruleName: String)
+    case dedupeStudio
+    case spatialMaterialize
+    case mcpAgent(clientName: String)
+    case semanticRename
+    case manualBatch
+
+    public var displayTitle: String {
+        switch self {
+        case .intentOmnibar: return "⌘K 意图规划"
+        case .autoInbox(let rule): return "收件箱规则 · \(rule)"
+        case .dedupeStudio: return "去重工作室"
+        case .spatialMaterialize: return "空间聚类物化"
+        case .mcpAgent(let client): return "MCP Agent · \(client)"
+        case .semanticRename: return "AI 语义重命名"
+        case .manualBatch: return "手动批量操作"
+        }
+    }
+}
+
+/// 强安全约束：AI 与外部 MCP Agent 仅可提议可逆操作或进废纸篓，永久不包含永久删除操作。
+public enum AIFileOperationKind: String, Codable, Sendable, CaseIterable {
+    case createDirectory
+    case move
+    case rename
+    case moveToTrash
+    case updateFinderComment
+    case updateFinderTags
+
+    public var displayName: String {
+        switch self {
+        case .createDirectory: return "新建目录"
+        case .move: return "移动"
+        case .rename: return "重命名"
+        case .moveToTrash: return "废纸篓"
+        case .updateFinderComment: return "写入备注"
+        case .updateFinderTags: return "设置标签"
+        }
+    }
+}
+
+public struct AIFileOperation: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public let kind: AIFileOperationKind
+    public let sourceURL: URL?
+    public let destinationURL: URL?
+    public let commentOrTags: [String]
+    public let rationale: String
+    public let confidence: Double
+    public var hasConflict: Bool
+    public var isApproved: Bool
+
+    public init(
+        id: UUID = UUID(),
+        kind: AIFileOperationKind,
+        sourceURL: URL? = nil,
+        destinationURL: URL? = nil,
+        commentOrTags: [String] = [],
+        rationale: String,
+        confidence: Double = 0.9,
+        hasConflict: Bool = false,
+        isApproved: Bool = true
+    ) {
+        self.id = id
+        self.kind = kind
+        self.sourceURL = sourceURL
+        self.destinationURL = destinationURL
+        self.commentOrTags = commentOrTags
+        self.rationale = rationale
+        self.confidence = max(0, min(1, confidence))
+        self.hasConflict = hasConflict
+        self.isApproved = isApproved
+    }
+}
+
+public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public let origin: PlanOrigin
+    public let title: String
+    public let summary: String
+    public let providerName: String
+    public let isCloudSuggestion: Bool
+    public let createdAt: Date
+    public var operations: [AIFileOperation]
+
+    public init(
+        id: UUID = UUID(),
+        origin: PlanOrigin,
+        title: String,
+        summary: String,
+        providerName: String = "Gotoo 本地引擎",
+        isCloudSuggestion: Bool = false,
+        createdAt: Date = Date(),
+        operations: [AIFileOperation]
+    ) {
+        self.id = id
+        self.origin = origin
+        self.title = title
+        self.summary = summary
+        self.providerName = providerName
+        self.isCloudSuggestion = isCloudSuggestion
+        self.createdAt = createdAt
+        self.operations = operations
+    }
+
+    public var approvedCount: Int { operations.filter(\.isApproved).count }
+    public var conflictCount: Int { operations.filter(\.hasConflict).count }
+}
+
+// MARK: - 持久化事务日志与时间旅行记录
+
+public enum TransactionStatus: String, Codable, Sendable {
+    case committed
+    case rolledBack
+    case partial
+
+    public var displayName: String {
+        switch self {
+        case .committed: return "已提交"
+        case .rolledBack: return "已回滚"
+        case .partial: return "部分完成"
+        }
+    }
+}
+
+public struct TransactionOpRecord: Identifiable, Codable, Sendable, Equatable {
+    public let id: Int64
+    public let txID: UUID
+    public let seq: Int
+    public let kind: AIFileOperationKind
+    public let srcPath: String?
+    public let dstPath: String?
+    public let trashedPath: String?
+    public let prevMetadataJSON: String?
+    public var rolledBack: Bool
+
+    public init(
+        id: Int64 = 0,
+        txID: UUID,
+        seq: Int,
+        kind: AIFileOperationKind,
+        srcPath: String?,
+        dstPath: String?,
+        trashedPath: String? = nil,
+        prevMetadataJSON: String? = nil,
+        rolledBack: Bool = false
+    ) {
+        self.id = id
+        self.txID = txID
+        self.seq = seq
+        self.kind = kind
+        self.srcPath = srcPath
+        self.dstPath = dstPath
+        self.trashedPath = trashedPath
+        self.prevMetadataJSON = prevMetadataJSON
+        self.rolledBack = rolledBack
+    }
+}
+
+public struct TransactionRecord: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public let origin: String
+    public let title: String
+    public let createdAt: Date
+    public var status: TransactionStatus
+    public var operations: [TransactionOpRecord]
+
+    public init(
+        id: UUID = UUID(),
+        origin: String,
+        title: String,
+        createdAt: Date = Date(),
+        status: TransactionStatus = .committed,
+        operations: [TransactionOpRecord] = []
+    ) {
+        self.id = id
+        self.origin = origin
+        self.title = title
+        self.createdAt = createdAt
+        self.status = status
+        self.operations = operations
+    }
+}
+
+// MARK: - 语义索引、搜索命中、空间聚类与自动化模型
+
+public struct IndexedDocument: Identifiable, Codable, Sendable, Equatable {
+    public let fileID: Int64
+    public let url: URL
+    public let inode: Int64
+    public let parentPath: String
+    public let fileName: String
+    public let ext: String
+    public let sizeBytes: Int64
+    public let modifiedAt: Date
+    public let contentHash: String?
+    public let kind: String
+    public let ocrText: String?
+    public let summaryBrief: String?
+    public let indexedAt: Date
+
+    public var id: String { url.path }
+
+    public init(
+        fileID: Int64 = 0,
+        url: URL,
+        inode: Int64,
+        parentPath: String,
+        fileName: String,
+        ext: String,
+        sizeBytes: Int64,
+        modifiedAt: Date,
+        contentHash: String? = nil,
+        kind: String,
+        ocrText: String? = nil,
+        summaryBrief: String? = nil,
+        indexedAt: Date = Date()
+    ) {
+        self.fileID = fileID
+        self.url = url
+        self.inode = inode
+        self.parentPath = parentPath
+        self.fileName = fileName
+        self.ext = ext
+        self.sizeBytes = sizeBytes
+        self.modifiedAt = modifiedAt
+        self.contentHash = contentHash
+        self.kind = kind
+        self.ocrText = ocrText
+        self.summaryBrief = summaryBrief
+        self.indexedAt = indexedAt
+    }
+}
+
+public struct SearchHit: Identifiable, Sendable, Equatable {
+    public let url: URL
+    public let fileName: String
+    public let kind: String
+    public let score: Double
+    public let matchReason: String
+    public let snippet: String
+
+    public var id: String { url.path }
+
+    public init(
+        url: URL,
+        fileName: String,
+        kind: String,
+        score: Double,
+        matchReason: String,
+        snippet: String
+    ) {
+        self.url = url
+        self.fileName = fileName
+        self.kind = kind
+        self.score = score
+        self.matchReason = matchReason
+        self.snippet = snippet
+    }
+}
+
+public struct SemanticCluster: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let symbolName: String
+    public let suggestedFolderName: String
+    public let urls: [URL]
+    public let totalBytes: Int64
+
+    /// 为「物化目录」新建文件夹自动生成的超短识别标签（2 字为主，如「软件」「图片」「文档」等）。
+    public var suggestedShortTag: String {
+        let lowerId = id.lowercased()
+        switch lowerId {
+        case "archives":
+            let installerExts: Set<String> = ["dmg", "pkg", "mpkg", "app", "ipa", "exe", "msi"]
+            let installerCount = urls.reduce(0) { count, url in
+                installerExts.contains(url.pathExtension.lowercased()) ? count + 1 : count
+            }
+            if !urls.isEmpty && installerCount * 2 >= urls.count {
+                return "软件"
+            }
+            return "压缩"
+        case "design":
+            return "图片"
+        case "screenshots":
+            return "截图"
+        case "docs":
+            return "文档"
+        case "code":
+            return "代码"
+        case "finance":
+            return "票据"
+        case "media":
+            let audioExts: Set<String> = ["mp3", "m4a", "wav", "flac", "aac", "ogg", "aiff"]
+            let videoExts: Set<String> = ["mp4", "mov", "mkv", "avi", "webm", "m4v"]
+            let audioCount = urls.filter { audioExts.contains($0.pathExtension.lowercased()) }.count
+            let videoCount = urls.filter { videoExts.contains($0.pathExtension.lowercased()) }.count
+            if audioCount > 0 && videoCount == 0 { return "音频" }
+            if videoCount > 0 && audioCount == 0 { return "视频" }
+            return "影音"
+        case "folders":
+            return "目录"
+        case "other":
+            return "其他"
+        default:
+            if title.contains("软件") || title.contains("安装") { return "软件" }
+            if title.contains("压缩") { return "压缩" }
+            if title.contains("截图") { return "截图" }
+            if title.contains("图片") || title.contains("设计") || title.contains("视觉") { return "图片" }
+            if title.contains("文档") || title.contains("报告") || title.contains("资料") { return "文档" }
+            if title.contains("代码") || title.contains("工程") { return "代码" }
+            if title.contains("票据") || title.contains("财务") || title.contains("发票") { return "票据" }
+            if title.contains("影音") || title.contains("视频") || title.contains("音频") { return "影音" }
+            if title.contains("目录") || title.contains("文件夹") { return "目录" }
+            let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.count <= 2 && !clean.isEmpty { return clean }
+            return "归档"
+        }
+    }
+
+    public init(
+        id: String,
+        title: String,
+        subtitle: String,
+        symbolName: String,
+        suggestedFolderName: String,
+        urls: [URL],
+        totalBytes: Int64
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.symbolName = symbolName
+        self.suggestedFolderName = suggestedFolderName
+        self.urls = urls
+        self.totalBytes = totalBytes
+    }
+}
+
+public struct RelationEdge: Identifiable, Sendable, Equatable {
+    public let targetURL: URL
+    public let targetName: String
+    public let affinity: Double
+    public let relationLabel: String
+
+    public var id: String { targetURL.path }
+
+    public init(targetURL: URL, targetName: String, affinity: Double, relationLabel: String) {
+        self.targetURL = targetURL
+        self.targetName = targetName
+        self.affinity = max(0, min(1, affinity))
+        self.relationLabel = relationLabel
+    }
+}
+
+public struct FolderBrief: Sendable, Equatable {
+    public let directoryURL: URL
+    public let summaryText: String
+    public let totalCount: Int
+    public let recentCount: Int
+    public let visualDuplicateHintCount: Int
+    public let topCategories: [(label: String, count: Int)]
+
+    public static func == (lhs: FolderBrief, rhs: FolderBrief) -> Bool {
+        lhs.directoryURL == rhs.directoryURL &&
+        lhs.summaryText == rhs.summaryText &&
+        lhs.totalCount == rhs.totalCount &&
+        lhs.recentCount == rhs.recentCount &&
+        lhs.visualDuplicateHintCount == rhs.visualDuplicateHintCount &&
+        lhs.topCategories.count == rhs.topCategories.count &&
+        zip(lhs.topCategories, rhs.topCategories).allSatisfy { $0.label == $1.label && $0.count == $1.count }
+    }
+
+    public init(
+        directoryURL: URL,
+        summaryText: String,
+        totalCount: Int,
+        recentCount: Int,
+        visualDuplicateHintCount: Int,
+        topCategories: [(label: String, count: Int)]
+    ) {
+        self.directoryURL = directoryURL
+        self.summaryText = summaryText
+        self.totalCount = totalCount
+        self.recentCount = recentCount
+        self.visualDuplicateHintCount = visualDuplicateHintCount
+        self.topCategories = topCategories
+    }
+}
+
+public struct DuplicateGroup: Identifiable, Sendable, Equatable {
+    public enum GroupKind: String, Sendable {
+        case exactByte = "字节完全一致"
+        case visualSimilar = "视觉高度相似"
+    }
+
+    public struct Item: Identifiable, Sendable, Equatable {
+        public let url: URL
+        public let sizeBytes: Int64
+        public let pixelWidth: Int
+        public let pixelHeight: Int
+        public let createdAt: Date
+        public let similarity: Double
+        public let isRecommendedKeeper: Bool
+        public var selectedForTrash: Bool
+
+        public var id: String { url.path }
+
+        public init(
+            url: URL,
+            sizeBytes: Int64,
+            pixelWidth: Int = 0,
+            pixelHeight: Int = 0,
+            createdAt: Date = Date(),
+            similarity: Double = 1.0,
+            isRecommendedKeeper: Bool,
+            selectedForTrash: Bool
+        ) {
+            self.url = url
+            self.sizeBytes = sizeBytes
+            self.pixelWidth = pixelWidth
+            self.pixelHeight = pixelHeight
+            self.createdAt = createdAt
+            self.similarity = similarity
+            self.isRecommendedKeeper = isRecommendedKeeper
+            self.selectedForTrash = selectedForTrash
+        }
+    }
+
+    public let id: UUID
+    public let kind: GroupKind
+    public let title: String
+    public var items: [Item]
+
+    public init(id: UUID = UUID(), kind: GroupKind, title: String, items: [Item]) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.items = items
+    }
+}
+
+// MARK: - 自然语言智能收件箱规则
+
+public enum WatchActionKind: String, Codable, Sendable {
+    case moveToFolder
+    case renameAndMove
+    case addFinderTag
+}
+
+public struct WatchRuleAST: Codable, Sendable, Equatable {
+    public var extensions: [String] = []
+    public var nameKeywords: [String] = []
+    public var contentKeywords: [String] = []
+    public var minAgeDays: Int?
+    public var minSizeBytes: Int64?
+    public var actionKind: WatchActionKind = .moveToFolder
+    public var destinationTemplate: String = "~/Documents/Sorted/{YYYY}"
+    public var renameTemplate: String?
+    public var tagName: String?
+
+    public init(
+        extensions: [String] = [],
+        nameKeywords: [String] = [],
+        contentKeywords: [String] = [],
+        minAgeDays: Int? = nil,
+        minSizeBytes: Int64? = nil,
+        actionKind: WatchActionKind = .moveToFolder,
+        destinationTemplate: String = "~/Documents/Sorted/{YYYY}",
+        renameTemplate: String? = nil,
+        tagName: String? = nil
+    ) {
+        self.extensions = extensions
+        self.nameKeywords = nameKeywords
+        self.contentKeywords = contentKeywords
+        self.minAgeDays = minAgeDays
+        self.minSizeBytes = minSizeBytes
+        self.actionKind = actionKind
+        self.destinationTemplate = destinationTemplate
+        self.renameTemplate = renameTemplate
+        self.tagName = tagName
+    }
+}
+
+public enum RuleExecutionMode: String, CaseIterable, Codable, Sendable {
+    case reviewFirst = "进入待审收件箱"
+    case autoWithJournal = "自动执行并记账"
+}
+
+public struct WatchRule: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var name: String
+    public var naturalPrompt: String
+    public var watchDirectory: String
+    public var ast: WatchRuleAST
+    public var executionMode: RuleExecutionMode
+    public var isEnabled: Bool
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        naturalPrompt: String,
+        watchDirectory: String,
+        ast: WatchRuleAST,
+        executionMode: RuleExecutionMode = .reviewFirst,
+        isEnabled: Bool = true,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.naturalPrompt = naturalPrompt
+        self.watchDirectory = watchDirectory
+        self.ast = ast
+        self.executionMode = executionMode
+        self.isEnabled = isEnabled
+        self.createdAt = createdAt
+    }
+}
+
+public struct PendingInboxItem: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public let ruleID: UUID
+    public let ruleName: String
+    public let matchedURL: URL
+    public let proposedPlan: AIActionPlan
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        ruleID: UUID,
+        ruleName: String,
+        matchedURL: URL,
+        proposedPlan: AIActionPlan,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.ruleID = ruleID
+        self.ruleName = ruleName
+        self.matchedURL = matchedURL
+        self.proposedPlan = proposedPlan
+        self.createdAt = createdAt
+    }
+}

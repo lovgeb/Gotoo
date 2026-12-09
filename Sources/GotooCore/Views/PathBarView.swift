@@ -1,0 +1,564 @@
+import AppKit
+
+/// 交互式面包屑地址栏与胶囊路径编辑器。
+/// - 点击任意路径段直接跳转
+/// - 点击路径段右侧小箭头弹出同级目录菜单
+/// - 点击空白处或按 ⇧⌘G 切换为可编辑路径输入框（回车确认、Esc 退出）
+@MainActor
+public final class PathBarView: NSView, NSTextFieldDelegate {
+
+    public var onNavigate: ((URL) -> Void)?
+    public var onSelectCloudFolder: ((UUID, String) -> Void)?
+    public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
+
+    private var currentURL: URL?
+    private var cloudAccountID: UUID?
+    private var cloudProvider: CloudProviderKind?
+    private var cloudBreadcrumbs: [CloudBreadcrumb] = []
+    private var isEditing = false
+    private let scrollContainer = NSView()
+    private let textField = NSTextField(frame: .zero)
+    private var segmentViews: [NSView] = []
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        registerForDraggedTypes([.fileURL])
+        addSubview(scrollContainer)
+
+        textField.font = DesignTokens.fontSmall(12)
+        textField.isBordered = false
+        textField.drawsBackground = false
+        textField.focusRingType = .none
+        textField.isHidden = true
+        textField.delegate = self
+        addSubview(textField)
+    }
+
+    public override func layout() {
+        super.layout()
+        scrollContainer.frame = bounds
+        textField.frame = NSRect(x: 10, y: (bounds.height - 18) / 2, width: max(40, bounds.width - 20), height: 18)
+        layoutSegments()
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 7.5, yRadius: 7.5)
+        (isEditing ? theme.surfaceRaised : theme.controlBg).setFill()
+        path.fill()
+        if isEditing {
+            theme.accent.setStroke()
+            path.lineWidth = 1.2
+            path.stroke()
+        } else {
+            theme.hairline.scalingAlpha(by: 0.55).setStroke()
+            path.lineWidth = DesignTokens.strokeHairline
+            path.stroke()
+        }
+    }
+
+    public func setURL(_ url: URL?) {
+        setLocation(url: url, cloudAccountID: nil, cloudProvider: nil, cloudBreadcrumbs: [])
+    }
+
+    public func setLocation(
+        url: URL?,
+        cloudAccountID: UUID? = nil,
+        cloudProvider: CloudProviderKind? = nil,
+        cloudBreadcrumbs: [CloudBreadcrumb] = []
+    ) {
+        currentURL = url
+        self.cloudAccountID = cloudAccountID
+        self.cloudProvider = cloudProvider
+        self.cloudBreadcrumbs = cloudBreadcrumbs
+        if !isEditing {
+            rebuildSegments()
+        }
+    }
+
+    public func beginEditing() {
+        isEditing = true
+        scrollContainer.isHidden = true
+        textField.isHidden = false
+        if let url = currentURL, !url.isFileURL {
+            textField.stringValue = url.absoluteString
+        } else {
+            textField.stringValue = currentURL?.path ?? FileManager.default.homeDirectoryForCurrentUser.path
+        }
+        textField.textColor = AppState.shared.resolvedTheme.inkPrimary
+        needsDisplay = true
+        window?.makeFirstResponder(textField)
+        textField.selectText(nil)
+    }
+
+    public func endEditing() {
+        isEditing = false
+        textField.isHidden = true
+        scrollContainer.isHidden = false
+        needsDisplay = true
+        rebuildSegments()
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if !isEditing {
+            // 如果未点到具体路径段按钮，在本地路径下进入编辑态
+            for sub in segmentViews where sub.frame.contains(pt) {
+                super.mouseDown(with: event)
+                return
+            }
+            if cloudAccountID == nil && currentURL?.isFileURL != false {
+                beginEditing()
+            } else {
+                super.mouseDown(with: event)
+            }
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if let completed = completePathPrefix(textField.stringValue) {
+                textField.stringValue = completed
+                if let editor = window?.fieldEditor(false, for: textField) {
+                    editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
+                }
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            let raw = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            endEditing()
+            if !raw.isEmpty {
+                if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
+                    onNavigate?(cloudURL)
+                } else {
+                    let expanded = (raw as NSString).expandingTildeInPath
+                    if !expanded.isEmpty {
+                        onNavigate?(URL(fileURLWithPath: expanded))
+                    }
+                }
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endEditing()
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if isEditing {
+            endEditing()
+        }
+    }
+
+    public func completePathPrefix(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let hadTilde = trimmed.hasPrefix("~")
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let fm = FileManager.default
+
+        let searchDir: URL
+        let prefix: String
+        if expanded.hasSuffix("/") {
+            searchDir = URL(fileURLWithPath: expanded)
+            prefix = ""
+        } else {
+            let url = URL(fileURLWithPath: expanded)
+            searchDir = url.deletingLastPathComponent()
+            prefix = url.lastPathComponent
+        }
+
+        let candidates = (try? fm.contentsOfDirectory(
+            at: searchDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ))?.filter { url in
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDir else { return false }
+            if prefix.isEmpty { return true }
+            return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
+
+        guard !candidates.isEmpty else { return nil }
+        let matchedNames = candidates.map(\.lastPathComponent)
+        let common = Self.longestCommonPrefix(matchedNames)
+        guard !common.isEmpty else { return nil }
+
+        let targetURL = searchDir.appendingPathComponent(common)
+        var outPath = targetURL.path
+        if candidates.count == 1 && !outPath.hasSuffix("/") {
+            outPath += "/"
+        }
+        if hadTilde {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            if outPath.hasPrefix(home) {
+                outPath = "~" + String(outPath.dropFirst(home.count))
+            }
+        }
+        return outPath
+    }
+
+    private static func longestCommonPrefix(_ strings: [String]) -> String {
+        guard let first = strings.first else { return "" }
+        var prefix = first
+        for s in strings.dropFirst() {
+            while !s.lowercased().hasPrefix(prefix.lowercased()) && !prefix.isEmpty {
+                prefix.removeLast()
+            }
+        }
+        return prefix
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == 1,
+              let first = urls.first else {
+            return []
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
+        return .link
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == 1,
+              let dir = urls.first else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        onNavigate?(dir)
+        return true
+    }
+
+    private func rebuildSegments() {
+        segmentViews.forEach { $0.removeFromSuperview() }
+        segmentViews.removeAll()
+
+        guard let url = currentURL else { return }
+
+        let parsedCloud = CloudLocationURL.parse(url)
+        let activeCloudID = cloudAccountID ?? parsedCloud?.accountID
+        if let activeCloudID {
+            let provider = cloudProvider ?? parsedCloud?.provider
+            let fallbackName = provider?.rawValue ?? "云端存储"
+            let fallbackID = parsedCloud?.remoteID ?? provider?.rootFolderID ?? "root"
+            var crumbs = cloudBreadcrumbs
+            if crumbs.isEmpty {
+                crumbs = [CloudBreadcrumb(id: fallbackID, name: fallbackName)]
+            }
+            if crumbs.count > 5 {
+                crumbs = Array(crumbs.suffix(5))
+            }
+
+            let iconView = NSImageView(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+            iconView.imageScaling = .scaleProportionallyUpOrDown
+            let symbolName = provider?.symbolName ?? "icloud.fill"
+            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: fallbackName) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+                let styled = img.withSymbolConfiguration(cfg) ?? img
+                styled.isTemplate = true
+                iconView.image = styled
+            }
+            let locKey = "cloud:\(activeCloudID.uuidString)"
+            let locColor = AppState.shared.locationColorHex(forLocationKey: locKey)
+                .flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+            iconView.contentTintColor = locColor ?? AppState.shared.resolvedTheme.accent
+            scrollContainer.addSubview(iconView)
+            segmentViews.append(iconView)
+
+            for (i, crumb) in crumbs.enumerated() {
+                let isLast = (i == crumbs.count - 1)
+                let targetURL: URL
+                if let provider {
+                    targetURL = CloudLocationURL.make(provider: provider, accountID: activeCloudID, remoteID: crumb.id)
+                } else {
+                    targetURL = url
+                }
+                let btn = SegmentButton(title: crumb.name, url: targetURL, isLast: isLast, hasSiblingMenu: false)
+                let crumbID = crumb.id
+                btn.onClick = { [weak self] target in
+                    guard let self else { return }
+                    if let onSelectCloudFolder = self.onSelectCloudFolder {
+                        onSelectCloudFolder(activeCloudID, crumbID)
+                    } else {
+                        self.onNavigate?(target)
+                    }
+                }
+                scrollContainer.addSubview(btn)
+                segmentViews.append(btn)
+            }
+            layoutSegments()
+            return
+        }
+
+        if !url.isFileURL {
+            let btn = SegmentButton(title: url.absoluteString, url: url, isLast: true, hasSiblingMenu: false)
+            btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+            scrollContainer.addSubview(btn)
+            segmentViews.append(btn)
+            layoutSegments()
+            return
+        }
+
+        let std = url.standardizedFileURL
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        var chain: [(title: String, url: URL)] = []
+
+        if std.path == home.path || std.path.hasPrefix(home.path + "/") {
+            chain.append(("主目录", home))
+            let rel = String(std.path.dropFirst(home.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !rel.isEmpty {
+                var running = home
+                for comp in rel.split(separator: "/") {
+                    running = running.appendingPathComponent(String(comp))
+                    chain.append((String(comp), running))
+                }
+            }
+        } else {
+            let comps = std.pathComponents
+            var running = URL(fileURLWithPath: "/")
+            for (i, comp) in comps.enumerated() {
+                if i == 0 {
+                    chain.append(("Macintosh HD", running))
+                } else {
+                    running = running.appendingPathComponent(comp)
+                    chain.append((comp, running))
+                }
+            }
+        }
+
+        // 仅保留末尾最多 5 段以防止窄窗体拥挤
+        if chain.count > 5 {
+            chain = Array(chain.suffix(5))
+        }
+
+        for (i, item) in chain.enumerated() {
+            let isLast = (i == chain.count - 1)
+            let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast)
+            btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+            btn.onShowSiblings = { [weak self] target, anchor in
+                self?.showSiblingMenu(for: target, anchor: anchor)
+            }
+            btn.onDropFiles = { [weak self] urls, dest, isCopy in
+                self?.onDropURLsToDirectory?(urls, dest, isCopy)
+            }
+            scrollContainer.addSubview(btn)
+            segmentViews.append(btn)
+        }
+        layoutSegments()
+    }
+
+    private func layoutSegments() {
+        var x: CGFloat = 4
+        let maxW = max(60, bounds.width - 10)
+        for v in segmentViews {
+            if let iconView = v as? NSImageView {
+                if x + 16 >= maxW - 10 {
+                    iconView.isHidden = true
+                    continue
+                }
+                iconView.isHidden = false
+                iconView.frame = NSRect(x: x + 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
+                x += 20
+                continue
+            }
+            let sz = v.intrinsicContentSize
+            let w = min(sz.width, max(48, maxW - x))
+            if x >= maxW - 10 {
+                v.isHidden = true
+                continue
+            }
+            v.isHidden = false
+            v.frame = NSRect(x: x, y: (bounds.height - 20) / 2, width: w, height: 20)
+            x += w + 2
+        }
+    }
+
+    private func showSiblingMenu(for url: URL, anchor: NSView) {
+        let parent = url.deletingLastPathComponent()
+        let siblings = FileService.loadEntries(at: parent, showHidden: AppState.shared.settings.showHiddenFiles)
+            .filter(\.isDirectory)
+        guard !siblings.isEmpty else { return }
+
+        let menu = NSMenu()
+        for entry in siblings.prefix(30) {
+            let item = NSMenuItem(title: entry.name, action: #selector(siblingPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.url
+            item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
+            if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
+                item.state = .on
+            }
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
+    }
+
+    @objc private func siblingPicked(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        onNavigate?(url)
+    }
+}
+
+@MainActor
+private final class SegmentButton: NSView {
+    private let title: String
+    private let url: URL
+    private let isLast: Bool
+    private let hasSiblingMenu: Bool
+    private var hovered = false
+    private var isDropHighlighted = false
+
+    var onClick: ((URL) -> Void)?
+    var onShowSiblings: ((URL, NSView) -> Void)?
+    var onDropFiles: (([URL], URL, Bool) -> Void)?
+
+    init(title: String, url: URL, isLast: Bool, hasSiblingMenu: Bool = true) {
+        self.title = title
+        self.url = url
+        self.isLast = isLast
+        self.hasSiblingMenu = hasSiblingMenu
+        super.init(frame: .zero)
+        if url.isFileURL {
+            registerForDraggedTypes([.fileURL])
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let font = isLast ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5)
+        let w = (title as NSString).size(withAttributes: [.font: font]).width
+        return NSSize(width: min(140, ceil(w) + 12 + (isLast ? 0 : 14)), height: 20)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if !isLast && hasSiblingMenu && pt.x > bounds.width - 14 {
+            onShowSiblings?(url, self)
+        } else {
+            onClick?(url)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let textW = isLast ? bounds.width - 12 : bounds.width - 22
+        if isDropHighlighted {
+            theme.accent.withAlphaComponent(0.18).setFill()
+            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+            p.fill()
+            theme.accent.setStroke()
+            p.lineWidth = 1.2
+            p.stroke()
+        } else if hovered {
+            theme.controlHover.setFill()
+            let pillW = (isLast || !hasSiblingMenu) ? bounds.width : max(12, bounds.width - 12)
+            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(12, pillW), height: bounds.height), xRadius: 4, yRadius: 4).fill()
+        }
+
+        let font = isLast ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5)
+        let color = isLast ? theme.inkPrimary : theme.inkSecondary
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let str = title as NSString
+        str.draw(with: NSRect(x: 6, y: 3, width: max(10, textW), height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+
+        if !isLast {
+            if let base = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
+                let styled = base.withSymbolConfiguration(cfg) ?? base
+                let s = styled.size
+                let tinted = NSImage(size: s, flipped: false) { r in
+                    theme.inkTertiary.set()
+                    r.fill()
+                    styled.draw(in: r, from: .zero, operation: .destinationIn, fraction: 1)
+                    return true
+                }
+                tinted.draw(in: NSRect(
+                    x: bounds.width - s.width - 3,
+                    y: floor((bounds.height - s.height) / 2),
+                    width: s.width,
+                    height: s.height
+                ))
+            }
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateSegmentDrop(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateSegmentDrop(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropHighlighted = false
+        needsDisplay = true
+        let urls = FileDragDrop.fileURLs(from: sender)
+        guard url.isFileURL, !urls.isEmpty else { return false }
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: url, forceCopy: isCopy).isEmpty else {
+            return false
+        }
+        onDropFiles?(urls, url, isCopy)
+        return true
+    }
+
+    private func validateSegmentDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard url.isFileURL else { return [] }
+        let urls = FileDragDrop.fileURLs(from: sender)
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: url, forceCopy: isCopy)
+        let nextHighlight = !op.isEmpty
+        if isDropHighlighted != nextHighlight {
+            isDropHighlighted = nextHighlight
+            needsDisplay = true
+        }
+        return op
+    }
+}

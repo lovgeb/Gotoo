@@ -1,0 +1,713 @@
+import AppKit
+import GotooAI
+
+/// 安全事务执行器：将用户审批通过的 `AIActionPlan` 落地为真实 APFS 操作，并记录至 `TransactionJournal`。
+public enum AIPlanExecutor {
+
+    public struct ExecutionReport: Sendable {
+        public let transactionID: UUID?
+        public let succeededCount: Int
+        public let skippedCount: Int
+        public let errors: [String]
+    }
+
+    public static func execute(
+        plan: AIActionPlan,
+        journal: TransactionJournal?,
+        settings: AISettings = AISettings()
+    ) -> ExecutionReport {
+        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings)
+        let approvedOps = safePlan.operations.filter(\.isApproved)
+        guard !approvedOps.isEmpty else {
+            return ExecutionReport(transactionID: nil, succeededCount: 0, skippedCount: safePlan.operations.count, errors: [])
+        }
+
+        let fm = FileManager.default
+        let txID = UUID()
+        var executedRecords: [TransactionOpRecord] = []
+        var errors: [String] = []
+        var seq = 0
+
+        for op in approvedOps {
+            switch op.kind {
+            case .createDirectory:
+                guard let dst = op.destinationURL else { continue }
+                if !fm.fileExists(atPath: dst.path) {
+                    do {
+                        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
+                        executedRecords.append(TransactionOpRecord(
+                            txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: dst.path
+                        ))
+                        seq += 1
+                    } catch {
+                        errors.append("\(dst.lastPathComponent)：\(error.localizedDescription)")
+                    }
+                }
+
+            case .move, .rename:
+                guard let src = op.sourceURL, let dst = op.destinationURL else { continue }
+                guard fm.fileExists(atPath: src.path) else { continue }
+                if fm.fileExists(atPath: dst.path) && src.path.lowercased() != dst.path.lowercased() {
+                    errors.append("目标已存在：\(dst.lastPathComponent)")
+                    continue
+                }
+                do {
+                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: src, to: dst)
+                    executedRecords.append(TransactionOpRecord(
+                        txID: txID, seq: seq, kind: op.kind, srcPath: src.path, dstPath: dst.path
+                    ))
+                    seq += 1
+                } catch {
+                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                }
+
+            case .moveToTrash:
+                guard let src = op.sourceURL, fm.fileExists(atPath: src.path) else { continue }
+                do {
+                    var resulting: NSURL?
+                    try fm.trashItem(at: src, resultingItemURL: &resulting)
+                    let trashedPath = (resulting as URL?)?.path
+                    executedRecords.append(TransactionOpRecord(
+                        txID: txID, seq: seq, kind: .moveToTrash, srcPath: src.path, dstPath: nil, trashedPath: trashedPath
+                    ))
+                    seq += 1
+                } catch {
+                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                }
+
+            case .updateFinderTags:
+                guard let src = op.sourceURL, fm.fileExists(atPath: src.path) else { continue }
+                let oldTags = (try? src.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+                let prevJSON = (try? String(data: JSONEncoder().encode(oldTags), encoding: .utf8)) ?? "[]"
+                let merged = Array(Set(oldTags + op.commentOrTags)).sorted()
+                do {
+                    try (src as NSURL).setResourceValue(merged, forKey: .tagNamesKey)
+                    executedRecords.append(TransactionOpRecord(
+                        txID: txID, seq: seq, kind: .updateFinderTags, srcPath: src.path, dstPath: nil, prevMetadataJSON: prevJSON
+                    ))
+                    seq += 1
+                } catch {
+                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                }
+
+            case .updateFinderComment:
+                guard let src = op.sourceURL, fm.fileExists(atPath: src.path) else { continue }
+                let oldComment = FileService.readFinderComment(for: src)
+                let newComment = op.commentOrTags.joined(separator: " ")
+                switch FileService.writeFinderComment(newComment, for: src) {
+                case .success:
+                    executedRecords.append(TransactionOpRecord(
+                        txID: txID, seq: seq, kind: .updateFinderComment, srcPath: src.path, dstPath: nil, prevMetadataJSON: oldComment
+                    ))
+                    seq += 1
+                case .failure(let err):
+                    errors.append("\(src.lastPathComponent)：\(err.message)")
+                }
+            }
+        }
+
+        var recordedID: UUID?
+        if let journal, !executedRecords.isEmpty {
+            _ = try? journal.recordTransaction(
+                id: txID,
+                origin: plan.origin.displayTitle,
+                title: plan.title,
+                ops: executedRecords
+            )
+            recordedID = txID
+        }
+
+        let skipped = safePlan.operations.count - executedRecords.count - errors.count
+        return ExecutionReport(
+            transactionID: recordedID,
+            succeededCount: executedRecords.count,
+            skippedCount: max(0, skipped),
+            errors: errors
+        )
+    }
+}
+
+/// Ghost-Diff Staging Canvas（Human-in-the-Loop 幽灵差异审阅画布）。
+/// 任何 AI 规划、视觉去重或外部 MCP Agent 提案，一律经由此界面逐条确认后再落盘。
+@MainActor
+public final class GhostDiffWindowController: NSWindowController {
+
+    private var plan: AIActionPlan
+    public var onApprove: ((AIActionPlan) -> Void)?
+
+    private let originBadge = GotooStatusBadge(frame: .zero)
+    private let providerBadge = GotooStatusBadge(frame: .zero)
+    private let originIconBg = BackgroundView(frame: .zero)
+    private let originIconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let summaryLabel = NSTextField(labelWithString: "")
+    private let statsLabel = NSTextField(labelWithString: "")
+    private let conflictBadge = GotooStatusBadge(frame: .zero)
+
+    private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
+    private let safeOnlyBtn = GotooPillButton(title: "仅无冲突", style: .neutral)
+    private let clearAllBtn = GotooPillButton(title: "清空", style: .neutral)
+    private let batchStack = NSStackView()
+
+    private let tableContainer = BackgroundView(frame: .zero)
+    private let scrollView = NSScrollView(frame: .zero)
+    private let table = GhostDiffTableView(frame: .zero)
+    private let footerDivider = HairlineView(frame: .zero)
+    private let footerIcon = NSImageView()
+    private let footerHint = NSTextField(labelWithString: "Space 切换勾选 · ⌘⏎ 执行 · 执行后可在时间轴一键回滚")
+    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+    private let applyBtn = GotooPillButton(title: "批准并执行", style: .accent)
+
+    public var isSafeOnlyButtonHidden: Bool { safeOnlyBtn.isHidden }
+
+    public init(plan: AIActionPlan) {
+        self.plan = plan
+        let listH = CGFloat(max(2, min(plan.operations.count, 8))) * 54 + 6
+        let initialH = min(620, max(400, 178 + listH))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: initialH),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Ghost-Diff 预演审批 — \(plan.origin.displayTitle)"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 620, height: 380)
+        super.init(window: window)
+        buildUI()
+        refreshUI()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func symbolName(for origin: PlanOrigin) -> String {
+        switch origin {
+        case .spatialMaterialize: return "folder.badge.gearshape"
+        case .intentOmnibar: return "wand.and.stars"
+        case .autoInbox: return "tray.2.fill"
+        case .dedupeStudio: return "square.on.square.dashed"
+        case .mcpAgent: return "bolt.horizontal.circle"
+        case .semanticRename: return "textformat.abc"
+        case .manualBatch: return "checklist"
+        }
+    }
+
+    private func buildUI() {
+        guard let window, let root = window.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        window.appearance = theme.appearance
+        window.backgroundColor = theme.windowBackground
+        root.wantsLayer = true
+        root.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        originBadge.configure(text: plan.origin.displayTitle, tint: theme.accent)
+        let providerText = plan.isCloudSuggestion ? "云端模型 · \(plan.providerName)" : "本地引擎 · \(plan.providerName)"
+        providerBadge.configure(text: providerText, tint: plan.isCloudSuggestion ? theme.warning : theme.inkSecondary)
+
+        let badgeStack = NSStackView(views: [originBadge, providerBadge])
+        badgeStack.orientation = .horizontal
+        badgeStack.spacing = 6
+        badgeStack.alignment = .centerY
+
+        originIconBg.cornerRadius = 9
+        originIconBg.backgroundColor = theme.accentSoft
+        originIconView.imageScaling = .scaleProportionallyUpOrDown
+        if let sym = NSImage(systemSymbolName: Self.symbolName(for: plan.origin), accessibilityDescription: plan.origin.displayTitle) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+            let styled = sym.withSymbolConfiguration(cfg) ?? sym
+            styled.isTemplate = true
+            originIconView.image = styled
+        }
+        originIconView.contentTintColor = theme.accent
+        originIconView.translatesAutoresizingMaskIntoConstraints = false
+        originIconBg.addSubview(originIconView)
+        NSLayoutConstraint.activate([
+            originIconView.centerXAnchor.constraint(equalTo: originIconBg.centerXAnchor),
+            originIconView.centerYAnchor.constraint(equalTo: originIconBg.centerYAnchor),
+            originIconView.widthAnchor.constraint(equalToConstant: 20),
+            originIconView.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        titleLabel.font = DesignTokens.fontTitle(16)
+        titleLabel.textColor = theme.inkPrimary
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.stringValue = plan.title
+
+        summaryLabel.font = DesignTokens.fontSmall(12)
+        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.lineBreakMode = .byTruncatingTail
+        summaryLabel.stringValue = plan.summary
+
+        statsLabel.font = DesignTokens.fontMonoDigits(12, weight: .medium)
+        statsLabel.textColor = theme.inkPrimary
+
+        for b in [selectAllBtn, safeOnlyBtn, clearAllBtn] {
+            b.controlSize = .small
+            b.font = DesignTokens.fontMicro(11)
+            b.horizontalPadding = 9
+            b.verticalPadding = 3
+            b.target = self
+        }
+        selectAllBtn.action = #selector(selectAllOps)
+        safeOnlyBtn.action = #selector(selectSafeOpsOnly)
+        clearAllBtn.action = #selector(clearAllOps)
+
+        batchStack.orientation = .horizontal
+        batchStack.spacing = 6
+        batchStack.detachesHiddenViews = true
+        batchStack.addArrangedSubview(selectAllBtn)
+        batchStack.addArrangedSubview(safeOnlyBtn)
+        batchStack.addArrangedSubview(clearAllBtn)
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
+        col.width = 700
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        table.style = .plain
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.rowHeight = 54
+        table.intercellSpacing = .zero
+        table.allowsMultipleSelection = false
+        table.selectionHighlightStyle = .none
+        table.dataSource = self
+        table.delegate = self
+        table.onSpacePressed = { [weak self] row in
+            self?.toggleOperation(at: row)
+        }
+
+        tableContainer.cornerRadius = 10
+        tableContainer.borderWidth = 0.75
+        tableContainer.backgroundColor = theme.canvasBackground
+        tableContainer.borderColor = theme.paneBorderOuter
+        tableContainer.clipsToBounds = true
+
+        let clipView = VerticalOnlyClipView()
+        clipView.drawsBackground = false
+        scrollView.contentView = clipView
+        scrollView.documentView = table
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        tableContainer.addSubview(scrollView)
+
+        footerDivider.lineColor = theme.hairline
+
+        if let sym = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+            let styled = sym.withSymbolConfiguration(cfg) ?? sym
+            styled.isTemplate = true
+            footerIcon.image = styled
+        }
+        footerIcon.imageScaling = .scaleProportionallyUpOrDown
+        footerIcon.contentTintColor = theme.inkTertiary
+
+        footerHint.font = DesignTokens.fontSmall(11)
+        footerHint.textColor = theme.inkTertiary
+        footerHint.lineBreakMode = .byTruncatingTail
+
+        cancelBtn.keyEquivalent = "\u{1B}"
+        cancelBtn.target = self
+        cancelBtn.action = #selector(cancelPlan)
+
+        applyBtn.keyEquivalent = "\r"
+        applyBtn.keyEquivalentModifierMask = [.command]
+        applyBtn.target = self
+        applyBtn.action = #selector(approvePlan)
+
+        for v: NSView in [badgeStack, originIconBg, titleLabel, summaryLabel,
+                          statsLabel, conflictBadge, batchStack, tableContainer,
+                          footerDivider, footerIcon, footerHint, cancelBtn, applyBtn] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+
+        NSLayoutConstraint.activate([
+            badgeStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 11),
+            badgeStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
+            originIconBg.topAnchor.constraint(equalTo: root.topAnchor, constant: 40),
+            originIconBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            originIconBg.widthAnchor.constraint(equalToConstant: 36),
+            originIconBg.heightAnchor.constraint(equalToConstant: 36),
+
+            titleLabel.topAnchor.constraint(equalTo: originIconBg.topAnchor, constant: -1),
+            titleLabel.leadingAnchor.constraint(equalTo: originIconBg.trailingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
+            summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            summaryLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
+            statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14),
+            statsLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+
+            conflictBadge.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
+            conflictBadge.leadingAnchor.constraint(equalTo: statsLabel.trailingAnchor, constant: 8),
+
+            batchStack.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
+            batchStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            batchStack.leadingAnchor.constraint(greaterThanOrEqualTo: conflictBadge.trailingAnchor, constant: 12),
+
+            tableContainer.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 10),
+            tableContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            tableContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            tableContainer.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+
+            scrollView.topAnchor.constraint(equalTo: tableContainer.topAnchor, constant: 2),
+            scrollView.leadingAnchor.constraint(equalTo: tableContainer.leadingAnchor, constant: 2),
+            scrollView.trailingAnchor.constraint(equalTo: tableContainer.trailingAnchor, constant: -2),
+            scrollView.bottomAnchor.constraint(equalTo: tableContainer.bottomAnchor, constant: -2),
+
+            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: applyBtn.topAnchor, constant: -12),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            footerIcon.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
+            footerIcon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            footerIcon.widthAnchor.constraint(equalToConstant: 13),
+            footerIcon.heightAnchor.constraint(equalToConstant: 13),
+
+            footerHint.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
+            footerHint.leadingAnchor.constraint(equalTo: footerIcon.trailingAnchor, constant: 6),
+            footerHint.trailingAnchor.constraint(lessThanOrEqualTo: cancelBtn.leadingAnchor, constant: -12),
+
+            applyBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            applyBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            cancelBtn.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
+            cancelBtn.trailingAnchor.constraint(equalTo: applyBtn.leadingAnchor, constant: -8),
+        ])
+    }
+
+    private func refreshUI(reloadRows: Bool = true) {
+        let theme = AppState.shared.resolvedTheme
+        let approved = plan.approvedCount
+        let total = plan.operations.count
+        let conflicts = plan.conflictCount
+        statsLabel.stringValue = "已选 \(approved) / \(total) 项"
+        if conflicts > 0 {
+            conflictBadge.configure(text: "⚠ \(conflicts) 项冲突", tint: theme.warning)
+        } else {
+            conflictBadge.configure(text: "✓ 零冲突", tint: theme.success)
+        }
+        safeOnlyBtn.isHidden = (conflicts == 0)
+        applyBtn.title = "批准并执行 (\(approved))"
+        applyBtn.isEnabled = approved > 0
+        if reloadRows {
+            table.reloadData()
+        }
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        originBadge.configure(text: plan.origin.displayTitle, tint: theme.accent)
+        let providerText = plan.isCloudSuggestion ? "云端模型 · \(plan.providerName)" : "本地引擎 · \(plan.providerName)"
+        providerBadge.configure(text: providerText, tint: plan.isCloudSuggestion ? theme.warning : theme.inkSecondary)
+        originIconBg.backgroundColor = theme.accentSoft
+        originIconView.contentTintColor = theme.accent
+        titleLabel.textColor = theme.inkPrimary
+        summaryLabel.textColor = theme.inkSecondary
+        statsLabel.textColor = theme.inkPrimary
+        tableContainer.backgroundColor = theme.canvasBackground
+        tableContainer.borderColor = theme.paneBorderOuter
+        footerDivider.lineColor = theme.hairline
+        footerIcon.contentTintColor = theme.inkTertiary
+        footerHint.textColor = theme.inkTertiary
+        for btn in [selectAllBtn, safeOnlyBtn, clearAllBtn, cancelBtn, applyBtn] {
+            btn.applyTheme()
+        }
+        refreshUI()
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        close()
+    }
+
+    @objc private func selectAllOps() {
+        for idx in plan.operations.indices { plan.operations[idx].isApproved = true }
+        refreshUI()
+    }
+
+    @objc private func selectSafeOpsOnly() {
+        for idx in plan.operations.indices {
+            plan.operations[idx].isApproved = !plan.operations[idx].hasConflict
+        }
+        refreshUI()
+    }
+
+    @objc private func clearAllOps() {
+        for idx in plan.operations.indices { plan.operations[idx].isApproved = false }
+        refreshUI()
+    }
+
+    @objc private func cancelPlan() {
+        close()
+    }
+
+    @objc private func approvePlan() {
+        applyBtn.isEnabled = false
+        let finalPlan = plan
+        close()
+        onApprove?(finalPlan)
+    }
+
+    @objc private func toggleRowCheck(_ sender: GotooCheckBox) {
+        let idx = sender.tag
+        guard plan.operations.indices.contains(idx) else { return }
+        plan.operations[idx].isApproved = sender.isChecked
+        refreshUI(reloadRows: false)
+        table.reloadData(forRowIndexes: IndexSet(integer: idx), columnIndexes: IndexSet(integer: 0))
+    }
+
+    private func toggleOperation(at row: Int) {
+        guard plan.operations.indices.contains(row) else { return }
+        plan.operations[row].isApproved.toggle()
+        refreshUI(reloadRows: false)
+        table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+    }
+}
+
+private final class GhostDiffTableView: NSTableView {
+    var onSpacePressed: ((Int) -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 && selectedRow >= 0 {
+            onSpacePressed?(selectedRow)
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+extension GhostDiffWindowController: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        plan.operations.count
+    }
+
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        Reuse.row(tableView, GhostDiffRowView.self)
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let op = plan.operations[safe: row] else { return nil }
+        let cell = Reuse.cell(tableView, GhostDiffRowCell.self)
+        cell.configure(
+            op: op,
+            rowIndex: row,
+            isLastRow: row == plan.operations.count - 1,
+            target: self,
+            action: #selector(toggleRowCheck(_:))
+        )
+        return cell
+    }
+}
+
+@MainActor
+private final class GhostDiffRowView: NSTableRowView {
+    private var hovered = false
+
+    override var isSelected: Bool { didSet { needsDisplay = true } }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let rect = bounds.insetBy(dx: 4, dy: 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        if isSelected {
+            theme.rowSelected.setFill()
+            path.fill()
+        } else if hovered {
+            theme.rowHover.setFill()
+            path.fill()
+        }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {}
+}
+
+@MainActor
+private final class GhostDiffRowCell: NSTableCellView {
+    private let check = GotooCheckBox(title: "", isChecked: false)
+    private let iconView = NSImageView()
+    private let kindBadge = GotooStatusBadge(frame: .zero)
+    private let pathLabel = NSTextField(labelWithString: "")
+    private let rationaleLabel = NSTextField(labelWithString: "")
+    private let confLabel = NSTextField(labelWithString: "")
+    private let divider = HairlineView(frame: .zero)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        pathLabel.font = DesignTokens.fontMedium(13)
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        rationaleLabel.font = DesignTokens.fontSmall(11.5)
+        rationaleLabel.lineBreakMode = .byTruncatingTail
+        confLabel.font = DesignTokens.fontMonoDigits(11)
+        confLabel.alignment = .right
+        for v: NSView in [check, iconView, kindBadge, pathLabel, rationaleLabel, confLabel, divider] {
+            addSubview(v)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        check.frame = NSRect(x: 14, y: 18, width: 18, height: 18)
+        iconView.frame = NSRect(x: 40, y: 15, width: 24, height: 24)
+        confLabel.frame = NSRect(x: w - 14 - 36, y: 20, width: 36, height: 14)
+        let badgeW = max(54, kindBadge.intrinsicContentSize.width)
+        kindBadge.frame = NSRect(x: confLabel.frame.minX - 8 - badgeW, y: 18, width: badgeW, height: 18)
+        let textX: CGFloat = 74
+        let textW = max(120, kindBadge.frame.minX - textX - 12)
+        pathLabel.frame = NSRect(x: textX, y: 28, width: textW, height: 18)
+        rationaleLabel.frame = NSRect(x: textX, y: 9, width: textW, height: 15)
+        divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 14), height: 0.5)
+    }
+
+    private static func shortenPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
+    }
+
+    func configure(op: AIFileOperation, rowIndex: Int, isLastRow: Bool, target: AnyObject?, action: Selector) {
+        let theme = AppState.shared.resolvedTheme
+        check.isChecked = op.isApproved
+        check.tag = rowIndex
+        check.target = target
+        check.action = action
+        divider.lineColor = theme.hairline
+        divider.isHidden = isLastRow
+
+        let kindTint: NSColor
+        switch op.kind {
+        case .moveToTrash:
+            kindTint = theme.danger
+        case .createDirectory:
+            kindTint = theme.success
+        case .rename, .move:
+            kindTint = theme.accent
+        case .updateFinderTags:
+            kindTint = theme.accent
+        case .updateFinderComment:
+            kindTint = theme.inkSecondary
+        }
+        kindBadge.configure(text: op.kind.displayName, tint: kindTint)
+
+        if op.kind == .createDirectory {
+            if let sym = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "新建文件夹") {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+                let styled = sym.withSymbolConfiguration(cfg) ?? sym
+                styled.isTemplate = true
+                iconView.image = styled
+            }
+            iconView.contentTintColor = theme.success
+        } else if op.kind == .updateFinderTags {
+            if let sym = NSImage(systemSymbolName: "tag.fill", accessibilityDescription: "标签") {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+                let styled = sym.withSymbolConfiguration(cfg) ?? sym
+                styled.isTemplate = true
+                iconView.image = styled
+            }
+            let firstTag = op.commentOrTags.first ?? ""
+            let tagTint = FileService.finderTagColor(for: firstTag)
+            iconView.contentTintColor = tagTint == .secondaryLabelColor ? theme.accent : tagTint
+        } else if let src = op.sourceURL {
+            if FileManager.default.fileExists(atPath: src.path) {
+                iconView.image = NSWorkspace.shared.icon(forFile: src.path)
+                iconView.contentTintColor = nil
+            } else {
+                iconView.image = ThumbnailService.shared.immediateIcon(for: FileEntry(url: src, isDirectory: false), size: 24)
+                iconView.contentTintColor = nil
+            }
+        } else {
+            iconView.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+            iconView.contentTintColor = theme.inkSecondary
+        }
+
+        let srcName = op.sourceURL?.lastPathComponent ?? ""
+        let dstName = op.destinationURL?.lastPathComponent ?? ""
+        let shortDest = op.destinationURL.map { Self.shortenPath($0.path) } ?? ""
+        let shortParent = op.destinationURL.map { Self.shortenPath($0.deletingLastPathComponent().path) } ?? ""
+        let conflictPrefix = op.hasConflict ? "⚠ 同名冲突 · " : ""
+
+        switch op.kind {
+        case .createDirectory:
+            pathLabel.stringValue = "新建文件夹「\(dstName)」"
+            rationaleLabel.stringValue = "\(shortDest) · \(op.rationale)"
+            toolTip = shortDest
+        case .move:
+            pathLabel.stringValue = srcName
+            rationaleLabel.stringValue = "\(conflictPrefix)移至 \(shortParent)"
+            let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
+            toolTip = "\(shortSrc) → \(shortDest)"
+        case .rename:
+            pathLabel.stringValue = "\(srcName)  →  \(dstName)"
+            rationaleLabel.stringValue = "\(conflictPrefix)\(op.rationale)"
+            toolTip = "\(srcName) → \(shortDest)"
+        case .moveToTrash:
+            pathLabel.stringValue = srcName
+            rationaleLabel.stringValue = "移入废纸篓 · \(op.rationale)"
+            toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
+        case .updateFinderTags:
+            let payload = op.commentOrTags.joined(separator: "、")
+            pathLabel.stringValue = payload.isEmpty ? "「\(srcName)」更新标签" : "「\(srcName)」添加标签：\(payload)"
+            let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
+            rationaleLabel.stringValue = "\(shortSrc) · \(op.rationale)"
+            toolTip = shortSrc
+        case .updateFinderComment:
+            pathLabel.stringValue = srcName
+            let payload = op.commentOrTags.joined(separator: ", ")
+            rationaleLabel.stringValue = payload.isEmpty ? op.rationale : "\(payload) · \(op.rationale)"
+            toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
+        }
+
+        pathLabel.textColor = op.hasConflict ? theme.warning : theme.inkPrimary
+        rationaleLabel.textColor = op.hasConflict ? theme.warning : theme.inkSecondary
+
+        confLabel.stringValue = "\(Int((op.confidence * 100).rounded()))%"
+        confLabel.textColor = theme.inkTertiary
+
+        let rowAlpha: CGFloat = op.isApproved ? 1.0 : 0.45
+        for v: NSView in [iconView, pathLabel, rationaleLabel, kindBadge, confLabel] {
+            v.alphaValue = rowAlpha
+        }
+        needsLayout = true
+    }
+}

@@ -1,0 +1,388 @@
+import Foundation
+
+/// 归档条目的只读虚拟目录项模型。
+public struct ArchiveEntry: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let path: String
+    public let name: String
+    public let parentPath: String
+    public let isDirectory: Bool
+    public let uncompressedSize: Int64
+    public let modifiedText: String
+
+    public init(
+        path: String,
+        isDirectory: Bool,
+        uncompressedSize: Int64,
+        modifiedText: String
+    ) {
+        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        self.id = trimmed
+        self.path = trimmed
+        let ns = trimmed as NSString
+        self.name = ns.lastPathComponent
+        let parent = ns.deletingLastPathComponent
+        self.parentPath = parent == "." ? "" : parent
+        self.isDirectory = isDirectory
+        self.uncompressedSize = uncompressedSize
+        self.modifiedText = modifiedText
+    }
+}
+
+/// 免全盘解压直接浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 内容与流式预览引擎。
+public enum ArchiveBrowseService {
+
+    public static func isSupportedArchive(_ url: URL) -> Bool {
+        let lower = url.lastPathComponent.lowercased()
+        if lower.hasSuffix(".zip") || lower.hasSuffix(".tar") || lower.hasSuffix(".tgz") ||
+            lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tbz2") || lower.hasSuffix(".tar.bz2") ||
+            lower.hasSuffix(".txz") || lower.hasSuffix(".tar.xz") {
+            return true
+        }
+        return false
+    }
+
+    /// 规范化归档相对路径并防 Zip-Slip (`../` 逃逸与绝对路径)。
+    public static func sanitizeRelativePath(_ raw: String) -> String? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("./") {
+            cleaned.removeFirst(2)
+        }
+        while cleaned.hasPrefix("/") {
+            cleaned.removeFirst()
+        }
+        while cleaned.hasSuffix("/") {
+            cleaned.removeLast()
+        }
+        guard !cleaned.isEmpty, cleaned != ".", cleaned != ".." else { return nil }
+        let components = cleaned.split(separator: "/").map(String.init)
+        guard !components.isEmpty else { return nil }
+        if components.contains("..") || components.contains(".") {
+            return nil
+        }
+        return components.joined(separator: "/")
+    }
+
+    public static func listEntries(in archiveURL: URL) -> Result<[ArchiveEntry], FileOpError> {
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        }
+        let lower = archiveURL.lastPathComponent.lowercased()
+        if lower.hasSuffix(".zip") {
+            return listZipEntries(in: archiveURL)
+        }
+        return listTarEntries(in: archiveURL)
+    }
+
+    public static func children(of directoryPath: String, in allEntries: [ArchiveEntry]) -> [ArchiveEntry] {
+        let normDir = directoryPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return allEntries
+            .filter { $0.parentPath == normDir }
+            .sorted { lhs, rhs in
+                if lhs.isDirectory != rhs.isDirectory {
+                    return lhs.isDirectory
+                }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+    }
+
+    public static func extractSelected(
+        _ paths: [String],
+        from archiveURL: URL,
+        to destination: URL
+    ) -> Result<Int, FileOpError> {
+        let safePaths = paths.compactMap(sanitizeRelativePath)
+        guard !safePaths.isEmpty else {
+            return .failure(FileOpError(message: "未选中有效归档条目"))
+        }
+        do {
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+
+        let lower = archiveURL.lastPathComponent.lowercased()
+        let process = Process()
+        if lower.hasSuffix(".zip") {
+            if safePaths.contains(where: { $0.hasPrefix("-") }) {
+                return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
+            }
+            let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            process.arguments = ["-o", "-q", "-d", destination.path, archiveURL.path] + escapedPaths
+        } else {
+            let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            process.arguments = ["-xf", archiveURL.path, "-C", destination.path, "--"] + escapedPaths
+        }
+        let res = runAndCapture(process)
+        if res.status != 0 {
+            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(FileOpError(message: msg.isEmpty ? "提取归档条目失败" : msg))
+        }
+        return .success(safePaths.count)
+    }
+
+    public static func previewData(for entryPath: String, in archiveURL: URL, maxBytes: Int = 256 * 1024) -> Data? {
+        guard let safe = sanitizeRelativePath(entryPath), maxBytes > 0 else { return nil }
+        let lower = archiveURL.lastPathComponent.lowercased()
+        let process = Process()
+        if lower.hasSuffix(".zip") {
+            guard !safe.hasPrefix("-") else { return nil }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+            process.arguments = ["-p", archiveURL.path, escapeArchiveMemberPattern(safe)]
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            process.arguments = ["-xOf", archiveURL.path, "--", escapeArchiveMemberPattern(safe)]
+        }
+
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            var collected = Data()
+            let handle = outPipe.fileHandleForReading
+            while collected.count < maxBytes {
+                let remaining = maxBytes - collected.count
+                let chunk = handle.readData(ofLength: min(32 * 1024, remaining))
+                if chunk.isEmpty { break }
+                collected.append(chunk)
+            }
+            let truncatedByLimit = collected.count >= maxBytes
+            if process.isRunning {
+                process.terminate()
+            }
+            process.waitUntilExit()
+            if process.terminationStatus != 0 && (collected.isEmpty || !truncatedByLimit) {
+                return nil
+            }
+            return collected
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - 解析器
+
+    private static let zipListRegex = try? NSRegularExpression(
+        pattern: #"^([d\-l][rwxstST\-]{9})\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\d+\s+\S+\s+(\d{8}\.\d{6})\s+(.+)$"#
+    )
+
+    private static let tarListRegex = try? NSRegularExpression(
+        pattern: #"^([d\-lh][rwxstST\-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3}\s+\d+\s+[\d:]+)\s+(.+)$"#
+    )
+
+    private static func escapeArchiveMemberPattern(_ path: String) -> String {
+        var escaped = ""
+        escaped.reserveCapacity(path.count)
+        for ch in path {
+            switch ch {
+            case "\\", "[", "]", "*", "?":
+                escaped.append("\\")
+                escaped.append(ch)
+            default:
+                escaped.append(ch)
+            }
+        }
+        return escaped
+    }
+
+    private static func listZipEntries(in url: URL) -> Result<[ArchiveEntry], FileOpError> {
+        // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs without zipinfo's `?` replacement.
+        if case .success(let entries) = listTarEntries(in: url, ignoreMacOSJunk: true) {
+            return .success(entries)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
+        process.arguments = ["-l", "-T", url.path]
+        let res = runAndCapture(process)
+        if res.status != 0 && res.status != 1 { // zipinfo returns 1 on empty/warnings
+            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
+        }
+
+        let text = String(decoding: res.stdout, as: UTF8.self)
+        var rawEntries: [ArchiveEntry] = []
+        let regex = zipListRegex
+
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let lineStr = String(line)
+            guard let regex else { continue }
+            let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
+            guard let match = regex.firstMatch(in: lineStr, range: range),
+                  let modeR = Range(match.range(at: 1), in: lineStr),
+                  let sizeR = Range(match.range(at: 2), in: lineStr),
+                  let dateR = Range(match.range(at: 3), in: lineStr),
+                  let pathR = Range(match.range(at: 4), in: lineStr) else {
+                continue
+            }
+            let mode = String(lineStr[modeR])
+            let rawPath = String(lineStr[pathR])
+            let isDir = mode.hasPrefix("d") || rawPath.hasSuffix("/")
+            guard let safe = sanitizeRelativePath(rawPath) else { continue }
+            if safe.hasPrefix("__MACOSX") || safe.hasSuffix("/.DS_Store") || safe == ".DS_Store" { continue }
+            let size = Int64(lineStr[sizeR]) ?? 0
+            let modText = formatCompactTimestamp(String(lineStr[dateR]))
+            rawEntries.append(ArchiveEntry(path: safe, isDirectory: isDir, uncompressedSize: size, modifiedText: modText))
+        }
+        return .success(synthesizeAncestors(rawEntries))
+    }
+
+    private static func listTarEntries(in url: URL, ignoreMacOSJunk: Bool = false) -> Result<[ArchiveEntry], FileOpError> {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-tvf", url.path]
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        process.environment = env
+
+        let res = runAndCapture(process)
+        if res.status != 0 {
+            let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failure(FileOpError(message: msg.isEmpty ? "读取 TAR 归档失败" : msg))
+        }
+
+        let text = String(decoding: res.stdout, as: UTF8.self)
+        var rawEntries: [ArchiveEntry] = []
+        // LC_ALL=en_US.UTF-8 bsdtar -tvf:
+        // -rw-r--r--  0 user  group  1234 Dec  5 12:25 path/to/file
+        let regex = tarListRegex
+
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let lineStr = String(line)
+            guard let regex else { continue }
+            let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
+            guard let match = regex.firstMatch(in: lineStr, range: range),
+                  let modeR = Range(match.range(at: 1), in: lineStr),
+                  let sizeR = Range(match.range(at: 2), in: lineStr),
+                  let dateR = Range(match.range(at: 3), in: lineStr),
+                  let pathR = Range(match.range(at: 4), in: lineStr) else {
+                continue
+            }
+            let mode = String(lineStr[modeR])
+            var rawPath = String(lineStr[pathR])
+            if mode.hasPrefix("h"), let linkRange = rawPath.range(of: " link to ") {
+                rawPath = String(rawPath[..<linkRange.lowerBound])
+            } else if let arrowRange = rawPath.range(of: " -> ") {
+                rawPath = String(rawPath[..<arrowRange.lowerBound])
+            }
+            rawPath = rawPath.replacingOccurrences(of: "\\\\", with: "\\")
+            let isDir = mode.hasPrefix("d") || rawPath.hasSuffix("/")
+            guard let safe = sanitizeRelativePath(rawPath) else { continue }
+            if ignoreMacOSJunk && (safe.hasPrefix("__MACOSX") || safe.hasSuffix("/.DS_Store") || safe == ".DS_Store") {
+                continue
+            }
+            let size = Int64(lineStr[sizeR]) ?? 0
+            let modText = String(lineStr[dateR]).replacingOccurrences(of: "  ", with: " ")
+            rawEntries.append(ArchiveEntry(path: safe, isDirectory: isDir, uncompressedSize: size, modifiedText: modText))
+        }
+        return .success(synthesizeAncestors(rawEntries))
+    }
+
+    private static func synthesizeAncestors(_ entries: [ArchiveEntry]) -> [ArchiveEntry] {
+        var byPath: [String: ArchiveEntry] = [:]
+        for entry in entries {
+            byPath[entry.path] = entry
+            var parent = entry.parentPath
+            while !parent.isEmpty {
+                if byPath[parent] == nil {
+                    byPath[parent] = ArchiveEntry(path: parent, isDirectory: true, uncompressedSize: 0, modifiedText: "—")
+                }
+                let nextParent = (parent as NSString).deletingLastPathComponent
+                parent = (nextParent == "." || nextParent == parent) ? "" : nextParent
+            }
+        }
+        return Array(byPath.values)
+    }
+
+    private static func formatCompactTimestamp(_ raw: String) -> String {
+        guard raw.count == 15, raw.contains(".") else { return raw }
+        let yyyy = raw.prefix(4)
+        let mm = raw.dropFirst(4).prefix(2)
+        let dd = raw.dropFirst(6).prefix(2)
+        let hh = raw.dropFirst(9).prefix(2)
+        let mi = raw.dropFirst(11).prefix(2)
+        return "\(yyyy)-\(mm)-\(dd) \(hh):\(mi)"
+    }
+
+    private static func runAndCapture(_ process: Process) -> (status: Int32, stdout: Data, stderr: Data) {
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        let outBox = ArchiveLockedDataBox()
+        let errBox = ArchiveLockedDataBox()
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        let drainGroup = DispatchGroup()
+
+        drainGroup.enter()
+        outHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                if outBox.finishOnce() {
+                    drainGroup.leave()
+                }
+            } else {
+                outBox.append(chunk)
+            }
+        }
+
+        drainGroup.enter()
+        errHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                if errBox.finishOnce() {
+                    drainGroup.leave()
+                }
+            } else {
+                errBox.append(chunk)
+            }
+        }
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+            _ = drainGroup.wait(timeout: .now() + 2.0)
+            outHandle.readabilityHandler = nil
+            errHandle.readabilityHandler = nil
+            if outBox.finishOnce() { drainGroup.leave() }
+            if errBox.finishOnce() { drainGroup.leave() }
+            return (process.terminationStatus, outBox.snapshot(), errBox.snapshot())
+        } catch {
+            outHandle.readabilityHandler = nil
+            errHandle.readabilityHandler = nil
+            if outBox.finishOnce() { drainGroup.leave() }
+            if errBox.finishOnce() { drainGroup.leave() }
+            return (-1, Data(), Data(error.localizedDescription.utf8))
+        }
+    }
+}
+
+private final class ArchiveLockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private var finished = false
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.withLock { data.append(chunk) }
+    }
+
+    func finishOnce() -> Bool {
+        lock.withLock {
+            if finished { return false }
+            finished = true
+            return true
+        }
+    }
+
+    func snapshot() -> Data {
+        lock.withLock { data }
+    }
+}

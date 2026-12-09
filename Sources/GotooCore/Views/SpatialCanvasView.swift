@@ -1,0 +1,882 @@
+import AppKit
+import GotooAI
+
+/// 第五视图（⌘5）：空间语义聚类 & 局部关系星图画布（物理 APFS 目录零锁定，支持一键物化为真实目录）。
+@MainActor
+public final class SpatialCanvasView: NSView {
+
+    public enum Submode: Int, CaseIterable, Sendable {
+        case smartClusters = 0
+        case relationMap = 1
+    }
+
+    public var onOpen: ((FileEntry) -> Void)?
+    public var onSelectionChanged: (([FileEntry]) -> Void)?
+    public var onQuickLook: (() -> Void)?
+    public var onFocused: (() -> Void)?
+    public var onStashEntries: (([FileEntry]) -> Void)?
+    public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
+    public var onRequestRelations: ((FileEntry, URL) -> Void)?
+    public var onDropURLs: (([URL], URL, Bool) -> Void)?
+
+    public var currentDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    private var isDropHighlighted = false
+
+    private var entries: [FileEntry] = []
+    private var entryByPath: [String: FileEntry] = [:]
+    private var clusters: [SemanticCluster] = []
+    private var selectedEntriesList: [FileEntry] = []
+    private var focusEntry: FileEntry?
+    private var relations: [RelationEdge] = []
+    private var submode: Submode = .smartClusters
+
+    private let headerBar = BackgroundView(frame: .zero)
+    private let modeSeg = GotooSegmentedPill(titles: ["智能聚类", "关联星图"])
+    private let infoLabel = NSTextField(labelWithString: "")
+    private let zoomBadge = NSTextField(labelWithString: "100% · ⌘+滚轮缩放")
+    private let headerHairline = HairlineView(frame: .zero)
+
+    private let clusterScroll = NSScrollView(frame: .zero)
+    private let clusterDoc = FlippedSpatialDocView(frame: .zero)
+    private var clusterCardViews: [ClusterCardView] = []
+    private let emptyView = EmptyFolderView(frame: .zero)
+
+    private let relationCanvas = RelationMapCanvasView(frame: .zero)
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = true
+        registerForDraggedTypes([.fileURL])
+
+        modeSeg.selectedIndex = 0
+        modeSeg.onSelect = { [weak self] idx in
+            guard let self else { return }
+            self.onFocused?()
+            self.setSubmode(Submode(rawValue: idx) ?? .smartClusters)
+        }
+
+        infoLabel.font = DesignTokens.fontSmall(11)
+        infoLabel.lineBreakMode = .byTruncatingTail
+
+        zoomBadge.font = DesignTokens.fontMonoDigits(10.5)
+        zoomBadge.alignment = .right
+        zoomBadge.isHidden = true
+
+        headerBar.addSubview(modeSeg)
+        headerBar.addSubview(infoLabel)
+        headerBar.addSubview(zoomBadge)
+        headerBar.addSubview(headerHairline)
+
+        clusterScroll.documentView = clusterDoc
+        clusterScroll.hasVerticalScroller = true
+        clusterScroll.drawsBackground = false
+        clusterScroll.borderType = .noBorder
+
+        relationCanvas.isHidden = true
+        relationCanvas.onSelectEntry = { [weak self] entry in
+            guard let self else { return }
+            self.onFocused?()
+            self.selectedEntriesList = [entry]
+            self.onSelectionChanged?([entry])
+        }
+        relationCanvas.onFocusEntry = { [weak self] entry in
+            guard let self else { return }
+            self.focusEntry = entry
+            self.selectedEntriesList = [entry]
+            self.onSelectionChanged?([entry])
+            self.refreshFallbackRelations(for: entry)
+            self.onRequestRelations?(entry, self.currentDirectory)
+        }
+        relationCanvas.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
+        relationCanvas.onQuickLook = { [weak self] in self?.onQuickLook?() }
+        relationCanvas.onZoomChanged = { [weak self] zoom in
+            self?.zoomBadge.stringValue = "\(Int((zoom * 100).rounded()))% · ⌘+滚轮缩放"
+        }
+
+        addSubview(clusterScroll)
+        addSubview(relationCanvas)
+        addSubview(emptyView)
+        addSubview(headerBar)
+        emptyView.isHidden = true
+        applyTheme()
+    }
+
+    public override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        let hh: CGFloat = 34
+        headerBar.frame = NSRect(x: 0, y: h - hh, width: w, height: hh)
+        headerHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
+        let segW: CGFloat = min(192, max(136, modeSeg.intrinsicContentSize.width))
+        modeSeg.frame = NSRect(x: 12, y: 5, width: segW, height: 24)
+        let badgeW: CGFloat = submode == .relationMap && w >= 360 ? 146 : 0
+        zoomBadge.isHidden = (submode != .relationMap) || badgeW == 0
+        if badgeW > 0 {
+            zoomBadge.frame = NSRect(x: max(12 + segW + 8, w - badgeW - 14), y: 8, width: badgeW, height: 16)
+        }
+        let infoX = 12 + segW + 12
+        let infoRight: CGFloat = badgeW > 0 ? (badgeW + 22) : 14
+        let infoW = w - infoX - infoRight
+        infoLabel.isHidden = infoW < 64
+        infoLabel.frame = NSRect(x: infoX, y: 8, width: max(40, infoW), height: 16)
+
+        let bodyFrame = NSRect(x: 0, y: 0, width: w, height: max(0, h - hh))
+        clusterScroll.frame = bodyFrame
+        relationCanvas.frame = bodyFrame
+        emptyView.frame = bodyFrame
+        layoutClusterCards()
+    }
+
+    // MARK: - 拖放接收
+
+    public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        validateCanvasDrop(sender)
+    }
+
+    public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        validateCanvasDrop(sender)
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        setDropHighlighted(false)
+    }
+
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        setDropHighlighted(false)
+    }
+
+    public override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        setDropHighlighted(false)
+    }
+
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        defer { setDropHighlighted(false) }
+        let urls = FileDragDrop.fileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: currentDirectory, forceCopy: isCopy).isEmpty else {
+            return false
+        }
+        onDropURLs?(urls, currentDirectory, isCopy)
+        return true
+    }
+
+    private func validateCanvasDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = FileDragDrop.fileURLs(from: sender)
+        guard !urls.isEmpty else {
+            setDropHighlighted(false)
+            return []
+        }
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: currentDirectory, forceCopy: isCopy)
+        setDropHighlighted(!op.isEmpty)
+        return op
+    }
+
+    private func setDropHighlighted(_ highlighted: Bool) {
+        guard isDropHighlighted != highlighted else { return }
+        isDropHighlighted = highlighted
+        if highlighted {
+            layer?.borderWidth = 2
+            layer?.borderColor = AppState.shared.resolvedTheme.accent.cgColor
+        } else {
+            layer?.borderWidth = 0
+        }
+    }
+
+    public func setSubmode(_ newMode: Submode) {
+        submode = newMode
+        modeSeg.selectedIndex = newMode.rawValue
+        let hasEntries = !entries.isEmpty
+        clusterScroll.isHidden = !hasEntries || (newMode != .smartClusters)
+        relationCanvas.isHidden = !hasEntries || (newMode != .relationMap)
+        emptyView.isHidden = hasEntries
+        if newMode == .relationMap {
+            if focusEntry == nil {
+                focusEntry = selectedEntriesList.first ?? entries.first(where: { !$0.isDirectory }) ?? entries.first
+            }
+            if let focus = focusEntry {
+                refreshFallbackRelations(for: focus)
+                onRequestRelations?(focus, currentDirectory)
+            }
+        }
+        needsLayout = true
+    }
+
+    public func setEntries(_ newEntries: [FileEntry], directory: URL) {
+        currentDirectory = directory
+        entries = newEntries
+        entryByPath = Dictionary(
+            newEntries.map { ($0.url.standardizedFileURL.path, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        if let curFocus = focusEntry, entryByPath[curFocus.url.standardizedFileURL.path] == nil {
+            focusEntry = nil
+        }
+        if focusEntry == nil {
+            focusEntry = newEntries.first(where: { !$0.isDirectory }) ?? newEntries.first
+        }
+
+        // 先构建瞬时确定性聚类保证零空白延迟
+        clusters = buildInstantClusters(from: newEntries)
+        rebuildClusterCards()
+        updateInfoLabel()
+        let hasEntries = !newEntries.isEmpty
+        clusterScroll.isHidden = !hasEntries || (submode != .smartClusters)
+        relationCanvas.isHidden = !hasEntries || (submode != .relationMap)
+        emptyView.isHidden = hasEntries
+        if !hasEntries {
+            emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或切换至其他视图模式")
+        }
+        if let focus = focusEntry {
+            refreshFallbackRelations(for: focus)
+        } else {
+            relationCanvas.update(focus: nil, neighbors: [])
+        }
+    }
+
+    public func applyAsyncClusters(_ asyncClusters: [SemanticCluster]) {
+        guard !asyncClusters.isEmpty else { return }
+        clusters = asyncClusters
+        rebuildClusterCards()
+        updateInfoLabel()
+    }
+
+    public func applyAsyncRelations(_ edges: [RelationEdge], for targetURL: URL) {
+        guard focusEntry?.url.standardizedFileURL == targetURL.standardizedFileURL else { return }
+        guard !edges.isEmpty else { return }
+        relations = edges
+        let pairs: [(FileEntry, RelationEdge)] = edges.compactMap { edge in
+            let entry = entryByPath[edge.targetURL.standardizedFileURL.path] ?? FileService.makeEntry(for: edge.targetURL)
+            return (entry, edge)
+        }
+        relationCanvas.update(focus: focusEntry, neighbors: pairs)
+    }
+
+    public func selectURLs(_ urls: Set<URL>) {
+        let targetPaths = Set(urls.map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
+        selectedEntriesList = entries.filter { targetPaths.contains($0.url.resolvingSymlinksInPath().standardizedFileURL.path) }
+        if let first = selectedEntriesList.first {
+            focusEntry = first
+            if submode == .relationMap {
+                refreshFallbackRelations(for: first)
+                onRequestRelations?(first, currentDirectory)
+            }
+        }
+        let selURLSet = Set(selectedEntriesList.map(\.url))
+        for card in clusterCardViews {
+            card.updateSelection(selectedURLs: selURLSet)
+        }
+    }
+
+    public var selectedEntries: [FileEntry] { selectedEntriesList }
+
+    public func selectAllEntries() {
+        selectedEntriesList = entries
+        syncClusterSelections()
+        onSelectionChanged?(selectedEntriesList)
+    }
+
+    public func deselectAllEntries() {
+        selectedEntriesList = []
+        syncClusterSelections()
+        onSelectionChanged?([])
+    }
+
+    public func invertSelection() {
+        let cur = Set(selectedEntriesList.map(\.url))
+        selectedEntriesList = entries.filter { !cur.contains($0.url) }
+        syncClusterSelections()
+        onSelectionChanged?(selectedEntriesList)
+    }
+
+    public func selectSameType() {
+        guard !selectedEntriesList.isEmpty else { return }
+        let wantDirs = selectedEntriesList.contains(where: \.isDirectory)
+        let exts = Set(selectedEntriesList.filter { !$0.isDirectory }.map(\.fileExtension))
+        selectedEntriesList = entries.filter { ($0.isDirectory && wantDirs) || (!$0.isDirectory && exts.contains($0.fileExtension)) }
+        syncClusterSelections()
+        onSelectionChanged?(selectedEntriesList)
+    }
+
+    private func syncClusterSelections() {
+        let selURLSet = Set(selectedEntriesList.map(\.url))
+        for card in clusterCardViews {
+            card.updateSelection(selectedURLs: selURLSet)
+        }
+    }
+
+    public func focusCanvas() {
+        window?.makeFirstResponder(submode == .relationMap ? relationCanvas : clusterScroll)
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = theme.canvasBackground.cgColor
+        headerBar.backgroundColor = theme.surfaceBackground
+        headerHairline.lineColor = theme.hairline
+        modeSeg.applyTheme()
+        infoLabel.textColor = theme.inkSecondary
+        zoomBadge.textColor = theme.inkTertiary
+        for card in clusterCardViews { card.applyTheme() }
+        emptyView.applyTheme()
+        relationCanvas.needsDisplay = true
+        needsDisplay = true
+    }
+
+    private func updateInfoLabel() {
+        infoLabel.stringValue = "\(clusters.count) 个语义簇 · 共 \(entries.count) 项 · 物理路径零修改"
+    }
+
+    private func refreshFallbackRelations(for focus: FileEntry) {
+        let focusExt = focus.fileExtension.lowercased()
+        let focusKind = ContentExtractor.classifyKind(for: focus.url, isDirectory: focus.isDirectory)
+        let focusTokens = Set(focus.name.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 })
+
+        let candidates = entries.filter { $0.url != focus.url }.map { other -> (FileEntry, RelationEdge) in
+            let otherTokens = Set(other.name.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 })
+            let overlap = focusTokens.intersection(otherTokens).count
+            var score: Double
+            var label: String
+            if !focus.isDirectory && !other.isDirectory {
+                score = 0.34 + Double(overlap) * 0.18
+                label = "同级项目文稿"
+                let otherKind = ContentExtractor.classifyKind(for: other.url, isDirectory: false)
+                if !focusExt.isEmpty && other.fileExtension.lowercased() == focusExt {
+                    score += 0.34
+                    label = "同格式 (.\(focusExt))"
+                } else if focusKind == otherKind {
+                    score += 0.24
+                    label = "同语义类型"
+                } else if Set(["code", "doc"]).contains(focusKind) && Set(["code", "doc"]).contains(otherKind) {
+                    score += 0.16
+                    label = "同工程文档"
+                }
+            } else if focus.isDirectory && other.isDirectory {
+                score = 0.32 + Double(overlap) * 0.16
+                label = "同级目录"
+            } else {
+                score = 0.14 + Double(overlap) * 0.14
+                label = overlap > 0 ? "名称关联" : "目录邻近"
+            }
+            let edge = RelationEdge(
+                targetURL: other.url, targetName: other.name,
+                affinity: min(0.96, score), relationLabel: label
+            )
+            return (other, edge)
+        }
+        .sorted { $0.1.affinity > $1.1.affinity }
+        .prefix(8)
+
+        relationCanvas.update(focus: focus, neighbors: Array(candidates))
+    }
+
+    private func buildInstantClusters(from items: [FileEntry]) -> [SemanticCluster] {
+        struct Bucket {
+            let id: String
+            let title: String
+            let subtitle: String
+            let symbol: String
+            let folder: String
+            var urls: [URL] = []
+            var bytes: Int64 = 0
+        }
+        var map: [String: Bucket] = [
+            "finance": Bucket(id: "finance", title: "发票与合同凭证", subtitle: "票据、合同、报价相关条目", symbol: "doc.text.magnifyingglass", folder: "Finance & Contracts"),
+            "design": Bucket(id: "design", title: "图片与视觉素材", subtitle: "截图、设计稿与摄影图像", symbol: "photo.on.rectangle.angled", folder: "Design & Images"),
+            "docs": Bucket(id: "docs", title: "文档与阅读材料", subtitle: "PDF、Markdown 与文稿", symbol: "book.closed", folder: "Documents"),
+            "code": Bucket(id: "code", title: "代码与配置文件", subtitle: "源码、脚本与工程定义", symbol: "chevron.left.forwardslash.chevron.right", folder: "Source & Configs"),
+            "archives": Bucket(id: "archives", title: "归档与安装包", subtitle: "ZIP / TAR / DMG 归档文件", symbol: "archivebox", folder: "Archives"),
+            "folders": Bucket(id: "folders", title: "子文件夹", subtitle: "下级目录入口", symbol: "folder", folder: "Subfolders"),
+            "other": Bucket(id: "other", title: "其他文件", subtitle: "常规未分组项目", symbol: "doc", folder: "Misc")
+        ]
+
+        let finKeys = ["invoice", "receipt", "bill", "contract", "quote", "发票", "收据", "合同", "报价"]
+        for item in items {
+            let lower = item.name.lowercased()
+            let key: String
+            if item.isDirectory {
+                key = "folders"
+            } else if finKeys.contains(where: { lower.contains($0) }) {
+                key = "finance"
+            } else {
+                let kind = ContentExtractor.classifyKind(for: item.url, isDirectory: false)
+                switch kind {
+                case "image": key = "design"
+                case "pdf", "doc": key = "docs"
+                case "code": key = "code"
+                case "archive": key = "archives"
+                default: key = "other"
+                }
+            }
+            map[key]?.urls.append(item.url)
+            map[key]?.bytes += item.fileSize ?? 0
+        }
+
+        let order = ["finance", "design", "docs", "code", "archives", "folders", "other"]
+        return order.compactMap { k in
+            guard let b = map[k], !b.urls.isEmpty else { return nil }
+            return SemanticCluster(
+                id: b.id, title: b.title, subtitle: b.subtitle,
+                symbolName: b.symbol, suggestedFolderName: b.folder,
+                urls: b.urls, totalBytes: b.bytes
+            )
+        }
+    }
+
+    private func rebuildClusterCards() {
+        clusterCardViews.forEach { $0.removeFromSuperview() }
+        clusterCardViews.removeAll()
+
+        for cluster in clusters {
+            let clusterEntries = cluster.urls.compactMap { entryByPath[$0.standardizedFileURL.path] ?? FileService.makeEntry(for: $0) }
+            let card = ClusterCardView(cluster: cluster, entries: clusterEntries)
+            card.onSelectEntry = { [weak self] entry in
+                guard let self else { return }
+                self.onFocused?()
+                self.selectedEntriesList = [entry]
+                self.focusEntry = entry
+                self.onSelectionChanged?([entry])
+                let selSet = Set([entry.url])
+                self.clusterCardViews.forEach { $0.updateSelection(selectedURLs: selSet) }
+            }
+            card.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
+            card.onStashCluster = { [weak self] ents in self?.onStashEntries?(ents) }
+            card.onMaterialize = { [weak self] cl in
+                guard let self else { return }
+                self.onMaterializeCluster?(cl, self.currentDirectory)
+            }
+            clusterDoc.addSubview(card)
+            clusterCardViews.append(card)
+        }
+        layoutClusterCards()
+    }
+
+    private func layoutClusterCards() {
+        let w = max(320, clusterScroll.contentSize.width > 20 ? clusterScroll.contentSize.width : bounds.width)
+        let pad: CGFloat = 14
+        let gap: CGFloat = 12
+        let cols = w >= 860 ? 3 : (w >= 540 ? 2 : 1)
+        let cardW = floor((w - pad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
+        let cardH: CGFloat = 228
+
+        for (idx, card) in clusterCardViews.enumerated() {
+            let row = idx / cols
+            let col = idx % cols
+            let x = pad + CGFloat(col) * (cardW + gap)
+            let y = pad + CGFloat(row) * (cardH + gap)
+            card.frame = NSRect(x: x, y: y, width: cardW, height: cardH)
+        }
+
+        let rowsCount = max(1, (clusterCardViews.count + cols - 1) / cols)
+        let totalH = max(clusterScroll.bounds.height, pad * 2 + CGFloat(rowsCount) * cardH + CGFloat(max(0, rowsCount - 1)) * gap)
+        clusterDoc.frame = NSRect(x: 0, y: 0, width: w, height: totalH)
+    }
+}
+
+// MARK: - 语义聚类卡片
+
+@MainActor
+private final class ClusterCardView: NSView {
+    let cluster: SemanticCluster
+    let entries: [FileEntry]
+
+    var onSelectEntry: ((FileEntry) -> Void)?
+    var onOpenEntry: ((FileEntry) -> Void)?
+    var onStashCluster: (([FileEntry]) -> Void)?
+    var onMaterialize: ((SemanticCluster) -> Void)?
+
+    private let backdrop = BackgroundView(frame: .zero)
+    private let iconView = NSImageView()
+    private let titleLbl = NSTextField(labelWithString: "")
+    private let countLbl = NSTextField(labelWithString: "")
+    private let subLbl = NSTextField(labelWithString: "")
+    private let moreLbl = NSTextField(labelWithString: "")
+    private var rowButtons: [(btn: NSButton, entry: FileEntry)] = []
+    private var lastClickedTag: Int = -1
+    private var lastClickTimestamp: TimeInterval = 0
+    private let stashBtn = GotooPillButton(title: "暂存", style: .neutral)
+    private let materializeBtn = GotooPillButton(title: "物化目录", style: .accent)
+
+    init(cluster: SemanticCluster, entries: [FileEntry]) {
+        self.cluster = cluster
+        self.entries = entries
+        super.init(frame: .zero)
+        wantsLayer = true
+        backdrop.cornerRadius = DesignTokens.paneCornerRadius
+        backdrop.borderWidth = 1.0
+        backdrop.autoresizingMask = [.width, .height]
+        addSubview(backdrop)
+        setupUI()
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupUI() {
+        iconView.image = NSImage(systemSymbolName: cluster.symbolName, accessibilityDescription: cluster.title)
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+
+        titleLbl.stringValue = cluster.title
+        titleLbl.font = DesignTokens.fontTitle(13)
+        titleLbl.lineBreakMode = .byTruncatingTail
+
+        let sizeTxt = cluster.totalBytes > 0
+            ? " · " + ByteCountFormatter.string(fromByteCount: cluster.totalBytes, countStyle: .file)
+            : ""
+        countLbl.stringValue = "\(cluster.urls.count) 项\(sizeTxt)"
+        countLbl.font = DesignTokens.fontMonoDigits(10.5)
+        countLbl.alignment = .right
+
+        subLbl.stringValue = cluster.subtitle
+        subLbl.font = DesignTokens.fontSmall(10.5)
+        subLbl.lineBreakMode = .byTruncatingTail
+
+        addSubview(iconView)
+        addSubview(titleLbl)
+        addSubview(countLbl)
+        addSubview(subLbl)
+
+        for (idx, entry) in entries.prefix(5).enumerated() {
+            let btn = NSButton(title: "  " + entry.name, target: self, action: #selector(itemClicked(_:)))
+            btn.isBordered = false
+            btn.alignment = .left
+            btn.font = DesignTokens.fontSmall(11.5)
+            btn.lineBreakMode = .byTruncatingMiddle
+            btn.tag = idx
+            addSubview(btn)
+            rowButtons.append((btn, entry))
+        }
+
+        moreLbl.font = DesignTokens.fontSmall(10.5)
+        moreLbl.isHidden = entries.count <= 5
+        if entries.count > 5 {
+            moreLbl.stringValue = "+ 其余 \(entries.count - 5) 项"
+        }
+        addSubview(moreLbl)
+
+        stashBtn.controlSize = .small
+        stashBtn.font = DesignTokens.fontMedium(11)
+        stashBtn.target = self
+        stashBtn.action = #selector(stashClicked)
+
+        materializeBtn.controlSize = .small
+        materializeBtn.font = DesignTokens.fontMedium(11)
+        materializeBtn.target = self
+        materializeBtn.action = #selector(materializeClicked)
+        materializeBtn.isHidden = (cluster.id == "folders")
+
+        addSubview(stashBtn)
+        addSubview(materializeBtn)
+    }
+
+    override func layout() {
+        super.layout()
+        backdrop.frame = bounds
+        let w = bounds.width
+        let h = bounds.height
+        iconView.frame = NSRect(x: 12, y: h - 30, width: 16, height: 16)
+        countLbl.frame = NSRect(x: w - 108, y: h - 30, width: 96, height: 16)
+        titleLbl.frame = NSRect(x: 34, y: h - 31, width: max(60, w - 146), height: 18)
+        subLbl.frame = NSRect(x: 12, y: h - 49, width: max(60, w - 24), height: 14)
+
+        var y = h - 74
+        for pair in rowButtons {
+            pair.btn.frame = NSRect(x: 10, y: y, width: max(60, w - 20), height: 20)
+            y -= 21
+        }
+        if !moreLbl.isHidden {
+            moreLbl.frame = NSRect(x: 16, y: y + 1, width: max(60, w - 32), height: 15)
+        }
+
+        materializeBtn.frame = NSRect(x: w - 88, y: 10, width: 76, height: 22)
+        let stashX = materializeBtn.isHidden ? (w - 70) : (w - 154)
+        stashBtn.frame = NSRect(x: stashX, y: 10, width: 58, height: 22)
+    }
+
+    func updateSelection(selectedURLs: Set<URL>) {
+        let theme = AppState.shared.resolvedTheme
+        for pair in rowButtons {
+            let sel = selectedURLs.contains(pair.entry.url)
+            pair.btn.contentTintColor = sel ? theme.accent : theme.inkPrimary
+        }
+    }
+
+    func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        backdrop.backgroundColor = theme.surfaceRaised
+        backdrop.borderColor = theme.paneBorderOuter
+        iconView.contentTintColor = theme.accent
+        titleLbl.textColor = theme.inkPrimary
+        countLbl.textColor = theme.inkTertiary
+        subLbl.textColor = theme.inkSecondary
+        moreLbl.textColor = theme.inkTertiary
+        for pair in rowButtons {
+            pair.btn.contentTintColor = theme.inkPrimary
+        }
+        stashBtn.applyTheme()
+        materializeBtn.applyTheme()
+        needsDisplay = true
+    }
+
+    @objc private func itemClicked(_ sender: NSButton) {
+        guard let item = rowButtons[safe: sender.tag] else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let isDouble = (NSApp.currentEvent?.clickCount == 2) || (lastClickedTag == sender.tag && (now - lastClickTimestamp) <= NSEvent.doubleClickInterval)
+        lastClickedTag = sender.tag
+        lastClickTimestamp = now
+        if isDouble {
+            onOpenEntry?(item.entry)
+        } else {
+            onSelectEntry?(item.entry)
+        }
+    }
+
+    @objc private func stashClicked() { onStashCluster?(entries) }
+    @objc private func materializeClicked() { onMaterialize?(cluster) }
+}
+
+// MARK: - 局部关系星图画布（支持 ⌘+滚轮缩放与贝塞尔语义关联线）
+
+@MainActor
+private final class RelationMapCanvasView: NSView {
+
+    var onSelectEntry: ((FileEntry) -> Void)?
+    var onFocusEntry: ((FileEntry) -> Void)?
+    var onOpenEntry: ((FileEntry) -> Void)?
+    var onQuickLook: (() -> Void)?
+    var onZoomChanged: ((CGFloat) -> Void)?
+
+    private var focus: FileEntry?
+    private var neighbors: [(entry: FileEntry, edge: RelationEdge)] = []
+    private var selectedIndex: Int = -1 // -1 表示选中中心焦点
+    private var zoom: CGFloat = 1.0
+    private var panOffset: NSPoint = .zero
+    private var nodeRects: [(index: Int, entry: FileEntry, rect: NSRect)] = []
+
+    override var acceptsFirstResponder: Bool { true }
+
+    func update(focus: FileEntry?, neighbors: [(FileEntry, RelationEdge)]) {
+        self.focus = focus
+        self.neighbors = neighbors
+        self.selectedIndex = -1
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        theme.canvasBackground.setFill()
+        bounds.fill()
+
+        // 克制架构点阵背景
+        let step: CGFloat = 24 * zoom
+        if step >= 10 {
+            theme.hairline.scalingAlpha(by: 0.5).setFill()
+            var x = (bounds.midX + panOffset.x).truncatingRemainder(dividingBy: step)
+            while x < bounds.width {
+                var y = (bounds.midY + panOffset.y).truncatingRemainder(dividingBy: step)
+                while y < bounds.height {
+                    NSRect(x: x, y: y, width: 1.5, height: 1.5).fill()
+                    y += step
+                }
+                x += step
+            }
+        }
+
+        nodeRects.removeAll()
+        guard let focus else { return }
+
+        let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
+        let baseRadius = min(bounds.width, bounds.height) * 0.35 * zoom
+        let radiusX = max(baseRadius, min(bounds.width * 0.37, baseRadius * 1.32))
+        let radiusY = baseRadius
+        let nodeW: CGFloat = 152 * min(1.15, max(0.82, zoom))
+        let nodeH: CGFloat = 46 * min(1.15, max(0.82, zoom))
+
+        var computedPositions: [(Int, FileEntry, RelationEdge, NSPoint, NSRect)] = []
+        let count = max(1, neighbors.count)
+        for (i, pair) in neighbors.enumerated() {
+            let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2.0 - .pi / 2.0
+            let pt = NSPoint(x: centerPt.x + cos(angle) * radiusX, y: centerPt.y + sin(angle) * radiusY)
+            let rect = NSRect(x: pt.x - nodeW / 2, y: pt.y - nodeH / 2, width: nodeW, height: nodeH)
+            computedPositions.append((i, pair.entry, pair.edge, pt, rect))
+        }
+
+        // 1. 绘制贝塞尔连接弧与关系权重胶囊
+        for (_, _, edge, pt, _) in computedPositions {
+            let path = NSBezierPath()
+            path.move(to: centerPt)
+            let midX = (centerPt.x + pt.x) / 2
+            let ctrl1 = NSPoint(x: midX, y: centerPt.y)
+            let ctrl2 = NSPoint(x: midX, y: pt.y)
+            path.curve(to: pt, controlPoint1: ctrl1, controlPoint2: ctrl2)
+            path.lineWidth = max(1.0, CGFloat(edge.affinity) * 2.2)
+            theme.accent.withAlphaComponent(0.22 + CGFloat(edge.affinity) * 0.35).setStroke()
+            path.stroke()
+
+            let labelPos = NSPoint(
+                x: centerPt.x * 0.36 + pt.x * 0.64,
+                y: centerPt.y * 0.36 + pt.y * 0.64
+            )
+            let badgeText = "\(edge.relationLabel)" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: DesignTokens.fontMicro(9.5),
+                .foregroundColor: theme.inkSecondary
+            ]
+            let ts = badgeText.size(withAttributes: attrs)
+            let bRect = NSRect(x: labelPos.x - ts.width / 2 - 6, y: labelPos.y - ts.height / 2 - 2.5, width: ts.width + 12, height: ts.height + 5)
+            let bPath = NSBezierPath(roundedRect: bRect, xRadius: 5, yRadius: 5)
+            (theme.isDark ? theme.surfaceRaised.withAlphaComponent(0.95) : theme.surfaceRaised).setFill()
+            bPath.fill()
+            theme.hairline.scalingAlpha(by: theme.isDark ? 1.0 : 0.85).setStroke()
+            bPath.lineWidth = 0.75
+            bPath.stroke()
+            badgeText.draw(at: NSPoint(x: bRect.minX + 6, y: bRect.minY + 2.5), withAttributes: attrs)
+        }
+
+        // 2. 绘制外围关联节点
+        for (i, entry, edge, _, rect) in computedPositions {
+            let isSel = (selectedIndex == i)
+            drawNodeCard(
+                rect: rect,
+                title: entry.name,
+                subtitle: "\(Int((edge.affinity * 100).rounded()))% · \(entry.formattedSize)",
+                isFocus: false,
+                isSelected: isSel,
+                theme: theme
+            )
+            nodeRects.append((i, entry, rect))
+        }
+
+        // 3. 绘制中心焦点节点
+        let centerRect = NSRect(x: centerPt.x - 92, y: centerPt.y - 28, width: 184, height: 56)
+        drawNodeCard(
+            rect: centerRect,
+            title: focus.name,
+            subtitle: "焦点核心 · \(focus.localizedKind)",
+            isFocus: true,
+            isSelected: selectedIndex == -1,
+            theme: theme
+        )
+        nodeRects.append((-1, focus, centerRect))
+    }
+
+    private func drawNodeCard(rect: NSRect, title: String, subtitle: String, isFocus: Bool, isSelected: Bool, theme: ResolvedTheme) {
+        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        if isFocus {
+            theme.surfaceRaised.setFill()
+        } else if isSelected {
+            theme.rowSelected.setFill()
+        } else {
+            (theme.isDark ? theme.surfaceRaised.withAlphaComponent(0.88) : theme.surfaceBackground).setFill()
+        }
+        path.fill()
+        if isFocus || isSelected {
+            theme.accent.setStroke()
+            path.lineWidth = isFocus ? 1.8 : 1.4
+        } else {
+            (theme.isDark ? theme.strokeStrong.withAlphaComponent(0.75) : theme.hairline).setStroke()
+            path.lineWidth = 1.0
+        }
+        path.stroke()
+
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingMiddle
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: isFocus ? DesignTokens.fontMedium(12.5) : DesignTokens.fontSmall(11.5),
+            .foregroundColor: theme.inkPrimary,
+            .paragraphStyle: para
+        ]
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: DesignTokens.fontMicro(9.5),
+            .foregroundColor: isFocus ? theme.accent : theme.inkSecondary,
+            .paragraphStyle: para
+        ]
+        let tRect = NSRect(x: rect.minX + 10, y: rect.maxY - 22, width: max(20, rect.width - 20), height: 16)
+        (title as NSString).draw(with: tRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
+        let sRect = NSRect(x: rect.minX + 10, y: rect.minY + 7, width: max(20, rect.width - 20), height: 14)
+        (subtitle as NSString).draw(with: sRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
+    }
+
+    override func magnify(with event: NSEvent) {
+        zoom = max(0.6, min(1.8, zoom * (1.0 + event.magnification)))
+        onZoomChanged?(zoom)
+        needsDisplay = true
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            let delta = event.scrollingDeltaY * 0.015
+            zoom = max(0.6, min(1.8, zoom + delta))
+            onZoomChanged?(zoom)
+            needsDisplay = true
+        } else {
+            panOffset.x += event.scrollingDeltaX
+            panOffset.y -= event.scrollingDeltaY
+            needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let pt = convert(event.locationInWindow, from: nil)
+        for node in nodeRects.reversed() where node.rect.contains(pt) {
+            selectedIndex = node.index
+            needsDisplay = true
+            if event.clickCount == 2 {
+                onOpenEntry?(node.entry)
+            } else {
+                onSelectEntry?(node.entry)
+            }
+            return
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "0" {
+            zoom = 1.0
+            panOffset = .zero
+            onZoomChanged?(zoom)
+            needsDisplay = true
+            return
+        }
+        if event.charactersIgnoringModifiers == " " {
+            onQuickLook?()
+            return
+        }
+        guard !neighbors.isEmpty else { super.keyDown(with: event); return }
+        switch event.keyCode {
+        case 124, 125: // Right / Down
+            selectedIndex = (selectedIndex + 1) >= neighbors.count ? -1 : (selectedIndex + 1)
+            let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
+            if let chosen { onSelectEntry?(chosen) }
+            needsDisplay = true
+        case 123, 126: // Left / Up
+            selectedIndex = selectedIndex <= -1 ? (neighbors.count - 1) : (selectedIndex - 1)
+            let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
+            if let chosen { onSelectEntry?(chosen) }
+            needsDisplay = true
+        case 36: // Return
+            if selectedIndex >= 0, let entry = neighbors[safe: selectedIndex]?.entry {
+                onFocusEntry?(entry)
+            } else if let focus {
+                onOpenEntry?(focus)
+            }
+        default:
+            super.keyDown(with: event)
+        }
+    }
+}
+
+private final class FlippedSpatialDocView: NSView {
+    override var isFlipped: Bool { true }
+}

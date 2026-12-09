@@ -1,0 +1,429 @@
+import Darwin
+import Foundation
+
+/// 纯 Swift 零依赖 Model Context Protocol (MCP) 服务端：
+/// 支持 `--mcp-stdio` JSON-RPC 2.0，让外部 AI Agent 安全查询 Gotoo 本地多模态索引、
+/// 读取活动工作区与暂存架上下文，并将变更方案以 Ghost-Diff 待审计划投递给 Gotoo 窗口。
+public final class MCPServerBridge: @unchecked Sendable {
+
+    public struct WorkspaceContextSnapshot: Codable, Sendable {
+        public var updatedAt: Date
+        public var activeDirectory: String
+        public var selectedPaths: [String]
+        public var stashPaths: [String]
+        public var openDirectories: [String]
+
+        public init(
+            updatedAt: Date = Date(),
+            activeDirectory: String = "",
+            selectedPaths: [String] = [],
+            stashPaths: [String] = [],
+            openDirectories: [String] = []
+        ) {
+            self.updatedAt = updatedAt
+            self.activeDirectory = activeDirectory
+            self.selectedPaths = selectedPaths
+            self.stashPaths = stashPaths
+            self.openDirectories = openDirectories
+        }
+    }
+
+    public static var defaultSupportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("Gotoo", isDirectory: true)
+    }
+
+    public static var defaultContextURL: URL {
+        defaultSupportDirectory.appendingPathComponent("workspace-context.json")
+    }
+
+    public static var defaultPendingPlansDirectory: URL {
+        defaultSupportDirectory.appendingPathComponent("PendingPlans", isDirectory: true)
+    }
+
+    private let indexStore: SemanticIndexStore
+    private let contextURL: URL
+    private let pendingPlansDir: URL
+    private let settings: AISettings
+
+    public init(
+        indexStore: SemanticIndexStore,
+        contextURL: URL = MCPServerBridge.defaultContextURL,
+        pendingPlansDir: URL = MCPServerBridge.defaultPendingPlansDirectory,
+        settings: AISettings = AISettings()
+    ) {
+        self.indexStore = indexStore
+        self.contextURL = contextURL
+        self.pendingPlansDir = pendingPlansDir
+        self.settings = settings
+    }
+
+    public static func runDefaultStdio() async {
+        guard let db = try? SQLiteDatabase(url: SQLiteDatabase.defaultDatabaseURL) else {
+            return
+        }
+        let store = SemanticIndexStore(database: db)
+        let loadedSettings = loadPersistedAISettings()
+        let bridge = MCPServerBridge(indexStore: store, settings: loadedSettings)
+        await bridge.runStdioLoop()
+    }
+
+    private static func loadPersistedAISettings() -> AISettings {
+        let settingsURL = defaultSupportDirectory.appendingPathComponent("settings.json")
+        guard let data = try? Data(contentsOf: settingsURL),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let aiDict = raw["ai"],
+              let aiData = try? JSONSerialization.data(withJSONObject: aiDict),
+              let ai = try? JSONDecoder().decode(AISettings.self, from: aiData) else {
+            return AISettings()
+        }
+        return ai
+    }
+
+    public func runStdioLoop() async {
+        while let line = readLine(strippingNewline: true) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if let response = await handleJSONLine(trimmed),
+               let data = response.data(using: .utf8) {
+                do {
+                    try FileHandle.standardOutput.write(contentsOf: data)
+                    try FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
+                    fflush(stdout)
+                } catch {
+                    break
+                }
+            }
+        }
+    }
+
+    public func handleJSONLine(_ line: String) async -> String? {
+        guard let data = line.data(using: .utf8),
+              let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return encodeError(id: nil, code: -32700, message: "Parse error: Invalid JSON")
+        }
+
+        let id = req["id"]
+        guard let method = req["method"] as? String else {
+            // 客户端发回给服务端的 Response（含 result 或 error）直接忽略
+            if req["result"] != nil || req["error"] != nil {
+                return nil
+            }
+            return encodeError(id: id, code: -32600, message: "Invalid Request: missing method")
+        }
+
+        // JSON-RPC 2.0 通知（无 id）禁止返回任何响应
+        let isNotification = (id == nil || id is NSNull)
+        let params = (req["params"] as? [String: Any]) ?? [:]
+
+        switch method {
+        case "notifications/initialized", "notifications/cancelled":
+            return nil
+
+        case "ping":
+            return isNotification ? nil : encodeResult(id: id, result: [:])
+
+        case "initialize":
+            if isNotification { return nil }
+            let clientVersion = (params["protocolVersion"] as? String) ?? "2024-11-05"
+            let negotiatedVersion = (clientVersion == "2024-11-05" || clientVersion == "2025-03-26") ? clientVersion : "2024-11-05"
+            let result: [String: Any] = [
+                "protocolVersion": negotiatedVersion,
+                "capabilities": [
+                    "tools": ["listChanged": false],
+                    "resources": ["subscribe": false, "listChanged": false]
+                ],
+                "serverInfo": [
+                    "name": "gotoo-mcp",
+                    "version": "1.1.0"
+                ]
+            ]
+            return encodeResult(id: id, result: result)
+
+        case "tools/list":
+            return isNotification ? nil : encodeResult(id: id, result: ["tools": Self.toolDefinitions])
+
+        case "tools/call":
+            let name = (params["name"] as? String) ?? ""
+            let args = (params["arguments"] as? [String: Any]) ?? [:]
+            let resp = await handleToolCall(id: id, name: name, args: args)
+            return isNotification ? nil : resp
+
+        case "resources/list":
+            if isNotification { return nil }
+            let resources: [[String: Any]] = [
+                [
+                    "uri": "gotoo://workspace/active",
+                    "name": "Active Workspace Context",
+                    "description": "Gotoo 当前活动目录、选中文件与打开标签列表",
+                    "mimeType": "application/json"
+                ],
+                [
+                    "uri": "gotoo://workspace/stash",
+                    "name": "Stash Shelf",
+                    "description": "用户在 Gotoo 暂存架中手工框选的文件列表",
+                    "mimeType": "application/json"
+                ]
+            ]
+            return encodeResult(id: id, result: ["resources": resources])
+
+        case "resources/read":
+            if isNotification { return nil }
+            let uri = (params["uri"] as? String) ?? ""
+            return handleResourceRead(id: id, uri: uri)
+
+        default:
+            if isNotification { return nil }
+            return encodeError(id: id, code: -32601, message: "Method not found: \(method)")
+        }
+    }
+
+    private func handleToolCall(id: Any?, name: String, args: [String: Any]) async -> String? {
+        switch name {
+        case "gotoo_search_semantic":
+            let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                return encodeError(id: id, code: -32602, message: "Missing required parameter: query")
+            }
+            let dirStr = args["directory"] as? String
+            let rawLimit = (args["limit"] as? Int) ?? 20
+            let limit = max(1, min(200, rawLimit))
+            let scopeURL = dirStr.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            let rawHits = await indexStore.search(query: query, scopeDirectory: scopeURL, limit: limit)
+            let hits = rawHits.filter { hit in
+                let ignore = PrivacyGuard.loadGotooIgnore(around: hit.url.deletingLastPathComponent())
+                return !PrivacyGuard.isSensitive(url: hit.url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+            }
+            let payload: [[String: Any]] = hits.map {
+                [
+                    "path": $0.url.path,
+                    "name": $0.fileName,
+                    "kind": $0.kind,
+                    "reason": $0.matchReason,
+                    "snippet": $0.snippet
+                ]
+            }
+            let txt = stringifyJSON(["query": query, "count": payload.count, "hits": payload])
+            return encodeToolText(id: id, text: txt, isError: false)
+
+        case "gotoo_get_workspace_context":
+            let snap = loadWorkspaceSnapshot()
+            let txt = stringifyCodable(snap) ?? "{}"
+            return encodeToolText(id: id, text: txt, isError: false)
+
+        case "gotoo_propose_file_plan":
+            return handleProposeFilePlan(id: id, args: args)
+
+        default:
+            return encodeError(id: id, code: -32602, message: "Unknown tool: \(name)")
+        }
+    }
+
+    private func handleProposeFilePlan(id: Any?, args: [String: Any]) -> String? {
+        let title = (args["title"] as? String) ?? "外部 Agent 文件建议"
+        let summary = (args["summary"] as? String) ?? "由外部 MCP Agent 提交，待人类 Ghost-Diff 审批"
+        let clientName = (args["client_name"] as? String) ?? "MCP Agent"
+        guard let rawOps = args["operations"] as? [[String: Any]], !rawOps.isEmpty else {
+            return encodeToolText(id: id, text: "operations 不能为空", isError: true)
+        }
+
+        var ops: [AIFileOperation] = []
+        var rejectedSensitive = 0
+
+        for item in rawOps {
+            let kindStr = (item["kind"] as? String) ?? ""
+            guard let kind = AIFileOperationKind(rawValue: kindStr) else {
+                return encodeToolText(
+                    id: id,
+                    text: "安全策略拒绝未知或高危操作类型：\(kindStr)（仅允许 createDirectory/move/rename/moveToTrash/updateFinderTags/updateFinderComment）",
+                    isError: true
+                )
+            }
+            let src = (item["source_path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            let dst = (item["destination_path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+
+            if let src, PrivacyGuard.isSensitive(url: src, customPatterns: settings.customIgnorePatterns) {
+                rejectedSensitive += 1
+                continue
+            }
+            if let dst, PrivacyGuard.isSensitive(url: dst, customPatterns: settings.customIgnorePatterns) {
+                rejectedSensitive += 1
+                continue
+            }
+
+            let tags = (item["tags"] as? [String]) ?? []
+            let comment = item["comment"] as? String
+            let payloadList: [String] = (kind == .updateFinderComment && comment != nil) ? [comment ?? ""] : tags
+            let rationale = (item["rationale"] as? String) ?? "MCP Agent 提议"
+            ops.append(AIFileOperation(
+                kind: kind,
+                sourceURL: src,
+                destinationURL: dst,
+                commentOrTags: payloadList,
+                rationale: rationale,
+                confidence: 0.9,
+                isApproved: true
+            ))
+        }
+
+        let plan = PrivacyGuard.validatePlan(
+            AIActionPlan(
+                origin: .mcpAgent(clientName: clientName),
+                title: title,
+                summary: summary,
+                providerName: clientName,
+                isCloudSuggestion: false,
+                operations: ops
+            ),
+            settings: settings
+        )
+
+        guard !plan.operations.isEmpty else {
+            return encodeToolText(
+                id: id,
+                text: "计划未生成任何可执行项（被隐私护栏过滤 \(rejectedSensitive) 项或源文件不存在）",
+                isError: true
+            )
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: pendingPlansDir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted]
+            encoder.dateEncodingStrategy = .iso8601
+            let outURL = pendingPlansDir.appendingPathComponent("\(plan.id.uuidString).json")
+            try encoder.encode(plan).write(to: outURL, options: .atomic)
+            let resp = stringifyJSON([
+                "status": "pending_human_approval",
+                "plan_id": plan.id.uuidString,
+                "accepted_operations": plan.operations.count,
+                "rejected_sensitive": rejectedSensitive,
+                "staged_file": outURL.path
+            ])
+            return encodeToolText(id: id, text: resp, isError: false)
+        } catch {
+            return encodeToolText(id: id, text: "写入 Ghost-Diff 待审队列失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func handleResourceRead(id: Any?, uri: String) -> String? {
+        let snap = loadWorkspaceSnapshot()
+        let body: String
+        switch uri {
+        case "gotoo://workspace/active":
+            body = stringifyCodable(snap) ?? "{}"
+        case "gotoo://workspace/stash":
+            body = stringifyJSON(["stash_paths": snap.stashPaths])
+        default:
+            return encodeError(id: id, code: -32002, message: "Resource not found: \(uri)")
+        }
+        return encodeResult(id: id, result: [
+            "contents": [
+                ["uri": uri, "mimeType": "application/json", "text": body]
+            ]
+        ])
+    }
+
+    private func loadWorkspaceSnapshot() -> WorkspaceContextSnapshot {
+        guard let data = try? Data(contentsOf: contextURL) else {
+            return WorkspaceContextSnapshot()
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(WorkspaceContextSnapshot.self, from: data)) ?? WorkspaceContextSnapshot()
+    }
+
+    private func encodeToolText(id: Any?, text: String, isError: Bool) -> String? {
+        encodeResult(id: id, result: [
+            "content": [["type": "text", "text": text]],
+            "isError": isError
+        ])
+    }
+
+    private func encodeResult(id: Any?, result: Any) -> String? {
+        var obj: [String: Any] = ["jsonrpc": "2.0", "result": result]
+        if let id { obj["id"] = id }
+        return serializeJSON(obj)
+    }
+
+    private func encodeError(id: Any?, code: Int, message: String) -> String? {
+        var obj: [String: Any] = [
+            "jsonrpc": "2.0",
+            "error": ["code": code, "message": message]
+        ]
+        obj["id"] = id ?? NSNull()
+        return serializeJSON(obj)
+    }
+
+    private func stringifyJSON(_ dict: [String: Any]) -> String {
+        serializeJSON(dict) ?? "{}"
+    }
+
+    private func stringifyCodable<T: Encodable>(_ val: T) -> String? {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted]
+        enc.dateEncodingStrategy = .iso8601
+        guard let d = try? enc.encode(val) else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    private func serializeJSON(_ obj: Any) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static var toolDefinitions: [[String: Any]] {
+        [
+            [
+                "name": "gotoo_search_semantic",
+                "description": "Search Gotoo's local multimodal semantic index (OCR text, filenames, PDF contents, visual embeddings).",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "query": ["type": "string", "description": "Natural language or keyword query"],
+                        "directory": ["type": "string", "description": "Optional directory scope path"],
+                        "limit": ["type": "integer", "description": "Maximum results (default 20)"]
+                    ],
+                    "required": ["query"]
+                ]
+            ],
+            [
+                "name": "gotoo_get_workspace_context",
+                "description": "Read the user's current active directory, selected entries, open tabs, and Stash Shelf items in Gotoo.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [:]
+                ]
+            ],
+            [
+                "name": "gotoo_propose_file_plan",
+                "description": "Submit a structured file organization/rename plan to Gotoo's human-in-the-loop Ghost-Diff Staging Canvas for approval. Never mutates disk without user confirmation.",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "title": ["type": "string"],
+                        "summary": ["type": "string"],
+                        "client_name": ["type": "string"],
+                        "operations": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": [
+                                    "kind": ["type": "string", "enum": ["createDirectory", "move", "rename", "moveToTrash", "updateFinderTags", "updateFinderComment"]],
+                                    "source_path": ["type": "string"],
+                                    "destination_path": ["type": "string"],
+                                    "tags": ["type": "array", "items": ["type": "string"]],
+                                    "comment": ["type": "string"],
+                                    "rationale": ["type": "string"]
+                                ],
+                                "required": ["kind", "rationale"]
+                            ]
+                        ]
+                    ],
+                    "required": ["title", "operations"]
+                ]
+            ]
+        ]
+    }
+}

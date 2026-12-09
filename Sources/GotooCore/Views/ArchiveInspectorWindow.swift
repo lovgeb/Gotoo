@@ -1,0 +1,435 @@
+import AppKit
+
+/// 增强归档浏览器窗口：免全盘解压即浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 虚拟目录树，实时预览文本与图像并支持单选/按需提取。
+@MainActor
+public final class ArchiveInspectorWindowController: NSWindowController {
+
+    public var onExtracted: ((String) -> Void)?
+
+    public let archiveURL: URL
+    private var allEntries: [ArchiveEntry] = []
+    private var displayedEntries: [ArchiveEntry] = []
+    private var currentDirPath: String = ""
+    private var searchQuery: String = ""
+
+    private let mainCard = GotooCardView(frame: .zero)
+    private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
+    private let pathLabel = NSTextField(labelWithString: "")
+    private let statsLabel = NSTextField(labelWithString: "")
+    private let searchField = GotooCapsuleSearchField(frame: .zero)
+
+    private let tableView = NSTableView(frame: .zero)
+    private let dividerLine = HairlineView(frame: .zero)
+    private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
+    private let previewTextScroll = NSScrollView(frame: .zero)
+    private let previewDocView = FlippedArchiveDocView(frame: .zero)
+    private let previewTextLabel = NSTextField(wrappingLabelWithString: "")
+    private let previewImageView = NSImageView(frame: .zero)
+
+    private let extractSelHereBtn = GotooPillButton(title: "提取所选到当前目录", symbol: "tray.and.arrow.down", style: .neutral)
+    private let extractSelToBtn = GotooPillButton(title: "提取所选到…", symbol: "folder.badge.plus", style: .neutral)
+    private let extractAllBtn = GotooPillButton(title: "全部解压到此处", symbol: "archivebox", style: .accent)
+
+    public init(archiveURL: URL) {
+        self.archiveURL = archiveURL.standardizedFileURL
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 550),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "归档内容浏览器 — \(archiveURL.lastPathComponent)"
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 700, height: 440)
+        super.init(window: window)
+        buildUI()
+        loadArchive()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func loadArchive() {
+        switch ArchiveBrowseService.listEntries(in: archiveURL) {
+        case .success(let list):
+            allEntries = list
+            currentDirPath = ""
+            reloadDisplayedEntries()
+        case .failure(let err):
+            allEntries = []
+            displayedEntries = []
+            tableView.reloadData()
+            statsLabel.stringValue = err.message
+            showPreviewMessage(err.message)
+        }
+    }
+
+    @discardableResult
+    public func selectEntry(named name: String) -> Bool {
+        guard let idx = displayedEntries.firstIndex(where: { $0.name == name }) else { return false }
+        tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        tableView.scrollRowToVisible(idx)
+        updatePreviewForSelection()
+        return true
+    }
+
+    private func reloadDisplayedEntries() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            displayedEntries = ArchiveBrowseService.children(of: currentDirPath, in: allEntries)
+        } else {
+            displayedEntries = allEntries
+                .filter { $0.path.localizedCaseInsensitiveContains(trimmed) }
+                .sorted { lhs, rhs in
+                    if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+                    return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
+                }
+        }
+        upBtn.isEnabled = !currentDirPath.isEmpty && trimmed.isEmpty
+        pathLabel.stringValue = currentDirPath.isEmpty
+            ? archiveURL.lastPathComponent
+            : "\(archiveURL.lastPathComponent) / \(currentDirPath)"
+
+        let fileCount = allEntries.filter { !$0.isDirectory }.count
+        let totalBytes = allEntries.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.uncompressedSize }
+        let formatted = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        statsLabel.stringValue = trimmed.isEmpty
+            ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
+            : "匹配 \(displayedEntries.count) 项"
+
+        tableView.reloadData()
+        updateActionButtons()
+        updatePreviewForSelection()
+    }
+
+    private func buildUI() {
+        guard let window, let root = window.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        window.appearance = theme.appearance
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = theme.windowBackground
+        root.wantsLayer = true
+        root.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        upBtn.controlSize = .small
+        upBtn.target = self
+        upBtn.action = #selector(goUpClicked)
+
+        pathLabel.font = DesignTokens.fontSection(12.5)
+        pathLabel.textColor = theme.inkPrimary
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+
+        statsLabel.font = DesignTokens.fontSmall(11)
+        statsLabel.textColor = theme.inkSecondary
+
+        searchField.placeholderString = "过滤归档内文件…"
+        searchField.onTextChanged = { [weak self] q in
+            self?.searchQuery = q
+            self?.reloadDisplayedEntries()
+        }
+
+        for v: NSView in [upBtn, pathLabel, statsLabel, searchField, mainCard, extractSelHereBtn, extractSelToBtn, extractAllBtn] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("archive"))
+        col.width = 480
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = 36
+        tableView.allowsMultipleSelection = true
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.doubleAction = #selector(rowDoubleClicked)
+
+        let tableScroll = NSScrollView(frame: .zero)
+        tableScroll.documentView = tableView
+        tableScroll.hasVerticalScroller = true
+        tableScroll.drawsBackground = false
+        tableScroll.borderType = .noBorder
+
+        previewTitleLabel.font = DesignTokens.fontMedium(12)
+        previewTitleLabel.textColor = theme.inkPrimary
+        previewTitleLabel.lineBreakMode = .byTruncatingMiddle
+
+        previewTextLabel.isSelectable = true
+        previewTextLabel.font = DesignTokens.fontMonoDigits(11.5)
+        previewTextLabel.textColor = theme.inkPrimary
+        previewTextLabel.lineBreakMode = .byWordWrapping
+        previewTextLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        previewDocView.translatesAutoresizingMaskIntoConstraints = false
+        previewDocView.addSubview(previewTextLabel)
+        NSLayoutConstraint.activate([
+            previewTextLabel.topAnchor.constraint(equalTo: previewDocView.topAnchor, constant: 2),
+            previewTextLabel.leadingAnchor.constraint(equalTo: previewDocView.leadingAnchor, constant: 2),
+            previewTextLabel.trailingAnchor.constraint(equalTo: previewDocView.trailingAnchor, constant: -2),
+            previewTextLabel.bottomAnchor.constraint(lessThanOrEqualTo: previewDocView.bottomAnchor, constant: -4),
+        ])
+
+        previewTextScroll.documentView = previewDocView
+        previewTextScroll.hasVerticalScroller = true
+        previewTextScroll.drawsBackground = false
+        previewTextScroll.borderType = .noBorder
+        NSLayoutConstraint.activate([
+            previewDocView.widthAnchor.constraint(equalTo: previewTextScroll.contentView.widthAnchor),
+        ])
+
+        previewImageView.imageScaling = .scaleProportionallyDown
+        previewImageView.isHidden = true
+
+        let mc = mainCard.contentContainer
+        for v: NSView in [tableScroll, dividerLine, previewTitleLabel, previewTextScroll, previewImageView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            mc.addSubview(v)
+        }
+
+        extractSelHereBtn.target = self
+        extractSelHereBtn.action = #selector(extractSelectedHere)
+        extractSelToBtn.target = self
+        extractSelToBtn.action = #selector(extractSelectedTo)
+        extractAllBtn.target = self
+        extractAllBtn.action = #selector(extractAllHere)
+
+        NSLayoutConstraint.activate([
+            upBtn.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            upBtn.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+
+            pathLabel.centerYAnchor.constraint(equalTo: upBtn.centerYAnchor, constant: -6),
+            pathLabel.leadingAnchor.constraint(equalTo: upBtn.trailingAnchor, constant: 10),
+            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
+
+            statsLabel.topAnchor.constraint(equalTo: pathLabel.bottomAnchor, constant: 1),
+            statsLabel.leadingAnchor.constraint(equalTo: pathLabel.leadingAnchor),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.leadingAnchor, constant: -12),
+
+            searchField.centerYAnchor.constraint(equalTo: upBtn.centerYAnchor),
+            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            searchField.widthAnchor.constraint(equalToConstant: 230),
+            searchField.heightAnchor.constraint(equalToConstant: 26),
+
+            mainCard.topAnchor.constraint(equalTo: upBtn.bottomAnchor, constant: 12),
+            mainCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            mainCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            mainCard.bottomAnchor.constraint(equalTo: extractAllBtn.topAnchor, constant: -12),
+
+            tableScroll.topAnchor.constraint(equalTo: mc.topAnchor, constant: 4),
+            tableScroll.leadingAnchor.constraint(equalTo: mc.leadingAnchor, constant: 2),
+            tableScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -4),
+            tableScroll.widthAnchor.constraint(equalTo: mc.widthAnchor, multiplier: 0.61),
+
+            dividerLine.topAnchor.constraint(equalTo: mc.topAnchor),
+            dividerLine.bottomAnchor.constraint(equalTo: mc.bottomAnchor),
+            dividerLine.leadingAnchor.constraint(equalTo: tableScroll.trailingAnchor),
+            dividerLine.widthAnchor.constraint(equalToConstant: 1),
+
+            previewTitleLabel.topAnchor.constraint(equalTo: mc.topAnchor, constant: 12),
+            previewTitleLabel.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 14),
+            previewTitleLabel.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -14),
+
+            previewTextScroll.topAnchor.constraint(equalTo: previewTitleLabel.bottomAnchor, constant: 8),
+            previewTextScroll.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 12),
+            previewTextScroll.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -12),
+            previewTextScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -10),
+
+            previewImageView.topAnchor.constraint(equalTo: previewTitleLabel.bottomAnchor, constant: 12),
+            previewImageView.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 14),
+            previewImageView.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -14),
+            previewImageView.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -14),
+
+            extractAllBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            extractAllBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+            extractSelToBtn.centerYAnchor.constraint(equalTo: extractAllBtn.centerYAnchor),
+            extractSelToBtn.trailingAnchor.constraint(equalTo: extractAllBtn.leadingAnchor, constant: -8),
+
+            extractSelHereBtn.centerYAnchor.constraint(equalTo: extractAllBtn.centerYAnchor),
+            extractSelHereBtn.trailingAnchor.constraint(equalTo: extractSelToBtn.leadingAnchor, constant: -8),
+        ])
+    }
+
+    private func selectedArchiveEntries() -> [ArchiveEntry] {
+        tableView.selectedRowIndexes.compactMap { displayedEntries[safe: $0] }
+    }
+
+    private func updateActionButtons() {
+        let hasSel = !tableView.selectedRowIndexes.isEmpty
+        extractSelHereBtn.isEnabled = hasSel
+        extractSelToBtn.isEnabled = hasSel
+    }
+
+    private func updatePreviewForSelection() {
+        let sel = selectedArchiveEntries()
+        guard let first = sel.first else {
+            showPreviewMessage("单击文件即可免解压预览文本或图片，双击文件夹可深入浏览层级目录。")
+            return
+        }
+        previewTitleLabel.stringValue = first.name
+        if first.isDirectory {
+            let childCount = ArchiveBrowseService.children(of: first.path, in: allEntries).count
+            showPreviewMessage("虚拟文件夹：\(first.path)\n包含 \(childCount) 个直接子项目。")
+            return
+        }
+
+        let ext = (first.name as NSString).pathExtension.lowercased()
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"]
+        guard let data = ArchiveBrowseService.previewData(for: first.path, in: archiveURL, maxBytes: 512 * 1024) else {
+            showPreviewMessage("无法读取预览数据（可能是加密归档或受限格式）。")
+            return
+        }
+
+        if imageExts.contains(ext), let img = NSImage(data: data) {
+            previewImageView.image = img
+            previewImageView.isHidden = false
+            previewTextScroll.isHidden = true
+            return
+        }
+
+        previewImageView.isHidden = true
+        previewTextScroll.isHidden = false
+        let isBinaryZero = data.prefix(2048).contains(0)
+        if !isBinaryZero, let txt = String(data: data, encoding: .utf8) {
+            let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
+            showPreviewMessage(txt + truncated)
+        } else {
+            let sizeStr = ByteCountFormatter.string(fromByteCount: first.uncompressedSize, countStyle: .file)
+            showPreviewMessage("二进制文件（\(ext.isEmpty ? "未知类型" : ext.uppercased())）\n大小：\(sizeStr)\n修改时间：\(first.modifiedText)\n路径：\(first.path)")
+        }
+    }
+
+    private func showPreviewMessage(_ text: String) {
+        previewImageView.isHidden = true
+        previewTextScroll.isHidden = false
+        previewTextLabel.stringValue = text
+    }
+
+    @objc private func goUpClicked() {
+        guard !currentDirPath.isEmpty else { return }
+        let parent = (currentDirPath as NSString).deletingLastPathComponent
+        currentDirPath = (parent == "." || parent == currentDirPath) ? "" : parent
+        reloadDisplayedEntries()
+    }
+
+    @objc private func rowDoubleClicked() {
+        let row = tableView.clickedRow
+        guard let entry = displayedEntries[safe: row], entry.isDirectory else { return }
+        searchQuery = ""
+        searchField.stringValue = ""
+        currentDirPath = entry.path
+        reloadDisplayedEntries()
+    }
+
+    @objc private func extractSelectedHere() {
+        let dest = archiveURL.deletingLastPathComponent()
+        performSelectiveExtract(to: dest)
+    }
+
+    @objc private func extractSelectedTo() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = archiveURL.deletingLastPathComponent()
+        panel.prompt = "提取到此处"
+        panel.message = "选择所选归档条目的提取目标目录"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        performSelectiveExtract(to: dest)
+    }
+
+    private func performSelectiveExtract(to destination: URL) {
+        let paths = selectedArchiveEntries().map(\.path)
+        guard !paths.isEmpty else { return }
+        switch ArchiveBrowseService.extractSelected(paths, from: archiveURL, to: destination) {
+        case .success(let count):
+            let msg = "已按需提取 \(count) 项至 \(destination.lastPathComponent)"
+            statsLabel.stringValue = msg
+            onExtracted?(msg)
+        case .failure(let err):
+            statsLabel.stringValue = err.message
+        }
+    }
+
+    @objc private func extractAllHere() {
+        let entry = FileService.makeEntry(for: archiveURL)
+        let dest = archiveURL.deletingLastPathComponent()
+        TaskQueue.shared.enqueue([entry], kind: .extract, destination: dest)
+        let msg = "已将全量解压加入任务队列"
+        statsLabel.stringValue = msg
+        onExtracted?(msg)
+    }
+}
+
+extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int { displayedEntries.count }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let entry = displayedEntries[safe: row] else { return nil }
+        let cell = Reuse.cell(tableView, ArchiveRowCell.self)
+        cell.configure(entry: entry, showFullPath: !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        return cell
+    }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        updateActionButtons()
+        updatePreviewForSelection()
+    }
+}
+
+@MainActor
+private final class ArchiveRowCell: NSTableCellView {
+    private let iconView = NSImageView(frame: .zero)
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        nameLabel.font = DesignTokens.fontBody(12.5)
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        metaLabel.font = DesignTokens.fontMonoDigits(11)
+        metaLabel.alignment = .right
+        for v: NSView in [iconView, nameLabel, metaLabel] { addSubview(v) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        iconView.frame = NSRect(x: 10, y: floor((h - 18) / 2), width: 18, height: 18)
+        metaLabel.frame = NSRect(x: w - 202, y: floor((h - 15) / 2), width: 190, height: 15)
+        nameLabel.frame = NSRect(x: 34, y: floor((h - 16) / 2), width: max(80, w - 246), height: 16)
+    }
+
+    func configure(entry: ArchiveEntry, showFullPath: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        let sym = entry.isDirectory ? "folder.fill" : "doc.text"
+        if let img = NSImage(systemSymbolName: sym, accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            iconView.image = styled
+        }
+        iconView.contentTintColor = entry.isDirectory ? theme.accent : theme.inkSecondary
+        nameLabel.stringValue = showFullPath ? entry.path : entry.name
+        nameLabel.textColor = theme.inkPrimary
+
+        if entry.isDirectory {
+            metaLabel.stringValue = "文件夹"
+        } else {
+            let sz = ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)
+            metaLabel.stringValue = "\(sz) · \(entry.modifiedText)"
+        }
+        metaLabel.textColor = theme.inkTertiary
+        needsLayout = true
+    }
+}
+
+private final class FlippedArchiveDocView: NSView {
+    override var isFlipped: Bool { true }
+}

@@ -1,0 +1,1362 @@
+import AppKit
+import Foundation
+
+// MARK: - 视图 / 排序 / 布局枚举
+
+/// Gotoo 核心视图模式（列表 / 图标 / 画廊 / 分栏 / 第五视图：空间语义）。
+public enum ViewMode: String, CaseIterable, Codable, Sendable {
+    case list = "列表"
+    case icons = "图标"
+    case gallery = "画廊"
+    case columns = "分栏"
+    case spatial = "空间"
+
+    public var symbol: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .icons: return "square.grid.2x2"
+        case .gallery: return "photo.stack"
+        case .columns: return "rectangle.split.3x1"
+        case .spatial: return "sparkles.rectangle.stack"
+        }
+    }
+
+    public var toolTip: String {
+        switch self {
+        case .list: return "列表视图 (⌘1)"
+        case .icons: return "图标视图 (⌘2)"
+        case .gallery: return "画廊视图 (⌘3)"
+        case .columns: return "分栏视图 (⌘4)"
+        case .spatial: return "空间语义视图 (⌘5)"
+        }
+    }
+}
+
+public enum SortKey: String, CaseIterable, Codable, Sendable {
+    case name = "名称"
+    case kind = "类型"
+    case fileExtension = "扩展名"
+    case size = "大小"
+    case sizeOnDisk = "占用空间"
+    case date = "修改时间"
+    case created = "创建时间"
+    case dateAdded = "添加时间"
+    case tag = "标签"
+
+    /// 切换到新排序维度时的智能默认升降序（时间/大小默认降序，名称/类型/扩展名/标签默认升序）。
+    public var defaultAscending: Bool {
+        switch self {
+        case .name, .kind, .fileExtension, .tag:
+            return true
+        case .size, .sizeOnDisk, .date, .created, .dateAdded:
+            return false
+        }
+    }
+
+    public var ascendingLabel: String {
+        switch self {
+        case .name, .kind, .fileExtension, .tag:
+            return "升序 (A → Z)"
+        case .size, .sizeOnDisk:
+            return "升序 (小 → 大)"
+        case .date, .created, .dateAdded:
+            return "升序 (旧 → 新)"
+        }
+    }
+
+    public var descendingLabel: String {
+        switch self {
+        case .name, .kind, .fileExtension, .tag:
+            return "降序 (Z → A)"
+        case .size, .sizeOnDisk:
+            return "降序 (大 → 小)"
+        case .date, .created, .dateAdded:
+            return "降序 (新 → 旧)"
+        }
+    }
+
+    public var listColumnID: String? {
+        switch self {
+        case .name: return "name"
+        case .kind: return "kind"
+        case .fileExtension: return nil
+        case .size: return "size"
+        case .sizeOnDisk: return "sizeOnDisk"
+        case .date: return "date"
+        case .created: return "created"
+        case .dateAdded: return "dateAdded"
+        case .tag: return nil
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .name: return "textformat.abc"
+        case .kind: return "doc.text"
+        case .fileExtension: return "chevron.left.forwardslash.chevron.right"
+        case .size: return "internaldrive"
+        case .sizeOnDisk: return "externaldrive"
+        case .date: return "clock"
+        case .created: return "calendar.badge.plus"
+        case .dateAdded: return "tray.and.arrow.down"
+        case .tag: return "tag"
+        }
+    }
+}
+
+public enum FolderPlacement: String, CaseIterable, Codable, Sendable {
+    case top = "文件夹置顶"
+    case mixed = "与文件混合"
+    case bottom = "文件夹置底"
+}
+
+public enum GroupByKey: String, CaseIterable, Codable, Sendable {
+    case none = "不分组"
+    case kind = "类型"
+    case fileExtension = "扩展名"
+    case date = "修改时间"
+    case created = "创建时间"
+    case dateAdded = "添加时间"
+    case size = "大小"
+    case tag = "标签"
+
+    public var symbolName: String {
+        switch self {
+        case .none: return "line.3.horizontal"
+        case .kind: return "doc.text"
+        case .fileExtension: return "chevron.left.forwardslash.chevron.right"
+        case .date: return "clock"
+        case .created: return "calendar.badge.plus"
+        case .dateAdded: return "tray.and.arrow.down"
+        case .size: return "internaldrive"
+        case .tag: return "tag"
+        }
+    }
+}
+
+public struct FolderSortPreference: Codable, Equatable, Sendable {
+    public var sortKey: SortKey
+    public var sortAscending: Bool
+    public var groupBy: GroupByKey
+
+    public init(sortKey: SortKey = .name, sortAscending: Bool = true, groupBy: GroupByKey = .none) {
+        self.sortKey = sortKey
+        self.sortAscending = sortAscending
+        self.groupBy = groupBy
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .name
+        sortAscending = try c.decodeIfPresent(Bool.self, forKey: .sortAscending) ?? sortKey.defaultAscending
+        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .none
+    }
+}
+
+public struct FileEntryGroup: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let entries: [FileEntry]
+
+    public init(id: String, title: String, entries: [FileEntry]) {
+        self.id = id
+        self.title = title
+        self.entries = entries
+    }
+}
+
+public enum PaneLayout: String, CaseIterable, Codable, Sendable {
+    case single = "单窗格"
+    case vertical = "垂直双栏"
+    case horizontal = "水平双栏"
+    case topOneBottomTwo = "三分屏（上一下二）"
+    case topTwoBottomOne = "三分屏（上二下一）"
+    case quartered = "四分屏"
+
+    public var symbol: String {
+        switch self {
+        case .single: return "rectangle"
+        case .vertical: return "rectangle.split.2x1"
+        case .horizontal: return "rectangle.split.1x2"
+        case .topOneBottomTwo: return "gotoo.pane.split.1t2b"
+        case .topTwoBottomOne: return "gotoo.pane.split.2t1b"
+        case .quartered: return "rectangle.split.2x2"
+        }
+    }
+
+    public var paneCount: Int {
+        switch self {
+        case .single: return 1
+        case .vertical, .horizontal: return 2
+        case .topOneBottomTwo, .topTwoBottomOne: return 3
+        case .quartered: return 4
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .topOneBottomTwo, .topTwoBottomOne:
+            return "三分屏"
+        case .single, .vertical, .horizontal, .quartered:
+            return rawValue
+        }
+    }
+}
+
+public enum SearchScope: String, CaseIterable, Codable, Sendable {
+    case currentFolder = "当前目录"
+    case semantic = "语义索引"
+    case spotlight = "全盘 Spotlight"
+
+    public var shortLabel: String {
+        switch self {
+        case .currentFolder: return "当前"
+        case .semantic: return "语义"
+        case .spotlight: return "全盘"
+        }
+    }
+}
+
+// MARK: - 云存储与磁盘卷模型
+
+public enum CloudProviderKind: String, CaseIterable, Codable, Sendable {
+    case googleDrive = "Google Drive"
+    case cloud123 = "123云盘"
+
+    public var urlHost: String {
+        switch self {
+        case .googleDrive: return "gdrive"
+        case .cloud123: return "123pan"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .googleDrive: return "externaldrive.badge.icloud"
+        case .cloud123: return "icloud.and.arrow.up.fill"
+        }
+    }
+
+    public var rootFolderID: String {
+        switch self {
+        case .googleDrive: return "root"
+        case .cloud123: return "0"
+        }
+    }
+}
+
+public enum CloudSyncState: Equatable, Hashable, Sendable {
+    case local
+    case cloudOnly
+    case materialized
+    case downloading(Double?)
+    case uploading(Double?)
+    case conflict
+    case error(String?)
+
+    public var displayLabel: String {
+        switch self {
+        case .local:
+            return "本地"
+        case .cloudOnly:
+            return "仅云端"
+        case .materialized:
+            return "已下载到本地"
+        case .downloading(let progress):
+            if let progress {
+                let pct = Int((min(1.0, max(0.0, progress)) * 100).rounded())
+                return "正在下载 \(pct)%"
+            }
+            return "正在下载"
+        case .uploading(let progress):
+            if let progress {
+                let pct = Int((min(1.0, max(0.0, progress)) * 100).rounded())
+                return "正在上传 \(pct)%"
+            }
+            return "正在上传"
+        case .conflict:
+            return "存在同步冲突"
+        case .error(let message):
+            if let message, !message.isEmpty {
+                return "同步错误：\(message)"
+            }
+            return "同步错误"
+        }
+    }
+
+    public var tooltipText: String {
+        switch self {
+        case .local:
+            return "本地文件"
+        case .cloudOnly:
+            return "仅保存在云端，不占用本地磁盘空间"
+        case .materialized:
+            return "已下载到本地，可离线访问"
+        case .downloading(let progress):
+            if let progress {
+                let pct = Int((min(1.0, max(0.0, progress)) * 100).rounded())
+                return "正在从云端下载 (\(pct)%)"
+            }
+            return "正在从云端下载…"
+        case .uploading(let progress):
+            if let progress {
+                let pct = Int((min(1.0, max(0.0, progress)) * 100).rounded())
+                return "正在上传到云端 (\(pct)%)"
+            }
+            return "正在上传到云端…"
+        case .conflict:
+            return "云端与本地版本存在冲突"
+        case .error(let message):
+            return message ?? "云同步发生错误"
+        }
+    }
+
+    public var symbolName: String? {
+        switch self {
+        case .local:
+            return nil
+        case .cloudOnly:
+            return "icloud"
+        case .materialized:
+            return "checkmark.icloud"
+        case .downloading:
+            return "icloud.and.arrow.down"
+        case .uploading:
+            return "icloud.and.arrow.up"
+        case .conflict, .error:
+            return "exclamationmark.icloud"
+        }
+    }
+}
+
+public struct CloudQuotaInfo: Codable, Equatable, Hashable, Sendable {
+    public var usedBytes: Int64
+    public var totalBytes: Int64?
+    public var accountEmailOrName: String?
+    public var updatedAt: Date
+
+    public init(
+        usedBytes: Int64,
+        totalBytes: Int64? = nil,
+        accountEmailOrName: String? = nil,
+        updatedAt: Date = Date()
+    ) {
+        self.usedBytes = usedBytes
+        self.totalBytes = totalBytes
+        self.accountEmailOrName = accountEmailOrName
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        usedBytes = try c.decodeIfPresent(Int64.self, forKey: .usedBytes) ?? 0
+        totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes)
+        accountEmailOrName = try c.decodeIfPresent(String.self, forKey: .accountEmailOrName)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public var usageFraction: Double? {
+        guard let total = totalBytes, total > 0 else { return nil }
+        return min(1.0, max(0.0, Double(usedBytes) / Double(total)))
+    }
+}
+
+public struct CloudDriveAccount: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var provider: CloudProviderKind
+    public var displayName: String
+    public var accountIdentifier: String
+    public var customClientID: String?
+    public var customBaseURL: String?
+    public var rootFolderID: String
+    public var isEnabled: Bool
+    public var lastQuota: CloudQuotaInfo?
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        provider: CloudProviderKind,
+        displayName: String,
+        accountIdentifier: String = "",
+        customClientID: String? = nil,
+        customBaseURL: String? = nil,
+        rootFolderID: String? = nil,
+        isEnabled: Bool = true,
+        lastQuota: CloudQuotaInfo? = nil,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.provider = provider
+        self.displayName = displayName
+        self.accountIdentifier = accountIdentifier
+        self.customClientID = customClientID
+        self.customBaseURL = customBaseURL
+        self.rootFolderID = rootFolderID ?? provider.rootFolderID
+        self.isEnabled = isEnabled
+        self.lastQuota = lastQuota
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        provider = try c.decodeIfPresent(CloudProviderKind.self, forKey: .provider) ?? .googleDrive
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? provider.rawValue
+        accountIdentifier = try c.decodeIfPresent(String.self, forKey: .accountIdentifier) ?? ""
+        customClientID = try c.decodeIfPresent(String.self, forKey: .customClientID)
+        customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL)
+        rootFolderID = try c.decodeIfPresent(String.self, forKey: .rootFolderID) ?? provider.rootFolderID
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        lastQuota = try c.decodeIfPresent(CloudQuotaInfo.self, forKey: .lastQuota)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+}
+
+public struct CloudBreadcrumb: Codable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public enum CloudLocationURL {
+    public static let scheme = "gotoo-cloud"
+
+    public static func make(provider: CloudProviderKind, accountID: UUID, remoteID: String) -> URL {
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = provider.urlHost
+        let cleanID = remoteID.isEmpty ? provider.rootFolderID : remoteID
+        comps.path = "/\(accountID.uuidString)/\(cleanID)"
+        if let url = comps.url {
+            return url
+        }
+        return URL(string: "\(scheme)://\(provider.urlHost)/\(accountID.uuidString)/\(provider.rootFolderID)")
+            ?? URL(fileURLWithPath: "/")
+    }
+
+    public static func parse(_ url: URL) -> (provider: CloudProviderKind, accountID: UUID, remoteID: String)? {
+        guard url.scheme?.lowercased() == scheme,
+              let host = url.host?.lowercased(),
+              let provider = CloudProviderKind.allCases.first(where: { $0.urlHost == host }) else {
+            return nil
+        }
+        let comps = url.pathComponents.filter { $0 != "/" }
+        guard let first = comps.first, let accountID = UUID(uuidString: first) else {
+            return nil
+        }
+        let remoteID = comps.count > 1 ? comps.dropFirst().joined(separator: "/") : provider.rootFolderID
+        return (provider, accountID, remoteID)
+    }
+}
+
+public enum VolumeSpaceDisplayMode: String, CaseIterable, Codable, Sendable {
+    case inline = "并排文本"
+    case usageBar = "双行用量条"
+    case off = "关闭"
+}
+
+public enum LocationIndicationMode: String, CaseIterable, Codable, Sendable {
+    case off = "关闭"
+    case outline = "边框轮廓"
+    case softGlow = "柔光环绕"
+}
+
+public struct VolumeInfo: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let url: URL
+    public let volumeUUID: String?
+    public let isStartupDisk: Bool
+    public let isInternal: Bool
+    public let isEjectable: Bool
+    public let isRemovable: Bool
+    public let isReadOnly: Bool
+    public let fileSystem: String?
+    public let totalBytes: Int64?
+    public let availableBytes: Int64?
+
+    public init(
+        id: String,
+        name: String,
+        url: URL,
+        volumeUUID: String?,
+        isStartupDisk: Bool,
+        isInternal: Bool,
+        isEjectable: Bool,
+        isRemovable: Bool,
+        isReadOnly: Bool,
+        fileSystem: String?,
+        totalBytes: Int64?,
+        availableBytes: Int64?
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.volumeUUID = volumeUUID
+        self.isStartupDisk = isStartupDisk
+        self.isInternal = isInternal
+        self.isEjectable = isEjectable
+        self.isRemovable = isRemovable
+        self.isReadOnly = isReadOnly
+        self.fileSystem = fileSystem
+        self.totalBytes = totalBytes
+        self.availableBytes = availableBytes
+    }
+
+    public var usedBytes: Int64? {
+        guard let total = totalBytes, let avail = availableBytes else { return nil }
+        return max(0, total - avail)
+    }
+
+    public var usageFraction: Double? {
+        guard let total = totalBytes, total > 0, let used = usedBytes else { return nil }
+        return min(1.0, max(0.0, Double(used) / Double(total)))
+    }
+
+    public var locationKey: String { id }
+}
+
+public enum LocationColorPalette {
+    public static let options: [(name: String, hex: String)] = [
+        ("红色", "#E5484D"),
+        ("橙色", "#F76B15"),
+        ("黄色", "#FFB224"),
+        ("绿色", "#30A46C"),
+        ("青色", "#00A2C7"),
+        ("蓝色", "#3B82F6"),
+        ("紫色", "#8E4EC6"),
+        ("粉色", "#E93D82"),
+    ]
+
+    public static func nsColor(fromHex hex: String) -> NSColor? {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        guard cleaned.count == 6 || cleaned.count == 8,
+              let value = UInt64(cleaned, radix: 16) else {
+            return nil
+        }
+        if cleaned.count == 6 {
+            let r = CGFloat((value >> 16) & 0xFF) / 255.0
+            let g = CGFloat((value >> 8) & 0xFF) / 255.0
+            let b = CGFloat(value & 0xFF) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        } else {
+            let r = CGFloat((value >> 24) & 0xFF) / 255.0
+            let g = CGFloat((value >> 16) & 0xFF) / 255.0
+            let b = CGFloat((value >> 8) & 0xFF) / 255.0
+            let a = CGFloat(value & 0xFF) / 255.0
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+        }
+    }
+}
+
+// MARK: - 文件条目
+
+/// 预计算属性的文件/目录条目。列表滚动或绘制单元格时不执行任何磁盘 I/O。
+public struct FileEntry: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let url: URL
+    public let name: String
+    public let isDirectory: Bool
+    public let isPackage: Bool
+    public let isSymlink: Bool
+    public let isHidden: Bool
+    public let fileSize: Int64?
+    public let modificationDate: Date?
+    public let creationDate: Date?
+    public let addedDate: Date?
+    public let localizedKind: String
+    public let fileExtension: String
+    public let tagNames: [String]
+    public let isExecutable: Bool
+    public let isRemote: Bool
+    public let remoteID: String?
+    public let mimeType: String?
+    public let cloudSyncState: CloudSyncState?
+    public let sizeOnDisk: Int64?
+
+    public init(
+        url: URL,
+        name: String? = nil,
+        isDirectory: Bool,
+        isPackage: Bool = false,
+        isSymlink: Bool = false,
+        isHidden: Bool = false,
+        fileSize: Int64? = nil,
+        modificationDate: Date? = nil,
+        creationDate: Date? = nil,
+        addedDate: Date? = nil,
+        localizedKind: String? = nil,
+        tagNames: [String] = [],
+        isExecutable: Bool = false,
+        isRemote: Bool = false,
+        remoteID: String? = nil,
+        mimeType: String? = nil,
+        cloudSyncState: CloudSyncState? = nil,
+        sizeOnDisk: Int64? = nil
+    ) {
+        let resolvedName = name ?? url.lastPathComponent
+        let resolvedExt = (isRemote || url.pathExtension.isEmpty)
+            ? (resolvedName as NSString).pathExtension.lowercased()
+            : url.pathExtension.lowercased()
+        self.id = isRemote ? url.absoluteString : url.standardizedFileURL.path
+        self.url = url
+        self.name = resolvedName
+        self.isDirectory = isDirectory
+        self.isPackage = isPackage
+        self.isSymlink = isSymlink
+        self.isHidden = isHidden
+        self.fileSize = fileSize
+        self.modificationDate = modificationDate
+        self.creationDate = creationDate
+        self.addedDate = addedDate
+        self.fileExtension = resolvedExt
+        self.localizedKind = localizedKind ?? (isDirectory ? "文件夹" : (resolvedExt.isEmpty ? "文稿" : "\(resolvedExt.uppercased()) 文件"))
+        self.tagNames = tagNames
+        self.isExecutable = isExecutable
+        self.isRemote = isRemote
+        self.remoteID = remoteID
+        self.mimeType = mimeType
+        self.cloudSyncState = cloudSyncState
+        self.sizeOnDisk = sizeOnDisk
+    }
+
+    public var isEffectiveFolder: Bool { isDirectory && !isPackage }
+
+    public var isGoogleWorkspaceDoc: Bool {
+        guard let mimeType else { return false }
+        return mimeType.hasPrefix("application/vnd.google-apps.") && mimeType != "application/vnd.google-apps.folder"
+    }
+
+    public var formattedSizeOnDisk: String {
+        if isDirectory && !isPackage { return "—" }
+        if let sizeOnDisk {
+            if sizeOnDisk <= 0 { return "0 字节" }
+            return ByteCountFormatter.string(fromByteCount: sizeOnDisk, countStyle: .file)
+        }
+        if case .cloudOnly = cloudSyncState { return "0 字节" }
+        if isRemote { return "0 字节" }
+        return formattedSize
+    }
+
+    public var availabilityText: String {
+        cloudSyncState?.displayLabel ?? (isRemote ? "仅云端" : "本地")
+    }
+
+    public var parent: URL? { url.deletingLastPathComponent() }
+
+    public var isArchive: Bool {
+        ["zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar"].contains(fileExtension)
+    }
+
+    public var isImage: Bool {
+        ["jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns"].contains(fileExtension)
+    }
+
+    public func displayName(showExtension: Bool) -> String {
+        if showExtension || isDirectory || fileExtension.isEmpty {
+            return name
+        }
+        return (name as NSString).deletingPathExtension
+    }
+
+    private static let dateFormatStyle = Date.VerbatimFormatStyle(
+        format: "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+        timeZone: .current,
+        calendar: Calendar(identifier: .gregorian)
+    )
+
+    public var formattedSize: String {
+        if isDirectory && !isPackage { return "—" }
+        guard let fileSize else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+    }
+
+    public var formattedDate: String {
+        guard let modificationDate else { return "—" }
+        return modificationDate.formatted(Self.dateFormatStyle)
+    }
+
+    public var formattedCreatedDate: String {
+        guard let creationDate else { return "—" }
+        return creationDate.formatted(Self.dateFormatStyle)
+    }
+
+    public var formattedAddedDate: String {
+        guard let addedDate else { return "—" }
+        return addedDate.formatted(Self.dateFormatStyle)
+    }
+
+    public var secondaryText: String {
+        if isDirectory && !isPackage {
+            return modificationDate != nil ? "文件夹 · \(formattedDate)" : "文件夹"
+        }
+        if modificationDate != nil {
+            return "\(formattedSize) · \(formattedDate)"
+        }
+        return formattedSize
+    }
+
+    public static func == (lhs: FileEntry, rhs: FileEntry) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+}
+
+// MARK: - 持久化收藏 / 工作区 / 标签页组 / 服务器
+
+public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var path: String
+    public var iconName: String
+
+    public init(id: UUID = UUID(), title: String, path: String, iconName: String = "bookmark.fill") {
+        self.id = id
+        self.title = title
+        self.path = path
+        self.iconName = iconName
+    }
+}
+
+public struct SavedWindowFrame: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public init(rect: NSRect) {
+        self.x = Double(rect.origin.x)
+        self.y = Double(rect.origin.y)
+        self.width = Double(rect.size.width)
+        self.height = Double(rect.size.height)
+    }
+
+    public var nsRect: NSRect {
+        NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    public func isApproximatelyEqual(to other: SavedWindowFrame, tolerance: Double = 8.0) -> Bool {
+        abs(x - other.x) <= tolerance
+            && abs(y - other.y) <= tolerance
+            && abs(width - other.width) <= tolerance
+            && abs(height - other.height) <= tolerance
+    }
+}
+
+public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
+    public var windowFrame: SavedWindowFrame?
+    public var showSidebar: Bool
+    public var sidebarWidth: Double
+    public var showPreview: Bool
+    public var previewWidth: Double
+    public var rightPanelMode: RightPanelMode
+    public var showStash: Bool
+    public var activeTabIndex: Int
+
+    public init(
+        windowFrame: SavedWindowFrame? = nil,
+        showSidebar: Bool = true,
+        sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth),
+        showPreview: Bool = true,
+        previewWidth: Double = Double(DesignTokens.previewDefaultWidth),
+        rightPanelMode: RightPanelMode = .preview,
+        showStash: Bool = false,
+        activeTabIndex: Int = 0
+    ) {
+        self.windowFrame = windowFrame
+        self.showSidebar = showSidebar
+        self.sidebarWidth = sidebarWidth
+        self.showPreview = showPreview
+        self.previewWidth = previewWidth
+        self.rightPanelMode = rightPanelMode
+        self.showStash = showStash
+        self.activeTabIndex = activeTabIndex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case windowFrame, showSidebar, sidebarWidth, showPreview, previewWidth, rightPanelMode, showStash, activeTabIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        windowFrame = try c.decodeIfPresent(SavedWindowFrame.self, forKey: .windowFrame)
+        showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? true
+        sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
+        showPreview = try c.decodeIfPresent(Bool.self, forKey: .showPreview) ?? true
+        previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
+        rightPanelMode = try c.decodeIfPresent(RightPanelMode.self, forKey: .rightPanelMode) ?? .preview
+        showStash = try c.decodeIfPresent(Bool.self, forKey: .showStash) ?? false
+        activeTabIndex = try c.decodeIfPresent(Int.self, forKey: .activeTabIndex) ?? 0
+    }
+}
+
+public struct SavedWorkspaceTab: Codable, Hashable, Sendable {
+    public var layout: PaneLayout
+    public var panePaths: [String]
+    public var customTitle: String?
+    public var viewModes: [ViewMode]
+    public var isPinned: Bool
+    public var syncBrowsing: Bool
+    public var activePaneIndex: Int
+
+    public init(
+        layout: PaneLayout,
+        panePaths: [String],
+        customTitle: String? = nil,
+        viewModes: [ViewMode] = [],
+        isPinned: Bool = false,
+        syncBrowsing: Bool = false,
+        activePaneIndex: Int = 0
+    ) {
+        self.layout = layout
+        self.panePaths = panePaths
+        self.customTitle = customTitle
+        self.viewModes = viewModes
+        self.isPinned = isPinned
+        self.syncBrowsing = syncBrowsing
+        self.activePaneIndex = activePaneIndex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case layout, panePaths, customTitle, viewModes, isPinned, syncBrowsing, activePaneIndex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        layout = try c.decode(PaneLayout.self, forKey: .layout)
+        panePaths = try c.decode([String].self, forKey: .panePaths)
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        viewModes = try c.decodeIfPresent([ViewMode].self, forKey: .viewModes) ?? []
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        syncBrowsing = try c.decodeIfPresent(Bool.self, forKey: .syncBrowsing) ?? false
+        activePaneIndex = try c.decodeIfPresent(Int.self, forKey: .activePaneIndex) ?? 0
+    }
+}
+
+public struct SavedWorkspace: Codable, Identifiable, Hashable, Sendable {
+    public static let defaultIconName = "square.stack.3d.up"
+    public static let iconChoices: [String] = [
+        "square.stack.3d.up",
+        "folder.fill",
+        "hammer.fill",
+        "terminal.fill",
+        "doc.text.fill",
+        "photo.on.rectangle.angled",
+        "globe",
+        "sparkles",
+        "archivebox.fill",
+        "briefcase.fill",
+    ]
+
+    public var id: UUID
+    public var name: String
+    public var tabs: [SavedWorkspaceTab]
+    public var updatedAt: Date
+    public var iconName: String
+    public var windowLayout: WorkspaceWindowLayout?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        tabs: [SavedWorkspaceTab],
+        updatedAt: Date = Date(),
+        iconName: String = SavedWorkspace.defaultIconName,
+        windowLayout: WorkspaceWindowLayout? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.tabs = tabs
+        self.updatedAt = updatedAt
+        self.iconName = iconName
+        self.windowLayout = windowLayout
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tabs, updatedAt, iconName, windowLayout
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        tabs = try c.decode([SavedWorkspaceTab].self, forKey: .tabs)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        iconName = decodedIcon.isEmpty ? SavedWorkspace.defaultIconName : decodedIcon
+        windowLayout = try c.decodeIfPresent(WorkspaceWindowLayout.self, forKey: .windowLayout)
+    }
+
+    public var layoutSummaryText: String {
+        let tabCount = max(1, tabs.count)
+        let firstLayout = tabs.first?.layout.displayName ?? PaneLayout.single.displayName
+        var parts: [String] = ["\(tabCount) 标签", firstLayout]
+        if let wl = windowLayout {
+            var panels: [String] = []
+            if wl.showSidebar { panels.append("侧栏") }
+            if wl.showPreview {
+                panels.append(wl.rightPanelMode == .terminal ? "终端" : "检查器")
+            }
+            if wl.showStash { panels.append("暂存架") }
+            if !panels.isEmpty {
+                parts.append(panels.joined(separator: "/"))
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+public struct WorkspaceChangeSummary: Equatable, Sendable {
+    public let hasChanges: Bool
+    public let tabDelta: Int
+    public let paneLayoutChanged: Bool
+    public let pathOrViewChanged: Bool
+    public let windowLayoutChanged: Bool
+
+    public init(
+        hasChanges: Bool = false,
+        tabDelta: Int = 0,
+        paneLayoutChanged: Bool = false,
+        pathOrViewChanged: Bool = false,
+        windowLayoutChanged: Bool = false
+    ) {
+        self.hasChanges = hasChanges
+        self.tabDelta = tabDelta
+        self.paneLayoutChanged = paneLayoutChanged
+        self.pathOrViewChanged = pathOrViewChanged
+        self.windowLayoutChanged = windowLayoutChanged
+    }
+
+    public var shortDescription: String {
+        guard hasChanges else { return "已同步" }
+        if tabDelta > 0 { return "新增 \(tabDelta) 个标签页" }
+        if tabDelta < 0 { return "关闭 \(-tabDelta) 个标签页" }
+        if paneLayoutChanged { return "窗格布局已变动" }
+        if windowLayoutChanged { return "窗口布局已变动" }
+        if pathOrViewChanged { return "路径或视图已变动" }
+        return "布局已变动"
+    }
+}
+
+public struct SavedTabGroup: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var tabs: [SavedWorkspaceTab]
+    public var createdAt: Date
+
+    public init(id: UUID = UUID(), name: String, tabs: [SavedWorkspaceTab], createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.tabs = tabs
+        self.createdAt = createdAt
+    }
+}
+
+public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
+    case webdav = "WebDAV"
+    case sftp = "SFTP"
+    case smb = "SMB"
+    case ftp = "FTP"
+
+    public var defaultPort: Int {
+        switch self {
+        case .webdav: return 443
+        case .sftp: return 22
+        case .smb: return 445
+        case .ftp: return 21
+        }
+    }
+}
+
+public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var kind: ServerProtocolKind
+    public var host: String
+    public var port: Int
+    public var username: String
+    public var basePath: String
+    public var useTLS: Bool
+    public var sshIdentityFile: String?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        kind: ServerProtocolKind,
+        host: String,
+        port: Int? = nil,
+        username: String = "",
+        basePath: String = "/",
+        useTLS: Bool = true,
+        sshIdentityFile: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.host = host
+        self.port = port ?? kind.defaultPort
+        self.username = username
+        self.basePath = basePath
+        self.useTLS = useTLS
+        self.sshIdentityFile = sshIdentityFile
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(ServerProtocolKind.self, forKey: .kind)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? kind.defaultPort
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        basePath = try c.decodeIfPresent(String.self, forKey: .basePath) ?? "/"
+        useTLS = try c.decodeIfPresent(Bool.self, forKey: .useTLS) ?? true
+        sshIdentityFile = try c.decodeIfPresent(String.self, forKey: .sshIdentityFile)
+    }
+
+    public var displayURL: String {
+        switch kind {
+        case .webdav:
+            let scheme = useTLS ? "https" : "http"
+            return "\(scheme)://\(host):\(port)\(basePath)"
+        case .sftp:
+            return "sftp://\(username.isEmpty ? "" : "\(username)@")\(host):\(port)\(basePath)"
+        case .smb:
+            return "smb://\(host)\(basePath)"
+        case .ftp:
+            return "ftp://\(host):\(port)\(basePath)"
+        }
+    }
+}
+
+// MARK: - 侧栏节点（引用类型，保证 NSOutlineView 身份稳定）
+
+public enum SidebarItemKind: String, Codable, Sendable {
+    case section
+    case location
+    case bookmark
+    case volume
+    case cloud
+    case cloudAccount
+    case workspace
+    case tag
+    case server
+    case recent
+    case trash
+    case aiInbox
+    case aiDedupe
+    case aiTimeline
+}
+
+public final class SidebarNode: Identifiable {
+    public let id: String
+    public let kind: SidebarItemKind
+    public var title: String
+    public var iconName: String
+    public var path: String?
+    public var tagColor: NSColor?
+    public var subtitle: String?
+    public var workspaceID: UUID?
+    public var bookmarkID: UUID?
+    public var serverID: UUID?
+    public var children: [SidebarNode]
+    public var cloudAccountID: UUID?
+    public var volumeInfo: VolumeInfo?
+    public var locationKey: String?
+    public var locationColorHex: String?
+    public var usageFraction: Double?
+    public var isEjectable: Bool
+    public var isUnavailable: Bool
+
+    public init(
+        id: String,
+        kind: SidebarItemKind,
+        title: String,
+        iconName: String = "",
+        path: String? = nil,
+        tagColor: NSColor? = nil,
+        subtitle: String? = nil,
+        workspaceID: UUID? = nil,
+        bookmarkID: UUID? = nil,
+        serverID: UUID? = nil,
+        children: [SidebarNode] = [],
+        cloudAccountID: UUID? = nil,
+        volumeInfo: VolumeInfo? = nil,
+        locationKey: String? = nil,
+        locationColorHex: String? = nil,
+        usageFraction: Double? = nil,
+        isEjectable: Bool = false,
+        isUnavailable: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.iconName = iconName
+        self.path = path
+        self.tagColor = tagColor
+        self.subtitle = subtitle
+        self.workspaceID = workspaceID
+        self.bookmarkID = bookmarkID
+        self.serverID = serverID
+        self.children = children
+        self.cloudAccountID = cloudAccountID
+        self.volumeInfo = volumeInfo
+        self.locationKey = locationKey
+        self.locationColorHex = locationColorHex
+        self.usageFraction = usageFraction
+        self.isEjectable = isEjectable
+        self.isUnavailable = isUnavailable
+    }
+
+    public var isSelectable: Bool { kind != .section }
+}
+
+// MARK: - 窗格与标签页状态
+
+public struct PaneState: Identifiable, Sendable {
+    public let id: UUID
+    public var currentURL: URL
+    public var backStack: [URL] = []
+    public var forwardStack: [URL] = []
+    public var viewMode: ViewMode
+    public var sortKey: SortKey = .name
+    public var sortAscending: Bool = true
+    public var groupBy: GroupByKey = .none
+    public var searchQuery: String = ""
+    public var searchScope: SearchScope = .currentFolder
+    public var isSearching: Bool = false
+    public var entries: [FileEntry] = []
+    public var selection: Set<URL> = []
+    public var activeServerID: UUID?
+    public var remotePath: String?
+    public var activeCloudAccountID: UUID? = nil
+    public var cloudFolderID: String? = nil
+    public var cloudBreadcrumbs: [CloudBreadcrumb] = []
+    public var cloudErrorMessage: String? = nil
+
+    public init(
+        id: UUID = UUID(),
+        currentURL: URL,
+        viewMode: ViewMode = .list,
+        sortKey: SortKey = .name,
+        sortAscending: Bool = true,
+        groupBy: GroupByKey = .none,
+        activeServerID: UUID? = nil,
+        remotePath: String? = nil,
+        activeCloudAccountID: UUID? = nil,
+        cloudFolderID: String? = nil,
+        cloudBreadcrumbs: [CloudBreadcrumb] = [],
+        cloudErrorMessage: String? = nil
+    ) {
+        self.id = id
+        self.currentURL = currentURL
+        self.viewMode = viewMode
+        self.sortKey = sortKey
+        self.sortAscending = sortAscending
+        self.groupBy = groupBy
+        self.activeServerID = activeServerID
+        self.remotePath = remotePath
+        self.activeCloudAccountID = activeCloudAccountID
+        self.cloudFolderID = cloudFolderID
+        self.cloudBreadcrumbs = cloudBreadcrumbs
+        self.cloudErrorMessage = cloudErrorMessage
+    }
+
+    public var selectedEntries: [FileEntry] {
+        entries.filter { selection.contains($0.url) }
+    }
+
+    public var canGoBack: Bool { !backStack.isEmpty }
+    public var canGoForward: Bool { !forwardStack.isEmpty }
+}
+
+public struct WindowTab: Identifiable, Sendable {
+    public let id: UUID
+    public var customTitle: String?
+    public var isPinned: Bool = false
+    public var layout: PaneLayout
+    public var panes: [PaneState]
+    public var activePaneID: UUID
+    public var syncBrowsing: Bool = false
+
+    public init(
+        id: UUID = UUID(),
+        customTitle: String? = nil,
+        isPinned: Bool = false,
+        layout: PaneLayout = .single,
+        panes: [PaneState],
+        activePaneID: UUID? = nil,
+        syncBrowsing: Bool = false
+    ) {
+        self.id = id
+        self.customTitle = customTitle
+        self.isPinned = isPinned
+        self.layout = layout
+        self.panes = panes
+        self.activePaneID = activePaneID ?? panes.first?.id ?? UUID()
+        self.syncBrowsing = syncBrowsing
+    }
+
+    public var activePane: PaneState? {
+        panes.first(where: { $0.id == activePaneID }) ?? panes.first
+    }
+
+    public var displayTitle: String {
+        if let customTitle, !customTitle.isEmpty { return customTitle }
+        guard let active = activePane else { return "新标签页" }
+        if active.isSearching && !active.searchQuery.isEmpty {
+            return "搜索: \(active.searchQuery)"
+        }
+        if active.activeCloudAccountID != nil {
+            return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent
+        }
+        let name = active.currentURL.lastPathComponent
+        return name.isEmpty ? active.currentURL.path : name
+    }
+}
+
+public extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+// MARK: - 新建文件模板 / 快捷启动 / 文件规则着色
+
+public struct NewFileTemplate: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var fileNamePattern: String
+    public var defaultContent: String
+    public var makeExecutable: Bool
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        fileNamePattern: String,
+        defaultContent: String = "",
+        makeExecutable: Bool = false,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.fileNamePattern = fileNamePattern
+        self.defaultContent = defaultContent
+        self.makeExecutable = makeExecutable
+        self.isEnabled = isEnabled
+    }
+
+    public static var builtInDefaults: [NewFileTemplate] {
+        [
+            NewFileTemplate(name: "Markdown 笔记", fileNamePattern: "笔记_$date(yyyy-MM-dd).md", defaultContent: "# 笔记\n\n"),
+            NewFileTemplate(name: "纯文本", fileNamePattern: "untitled.txt", defaultContent: ""),
+            NewFileTemplate(name: "JSON 配置", fileNamePattern: "config.json", defaultContent: "{\n  \n}\n"),
+            NewFileTemplate(name: "Shell 脚本 (.sh)", fileNamePattern: "script.sh", defaultContent: "#!/usr/bin/env zsh\nset -euo pipefail\n\n", makeExecutable: true),
+            NewFileTemplate(name: "Swift 源码", fileNamePattern: "Untitled.swift", defaultContent: "import Foundation\n\n"),
+            NewFileTemplate(name: "Python 脚本", fileNamePattern: "script.py", defaultContent: "#!/usr/bin/env python3\n\n"),
+        ]
+    }
+}
+
+public enum QuickLaunchKind: String, CaseIterable, Codable, Sendable {
+    case application = "应用"
+    case shellCommand = "命令行"
+}
+
+public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var kind: QuickLaunchKind
+    public var target: String
+    public var arguments: String
+    public var symbolName: String
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        kind: QuickLaunchKind,
+        target: String,
+        arguments: String = "",
+        symbolName: String = "bolt.fill",
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.target = target
+        self.arguments = arguments
+        self.symbolName = symbolName
+        self.isEnabled = isEnabled
+    }
+}
+
+public enum FileColorRuleTarget: String, CaseIterable, Codable, Sendable {
+    case any = "全部"
+    case filesOnly = "仅文件"
+    case foldersOnly = "仅文件夹"
+}
+
+public enum FileNameMatchMode: String, CaseIterable, Codable, Sendable {
+    case contains = "包含"
+    case prefix = "开头"
+    case suffix = "结尾"
+    case regex = "正则"
+}
+
+public struct FileColorRule: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var isEnabled: Bool
+    public var target: FileColorRuleTarget
+    public var extensions: [String]
+    public var namePattern: String
+    public var nameMatchMode: FileNameMatchMode
+    public var minSizeBytes: Int64?
+    public var maxModifiedAgeHours: Double?
+    public var textColorHex: String?
+    public var backgroundColorHex: String?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        isEnabled: Bool = true,
+        target: FileColorRuleTarget = .any,
+        extensions: [String] = [],
+        namePattern: String = "",
+        nameMatchMode: FileNameMatchMode = .contains,
+        minSizeBytes: Int64? = nil,
+        maxModifiedAgeHours: Double? = nil,
+        textColorHex: String? = nil,
+        backgroundColorHex: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.isEnabled = isEnabled
+        self.target = target
+        self.extensions = extensions
+        self.namePattern = namePattern
+        self.nameMatchMode = nameMatchMode
+        self.minSizeBytes = minSizeBytes
+        self.maxModifiedAgeHours = maxModifiedAgeHours
+        self.textColorHex = textColorHex
+        self.backgroundColorHex = backgroundColorHex
+    }
+}
