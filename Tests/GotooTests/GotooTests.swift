@@ -1108,7 +1108,7 @@ struct GotooTests {
         toggle.layoutSubtreeIfNeeded()
         toggle.isOn = true
         toggle.applyTheme()
-        #expect(toggle.intrinsicContentSize == NSSize(width: 34, height: 19))
+        #expect(toggle.intrinsicContentSize == NSSize(width: 36, height: 20))
         #expect(toggle.isOn)
         #expect(toggledVal == nil)
 
@@ -1600,7 +1600,7 @@ struct GotooTests {
         let forwardBtn = try #require(buttons.first { $0.symbolName == "chevron.right" })
         let upBtn = try #require(buttons.first { $0.symbolName == "arrow.up" })
         let viewModeSeg = try #require(toolbar.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
-        let viewCompactBtn = try #require(buttons.first { $0.toolTip?.hasPrefix("视图模式") == true })
+        let viewCompactBtn = try #require(buttons.first { $0.toolTip?.hasPrefix("视图：") == true })
         let sortBtn = try #require(buttons.first { $0.symbolName == "arrow.up.arrow.down" })
         let layoutBtn = try #require(buttons.first { $0.toolTip?.contains("窗格布局") == true })
         let syncBtn = try #require(buttons.first { $0.symbolName == "arrow.left.arrow.right" })
@@ -1660,7 +1660,7 @@ struct GotooTests {
 
         let buttons2 = toolbar2.subviews.compactMap { $0 as? IconToolButton }
         let seg2 = try #require(toolbar2.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
-        let compact2 = try #require(buttons2.first { $0.toolTip?.hasPrefix("视图模式") == true })
+        let compact2 = try #require(buttons2.first { $0.toolTip?.hasPrefix("视图：") == true })
         let overflow2 = try #require(buttons2.first { $0.symbolName == "ellipsis" })
         let sync2 = try #require(buttons2.first { $0.symbolName == "arrow.left.arrow.right" })
         #expect(seg2.isHidden == true)
@@ -1681,7 +1681,7 @@ struct GotooTests {
 
         let buttons3 = toolbar3.subviews.compactMap { $0 as? IconToolButton }
         let seg3 = try #require(toolbar3.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
-        let compact3 = try #require(buttons3.first { $0.toolTip?.hasPrefix("视图模式") == true })
+        let compact3 = try #require(buttons3.first { $0.toolTip?.hasPrefix("视图：") == true })
         let overflow3 = try #require(buttons3.first { $0.symbolName == "ellipsis" })
         let stash3 = try #require(buttons3.first { $0.symbolName == "tray.and.arrow.down" })
         let sync3 = try #require(buttons3.first { $0.symbolName == "arrow.left.arrow.right" })
@@ -1776,8 +1776,13 @@ struct GotooTests {
     @MainActor
     @Test("MainWindowController positions WorkspaceSwitcherButton right of traffic lights and clears toolbar when sidebar hidden")
     func workspaceSwitcherPositionAndClearance() throws {
-        let originalShowSidebar = AppState.shared.settings.showSidebar
-        defer { AppState.shared.updateSettings { $0.showSidebar = originalShowSidebar } }
+        let origSettings = AppState.shared.settings
+        defer { AppState.shared.updateSettings { $0 = origSettings } }
+        AppState.shared.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarCompactRail = false
+            $0.sidebarWidth = Double(DesignTokens.sidebarDefaultWidth)
+        }
 
         let controller = MainWindowController()
         let window = try #require(controller.window)
@@ -2241,8 +2246,8 @@ struct GotooTests {
             visibleScreenFrame: (mainWin.screen ?? NSScreen.main)?.visibleFrame
         )
         #expect(abs(cloudWin.frame.minX - expectedCloud.minX) <= 1.0)
-        #expect(abs(cloudWin.frame.minY - mainWin.frame.minY) <= 1.0)
-        #expect(abs(cloudWin.frame.height - mainWin.frame.height) <= 1.0)
+        #expect(abs(cloudWin.frame.maxY - mainWin.frame.maxY) <= 1.0)
+        #expect(cloudWin.frame.height <= 460)
 
         controller.showConnectServer()
         guard let serverWin = controller.currentServerWindow?.window else {
@@ -2836,19 +2841,23 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("GotooTooltipController strips shortcuts to show button names, flips near screen edges, and attaches to buttons")
+    @Test("GotooTooltipController preserves and renders shortcut badges, flips near screen edges, and attaches to buttons")
     func gotooTooltipControllerNameNormalizationPlacementAndLifecycle() {
         _ = NSApplication.shared
 
-        // 1. 剥离尾部快捷键注释，保留非快捷键括号描述
-        #expect(GotooTooltipController.displayButtonName(from: "后退 (⌘[)") == "后退")
-        #expect(GotooTooltipController.displayButtonName(from: "列表视图 (⌘1)") == "列表视图")
-        #expect(GotooTooltipController.displayButtonName(from: "快速查看 (Space)") == "快速查看")
-        #expect(GotooTooltipController.displayButtonName(from: "切换显示隐藏文件 (⇧⌘.)") == "切换显示隐藏文件")
+        // 1. 保留操作名称与快捷键指令（兼容空格/keycap 解析），非快捷键括号描述保持原样
+        #expect(GotooTooltipController.displayButtonName(from: "后退 (⌘[)") == "后退 ⌘[")
+        #expect(GotooTooltipController.displayButtonName(from: "列表视图 (⌘1)") == "列表视图 ⌘1")
+        #expect(GotooTooltipController.displayButtonName(from: "快速查看 (Space)") == "快速查看 Space")
+        #expect(GotooTooltipController.displayButtonName(from: "切换显示隐藏文件 (⇧⌘.)") == "切换显示隐藏文件 ⇧⌘.")
         #expect(GotooTooltipController.displayButtonName(from: "下载并预览 (≤ 8 MB)") == "下载并预览 (≤ 8 MB)")
         #expect(GotooTooltipController.displayButtonName(from: "排序方式：名称 ↑") == "排序方式：名称 ↑")
         #expect(GotooTooltipController.displayButtonName(from: "导出备份 (.json)…") == "导出备份 (.json)…")
         #expect(GotooTooltipController.displayButtonName(from: "   ") == "")
+        let parsed = GotooTooltipController.parseTooltipLine("后退 (⌘[)")
+        #expect(parsed.label == "后退" && parsed.shortcut == "⌘[")
+        let nonShortcut = GotooTooltipController.parseTooltipLine("下载并预览 (≤ 8 MB)")
+        #expect(nonShortcut.label == "下载并预览 (≤ 8 MB)" && nonShortcut.shortcut == nil)
 
         // 2. 屏幕位置布局：默认置底居中，贴近底部时自动翻转到上方，贴近左右边缘时夹紧
         let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -2958,17 +2967,17 @@ struct GotooTests {
         let ctrl = GotooTooltipController.shared
         ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds)
         #expect(ctrl.isVisible == true)
-        #expect(ctrl.currentDisplayedText == "后退")
+        #expect(ctrl.currentDisplayedText == "后退 ⌘[")
         #expect(ctrl.currentBeakEdge != nil)
 
         iconBtn.toolTip = "前进 (⌘])"
-        #expect(ctrl.currentDisplayedText == "前进")
+        #expect(ctrl.currentDisplayedText == "前进 ⌘]")
 
         ctrl.showImmediately(text: pillBtn.toolTip ?? "", for: pillBtn, anchorRect: pillBtn.bounds)
-        #expect(ctrl.currentDisplayedText == "切换显示隐藏文件")
+        #expect(ctrl.currentDisplayedText == "切换显示隐藏文件 ⇧⌘.")
 
         ctrl.showImmediately(text: ViewMode.list.toolTip, for: seg, anchorRect: NSRect(x: 2, y: 2, width: 28, height: 22))
-        #expect(ctrl.currentDisplayedText == "列表视图")
+        #expect(ctrl.currentDisplayedText == "列表视图 ⌘1")
 
         ctrl.hide(for: seg)
         #expect(ctrl.isVisible == false)
@@ -3027,7 +3036,7 @@ struct GotooTests {
             .compactMap { $0 as? IconToolButton }
             .first { $0.symbolName == "moon" }
         #expect(lightAppearanceBtn != nil)
-        #expect(lightAppearanceBtn?.toolTip == "切换深色模式")
+        #expect(lightAppearanceBtn?.toolTip == "切换为深色模式 (⇧⌘D)")
         lightAppearanceBtn?.onClick?()
         #expect(toggled == true)
 
@@ -3037,7 +3046,7 @@ struct GotooTests {
             .compactMap { $0 as? IconToolButton }
             .first { $0.symbolName == "sun.max" }
         #expect(darkAppearanceBtn != nil)
-        #expect(darkAppearanceBtn?.toolTip == "切换浅色模式")
+        #expect(darkAppearanceBtn?.toolTip == "切换为浅色模式 (⇧⌘D)")
 
         let previewBtn = toolbar.subviews
             .compactMap { $0 as? IconToolButton }
@@ -3549,5 +3558,1978 @@ struct GotooTests {
 
         state.closeTab(id: restored.id, force: true)
         state.closeTab(id: tab.id, force: true)
+    }
+
+    @MainActor
+    @Test("GotooTooltipController supports multiline pill sizing, trailing rail beak, and concise workspace tooltip")
+    func tooltipMultilineTrailingAndWorkspaceCopy() throws {
+        _ = NSApplication.shared
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 80, y: 180, width: 640, height: 320),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer {
+            GotooTooltipController.shared.hide(immediately: true)
+            win.close()
+        }
+
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        win.contentView = host
+
+        let railAnchor = NSView(frame: NSRect(x: 12, y: 200, width: 38, height: 28))
+        let topAnchor = NSView(frame: NSRect(x: 80, y: 280, width: 68, height: 26))
+        host.addSubview(railAnchor)
+        host.addSubview(topAnchor)
+
+        let ctrl = GotooTooltipController.shared
+
+        // 1. 侧栏右置：.leading 指示喙，且不超出屏幕范围
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let trailingPlace = GotooTooltipController.computedPlacement(
+            pillSize: NSSize(width: 96, height: 26),
+            anchorScreenRect: NSRect(x: 12, y: 500, width: 38, height: 28),
+            visibleScreenFrame: screen,
+            preferredSide: .trailing
+        )
+        #expect(trailingPlace.beakEdge == .leading)
+        #expect(trailingPlace.visualFrame.minX >= 50)
+        #expect(trailingPlace.visualFrame.maxX <= screen.maxX - 8)
+
+        ctrl.showImmediately(text: "主目录", for: railAnchor, anchorRect: railAnchor.bounds, preferredSide: .trailing)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentBeakEdge == .leading)
+        #expect(ctrl.currentDisplayedText == "主目录")
+        let singleHeight = ctrl.currentPanelFrame.height
+
+        // 2. 双行提示气泡高度应自适应增高且不溢出
+        ctrl.showImmediately(text: "工作区\n1 标签", for: topAnchor, anchorRect: topAnchor.bounds, preferredSide: .vertical)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentBeakEdge == .top)
+        #expect(ctrl.currentPanelFrame.height > singleHeight + 6)
+
+        // 3. 工作区按钮悬停文案简洁单行
+        let wsBtn = WorkspaceSwitcherButton(frame: NSRect(x: 0, y: 0, width: 90, height: 26))
+        wsBtn.configure(title: "1/4", iconName: "square.stack.3d.up", isNamedWorkspace: true, isModified: false, changeHint: nil)
+        #expect(wsBtn.toolTip == "1/4 · 已同步")
+        #expect(wsBtn.toolTip?.contains("\n") == false)
+    }
+
+    @MainActor
+    @Test("Small-screen MacBook 1/4 layout switches sidebar to compact rail, prevents toolbar overlap, and adapts inspector and status bar")
+    func smallScreenCompactRailInspectorAndStatusBar() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        defer { state.updateSettings { $0 = origSettings } }
+
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarWidth = 224
+            $0.sidebarCompactRail = false
+            $0.showPreview = true
+            $0.previewWidth = 280
+        }
+
+        let controller = MainWindowController()
+        let window = try #require(controller.window)
+        #expect(window.minSize.width <= 720)
+        #expect(window.minSize.height <= 450)
+
+        // 1. 缩放至 MacBook 1/4 小屏尺寸 (720×450)
+        window.setContentSize(NSSize(width: 720, height: 450))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        controller.toolbarView.layoutSubtreeIfNeeded()
+        controller.sidebarView.layoutSubtreeIfNeeded()
+
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+
+        let wsInWin = controller.workspaceSwitcher.convert(controller.workspaceSwitcher.bounds, to: nil)
+        let backBtn = try #require(controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }.first { $0.symbolName == "chevron.left" })
+        let backInWin = controller.toolbarView.convert(backBtn.frame, to: nil)
+        #expect(backInWin.minX >= wsInWin.maxX + 6)
+
+        // 2. 还原至桌面常规宽度 (1240×780)，确保原侧栏宽度记忆未被 62pt 覆盖
+        window.setContentSize(NSSize(width: 1240, height: 780))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(state.settings.sidebarWidth >= DesignTokens.sidebarMinWidth)
+
+        // 3. 窄版右侧预览检查器 (200×440)
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 200, height: 440))
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isCompactInspectorMode == true)
+        #expect(preview.isActionBarCompactIconOnly == true)
+        #expect(preview.tagBarFittingMaxX <= preview.cardContainerWidth - 10)
+
+        // 4. 窄版底部状态栏 (580×26)：各区块互不重叠
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
+        statusBar.update(pane: state.activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
+        statusBar.layoutSubtreeIfNeeded()
+        let sumF = statusBar.visibleSummaryFrame
+        let msgF = statusBar.visibleMessageFrame
+        let hidF = statusBar.visibleHiddenButtonFrame
+        let taskF = statusBar.visibleTaskButtonFrame
+        let spaceF = statusBar.visibleFreeSpaceFrame
+        if msgF.width > 0 {
+            #expect(sumF.maxX < msgF.minX)
+            #expect(msgF.maxX < hidF.minX)
+        } else {
+            #expect(sumF.maxX < hidF.minX)
+        }
+        #expect(hidF.maxX < taskF.minX)
+        if spaceF.width > 0 {
+            #expect(taskF.maxX < spaceF.minX)
+        }
+    }
+
+    @MainActor
+    @Test("Inspector and terminal innerRimFrame tracks resizes, header segmented aligns, tag bar disables on empty, and compact rail/hover reset cleanly")
+    func uiPolishInnerRimHeaderHoverAndCompactRailGeometry() {
+        func findFirst<T: NSView>(ofType type: T.Type, in root: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
+            if let match = root as? T, matching(match) { return match }
+            for sub in root.subviews {
+                if let found = findFirst(ofType: type, in: sub, matching: matching) { return found }
+            }
+            return nil
+        }
+
+        // 1. PreviewPanelView & EmbeddedTerminalPanelView 多次缩放后 innerRimFrame 与 cardContainerBounds 严格对齐
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 200, height: 440))
+        preview.disableLiveQuickLookView = true
+        let terminal = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 200, height: 440))
+
+        for size in [NSSize(width: 200, height: 440), NSSize(width: 320, height: 560), NSSize(width: 210, height: 480)] {
+            preview.frame = NSRect(origin: .zero, size: size)
+            preview.layoutSubtreeIfNeeded()
+            let expectedPreviewRim = preview.cardContainerBounds.insetBy(dx: 0.75, dy: 0.75)
+            #expect(abs(preview.innerRimFrame.minX - expectedPreviewRim.minX) <= 0.5)
+            #expect(abs(preview.innerRimFrame.minY - expectedPreviewRim.minY) <= 0.5)
+            #expect(abs(preview.innerRimFrame.width - expectedPreviewRim.width) <= 0.5)
+            #expect(abs(preview.innerRimFrame.height - expectedPreviewRim.height) <= 0.5)
+
+            terminal.frame = NSRect(origin: .zero, size: size)
+            terminal.layoutSubtreeIfNeeded()
+            let expectedTermRim = terminal.cardContainerBounds.insetBy(dx: 0.75, dy: 0.75)
+            #expect(abs(terminal.innerRimFrame.minX - expectedTermRim.minX) <= 0.5)
+            #expect(abs(terminal.innerRimFrame.minY - expectedTermRim.minY) <= 0.5)
+            #expect(abs(terminal.innerRimFrame.width - expectedTermRim.width) <= 0.5)
+            #expect(abs(terminal.innerRimFrame.height - expectedTermRim.height) <= 0.5)
+        }
+
+        // 2. RightPanelContainerView 不再渲染顶部切换器，直接全尺寸承载检查器与终端面板
+        let containerPreview = PreviewPanelView(frame: .zero)
+        containerPreview.disableLiveQuickLookView = true
+        let containerTerminal = EmbeddedTerminalPanelView(frame: .zero)
+        let container = RightPanelContainerView(
+            previewPanel: containerPreview,
+            terminalPanel: containerTerminal,
+            frame: NSRect(x: 0, y: 0, width: 320, height: 560)
+        )
+        container.layoutSubtreeIfNeeded()
+        #expect(findFirst(ofType: GotooSegmentedPill.self, in: container) == nil)
+        #expect(containerPreview.frame == container.bounds)
+        #expect(containerTerminal.frame == container.bounds)
+
+        // 3. 检查器空态时标签栏按钮禁用，选中项目后恢复启用
+        let tagStack = findFirst(ofType: NSStackView.self, in: preview) { stack in
+            stack.orientation == .horizontal && stack.arrangedSubviews.contains { $0 is GotooHoverButton }
+        }
+        #expect(tagStack != nil)
+        let tagButtons = tagStack?.arrangedSubviews.compactMap { $0 as? NSButton } ?? []
+        #expect(!tagButtons.isEmpty)
+        preview.setEntries([])
+        #expect(preview.isHeaderVisible == false)
+        #expect(tagButtons.allSatisfy { !$0.isEnabled })
+        let sampleEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/sample.txt"),
+            name: "sample.txt",
+            isDirectory: false,
+            fileSize: 128,
+            modificationDate: Date(),
+            creationDate: Date(),
+            localizedKind: "文本文档"
+        )
+        preview.setEntries([sampleEntry])
+        #expect(preview.isHeaderVisible == true)
+        #expect(tagButtons.allSatisfy { $0.isEnabled })
+
+        // 4. SidebarView 紧凑栏非首分组标题贴近下方组内项，且 RowView.prepareForReuse() 清空悬停态
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 480))
+        let sec1 = SidebarNode(
+            id: "sec-fav",
+            kind: .section,
+            title: "个人收藏",
+            children: [SidebarNode(id: "loc-1", kind: .location, title: "主目录", iconName: "house", path: "/tmp")]
+        )
+        let sec2 = SidebarNode(
+            id: "sec-ai",
+            kind: .section,
+            title: "AI 空间",
+            children: [SidebarNode(id: "loc-2", kind: .location, title: "工作台", iconName: "tray", path: "/var")]
+        )
+        sidebar.setCompactRail(true)
+        sidebar.setNodes([sec1, sec2])
+        sidebar.layoutSubtreeIfNeeded()
+
+        let outline = findFirst(ofType: NSOutlineView.self, in: sidebar)
+        #expect(outline != nil)
+        if let outline {
+            let sec2Row = outline.row(forItem: sec2)
+            #expect(sec2Row >= 0)
+            let sec2Cell = outline.view(atColumn: 0, row: sec2Row, makeIfNecessary: true) as? SidebarCellView
+            sec2Cell?.layoutSubtreeIfNeeded()
+            let sec2Title = sec2Cell?.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden }
+            #expect(sec2Title != nil)
+            if let sec2Title {
+                #expect(sec2Title.frame.minY <= 4)
+            }
+        }
+
+        let sidebarRow = SidebarRowView(frame: NSRect(x: 0, y: 0, width: 120, height: 28))
+        sidebarRow.isHovered = true
+        sidebarRow.prepareForReuse()
+        #expect(sidebarRow.isHovered == false)
+
+        let listRow = FileListRowView(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
+        listRow.isHovered = true
+        listRow.prepareForReuse()
+        #expect(listRow.isHovered == false)
+    }
+
+    @MainActor
+    @Test("GotooSlimScroller and GotooScrollView enforce thin overlay scrollers without stealing compact rail width")
+    func slimOverlayScrollersAcrossViewsAndCompactRail() {
+        func findFirst<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
+            if let match = root as? T { return match }
+            for sub in root.subviews {
+                if let found = findFirst(ofType: type, in: sub) { return found }
+            }
+            return nil
+        }
+
+        #expect(GotooSlimScroller.isCompatibleWithOverlayScrollers == true)
+        #expect(GotooSlimScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay) <= 8)
+        #expect(GotooSlimScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) <= 8)
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 240))
+        let items = (0..<12).map { idx in
+            SidebarNode(id: "loc-\(idx)", kind: .location, title: "Item \(idx)", iconName: "folder", path: "/tmp")
+        }
+        sidebar.setCompactRail(true)
+        sidebar.setNodes([SidebarNode(id: "sec-fav", kind: .section, title: "收藏", children: items)])
+        sidebar.layoutSubtreeIfNeeded()
+
+        let sidebarScroll = findFirst(ofType: GotooScrollView.self, in: sidebar)
+        #expect(sidebarScroll != nil)
+        if let sidebarScroll {
+            #expect(sidebarScroll.scrollerStyle == .overlay)
+            #expect(sidebarScroll.autohidesScrollers == true)
+            #expect(sidebarScroll.verticalScroller is GotooSlimScroller)
+            #expect(abs(sidebarScroll.contentSize.width - DesignTokens.sidebarCompactRailWidth) <= 0.5)
+            let slim = sidebarScroll.verticalScroller as? GotooSlimScroller
+            #expect((slim?.restingKnobThickness ?? 99) <= 3.5)
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        listView.layoutSubtreeIfNeeded()
+        let listScroll = findFirst(ofType: GotooScrollView.self, in: listView)
+        #expect(listScroll?.scrollerStyle == .overlay)
+        #expect(listScroll?.autohidesScrollers == true)
+        #expect(listScroll?.verticalScroller is GotooSlimScroller)
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        iconsView.layoutSubtreeIfNeeded()
+        let iconsScroll = findFirst(ofType: GotooScrollView.self, in: iconsView)
+        #expect(iconsScroll?.scrollerStyle == .overlay)
+        #expect(iconsScroll?.autohidesScrollers == true)
+        #expect(iconsScroll?.verticalScroller is GotooSlimScroller)
+
+        let colsView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        colsView.layoutSubtreeIfNeeded()
+        let colsScroll = findFirst(ofType: GotooScrollView.self, in: colsView)
+        #expect(colsScroll?.scrollerStyle == .overlay)
+        #expect(colsScroll?.autohidesScrollers == true)
+        #expect(colsScroll?.horizontalScroller is GotooSlimScroller)
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 280, height: 480))
+        preview.disableLiveQuickLookView = true
+        preview.layoutSubtreeIfNeeded()
+        let previewCodeScroll = findFirst(ofType: GotooScrollView.self, in: preview)
+        #expect(previewCodeScroll?.scrollerStyle == .overlay)
+        #expect(previewCodeScroll?.autohidesScrollers == true)
+        #expect(previewCodeScroll?.verticalScroller is GotooSlimScroller)
+    }
+
+    @MainActor
+    @Test("File views reserve bottom 6pt safe inset and toggle BottomFadeScrimView based on scroll overflow")
+    func bottomSafeInsetAndFadeScrimVisibility() {
+        func findFirst<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
+            if let match = root as? T { return match }
+            for sub in root.subviews {
+                if let found = findFirst(ofType: type, in: sub) { return found }
+            }
+            return nil
+        }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+        listView.layoutSubtreeIfNeeded()
+        let listScroll = findFirst(ofType: GotooScrollView.self, in: listView)
+        let listScrim = findFirst(ofType: BottomFadeScrimView.self, in: listView)
+        #expect(listScroll?.frame.minY == 6)
+        #expect(listScrim != nil)
+        #expect(listScrim?.hitTest(NSPoint(x: 10, y: 4)) == nil)
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+        iconsView.layoutSubtreeIfNeeded()
+        let iconsScroll = findFirst(ofType: GotooScrollView.self, in: iconsView)
+        let iconsScrim = findFirst(ofType: BottomFadeScrimView.self, in: iconsView)
+        #expect(iconsScroll?.frame.minY == 6)
+        #expect(iconsScrim != nil)
+        #expect(iconsScrim?.hitTest(NSPoint(x: 10, y: 4)) == nil)
+
+        func makeEntries(_ count: Int) -> [FileEntry] {
+            (0..<count).map { idx in
+                FileEntry(
+                    url: URL(fileURLWithPath: "/tmp/item-\(idx)"),
+                    name: "item-\(idx)",
+                    isDirectory: true,
+                    modificationDate: Date(),
+                    creationDate: Date(),
+                    localizedKind: "文件夹"
+                )
+            }
+        }
+
+        listView.setEntries(makeEntries(2), sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+        #expect(listScrim?.isHidden == true)
+
+        listView.setEntries(makeEntries(24), sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+        #expect(listScrim?.isHidden == false)
+    }
+
+    @MainActor
+    @Test("Small-screen compact rail allows dragging right to expand full sidebar and dragging back to collapse")
+    func compactWindowSidebarDragExpandAndCollapse() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        defer { state.updateSettings { $0 = origSettings } }
+
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarWidth = 224
+            $0.sidebarCompactRail = false
+            $0.showPreview = true
+            $0.previewWidth = 280
+        }
+
+        let controller = MainWindowController()
+        let window = try #require(controller.window)
+
+        // 1. 缩放至小屏 720×450，初始进入紧凑图标栏，但允许向右拖拽至至少 sidebarMinWidth
+        window.setContentSize(NSSize(width: 720, height: 450))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+
+        let maxAllowed = controller.splitView(controller.mainSplitView, constrainMaxCoordinate: 400, ofSubviewAt: 0)
+        #expect(maxAllowed >= DesignTokens.sidebarMinWidth)
+
+        // 2. 向右拖拽展开至 210pt：自动切回完整侧栏内容且工具栏与工作区按钮不重叠
+        controller.mainSplitView.setPosition(210, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        controller.toolbarView.layoutSubtreeIfNeeded()
+        controller.sidebarView.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarView.frame.width >= 200)
+        #expect(controller.sidebarView.isCompactRail == false)
+
+        let wsInWin = controller.workspaceSwitcher.convert(controller.workspaceSwitcher.bounds, to: nil)
+        let backBtn = try #require(controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }.first { $0.symbolName == "chevron.left" })
+        let backInWin = controller.toolbarView.convert(backBtn.frame, to: nil)
+        #expect(backInWin.minX >= wsInWin.maxX + 6)
+
+        // 3. 向左拖回 62pt：自动折叠回紧凑图标栏，同时不覆盖桌面侧栏宽度记忆
+        controller.mainSplitView.setPosition(DesignTokens.sidebarCompactRailWidth, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(state.settings.sidebarWidth == 224)
+    }
+
+    @MainActor
+    @Test("Traffic-light sidebar zoom button sits right of traffic lights and toggles optimal sidebar width")
+    func sidebarZoomButtonPlacementAndOptimalWidthToggle() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        defer { state.updateSettings { $0 = origSettings } }
+
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarWidth = 224
+            $0.sidebarCompactRail = false
+            $0.showPreview = true
+            $0.previewWidth = 280
+        }
+
+        let controller = MainWindowController()
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+
+        // 1. 位于交通灯正右侧、工作区按钮左侧，且垂直中心与交通灯对齐
+        let zoomBtn = try #require(window.standardWindowButton(.zoomButton))
+        let zoomInWin = zoomBtn.convert(zoomBtn.bounds, to: nil)
+        let sbBtnInWin = controller.sidebarZoomButton.convert(controller.sidebarZoomButton.bounds, to: nil)
+        let wsInWin = controller.workspaceSwitcher.convert(controller.workspaceSwitcher.bounds, to: nil)
+        #expect(controller.sidebarZoomButton.symbolName == "sidebar.left")
+        #expect(sbBtnInWin.minX > zoomInWin.maxX)
+        #expect(sbBtnInWin.maxX < wsInWin.minX)
+        #expect(abs(sbBtnInWin.midY - zoomInWin.midY) <= 1.0)
+
+        // 2. 小屏 720×450 下点按：在最佳宽度与 62pt 紧凑图标栏间切换且不重叠，悬浮提示精简
+        window.setContentSize(NSSize(width: 720, height: 450))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
+
+        controller.sidebarZoomButton.onClick?()
+        controller.toolbarView.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(controller.sidebarView.frame.width >= DesignTokens.sidebarMinWidth)
+        let backBtn = try #require(controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }.first { $0.symbolName == "chevron.left" })
+        let backInWin = controller.toolbarView.convert(backBtn.frame, to: nil)
+        let expandedWsInWin = controller.workspaceSwitcher.convert(controller.workspaceSwitcher.bounds, to: nil)
+        #expect(backInWin.minX >= expandedWsInWin.maxX + 6)
+
+        controller.sidebarZoomButton.onClick?()
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+        #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
+
+        // 3. 桌面 1240×780 下先拖窄至 150pt（提示“最佳宽度”），点按自动缩放至最佳宽度（提示“收起侧栏”），再点按收起并持久化
+        window.setContentSize(NSSize(width: 1240, height: 780))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        // 小屏点击收起已持久化，放大回桌面仍保持紧凑图标栏，先点击展开至最佳宽度
+        #expect(controller.sidebarView.isCompactRail == true)
+        controller.sidebarZoomButton.onClick?()
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(controller.sidebarZoomButton.toolTip == "收起侧栏 (⌥⌘S)")
+
+        let optimalW = controller.sidebarView.preferredFullWidth()
+        controller.mainSplitView.setPosition(150, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        #expect(controller.sidebarZoomButton.toolTip == "最佳宽度 (⌥⌘S)")
+
+        controller.sidebarZoomButton.onClick?()
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(abs(controller.sidebarView.frame.width - optimalW) <= 2)
+        #expect(controller.sidebarZoomButton.toolTip == "收起侧栏 (⌥⌘S)")
+        #expect(state.settings.sidebarCompactRail == false)
+
+        controller.sidebarZoomButton.onClick?()
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+        #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
+        #expect(state.settings.sidebarCompactRail == true)
+
+        // 4. 验证紧凑图标栏收起后图标完整落在 0...62pt 内，不会丢失
+        func findFirstOutline(in root: NSView) -> NSOutlineView? {
+            if let o = root as? NSOutlineView { return o }
+            for sub in root.subviews {
+                if let found = findFirstOutline(in: sub) { return found }
+            }
+            return nil
+        }
+        let outline = try #require(findFirstOutline(in: controller.sidebarView))
+        var checkedIcons = 0
+        for row in 0..<outline.numberOfRows {
+            if let node = outline.item(atRow: row) as? SidebarNode,
+               node.kind != .section,
+               let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView,
+               let icon = cell.subviews.compactMap({ $0 as? NSImageView }).first(where: { !$0.isHidden }) {
+                checkedIcons += 1
+                #expect(icon.frame.width > 0)
+                #expect(icon.frame.minX >= 0)
+                #expect(icon.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+            }
+        }
+        #expect(checkedIcons > 0)
+
+        // 5. 验证 UserSettings / WorkspaceWindowLayout 持久化编解码与重建窗口恢复
+        let encodedSettings = try JSONEncoder().encode(state.settings)
+        let decodedSettings = try JSONDecoder().decode(UserSettings.self, from: encodedSettings)
+        #expect(decodedSettings.sidebarCompactRail == true)
+
+        let legacySettings = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacySettings.sidebarCompactRail == false)
+
+        let capturedLayout = controller.captureCurrentWindowLayout()
+        #expect(capturedLayout.sidebarCompactRail == true)
+        let encodedLayout = try JSONEncoder().encode(capturedLayout)
+        let decodedLayout = try JSONDecoder().decode(WorkspaceWindowLayout.self, from: encodedLayout)
+        #expect(decodedLayout.sidebarCompactRail == true)
+
+        let legacyLayout = try JSONDecoder().decode(WorkspaceWindowLayout.self, from: Data("{}".utf8))
+        #expect(legacyLayout.sidebarCompactRail == false)
+
+        let relaunched = MainWindowController()
+        let relaunchedWindow = try #require(relaunched.window)
+        relaunchedWindow.layoutIfNeeded()
+        relaunched.layoutWindowSubtree()
+        #expect(relaunched.sidebarView.isCompactRail == true)
+        #expect(abs(relaunched.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+
+        controller.toggleSidebar()
+        #expect(controller.sidebarView.isHidden == true)
+        #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
+        controller.sidebarZoomButton.onClick?()
+        #expect(controller.sidebarView.isHidden == false)
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(abs(controller.sidebarView.frame.width - optimalW) <= 2)
+    }
+
+    @MainActor
+    @Test("Sidebar pull-out from collapsed edge, drag spring-back to optimal width, and hidden relaunch persistence")
+    func sidebarCollapsedEdgePullOutAndDragSpringBack() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        defer { state.updateSettings { $0 = origSettings } }
+
+        state.updateSettings {
+            $0.showSidebar = true
+            $0.sidebarWidth = 224
+            $0.sidebarCompactRail = false
+            $0.showPreview = true
+            $0.previewWidth = 280
+            $0.motionSpeed = .off
+        }
+
+        let controller = MainWindowController()
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+
+        let optimalW = controller.sidebarView.preferredFullWidth()
+        #expect(optimalW >= DesignTokens.sidebarCompactRailSwitchThreshold)
+
+        // 1. 拖到 0 折叠隐藏，状态同步且左边缘拉出热区仅覆盖工具栏下方区域
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.setPosition(0, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+
+        #expect(controller.sidebarView.isHidden == true)
+        #expect(controller.mainSplitView.isSubviewCollapsed(controller.sidebarView) == true)
+        #expect(state.settings.showSidebar == false)
+        #expect(controller.sidebarZoomButton.toolTip == "展开侧栏 (⌥⌘S)")
+
+        let dragRect = controller.mainSplitView.collapsedLeadingEdgeDragRect
+        #expect(dragRect.width >= 12)
+        #expect(dragRect.minY >= controller.toolbarView.frame.height - 1)
+
+        // root (window.contentView) 非翻转坐标：底部/主体 y=200 命中 mainSplitView，顶部工具栏区域不命中
+        let rootH = try #require(window.contentView).bounds.height
+        #expect(controller.mainSplitView.hitTest(NSPoint(x: 10, y: 200)) === controller.mainSplitView)
+        #expect(controller.mainSplitView.hitTest(NSPoint(x: 10, y: rootH - 16)) !== controller.mainSplitView)
+
+        // 2. 从折叠边缘向右拖动但未过半阈值（x=20 < 31pt）仍保持隐藏
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.applyCollapsedLeadingEdgeDrag(toX: 20)
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(controller.sidebarView.isHidden == true)
+        #expect(state.settings.showSidebar == false)
+
+        // 3. 从折叠边缘拖到紧凑轨区间（x=90）松手自动回弹到 62pt 紧凑图标栏
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.applyCollapsedLeadingEdgeDrag(toX: 90)
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(controller.sidebarView.isHidden == false)
+        #expect(controller.mainSplitView.isSubviewCollapsed(controller.sidebarView) == false)
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+        #expect(state.settings.showSidebar == true)
+        #expect(state.settings.sidebarCompactRail == true)
+
+        // 4. 用按钮隐藏后，再从左边缘拖到展开区间（x=170）松手自动回弹到最佳宽度
+        controller.toggleSidebar()
+        #expect(controller.sidebarView.isHidden == true)
+        #expect(state.settings.showSidebar == false)
+
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.applyCollapsedLeadingEdgeDrag(toX: 170)
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(controller.sidebarView.isHidden == false)
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(abs(controller.sidebarView.frame.width - optimalW) <= 2)
+        #expect(state.settings.showSidebar == true)
+        #expect(state.settings.sidebarCompactRail == false)
+
+        // 5. 隐藏状态下双击左边缘热区也能展开至最佳宽度
+        controller.toggleSidebar()
+        #expect(controller.sidebarView.isHidden == true)
+        controller.mainSplitView.onCollapsedLeadingEdgeDoubleClick?()
+        #expect(controller.sidebarView.isHidden == false)
+        #expect(controller.sidebarView.isCompactRail == false)
+        #expect(abs(controller.sidebarView.frame.width - optimalW) <= 2)
+
+        // 6. 交互拖宽（300pt）与拖窄（155pt / 95pt）松手自动回弹，非交互 setPosition(150) 不自动回弹
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.setPosition(300, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(abs(controller.sidebarView.frame.width - optimalW) <= 2)
+
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.setPosition(155, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(abs(controller.sidebarView.frame.width - optimalW) <= 2)
+
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.setPosition(95, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(controller.sidebarView.isCompactRail == true)
+        #expect(abs(controller.sidebarView.frame.width - DesignTokens.sidebarCompactRailWidth) <= 2)
+
+        controller.mainSplitView.setPosition(150, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        #expect(abs(controller.sidebarView.frame.width - 150) <= 2)
+
+        // 7. 隐藏状态下重建窗口仍保持折叠隐藏
+        controller.mainSplitView.onInteractiveDragDidBegin?(0)
+        controller.mainSplitView.setPosition(0, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        controller.mainSplitView.onInteractiveDragDidEnd?(0)
+        #expect(state.settings.showSidebar == false)
+
+        let relaunched = MainWindowController()
+        let relaunchedWindow = try #require(relaunched.window)
+        relaunchedWindow.layoutIfNeeded()
+        relaunched.layoutWindowSubtree()
+        #expect(relaunched.sidebarView.isHidden == true)
+        #expect(relaunched.mainSplitView.isSubviewCollapsed(relaunched.sidebarView) == true)
+    }
+
+    @MainActor
+    @Test("WorkspaceSwitcherButton adapts width like search box and shows full title without overlapping toolbar")
+    func workspaceSwitcherAdaptiveWidthShowsFullTitle() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showSidebar = true
+            $0.sidebarWidth = 224
+            $0.sidebarCompactRail = false
+            $0.showPreview = true
+            $0.previewWidth = 280
+            $0.motionSpeed = .off
+        }
+
+        let controller = MainWindowController()
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        controller.toolbarView.layoutSubtreeIfNeeded()
+
+        let backBtn = try #require(controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }.first { $0.symbolName == "chevron.left" })
+
+        func checkNoToolbarOverlap() {
+            controller.toolbarView.layoutSubtreeIfNeeded()
+            let wsInWin = controller.workspaceSwitcher.convert(controller.workspaceSwitcher.bounds, to: nil)
+            let backInWin = controller.toolbarView.convert(backBtn.frame, to: nil)
+            #expect(backInWin.minX >= wsInWin.maxX + 6)
+        }
+
+        // 1. 默认「工作区」（未改动与已改动圆点态）完整显示，不被截断
+        #expect(controller.workspaceSwitcher.workspaceTitle == "工作区")
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        checkNoToolbarOverlap()
+
+        controller.workspaceSwitcher.configure(title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: true, changeHint: "1 项变动")
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        checkNoToolbarOverlap()
+
+        // 2. 窄侧栏 180pt、紧凑图标栏 62pt、隐藏侧栏下依然完整显示「工作区」且与工具栏无重叠
+        controller.mainSplitView.setPosition(DesignTokens.sidebarMinWidth, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        checkNoToolbarOverlap()
+
+        controller.mainSplitView.setPosition(DesignTokens.sidebarCompactRailWidth, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        checkNoToolbarOverlap()
+
+        controller.toggleSidebar()
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        checkNoToolbarOverlap()
+
+        // 恢复侧栏展开以便后续测试较长命名工作区
+        controller.toggleSidebar()
+        controller.mainSplitView.setPosition(224, ofDividerAt: 0)
+        controller.mainSplitView.layoutSubtreeIfNeeded()
+
+        // 3. 较长命名工作区在桌面 1240×780 下完整展开且与工具栏无重叠
+        controller.workspaceSwitcher.configure(title: "前端设计工作空间", iconName: "sparkles", isNamedWorkspace: true, isModified: false, changeHint: nil)
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        #expect(controller.workspaceSwitcher.frame.width > 120)
+        #expect(controller.workspaceSwitcher.frame.width <= 240)
+        checkNoToolbarOverlap()
+
+        // 4. 小屏 720×450 下自适应收缩上限，默认「工作区」仍完整显示且无重叠
+        window.setContentSize(NSSize(width: 720, height: 450))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.frame.width <= 156)
+        checkNoToolbarOverlap()
+
+        controller.workspaceSwitcher.configure(title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: false, changeHint: nil)
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
+        checkNoToolbarOverlap()
+
+        // 5. 超长工作区名称在桌面与小屏下分别受自适应上限约束，且不挤压工具栏按钮
+        let veryLongName = String(repeating: "超长工作区名称", count: 4)
+        controller.workspaceSwitcher.configure(title: veryLongName, iconName: "folder.fill", isNamedWorkspace: true, isModified: true, changeHint: "已变动")
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.frame.width <= 156)
+        checkNoToolbarOverlap()
+
+        window.setContentSize(NSSize(width: 1240, height: 780))
+        window.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        #expect(controller.workspaceSwitcher.frame.width <= 240)
+        checkNoToolbarOverlap()
+    }
+
+    @MainActor
+    @Test("Compact pure-icon sidebar renders distinct section separation, collapsed capsule chip, empty action glyph, and tooltips")
+    func compactRailSectionGroupingIndicatorsAndActions() throws {
+        func findFirst<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
+            if let match = root as? T { return match }
+            for sub in root.subviews {
+                if let found = findFirst(ofType: type, in: sub) { return found }
+            }
+            return nil
+        }
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 520))
+        let fav1 = SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: "/tmp")
+        let fav2 = SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: "/var")
+        let secFav = SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: [fav1, fav2])
+
+        let ai1 = SidebarNode(id: "ai-workbench", kind: .location, title: "智能整理", iconName: "wand.and.stars", path: "/tmp")
+        let secAI = SidebarNode(id: "sec-ai", kind: .section, title: "AI 工作台", children: [ai1])
+
+        let secWs = SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: [])
+
+        let tag1 = SidebarNode(id: "tag-red", kind: .tag, title: "红色", iconName: "circle.fill", tagColor: .systemRed)
+        let tag2 = SidebarNode(id: "tag-blue", kind: .tag, title: "蓝色", iconName: "circle.fill", tagColor: .systemBlue)
+        let tag3 = SidebarNode(id: "tag-green", kind: .tag, title: "绿色", iconName: "circle.fill", tagColor: .systemGreen)
+        let secTag = SidebarNode(id: "sec-tag", kind: .section, title: "标签", children: [tag1, tag2, tag3])
+
+        let secCloud = SidebarNode(id: "sec-cloud", kind: .section, title: "云端存储", children: [])
+
+        sidebar.setCompactRail(true)
+        sidebar.setNodes([secFav, secAI, secWs, secTag, secCloud])
+        sidebar.layoutSubtreeIfNeeded()
+
+        let outline = try #require(findFirst(ofType: NSOutlineView.self, in: sidebar))
+
+        func assertCompactSectionFitsWithoutTruncation(_ node: SidebarNode) throws {
+            let row = outline.row(forItem: node)
+            #expect(row >= 0)
+            let cell = try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView)
+            cell.layoutSubtreeIfNeeded()
+            let title = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden })
+            let indicator = try #require(cell.subviews.compactMap { $0 as? NSImageView }.first { !$0.isHidden })
+            let requiredWidth = ceil(title.sizeThatFits(NSSize(width: 200, height: 16)).width)
+            #expect(title.frame.width >= requiredWidth)
+            #expect(title.frame.minX >= 0)
+            #expect(indicator.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+            #expect(indicator.frame.minX > title.frame.maxX)
+            #expect(abs(indicator.frame.midY - title.frame.midY) <= 0.5)
+            #expect(abs((title.frame.minX + indicator.frame.maxX) / 2 - DesignTokens.sidebarCompactRailWidth / 2) <= 1.5)
+        }
+
+        for section in [secFav, secAI, secWs, secTag, secCloud] {
+            try assertCompactSectionFitsWithoutTruncation(section)
+        }
+
+        // 1. 分组行与子项行高度及格式塔间距比例（rect(ofRow:) 含 1pt intercellSpacing.height）
+        let favRow = outline.row(forItem: secFav)
+        let fav1Row = outline.row(forItem: fav1)
+        let tagRow = outline.row(forItem: secTag)
+        let cloudRow = outline.row(forItem: secCloud)
+        let rowSpacing = outline.intercellSpacing.height
+        #expect(favRow >= 0 && fav1Row >= 0 && tagRow >= 0 && cloudRow >= 0)
+        #expect(outline.rect(ofRow: favRow).height == 24 + rowSpacing)
+        #expect(outline.rect(ofRow: fav1Row).height == 28 + rowSpacing)
+        #expect(outline.rect(ofRow: tagRow).height == 34 + rowSpacing)
+        #expect(outline.rect(ofRow: cloudRow).height == 34 + rowSpacing)
+
+        // 2. 已展开分组：标签 + 展开箭头均严格落在 0...62pt 内，且提示包含项数
+        let favRV = try #require(outline.rowView(atRow: favRow, makeIfNecessary: true) as? SidebarRowView)
+        #expect(favRV.isSectionRow == true)
+        #expect(favRV.isFirstSectionRow == true)
+        #expect(favRV.isSectionExpanded == true)
+        #expect(favRV.hasSectionChildren == true)
+
+        let favCell = try #require(outline.view(atColumn: 0, row: favRow, makeIfNecessary: true) as? SidebarCellView)
+        favCell.layoutSubtreeIfNeeded()
+        let favTitle = try #require(favCell.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden })
+        let favChevron = try #require(favCell.subviews.compactMap { $0 as? NSImageView }.first { !$0.isHidden })
+        #expect(favTitle.frame.minY <= 4)
+        #expect(favTitle.frame.minX >= 0 && favChevron.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+        #expect(favChevron.frame.minX > favTitle.frame.maxX)
+        #expect(favCell.compactSectionTooltip?.contains("2 项") == true)
+
+        // 3. 已收起分组（sec-tag 默认收起）：rowView 标为未展开以绘制紧凑胶囊，切换展开后同步更新
+        let tagRV = try #require(outline.rowView(atRow: tagRow, makeIfNecessary: true) as? SidebarRowView)
+        #expect(tagRV.isSectionRow == true)
+        #expect(tagRV.isFirstSectionRow == false)
+        #expect(tagRV.isSectionExpanded == false)
+        #expect(tagRV.hasSectionChildren == true)
+
+        let tagCell = try #require(outline.view(atColumn: 0, row: tagRow, makeIfNecessary: true) as? SidebarCellView)
+        tagCell.layoutSubtreeIfNeeded()
+        let tagTitle = try #require(tagCell.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden })
+        let tagChevron = try #require(tagCell.subviews.compactMap { $0 as? NSImageView }.first { !$0.isHidden })
+        #expect(tagTitle.frame.minX >= 0 && tagChevron.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+        #expect(tagCell.compactSectionTooltip?.contains("已收起") == true)
+        #expect(tagCell.compactSectionTooltip?.contains("3 项") == true)
+
+        sidebar.toggleSectionExpansion(secTag)
+        sidebar.layoutSubtreeIfNeeded()
+        let expandedTagRow = outline.row(forItem: secTag)
+        let expandedTagRV = try #require(outline.rowView(atRow: expandedTagRow, makeIfNecessary: true) as? SidebarRowView)
+        let expandedTagCell = try #require(outline.view(atColumn: 0, row: expandedTagRow, makeIfNecessary: true) as? SidebarCellView)
+        #expect(expandedTagRV.isSectionExpanded == true)
+        #expect(expandedTagCell.compactSectionTooltip == "标签 · 3 项")
+
+        // 4. 空的可操作分组（云端存储）：显示紧凑标签 + 加号图标，并带引导提示
+        let cloudRowAfter = outline.row(forItem: secCloud)
+        let cloudRV = try #require(outline.rowView(atRow: cloudRowAfter, makeIfNecessary: true) as? SidebarRowView)
+        #expect(cloudRV.hasSectionChildren == false)
+        #expect(cloudRV.isActionableEmptySection == true)
+
+        let cloudCell = try #require(outline.view(atColumn: 0, row: cloudRowAfter, makeIfNecessary: true) as? SidebarCellView)
+        cloudCell.layoutSubtreeIfNeeded()
+        let cloudTitle = try #require(cloudCell.subviews.compactMap { $0 as? NSTextField }.first { !$0.isHidden })
+        let cloudPlus = try #require(cloudCell.subviews.compactMap { $0 as? NSImageView }.first { !$0.isHidden })
+        #expect(cloudTitle.frame.minX >= 0 && cloudPlus.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+        #expect(cloudPlus.frame.minX > cloudTitle.frame.maxX)
+        #expect(cloudCell.compactSectionTooltip?.contains("云端存储") == true)
+    }
+
+    @MainActor
+    @Test("FileListView, FileColumnsView, FileIconsView, and FileGalleryView support Shift/Command/marquee batch multi-selection")
+    func fileViewsBatchMultiSelectionShiftCommandAndMarquee() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let subDir = dir.appendingPathComponent("AlphaDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let f1 = dir.appendingPathComponent("b.txt")
+        let f2 = dir.appendingPathComponent("c.txt")
+        let f3 = dir.appendingPathComponent("d.md")
+        let f4 = dir.appendingPathComponent("e.md")
+        for u in [f1, f2, f3, f4] {
+            try "hi".write(to: u, atomically: true, encoding: .utf8)
+        }
+        let entries = FileService.loadEntries(at: dir, showHidden: false, sortKey: .name, ascending: true, folderPlacement: .top)
+        #expect(entries.count == 5)
+
+        // 1. FileListView：Shift / Command / 橡皮筋框选 / 分组跳过表头
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        listView.currentDirectory = dir
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        listView.layoutSubtreeIfNeeded()
+        let listTable = try #require(listView.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
+        #expect(listTable.allowsMultipleSelection == true)
+
+        // 分组模式下第 0 行为表头（不可选），第 1 行为 AlphaDir，第 2 行为 d.md 表头... 找到前几个真实数据行索引
+        var entryRows: [Int] = []
+        for r in 0..<listTable.numberOfRows {
+            if listView.tableView(listTable, shouldSelectRow: r) {
+                entryRows.append(r)
+            }
+        }
+        #expect(entryRows.count == 5)
+
+        listView.simulateClickSelection(row: entryRows[0], modifiers: [])
+        #expect(listView.selectedEntries.count == 1)
+        listView.simulateClickSelection(row: entryRows[3], modifiers: .shift)
+        #expect(listView.selectedEntries.count == 4)
+        listView.simulateClickSelection(row: entryRows[1], modifiers: .command)
+        #expect(listView.selectedEntries.count == 3)
+        listView.simulateClickSelection(row: entryRows[4], modifiers: .command)
+        #expect(listView.selectedEntries.count == 4)
+
+        let r1 = listTable.rect(ofRow: entryRows[1])
+        let r3 = listTable.rect(ofRow: entryRows[3])
+        listView.simulateMarqueeSelection(
+            from: NSPoint(x: 320, y: r1.midY),
+            to: NSPoint(x: 360, y: r3.midY),
+            modifiers: []
+        )
+        #expect(listView.selectedEntries.count == 3)
+        let r4 = listTable.rect(ofRow: entryRows[4])
+        listView.simulateMarqueeSelection(
+            from: NSPoint(x: 320, y: r4.minY + 2),
+            to: NSPoint(x: 360, y: r4.maxY - 2),
+            modifiers: .shift
+        )
+        #expect(listView.selectedEntries.count == 4)
+        let r2 = listTable.rect(ofRow: entryRows[2])
+        listView.simulateMarqueeSelection(
+            from: NSPoint(x: 320, y: r2.minY + 2),
+            to: NSPoint(x: 360, y: r2.maxY - 2),
+            modifiers: .command
+        )
+        #expect(listView.selectedEntries.count == 3)
+
+        listView.simulateClickSelection(row: -1, modifiers: [])
+        #expect(listView.selectedEntries.isEmpty)
+
+        // 2. FileColumnsView：开启多选 + Shift/Command/框选 + 批量全选/反选 + 仅单选目录时展开子列
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 720, height: 340))
+        colView.currentDirectory = dir
+        var colCallbackCount = 0
+        colView.onSelectionChanged = { sel in colCallbackCount = sel.count }
+        colView.setEntries(entries, sortKey: .name, ascending: true)
+        colView.layoutSubtreeIfNeeded()
+
+        let colScroll = try #require(colView.subviews.compactMap { $0 as? NSScrollView }.first)
+        let colContainer = try #require(colScroll.documentView)
+        let col0View = try #require(colContainer.subviews.first)
+        let col0Table = try #require(col0View.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
+        #expect(col0Table.allowsMultipleSelection == true)
+
+        colView.selectURLs([subDir])
+        #expect(colView.selectedEntries.count == 1)
+        #expect(colCallbackCount == 1)
+        #expect(colView.columnSelectionCounts == [1, 0])
+
+        colView.simulateClickSelection(inColumn: 0, row: 0, modifiers: [])
+        #expect(colView.selectedEntries.count == 1)
+        #expect(colCallbackCount == 1)
+
+        colView.simulateClickSelection(inColumn: 0, row: 3, modifiers: .shift)
+        #expect(colView.selectedEntries.count == 4)
+        #expect(colCallbackCount == 4)
+        #expect(colView.columnSelectionCounts == [4])
+
+        colView.simulateClickSelection(inColumn: 0, row: 1, modifiers: .command)
+        #expect(colView.selectedEntries.count == 3)
+        #expect(colCallbackCount == 3)
+
+        let cr1 = col0Table.rect(ofRow: 1)
+        let cr3 = col0Table.rect(ofRow: 3)
+        colView.simulateMarqueeSelection(
+            inColumn: 0,
+            from: NSPoint(x: 180, y: cr1.midY),
+            to: NSPoint(x: 210, y: cr3.midY),
+            modifiers: []
+        )
+        #expect(colView.selectedEntries.count == 3)
+
+        colView.selectAllEntries()
+        #expect(colView.selectedEntries.count == 5)
+        colView.invertSelection()
+        #expect(colView.selectedEntries.isEmpty)
+        colView.selectURLs([f1, f3])
+        #expect(colView.selectedEntries.count == 2)
+        colView.deselectAllEntries()
+        #expect(colView.selectedEntries.isEmpty)
+
+        // 3. FileIconsView：多选更新 FileIconGridItem.isSelected 与卡片选中态
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        iconsView.setEntries(entries, sortKey: .name, ascending: true)
+        iconsView.layoutSubtreeIfNeeded()
+        let iconsCollection = try #require(iconsView.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSCollectionView)
+        #expect(iconsCollection.allowsMultipleSelection == true)
+        iconsView.selectURLs([f1, f2, f3])
+        #expect(iconsView.selectedEntries.count == 3)
+        let iconItem1 = try #require(iconsCollection.item(at: IndexPath(item: 1, section: 0)) as? FileIconGridItem)
+        #expect(iconItem1.isSelected == true)
+        iconsView.invertSelection()
+        #expect(iconsView.selectedEntries.count == 2)
+
+        // 4. FileGalleryView：开启多选与可空选，支持 selectURLs / 全选 / 反选 / 清空
+        let galleryView = FileGalleryView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        var galleryCallbackCount = 0
+        galleryView.onSelectionChanged = { sel in galleryCallbackCount = sel.count }
+        galleryView.setEntries(entries)
+        galleryView.layoutSubtreeIfNeeded()
+        let stripCollection = try #require(galleryView.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSCollectionView)
+        #expect(stripCollection.allowsMultipleSelection == true)
+        #expect(stripCollection.allowsEmptySelection == true)
+        galleryView.selectURLs([f1, f4])
+        #expect(galleryView.selectedEntries.count == 2)
+        #expect(galleryCallbackCount == 2)
+        galleryView.selectAllEntries()
+        #expect(galleryView.selectedEntries.count == 5)
+        galleryView.invertSelection()
+        #expect(galleryView.selectedEntries.isEmpty)
+        galleryView.selectURLs([f2, f3])
+        #expect(galleryView.selectedEntries.count == 2)
+        galleryView.deselectAllEntries()
+        #expect(galleryView.selectedEntries.isEmpty)
+    }
+
+    @MainActor
+    @Test("Wave 1 UI regressions: small byte formatting, PathBar right-edge clamping, brief visibility, and StashShelf narrow layout")
+    func wave1UIPolishRegressions() {
+        let smallFile = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/small.txt"),
+            name: "small.txt",
+            isDirectory: false,
+            fileSize: 679
+        )
+        let zeroFile = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/empty.txt"),
+            name: "empty.txt",
+            isDirectory: false,
+            fileSize: 0
+        )
+        let dirEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/folder"),
+            name: "folder",
+            isDirectory: true,
+            fileSize: 4096
+        )
+        #expect(smallFile.formattedSize == "679 B")
+        #expect(zeroFile.formattedSize == "0 B")
+        #expect(dirEntry.formattedSize == "—")
+
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
+        pathBar.setURL(URL(fileURLWithPath: "/Users/henri/AI/Projects/Archive/Subfolder/Gotoo"))
+        pathBar.layoutSubtreeIfNeeded()
+        let scrollContainer = pathBar.subviews.first { $0.clipsToBounds }
+        #expect(scrollContainer != nil)
+        let visibleSegments = (scrollContainer?.subviews ?? []).filter { !$0.isHidden }
+        #expect(!visibleSegments.isEmpty)
+        for seg in visibleSegments {
+            #expect(seg.frame.maxX <= (scrollContainer?.bounds.width ?? 180) + 0.5)
+        }
+        #expect(pathBar.visibleSegmentTitles.last == "Gotoo")
+
+        let prevShowBrief = AppState.shared.settings.ai.showFolderBrief
+        AppState.shared.updateSettings { $0.ai.showFolderBrief = true }
+        defer { AppState.shared.updateSettings { $0.ai.showFolderBrief = prevShowBrief } }
+
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        let brief = FolderBrief(
+            directoryURL: URL(fileURLWithPath: "/tmp/work"),
+            summaryText: "含 3 个文件夹",
+            totalCount: 5,
+            recentCount: 2,
+            visualDuplicateHintCount: 0,
+            topCategories: []
+        )
+        browser.updateFolderBrief(brief)
+        browser.showMode(.list, pushEntries: false)
+        browser.setMultiPane(false)
+        browser.setActivePane(true)
+        browser.layoutSubtreeIfNeeded()
+        #expect(browser.listView.frame.height == 374)
+
+        browser.setMultiPane(true)
+        browser.layoutSubtreeIfNeeded()
+        #expect(browser.listView.frame.height == 400)
+
+        browser.setMultiPane(false)
+        browser.showMode(.spatial, pushEntries: false)
+        browser.layoutSubtreeIfNeeded()
+        #expect(browser.spatialView.frame.height == 400)
+
+        browser.showMode(.list, pushEntries: false)
+        browser.frame.size.width = 400
+        browser.layoutSubtreeIfNeeded()
+        #expect(browser.listView.frame.height == 400)
+
+        let stash = StashShelfView(frame: NSRect(x: 0, y: 0, width: 460, height: 44))
+        stash.layoutSubtreeIfNeeded()
+        let card = stash.subviews.first
+        let visiblePills = (card?.subviews ?? [])
+            .compactMap { $0 as? GotooPillButton }
+            .filter { !$0.isHidden }
+            .sorted { $0.frame.minX < $1.frame.minX }
+        #expect(visiblePills.count == 4)
+        for idx in 0..<(visiblePills.count - 1) {
+            #expect(visiblePills[idx].frame.maxX <= visiblePills[idx + 1].frame.minX + 0.5)
+        }
+    }
+
+    @MainActor
+    @Test("Wave 2 UI regressions: card canvas surface, CloudDrive compact height, Preferences clarity, and inline host+port")
+    func wave2UIPolishRegressions() {
+        func findViews<T: NSView>(in root: NSView?, as type: T.Type = T.self) -> [T] {
+            guard let root else { return [] }
+            var found: [T] = []
+            if let match = root as? T { found.append(match) }
+            for sub in root.subviews { found.append(contentsOf: findViews(in: sub, as: type)) }
+            return found
+        }
+
+        let theme = AppState.shared.resolvedTheme
+        let card = GotooCardView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        #expect(card.useSheetCanvasSurface == false)
+        #expect(card.contentContainer.layer?.backgroundColor == theme.surfaceRaised.cgColor)
+        card.useSheetCanvasSurface = true
+        #expect(card.contentContainer.layer?.backgroundColor == theme.surfaceBackground.cgColor)
+
+        let cloudWC = CloudDriveWindowController()
+        cloudWC.applyDockedFrame(NSRect(x: 100, y: 100, width: 540, height: 800))
+        #expect((cloudWC.window?.frame.height ?? 999) <= 460)
+
+        let prefsWC = PreferencesWindowController()
+        let prefsCards: [GotooCardView] = findViews(in: prefsWC.window?.contentView)
+        #expect(prefsCards.contains { $0.useSheetCanvasSurface })
+        prefsWC.selectCategory(0)
+        prefsWC.selectCategory(3)
+        prefsWC.selectCategory(4)
+        let aiPopups: [GotooPopUpButton] = findViews(in: prefsWC.window?.contentView)
+        #expect(aiPopups.contains { $0.items.contains("自动路由（Apple → 本地 → 规则）") })
+        prefsWC.selectCategory(5)
+
+        let serverWC = ConnectServerWindowController()
+        let fields: [GotooCapsuleTextField] = findViews(in: serverWC.window?.contentView)
+        let hostField = fields.first { $0.placeholderString == "files.example.com" }
+        let portField = fields.first { $0.stringValue == "443" }
+        #expect(hostField != nil && portField != nil)
+        if let h = hostField, let p = portField {
+            #expect(abs(h.frame.minY - p.frame.minY) < 1.0)
+        }
+    }
+
+    @MainActor
+    @Test("Wave 3 UI regressions: FolderSync compact width, BatchRename preset button, FileInfo clarity, Dedupe thumbnails")
+    func wave3ToolWindowsRegressions() throws {
+        func findViews<T: NSView>(in root: NSView?, as type: T.Type = T.self) -> [T] {
+            guard let root else { return [] }
+            var found: [T] = []
+            if let match = root as? T { found.append(match) }
+            for sub in root.subviews { found.append(contentsOf: findViews(in: sub, as: type)) }
+            return found
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let deepLeft = dir.appendingPathComponent("VeryLongFolderNameOne/SubFolderAlpha/WorkspaceLeft", isDirectory: true)
+        let deepRight = dir.appendingPathComponent("VeryLongFolderNameTwo/SubFolderBeta/WorkspaceRight", isDirectory: true)
+        try FileManager.default.createDirectory(at: deepLeft, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: deepRight, withIntermediateDirectories: true)
+
+        let syncWC = FolderSyncWindowController(leftURL: deepLeft, rightURL: deepRight)
+        syncWC.window?.contentView?.layoutSubtreeIfNeeded()
+        #expect((syncWC.window?.frame.width ?? 9999) <= 960)
+
+        let smallURL = dir.appendingPathComponent("README.md")
+        try Data(repeating: 0x41, count: 679).write(to: smallURL)
+        let smallEntry = FileService.makeEntry(for: smallURL)
+
+        let renameWC = BatchRenameWindowController(entries: [smallEntry])
+        if RenamePresetStore.loadAll().isEmpty {
+            let btns: [GotooPillButton] = findViews(in: renameWC.window?.contentView)
+            let delPresetBtn = btns.first { $0.title == "删除预置" }
+            #expect(delPresetBtn?.isEnabled == false)
+        }
+
+        let infoWC = FileInfoWindowController(entry: smallEntry)
+        let infoLabels: [NSTextField] = findViews(in: infoWC.window?.contentView)
+        #expect(!infoLabels.contains { $0.stringValue == "尺寸" })
+        #expect(!infoLabels.contains { $0.stringValue.contains("679 字节") })
+        #expect(infoLabels.contains { $0.stringValue == "679 B" })
+
+        let dedupeItemA = DuplicateGroup.Item(url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 1.0, isRecommendedKeeper: true, selectedForTrash: false)
+        let dedupeItemB = DuplicateGroup.Item(url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 0.94, isRecommendedKeeper: false, selectedForTrash: true)
+        let dedupeGroup = DuplicateGroup(kind: .visualSimilar, title: "截图对比", items: [dedupeItemA, dedupeItemB])
+        let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [dedupeGroup])
+        let dedupeButtons: [GotooPillButton] = findViews(in: dedupeWC.window?.contentView)
+        #expect(dedupeButtons.contains { $0.title == "预览并移入废纸篓" })
+        let dedupeTables: [NSTableView] = findViews(in: dedupeWC.window?.contentView)
+        if let tbl = dedupeTables.first, let rowView = tbl.view(atColumn: 0, row: 1, makeIfNecessary: true) {
+            let imgs: [NSImageView] = findViews(in: rowView)
+            #expect(!imgs.isEmpty)
+        } else {
+            Issue.record("Expected DedupeItemCell at row 1")
+        }
+
+        let timelineDB = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
+        let timelineWC = TransactionTimelineWindowController(journal: TransactionJournal(database: timelineDB))
+        let timelineTables: [NSTableView] = findViews(in: timelineWC.window?.contentView)
+        #expect(timelineTables.count == 2)
+        for tbl in timelineTables {
+            #expect(tbl.style == .plain)
+            #expect(tbl.intercellSpacing == .zero)
+        }
+    }
+
+    // MARK: - 14. Fundamental File Manager Capabilities Coverage
+
+    @Test("ShortcutRegistry guarantees zero conflicts across all default action bindings")
+    func shortcutRegistryAllDefaultsHaveZeroConflicts() {
+        for action in ShortcutActionID.allCases {
+            let binding = ShortcutRegistry.defaultBinding(for: action)
+            #expect(!binding.keyEquivalent.isEmpty, "Missing default binding for \(action.rawValue)")
+            let conflict = ShortcutRegistry.findConflict(for: binding, excluding: action, custom: [:])
+            #expect(conflict == nil, "Default binding conflict between \(action.rawValue) and \(conflict?.rawValue ?? "")")
+        }
+    }
+
+    @Test("FileService resolves symlink and Finder alias originals, locks files, and empties trash directory")
+    func fileServiceOriginalLockAndEmptyTrash() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetURL = dir.appendingPathComponent("original.txt")
+        try Data("hello".utf8).write(to: targetURL)
+
+        let symlinkURL = dir.appendingPathComponent("link-to-original.txt")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetURL)
+        let resolvedSym = FileService.resolveOriginalURL(for: symlinkURL)
+        #expect(resolvedSym?.standardizedFileURL.path == targetURL.standardizedFileURL.path)
+
+        let aliasEntry = FileService.makeEntry(for: targetURL)
+        if case .success(let aliasURL) = FileService.makeAlias(aliasEntry) {
+            #expect(FileService.isAliasFile(at: aliasURL) == true)
+            let resolvedAlias = FileService.resolveOriginalURL(for: aliasURL)
+            #expect(resolvedAlias?.standardizedFileURL.path == targetURL.standardizedFileURL.path)
+        }
+
+        #expect(FileService.isLocked(at: targetURL) == false)
+        if case .failure(let err) = FileService.setLocked(true, for: [targetURL]) {
+            Issue.record("Failed to lock file: \(err.message)")
+        }
+        #expect(FileService.isLocked(at: targetURL) == true)
+        if case .failure(let err) = FileService.setLocked(false, for: [targetURL]) {
+            Issue.record("Failed to unlock file: \(err.message)")
+        }
+        #expect(FileService.isLocked(at: targetURL) == false)
+
+        let mockTrash = dir.appendingPathComponent("MockTrash", isDirectory: true)
+        try FileManager.default.createDirectory(at: mockTrash, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: mockTrash.appendingPathComponent("junk1.txt"))
+        try FileManager.default.createDirectory(at: mockTrash.appendingPathComponent("junkFolder", isDirectory: true), withIntermediateDirectories: true)
+        #expect(FileService.trashContents(in: mockTrash).count == 2)
+        switch FileService.emptyTrash(in: mockTrash) {
+        case .success(let removed):
+            #expect(removed == 2)
+        case .failure(let err):
+            Issue.record("emptyTrash failed: \(err.message)")
+        }
+        #expect(FileService.trashContents(in: mockTrash).isEmpty)
+    }
+
+    @MainActor
+    @Test("ClipboardService exposes activeCutPaths for cut mode and clears on cancelCut")
+    func clipboardCutVisualPathsAndCancel() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let a = dir.appendingPathComponent("cut-a.txt")
+        let b = dir.appendingPathComponent("cut-b.txt")
+        try Data("a".utf8).write(to: a)
+        try Data("b".utf8).write(to: b)
+
+        let clip = ClipboardService()
+        var changeEvents = 0
+        clip.onChange = { changeEvents += 1 }
+
+        clip.cut([a, b])
+        #expect(clip.mode == .cut)
+        #expect(clip.activeCutPaths == Set([a.standardizedFileURL.path, b.standardizedFileURL.path]))
+        #expect(changeEvents == 1)
+
+        clip.copy([a])
+        #expect(clip.mode == .copy)
+        #expect(clip.activeCutPaths.isEmpty)
+        #expect(changeEvents == 2)
+
+        clip.cut([b])
+        #expect(clip.activeCutPaths == Set([b.standardizedFileURL.path]))
+        let cancelled = clip.cancelCut()
+        #expect(cancelled == true)
+        #expect(clip.activeCutPaths.isEmpty)
+        #expect(clip.hasItems == false)
+        #expect(changeEvents == 4)
+        #expect(clip.cancelCut() == false)
+    }
+
+    @MainActor
+    @Test("FileInfoWindowController supports single-item lock toggle and multi-item summary mode")
+    func fileInfoMultiItemAndLocking() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let f1 = dir.appendingPathComponent("one.txt")
+        let f2 = dir.appendingPathComponent("two.txt")
+        try Data(repeating: 0x58, count: 120).write(to: f1)
+        try Data(repeating: 0x59, count: 280).write(to: f2)
+        defer { _ = FileService.setLocked(false, for: [f1, f2]) }
+
+        let e1 = FileService.makeEntry(for: f1)
+        let e2 = FileService.makeEntry(for: f2)
+
+        let singleInfo = FileInfoWindowController(entry: e1)
+        #expect(singleInfo.isMultiSelectionMode == false)
+        #expect(singleInfo.entryCount == 1)
+        #expect(singleInfo.isLockedChecked == false)
+
+        if case .success = FileService.setLocked(true, for: [f1]) {
+            let lockedInfo = FileInfoWindowController(entry: FileService.makeEntry(for: f1))
+            #expect(lockedInfo.isLockedChecked == true)
+        }
+        _ = FileService.setLocked(false, for: [f1])
+
+        let multiInfo = FileInfoWindowController(entries: [e1, e2])
+        #expect(multiInfo.isMultiSelectionMode == true)
+        #expect(multiInfo.entryCount == 2)
+        #expect(multiInfo.window?.title == "多项简介（2 个项目）")
+        #expect(multiInfo.displayedSizeText.contains("400"))
+    }
+
+    @MainActor
+    @Test("TypeAheadMatcher handles prefix jump, repeated single-key cycle, modifier ignore, and timeout reset")
+    func typeAheadMatcherPrefixCycleAndReset() {
+        let entries = ["alpha.txt", "apricot.txt", "avocado.txt", "beta.txt"].map { (itemName: String) in
+            FileEntry(url: URL(fileURLWithPath: "/tmp/\(itemName)"), name: itemName, isDirectory: false)
+        }
+        let matcher = TypeAheadMatcher(resetInterval: 0.9)
+        let t0 = Date(timeIntervalSince1970: 1000)
+
+        #expect(matcher.feed(character: "a", entries: entries, currentIndex: nil, now: t0) == 0)
+        // Repeating single char cycles from index 0 -> 1 -> 2 -> 0
+        #expect(matcher.feed(character: "a", entries: entries, currentIndex: 0, now: t0.addingTimeInterval(0.2)) == 1)
+        #expect(matcher.feed(character: "a", entries: entries, currentIndex: 1, now: t0.addingTimeInterval(0.3)) == 2)
+
+        // Reset then narrow prefix "ap"
+        matcher.reset()
+        #expect(matcher.feed(character: "a", entries: entries, currentIndex: nil, now: t0) == 0)
+        #expect(matcher.feed(character: "p", entries: entries, currentIndex: 0, now: t0.addingTimeInterval(0.1)) == 1)
+
+        // Timeout > 0.9s clears buffer so "b" matches "beta.txt" directly
+        #expect(matcher.feed(character: "b", entries: entries, currentIndex: 1, now: t0.addingTimeInterval(1.5)) == 3)
+
+        // Command-modified key event is ignored
+        if let cmdEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ) {
+            #expect(matcher.feed(event: cmdEvent, entries: entries, currentIndex: nil) == nil)
+        }
+    }
+
+    @MainActor
+    @Test("AppState records closed tabs for reopenLastClosedTab and cycles next/previous tabs")
+    func tabsReopenClosedAndCycleNavigation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dir1 = dir.appendingPathComponent("One", isDirectory: true)
+        let dir2 = dir.appendingPathComponent("Two", isDirectory: true)
+        let dir3 = dir.appendingPathComponent("Three", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir3, withIntermediateDirectories: true)
+
+        let isolatedState = AppState(
+            settingsURL: dir.appendingPathComponent("settings.json"),
+            initialSettings: UserSettings(),
+            monitorVolumes: false
+        )
+        let t1 = isolatedState.addTab(url: dir1)
+        let t2 = isolatedState.addTab(url: dir2)
+        let t3 = isolatedState.addTab(url: dir3)
+        #expect(isolatedState.tabs.count == 3)
+        #expect(isolatedState.activeTabID == t3.id)
+
+        isolatedState.selectNextTab()
+        #expect(isolatedState.activeTabID == t1.id)
+        isolatedState.selectPreviousTab()
+        #expect(isolatedState.activeTabID == t3.id)
+        isolatedState.selectPreviousTab()
+        #expect(isolatedState.activeTabID == t2.id)
+
+        isolatedState.closeTab(id: t2.id)
+        #expect(isolatedState.tabs.count == 2)
+        #expect(isolatedState.closedTabs.count == 1)
+
+        let reopened = isolatedState.reopenLastClosedTab()
+        #expect(reopened != nil)
+        #expect(isolatedState.tabs.count == 3)
+        #expect(isolatedState.activeTab?.panes.first?.currentURL.standardizedFileURL.path == dir2.standardizedFileURL.path)
+        #expect(isolatedState.closedTabs.isEmpty)
+    }
+
+    @MainActor
+    @Test("FileIconsView supports zoom scaling bounds and FileColumnsView tracks subcolumn target directory")
+    func iconViewZoomAndColumnsActiveTargetDir() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let baseSize = iconsView.currentItemSize
+        #expect(iconsView.iconScaleLevel == 0)
+        #expect(iconsView.zoomIn() == true)
+        #expect(iconsView.iconScaleLevel == 1)
+        #expect(iconsView.currentItemSize.width > baseSize.width)
+
+        for _ in 0..<10 { _ = iconsView.zoomIn() }
+        #expect(iconsView.iconScaleLevel == 4)
+        #expect(iconsView.zoomIn() == false)
+
+        iconsView.resetZoom()
+        #expect(iconsView.iconScaleLevel == 0)
+        #expect(iconsView.currentItemSize == baseSize)
+
+        for _ in 0..<10 { _ = iconsView.zoomOut() }
+        #expect(iconsView.iconScaleLevel == -2)
+        #expect(iconsView.currentItemSize.width < baseSize.width)
+
+        // FileColumnsView activeColumnDirectoryURL resolves subcolumn directory
+        let sub = dir.appendingPathComponent("SubFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let leaf = sub.appendingPathComponent("leaf.txt")
+        try Data("x".utf8).write(to: leaf)
+
+        let cols = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        cols.currentDirectory = dir
+        let rootEntries = FileService.loadEntries(at: dir, showHidden: false, sortKey: .name, ascending: true)
+        cols.setEntries(rootEntries)
+        cols.selectURLs([sub])
+        #expect(cols.columnWidths.count >= 2)
+        cols.simulateClickSelection(inColumn: 1, row: 0, modifiers: [])
+        #expect(cols.activeColumnDepth == 1)
+        #expect(cols.activeColumnDirectoryURL?.standardizedFileURL.path == sub.standardizedFileURL.path)
+
+        cols.cutPaths = [leaf.standardizedFileURL.path]
+        #expect(cols.cutPaths.contains(leaf.standardizedFileURL.path))
+    }
+
+    @MainActor
+    @Test("FileContextMenu and AppDelegate.validateMenuItem cover multi-select, package, original, trash, and dynamic Undo titles")
+    func contextMenuAndMenuValidationCoverage() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let origSettings = AppState.shared.settings
+        defer {
+            AppState.shared.updateSettings { $0 = origSettings }
+        }
+
+        let f1 = dir.appendingPathComponent("a.txt")
+        let f2 = dir.appendingPathComponent("b.txt")
+        let pkgApp = dir.appendingPathComponent("Demo.app", isDirectory: true)
+        let sym = dir.appendingPathComponent("alias-a.txt")
+        try Data("a".utf8).write(to: f1)
+        try Data("b".utf8).write(to: f2)
+        try FileManager.default.createDirectory(at: pkgApp, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: sym, withDestinationURL: f1)
+
+        let e1 = FileService.makeEntry(for: f1)
+        let e2 = FileService.makeEntry(for: f2)
+        let pkgEntry = FileEntry(url: pkgApp, name: "Demo.app", isDirectory: true, isPackage: true)
+        let symEntry = FileService.makeEntry(for: sym)
+
+        let menuBuilder = FileContextMenu()
+        let multiMenu = menuBuilder.buildMenu(for: [e1, e2], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let multiTitles = multiMenu.items.map(\.title)
+        #expect(multiTitles.contains("打开 2 个项目"))
+        #expect(multiTitles.contains("打开方式"))
+        #expect(multiTitles.contains("复制到…"))
+        #expect(multiTitles.contains("共享…"))
+        #expect(multiTitles.contains("显示多项简介 (2)"))
+        if let openWithSub = multiMenu.items.first(where: { $0.title == "打开方式" })?.submenu {
+            #expect(openWithSub.items.contains { $0.title == "其他应用…" })
+        } else {
+            Issue.record("Expected 打开方式 submenu for multi-file selection")
+        }
+
+        let pkgMenu = menuBuilder.buildMenu(for: [pkgEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        #expect(pkgMenu.items.contains { $0.title == "显示包内容" })
+
+        let symMenu = menuBuilder.buildMenu(for: [symEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        #expect(symMenu.items.contains { $0.title == "显示原身" })
+
+        let trashDirMenu = menuBuilder.buildMenu(for: [], directory: FileService.defaultTrashURL(), hasClipboard: false, hasOtherPane: false)
+        #expect(trashDirMenu.items.contains { $0.title == "清倒废纸篓…" })
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 220, height: 300))
+        sidebar.setNodes([
+            SidebarNode(id: "sec-loc", kind: .section, title: "位置", children: [
+                SidebarNode(id: "trash-node", kind: .trash, title: "废纸篓", iconName: "trash", path: FileService.defaultTrashURL().path)
+            ])
+        ])
+        sidebar.layoutSubtreeIfNeeded()
+        // Validate AppDelegate.validateMenuItem states and dynamic titles
+        let appDelegate = AppDelegate()
+        let mainMenu = appDelegate.buildMainMenuForTesting()
+        let fileMenu = mainMenu.items[safe: 1]?.submenu
+        let editMenu = mainMenu.items[safe: 2]?.submenu
+        let viewMenu = mainMenu.items[safe: 3]?.submenu
+
+        let undoItem = editMenu?.items.first { $0.action == NSSelectorFromString("smartUndo") }
+        let copyItem = editMenu?.items.first { $0.action == NSSelectorFromString("smartCopy") }
+        let infoItem = fileMenu?.items.first { $0.action == NSSelectorFromString("showInfo") }
+        let origItem = fileMenu?.items.first { $0.action == NSSelectorFromString("showOriginal") }
+        let zoomInItem = viewMenu?.items.first { $0.action == NSSelectorFromString("zoomInIcons") }
+
+        #expect(undoItem != nil && copyItem != nil && infoItem != nil && origItem != nil && zoomInItem != nil)
+
+        // Ensure an active pane with no selection
+        let prevTab = AppState.shared.activeTab
+        let testTab = AppState.shared.addTab(url: dir)
+        defer {
+            if AppState.shared.tabs.count > 1 {
+                AppState.shared.closeTab(id: testTab.id, force: true)
+            }
+            if let prevTab {
+                AppState.shared.selectTab(id: prevTab.id)
+            }
+        }
+        AppState.shared.updatePane(id: testTab.panes[0].id) { p in
+            p.viewMode = .icons
+            p.entries = [e1, e2, symEntry]
+            p.selection = []
+        }
+
+        if let copyItem {
+            #expect(appDelegate.validateMenuItem(copyItem) == false)
+        }
+        if let zoomInItem {
+            #expect(appDelegate.validateMenuItem(zoomInItem) == true)
+        }
+
+        AppState.shared.updatePane(id: testTab.panes[0].id) { p in
+            p.viewMode = .list
+            p.selection = [e1.url, e2.url]
+        }
+        if let copyItem {
+            #expect(appDelegate.validateMenuItem(copyItem) == true)
+        }
+        if let zoomInItem {
+            #expect(appDelegate.validateMenuItem(zoomInItem) == false)
+        }
+        if let infoItem {
+            #expect(appDelegate.validateMenuItem(infoItem) == true)
+            #expect(infoItem.title == "显示多项简介 (2)")
+        }
+
+        AppState.shared.updatePane(id: testTab.panes[0].id) { p in
+            p.selection = [symEntry.url]
+        }
+        if let origItem {
+            #expect(appDelegate.validateMenuItem(origItem) == true)
+        }
+
+        // Dynamic undo title
+        let renamedURL = dir.appendingPathComponent("a-renamed.txt")
+        try FileManager.default.moveItem(at: f1, to: renamedURL)
+        AppState.shared.undoService.record(.renames([(f1, renamedURL)], label: "重命名 a.txt"))
+        defer { _ = AppState.shared.undoService.undo() }
+        if let undoItem {
+            #expect(appDelegate.validateMenuItem(undoItem) == true)
+            #expect(undoItem.title == "撤销「重命名 a.txt」")
+        }
+    }
+
+    @MainActor
+    @Test("MainWindowController handles mouse side-buttons and trackpad swipe history navigation")
+    func mouseButtonsAndSwipeHistoryNavigation() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dirA = dir.appendingPathComponent("Alpha", isDirectory: true)
+        let dirB = dir.appendingPathComponent("Beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+
+        let origSettings = AppState.shared.settings
+        defer {
+            AppState.shared.updateSettings { $0 = origSettings }
+        }
+        AppState.shared.updateSettings { s in
+            s.defaultViewMode = .list
+            s.rememberFolderSort = false
+        }
+
+        let wc = MainWindowController()
+        wc.bootstrap()
+        guard let pid = AppState.shared.activePane?.id else {
+            Issue.record("Expected active pane")
+            return
+        }
+        wc.navigatePane(pid, to: dirA, recordHistory: false)
+        wc.navigatePane(pid, to: dirB, recordHistory: true)
+        #expect(AppState.shared.activePane?.currentURL.standardizedFileURL.path == dirB.standardizedFileURL.path)
+
+        // Mouse button 3 -> Back to Alpha
+        #expect(wc.handleMouseButtonNavigation(buttonNumber: 3) == true)
+        #expect(AppState.shared.activePane?.currentURL.standardizedFileURL.path == dirA.standardizedFileURL.path)
+        // Further Back when stack empty returns false
+        #expect(wc.handleMouseButtonNavigation(buttonNumber: 3) == false)
+
+        // Mouse button 4 -> Forward to Beta
+        #expect(wc.handleMouseButtonNavigation(buttonNumber: 4) == true)
+        #expect(AppState.shared.activePane?.currentURL.standardizedFileURL.path == dirB.standardizedFileURL.path)
+
+        // Trackpad swipe right (deltaX > 0) -> Back, left (deltaX < 0) -> Forward
+        #expect(wc.handleSwipeNavigation(deltaX: 1.0) == true)
+        #expect(AppState.shared.activePane?.currentURL.standardizedFileURL.path == dirA.standardizedFileURL.path)
+        #expect(wc.handleSwipeNavigation(deltaX: -1.0) == true)
+        #expect(AppState.shared.activePane?.currentURL.standardizedFileURL.path == dirB.standardizedFileURL.path)
+    }
+
+    @MainActor
+    @Test("Tooltips, FileContextMenu, and WorkspacePopover expose live shortcuts and footer keyboard hints")
+    func tooltipsAndDropdownMenusExposeLiveShortcuts() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("note.txt")
+        try Data("hi".utf8).write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        #expect(GotooTooltipController.tooltipText("打开", action: .openSelected) == "打开 (⌘O)")
+
+        let contextMenu = FileContextMenu().buildMenu(for: [entry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let openItem = contextMenu.items.first { $0.title == "打开" }
+        let renameItem = contextMenu.items.first { $0.title == "重命名" }
+        let copyItem = contextMenu.items.first { $0.title == "拷贝" }
+        let cutItem = contextMenu.items.first { $0.title == "剪切" }
+        let infoItem = contextMenu.items.first { $0.title == "显示简介" }
+        let trashItem = contextMenu.items.first { $0.title == "移到废纸篓" }
+
+        #expect(openItem?.keyEquivalent == "o" && openItem?.keyEquivalentModifierMask.contains(.command) == true)
+        #expect(renameItem?.keyEquivalent == "\r")
+        #expect(copyItem?.keyEquivalent == "c" && copyItem?.keyEquivalentModifierMask.contains(.command) == true)
+        #expect(cutItem?.keyEquivalent == "x" && cutItem?.keyEquivalentModifierMask.contains(.command) == true)
+        #expect(infoItem?.keyEquivalent == "i" && infoItem?.keyEquivalentModifierMask.contains(.command) == true)
+        #expect(trashItem?.keyEquivalent == "\u{8}" && trashItem?.keyEquivalentModifierMask.contains(.command) == true)
+
+        let emptyTrashMenu = FileContextMenu().buildMenu(for: [], directory: FileService.defaultTrashURL(), hasClipboard: false, hasOtherPane: false)
+        let emptyItem = emptyTrashMenu.items.first { $0.title == "清倒废纸篓…" }
+        #expect(emptyItem?.keyEquivalent == "\u{8}" && emptyItem?.keyEquivalentModifierMask == [.command, .shift])
+
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 1200, height: 40))
+        toolbar.layoutSubtreeIfNeeded()
+        let buttons = toolbar.subviews.compactMap { $0 as? IconToolButton }
+        #expect(buttons.contains { ($0.toolTip ?? "").contains("⌘D") })
+        #expect(buttons.contains { ($0.toolTip ?? "").contains("⇧⌘S") })
+        #expect(buttons.contains { ($0.toolTip ?? "").contains("⇧⌘P") })
+
+        let pop = WorkspacePopoverController()
+        pop.reloadData()
+        #expect(pop.hasFooterHintsVisible == true)
+        #expect(pop.keyboardHintText.contains("↑↓"))
+        #expect(pop.keyboardHintText.contains("↵"))
+        #expect(pop.keyboardHintText.contains("⌘S"))
+    }
+
+    private func srgbLuminance(_ color: NSColor) -> Double {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        func linearize(_ v: CGFloat) -> Double {
+            let d = Double(v)
+            return d <= 0.03928 ? d / 12.92 : pow((d + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(c.redComponent) + 0.7152 * linearize(c.greenComponent) + 0.0722 * linearize(c.blueComponent)
+    }
+
+    private func wcagContrastRatio(_ fg: NSColor, over bg: NSColor) -> Double {
+        let f = fg.usingColorSpace(.sRGB) ?? fg
+        let b = bg.usingColorSpace(.sRGB) ?? bg
+        let a = f.alphaComponent
+        let composited = NSColor(
+            srgbRed: f.redComponent * a + b.redComponent * (1 - a),
+            green: f.greenComponent * a + b.greenComponent * (1 - a),
+            blue: f.blueComponent * a + b.blueComponent * (1 - a),
+            alpha: 1.0
+        )
+        let l1 = srgbLuminance(composited)
+        let l2 = srgbLuminance(b)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    @MainActor
+    @Test("Apple HIG audit: WCAG AA contrast, Increase Contrast, hit targets, VoiceOver & window states")
+    func appleHIGAuditCompliance() {
+        for preset in ThemePreset.allCases {
+            for isDark in [false, true] {
+                let theme = ResolvedTheme.resolve(preset: preset, isDark: isDark)
+                #expect(!theme.isIncreasedContrast)
+                #expect(wcagContrastRatio(theme.inkPrimary, over: theme.canvasBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.inkSecondary, over: theme.canvasBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.inkSecondary, over: theme.sidebarBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.inkTertiary, over: theme.canvasBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.inkTertiary, over: theme.sidebarBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.sidebarSectionTitle, over: theme.sidebarBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.accent, over: theme.canvasBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.accentForeground, over: theme.accent) >= 4.5)
+                #expect(wcagContrastRatio(theme.danger, over: theme.canvasBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.success, over: theme.canvasBackground) >= 4.5)
+                #expect(wcagContrastRatio(theme.warning, over: theme.canvasBackground) >= 4.5)
+            }
+        }
+
+        let baseClassic = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: false)
+        let highClassic = ResolvedTheme.resolve(preset: .classic, isDark: false, increasedContrast: true)
+        #expect(highClassic.isIncreasedContrast)
+        #expect(highClassic.hairline.alphaComponent > baseClassic.hairline.alphaComponent)
+        #expect(highClassic.strokeStrong.alphaComponent > baseClassic.strokeStrong.alphaComponent)
+
+        let iconBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
+        #expect(iconBtn.isAccessibilityElement())
+        #expect(iconBtn.accessibilityRole() == .button)
+        #expect(iconBtn.accessibilityLabel() == "后退")
+        #expect(!iconBtn.acceptsFirstResponder)
+
+        let switcher = WorkspaceSwitcherButton(frame: .zero)
+        #expect(switcher.isAccessibilityElement())
+        #expect(switcher.accessibilityRole() == .popUpButton)
+        #expect(switcher.accessibilityLabel()?.isEmpty == false)
+        #expect(!switcher.acceptsFirstResponder)
+
+        let toggle = GotooToggleSwitch(isOn: true)
+        #expect(toggle.isAccessibilityElement())
+        #expect(toggle.accessibilityRole() == .checkBox)
+        #expect(toggle.accessibilitySubrole() == .switch)
+        #expect(toggle.acceptsFirstResponder)
+        #expect(toggle.intrinsicContentSize.width >= 20 && toggle.intrinsicContentSize.height >= 20)
+
+        let checkbox = GotooCheckBox(title: "确认", isChecked: false)
+        #expect(checkbox.isAccessibilityElement())
+        #expect(checkbox.accessibilityRole() == .checkBox)
+        #expect(checkbox.accessibilityLabel() == "确认")
+        #expect(checkbox.acceptsFirstResponder)
+        let untitledCheckbox = GotooCheckBox()
+        #expect(untitledCheckbox.intrinsicContentSize.width >= 20 && untitledCheckbox.intrinsicContentSize.height >= 20)
+
+        let pop = GotooPopUpButton(frame: .zero)
+        pop.setItems(["A", "B"], selectedIndex: 0)
+        #expect(pop.isAccessibilityElement())
+        #expect(pop.accessibilityRole() == .popUpButton)
+
+        let seg = GotooSegmentedPill(titles: ["一", "二"])
+        #expect(seg.isAccessibilityElement())
+        #expect(seg.accessibilityRole() == .radioGroup)
+
+        let pill = GotooPillButton(title: "打开", style: .neutral)
+        #expect(pill.accessibilityLabel() == "打开")
+
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        prefs.showCategory(2)
+        #expect(prefs.window?.title == "文件行为 — Gotoo 设置")
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 480))
+        let theme = AppState.shared.resolvedTheme
+        sidebar.setWindowActive(false)
+        #expect(sidebar.layer?.backgroundColor == theme.sidebarBackgroundInactive.cgColor)
+        sidebar.setWindowActive(true)
+        #expect(sidebar.layer?.backgroundColor == theme.sidebarBackground.cgColor)
+    }
+
+    @MainActor
+    @Test("Inspector toggle preserves right panel geometry without drift across repeated cycles")
+    func inspectorTogglePreservesGeometryWithoutDrift() {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showSidebar = true
+            $0.showPreview = true
+            $0.previewWidth = 280
+            $0.motionSpeed = .snappy
+        }
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        controller.bootstrap()
+        controller.layoutWindowSubtree()
+
+        let splitW = controller.contentSplitView.bounds.width
+        let initialOriginX = controller.rightPanelContainer.frame.origin.x
+        let initialWidth = controller.rightPanelContainer.frame.width
+        #expect(splitW > 600)
+        #expect(abs(initialWidth - 280) < 0.5)
+
+        for _ in 0..<3 {
+            controller.togglePreview()
+            #expect(controller.rightPanelContainer.isHidden == true)
+            #expect(abs(controller.contentSplitView.arrangedSubviews[0].frame.width - splitW) < 0.5)
+
+            controller.togglePreview()
+            #expect(controller.rightPanelContainer.isHidden == false)
+            #expect(abs(controller.rightPanelContainer.frame.origin.x - initialOriginX) < 0.5)
+            #expect(abs(controller.rightPanelContainer.frame.width - 280) < 0.5)
+            #expect(abs(state.settings.previewWidth - 280) < 0.5)
+        }
+    }
+
+    @MainActor
+    @Test("Terminal shortcut opens and hides embedded terminal including shifted and IME grave keys")
+    func terminalShortcutOpensAndHidesPanel() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        // 1. KeyBinding matching & menuKeyEquivalent
+        let openBinding = ShortcutRegistry.defaultBinding(for: .openTerminal)
+        let toggleBinding = ShortcutRegistry.defaultBinding(for: .toggleRightTerminal)
+        #expect(openBinding.menuKeyEquivalent == "`")
+        #expect(toggleBinding.menuKeyEquivalent == "~")
+
+        let ctrlBacktick = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.control],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "`",
+            charactersIgnoringModifiers: "`",
+            isARepeat: false,
+            keyCode: 50
+        ))
+        let ctrlMiddleDotIME = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.control],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "·",
+            charactersIgnoringModifiers: "·",
+            isARepeat: false,
+            keyCode: 50
+        ))
+        let ctrlShiftTilde = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.control, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "~",
+            charactersIgnoringModifiers: "~",
+            isARepeat: false,
+            keyCode: 50
+        ))
+        let ctrlShiftTildeIME = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.control, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "～",
+            charactersIgnoringModifiers: "～",
+            isARepeat: false,
+            keyCode: 50
+        ))
+
+        #expect(openBinding.matches(event: ctrlBacktick) == true)
+        #expect(openBinding.matches(event: ctrlMiddleDotIME) == true)
+        #expect(openBinding.matches(event: ctrlShiftTilde) == false)
+        #expect(toggleBinding.matches(event: ctrlShiftTilde) == true)
+        #expect(toggleBinding.matches(event: ctrlShiftTildeIME) == true)
+        #expect(toggleBinding.matches(event: ctrlBacktick) == false)
+
+        // 2. AppDelegate menu keyEquivalent matching
+        let appDelegate = AppDelegate()
+        let mainMenu = appDelegate.buildMainMenuForTesting()
+        let viewMenu = try #require(mainMenu.items[safe: 3]?.submenu)
+        let toggleRightTermItem = try #require(viewMenu.items.first { $0.action == NSSelectorFromString("toggleRightTerminal") })
+        #expect(toggleRightTermItem.keyEquivalent == "~")
+        #expect(mainMenu.performKeyEquivalent(with: ctrlShiftTilde) == true)
+        #expect(mainMenu.performKeyEquivalent(with: ctrlBacktick) == true)
+
+        // 3. MainWindowController window-level keyDown open -> focus terminal -> hide
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showPreview = false
+            $0.terminalLaunchMode = .embedded
+            $0.customShortcuts = [:]
+        }
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        let win = try #require(controller.window)
+
+        // Open with Ctrl+`
+        win.sendEvent(ctrlBacktick)
+        #expect(controller.rightPanelContainer.isHidden == false)
+        #expect(controller.rightPanelContainer.mode == .terminal)
+
+        // Ensure terminal canvas is first responder and hide with Ctrl+` (even under Chinese IME keyCode 50)
+        win.makeFirstResponder(controller.terminalPanel.canvasView)
+        #expect(win.firstResponder === controller.terminalPanel.canvasView)
+        win.sendEvent(ctrlMiddleDotIME)
+        #expect(controller.rightPanelContainer.isHidden == true)
+        #expect(win.firstResponder !== controller.terminalPanel.canvasView)
+
+        // Open and hide with Ctrl+Shift+` (~)
+        win.sendEvent(ctrlShiftTilde)
+        #expect(controller.rightPanelContainer.isHidden == false)
+        #expect(controller.rightPanelContainer.mode == .terminal)
+
+        win.makeFirstResponder(controller.terminalPanel.canvasView)
+        win.sendEvent(ctrlShiftTilde)
+        #expect(controller.rightPanelContainer.isHidden == true)
+        #expect(win.firstResponder !== controller.terminalPanel.canvasView)
     }
 }

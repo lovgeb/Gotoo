@@ -5,11 +5,14 @@ import AppKit
 public final class FileIconsView: NSView {
 
     public var onOpen: ((FileEntry) -> Void)?
+    public var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     public var onSelectionChanged: (([FileEntry]) -> Void)?
     public var onQuickLook: (() -> Void)?
     public var onGoUp: (() -> Void)?
     public var onDeleteRequested: (() -> Void)?
     public var onRenameRequested: (() -> Void)?
+    public var onRequestBatchRename: (() -> Void)?
+    public var onCancelOrClearSelection: (() -> Void)?
     public var onInlineRename: ((FileEntry, String) -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
@@ -17,9 +20,19 @@ public final class FileIconsView: NSView {
     public var onFocused: (() -> Void)?
 
     public var currentDirectory: URL?
+    public var cutPaths: Set<String> = [] {
+        didSet {
+            if cutPaths != oldValue {
+                refreshVisibleItemsAppearance()
+            }
+        }
+    }
+    public private(set) var iconScaleLevel: Int = 0
+    public var currentItemSize: NSSize { Self.metrics(forScaleLevel: iconScaleLevel).itemSize }
 
-    private let scrollView = NSScrollView(frame: .zero)
+    private let scrollView = GotooScrollView(frame: .zero)
     private let collection = FileIconCollectionView(frame: .zero)
+    private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let emptyView = EmptyFolderView(frame: .zero)
     private var entries: [FileEntry] = []
     private var groups: [FileEntryGroup] = []
@@ -34,6 +47,54 @@ public final class FileIconsView: NSView {
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightAll: Bool = false
     private weak var activeRenameField: InlineRenameOverlayField?
+    private let typeAheadMatcher = TypeAheadMatcher()
+
+    private static func metrics(forScaleLevel level: Int) -> (itemSize: NSSize, iconExtent: CGFloat) {
+        switch max(-2, min(4, level)) {
+        case -2: return (NSSize(width: 74, height: 86), 40)
+        case -1: return (NSSize(width: 88, height: 98), 46)
+        case 0: return (NSSize(width: 102, height: 108), 52)
+        case 1: return (NSSize(width: 122, height: 128), 68)
+        case 2: return (NSSize(width: 144, height: 150), 86)
+        case 3: return (NSSize(width: 168, height: 174), 106)
+        default: return (NSSize(width: 196, height: 202), 128)
+        }
+    }
+
+    @discardableResult
+    public func zoomIn() -> Bool {
+        setIconScaleLevel(iconScaleLevel + 1)
+    }
+
+    @discardableResult
+    public func zoomOut() -> Bool {
+        setIconScaleLevel(iconScaleLevel - 1)
+    }
+
+    public func resetZoom() {
+        _ = setIconScaleLevel(0)
+    }
+
+    @discardableResult
+    public func setIconScaleLevel(_ level: Int) -> Bool {
+        let clamped = max(-2, min(4, level))
+        guard clamped != iconScaleLevel else { return false }
+        iconScaleLevel = clamped
+        let m = Self.metrics(forScaleLevel: clamped)
+        if let flow = collection.collectionViewLayout as? NSCollectionViewFlowLayout {
+            flow.itemSize = m.itemSize
+            flow.invalidateLayout()
+        }
+        let prevSel = collection.selectionIndexPaths
+        collection.reloadData()
+        if !prevSel.isEmpty {
+            collection.selectionIndexPaths = prevSel
+            refreshVisibleSelections()
+        }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        return true
+    }
 
     public var selectedEntries: [FileEntry] {
         collection.selectionIndexPaths.compactMap { entry(at: $0) }
@@ -53,6 +114,10 @@ public final class FileIconsView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     private func setup() {
         wantsLayer = true
@@ -90,6 +155,11 @@ public final class FileIconsView: NSView {
             self?.handleKey(event) ?? false
         }
         collection.onFocused = { [weak self] in self?.onFocused?() }
+        collection.onSelectionDidChangeAfterMouse = { [weak self] in
+            guard let self else { return }
+            self.refreshVisibleSelections()
+            self.onSelectionChanged?(self.selectedEntries)
+        }
         collection.onDropEnded = { [weak self] in self?.clearDropHighlights() }
         collection.onEmptyDropValidate = { [weak self] info in
             self?.validateEmptyDrop(info) ?? []
@@ -104,6 +174,7 @@ public final class FileIconsView: NSView {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
+        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = collection
         scrollView.hasVerticalScroller = true
@@ -112,6 +183,14 @@ public final class FileIconsView: NSView {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         addSubview(scrollView)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
+        bottomFadeScrim.isHidden = true
+        addSubview(bottomFadeScrim)
         emptyView.isHidden = true
         addSubview(emptyView)
         applyTheme()
@@ -119,23 +198,44 @@ public final class FileIconsView: NSView {
 
     public override func layout() {
         super.layout()
-        scrollView.frame = bounds
+        let bottomSafeInset: CGFloat = 6
+        scrollView.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: max(0, bounds.height - bottomSafeInset))
         scrollView.layoutSubtreeIfNeeded()
+        bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: min(12, scrollView.frame.height))
         emptyView.frame = bounds
         let contentW = max(120, floor(scrollView.contentSize.width))
         let flow = collection.collectionViewLayout as? NSCollectionViewFlowLayout
-        let contentH = max(bounds.height, flow?.collectionViewContentSize.height ?? bounds.height)
+        let contentH = max(scrollView.contentSize.height, flow?.collectionViewContentSize.height ?? scrollView.contentSize.height)
         if abs(collection.frame.width - contentW) > 0.5 || abs(collection.frame.height - contentH) > 0.5 {
             collection.frame = NSRect(x: 0, y: 0, width: contentW, height: contentH)
             flow?.invalidateLayout()
         }
+        updateBottomFadeVisibility()
+    }
+
+    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
+        updateBottomFadeVisibility()
+    }
+
+    private func updateBottomFadeVisibility() {
+        guard emptyView.isHidden, !entries.isEmpty, scrollView.frame.height > 20 else {
+            bottomFadeScrim.isHidden = true
+            return
+        }
+        let contentMaxY = collection.collectionViewLayout?.collectionViewContentSize.height ?? collection.frame.height
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
     public func applyTheme() {
-        layer?.backgroundColor = AppState.shared.resolvedTheme.canvasBackground.cgColor
+        let bg = AppState.shared.resolvedTheme.canvasBackground
+        layer?.backgroundColor = bg.cgColor
+        bottomFadeScrim.baseColor = bg
+        scrollView.applyThemeToScrollers()
         needsLayout = true
         collection.reloadData()
         emptyView.applyTheme()
+        updateBottomFadeVisibility()
     }
 
     public func setEntries(
@@ -311,19 +411,87 @@ public final class FileIconsView: NSView {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 49: onQuickLook?(); return true
+        case 49 where flags.isEmpty:
+            onQuickLook?()
+            return true
         case 36 where flags.isEmpty:
-            if !selectedEntries.isEmpty { onRenameRequested?(); return true }
+            let selCount = selectedEntries.count
+            if selCount > 1 {
+                onRequestBatchRename?()
+                return true
+            } else if selCount == 1 {
+                onRenameRequested?()
+                return true
+            }
+        case 53 where flags.isEmpty:
+            if AppState.shared.clipboardService.cancelCut() {
+                onCancelOrClearSelection?()
+                return true
+            }
+            if !selectedEntries.isEmpty {
+                deselectAllEntries()
+                onCancelOrClearSelection?()
+                return true
+            }
+        case 115 where flags.isEmpty: // Home
+            if let firstGrp = groups.firstIndex(where: { !$0.entries.isEmpty }) {
+                let ip = IndexPath(item: 0, section: firstGrp)
+                collection.selectionIndexPaths = [ip]
+                collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
+                refreshVisibleSelections()
+                onSelectionChanged?(selectedEntries)
+                return true
+            }
+        case 119 where flags.isEmpty: // End
+            if let lastGrp = groups.lastIndex(where: { !$0.entries.isEmpty }) {
+                let ip = IndexPath(item: groups[lastGrp].entries.count - 1, section: lastGrp)
+                collection.selectionIndexPaths = [ip]
+                collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
+                refreshVisibleSelections()
+                onSelectionChanged?(selectedEntries)
+                return true
+            }
         case 125 where flags.contains(.command):
-            if let first = selectedEntries.first { onOpen?(first); return true }
+            let sel = selectedEntries
+            if !sel.isEmpty {
+                if let handler = onOpenSelectedEntries { handler(sel) }
+                else if let first = sel.first { onOpen?(first) }
+                return true
+            }
         case 126 where flags.contains(.command):
             onGoUp?(); return true
         case 51 where flags.contains(.command):
             onDeleteRequested?(); return true
         case 44 where flags.isEmpty:
             onRequestQuickFilter?(); return true
-        default: break
+        default:
+            if flags == .command && charsLower == "o" {
+                let sel = selectedEntries
+                if !sel.isEmpty {
+                    if let handler = onOpenSelectedEntries { handler(sel) }
+                    else if let first = sel.first { onOpen?(first) }
+                    return true
+                }
+            }
+        }
+        var flatIndexPaths: [IndexPath] = []
+        var flatEntries: [FileEntry] = []
+        for (sec, grp) in groups.enumerated() {
+            for (idx, e) in grp.entries.enumerated() {
+                flatIndexPaths.append(IndexPath(item: idx, section: sec))
+                flatEntries.append(e)
+            }
+        }
+        let curIdx = collection.selectionIndexPaths.first.flatMap { flatIndexPaths.firstIndex(of: $0) }
+        if let matched = typeAheadMatcher.feed(event: event, entries: flatEntries, currentIndex: curIdx),
+           let ip = flatIndexPaths[safe: matched] {
+            collection.selectionIndexPaths = [ip]
+            collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
+            refreshVisibleSelections()
+            onSelectionChanged?(selectedEntries)
+            return true
         }
         return false
     }
@@ -359,7 +527,9 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
             return item
         }
         let selected = collectionView.selectionIndexPaths.contains(indexPath)
-        gridItem.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions)
+        let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
+        let iconExtent = Self.metrics(forScaleLevel: iconScaleLevel).iconExtent
+        gridItem.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, iconExtent: iconExtent)
         gridItem.setDropTarget(dropHighlightIndexPath == indexPath, selected: selected, entry: entry)
         return gridItem
     }
@@ -402,6 +572,16 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         let sel = collection.selectionIndexPaths
         for ip in collection.indexPathsForVisibleItems() {
             if let item = collection.item(at: ip) as? FileIconGridItem, let entry = entry(at: ip) {
+                item.updateSelected(sel.contains(ip), entry: entry)
+            }
+        }
+    }
+
+    private func refreshVisibleItemsAppearance() {
+        let sel = collection.selectionIndexPaths
+        for ip in collection.indexPathsForVisibleItems() {
+            if let item = collection.item(at: ip) as? FileIconGridItem, let entry = entry(at: ip) {
+                item.setCutState(cutPaths.contains(entry.url.standardizedFileURL.path), entry: entry)
                 item.updateSelected(sel.contains(ip), entry: entry)
             }
         }
@@ -537,6 +717,7 @@ private final class FileIconCollectionView: NSCollectionView {
     var onDoubleClickItem: ((IndexPath) -> Void)?
     var onKeyAction: ((NSEvent) -> Bool)?
     var onFocused: (() -> Void)?
+    var onSelectionDidChangeAfterMouse: (() -> Void)?
     var onDropEnded: (() -> Void)?
     var onEmptyDropValidate: ((NSDraggingInfo) -> NSDragOperation)?
     var onEmptyDropPerform: ((NSDraggingInfo) -> Bool)?
@@ -579,7 +760,11 @@ private final class FileIconCollectionView: NSCollectionView {
 
     override func mouseDown(with event: NSEvent) {
         onFocused?()
+        let before = selectionIndexPaths
         super.mouseDown(with: event)
+        if selectionIndexPaths != before {
+            onSelectionDidChangeAfterMouse?()
+        }
         if event.clickCount == 2 {
             let pt = convert(event.locationInWindow, from: nil)
             if let ip = indexPathForItem(at: pt) {
@@ -617,7 +802,18 @@ public final class FileIconGridItem: NSCollectionViewItem {
     private let cloudBadgeIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subLabel = NSTextField(labelWithString: "")
+    private var iconWidthConstraint: NSLayoutConstraint?
+    private var iconHeightConstraint: NSLayoutConstraint?
     private var currentEntryID: String = ""
+    private var isDropHighlighted = false
+
+    public override var isSelected: Bool {
+        didSet {
+            if isSelected != oldValue {
+                applySelectionAppearance()
+            }
+        }
+    }
 
     public override func loadView() {
         view = cardView
@@ -652,11 +848,15 @@ public final class FileIconGridItem: NSCollectionViewItem {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
+        let iconW = iconView.widthAnchor.constraint(equalToConstant: 52)
+        let iconH = iconView.heightAnchor.constraint(equalToConstant: 52)
+        iconWidthConstraint = iconW
+        iconHeightConstraint = iconH
         NSLayoutConstraint.activate([
             iconView.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             iconView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 52),
-            iconView.heightAnchor.constraint(equalToConstant: 52),
+            iconW,
+            iconH,
 
             cloudBadgeBg.topAnchor.constraint(equalTo: iconView.topAnchor, constant: -2),
             cloudBadgeBg.trailingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
@@ -673,13 +873,22 @@ public final class FileIconGridItem: NSCollectionViewItem {
         ])
     }
 
-    public func configure(entry: FileEntry, selected: Bool, showExtension: Bool) {
+    public func configure(
+        entry: FileEntry,
+        selected: Bool,
+        showExtension: Bool,
+        isCut: Bool = false,
+        iconExtent: CGFloat = 52
+    ) {
         currentEntryID = entry.id
         let theme = AppState.shared.resolvedTheme
         let targetID = entry.id
 
-        iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 52)
-        ThumbnailService.shared.thumbnail(for: entry, size: 96) { [weak self] img in
+        iconWidthConstraint?.constant = iconExtent
+        iconHeightConstraint?.constant = iconExtent
+        iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: iconExtent)
+        let thumbTarget = max(96, iconExtent * 2)
+        ThumbnailService.shared.thumbnail(for: entry, size: thumbTarget) { [weak self] img in
             guard let self, self.currentEntryID == targetID else { return }
             self.iconView.image = img
         }
@@ -721,8 +930,12 @@ public final class FileIconGridItem: NSCollectionViewItem {
         titleLabel.textColor = theme.inkPrimary
         subLabel.stringValue = entry.isDirectory ? "文件夹" : entry.formattedSize
         subLabel.textColor = theme.inkTertiary
-        view.alphaValue = entry.isHidden ? 0.54 : 1.0
+        setCutState(isCut, entry: entry)
         updateSelected(selected, entry: entry)
+    }
+
+    public func setCutState(_ isCut: Bool, entry: FileEntry) {
+        view.alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
     }
 
     public var renameAnchorFrameInItem: NSRect { titleLabel.frame }
@@ -731,21 +944,33 @@ public final class FileIconGridItem: NSCollectionViewItem {
         titleLabel.isHidden = hidden
     }
 
-    public func updateSelected(_ selected: Bool, entry: FileEntry) {
+    private func applySelectionAppearance() {
         let theme = AppState.shared.resolvedTheme
-        cardView.backgroundColor = selected ? theme.rowSelected : .clear
-        cardView.borderWidth = selected ? 1 : 0
-        cardView.borderColor = selected ? theme.accent.withAlphaComponent(0.55) : .clear
-    }
-
-    public func setDropTarget(_ highlighted: Bool, selected: Bool, entry: FileEntry) {
-        if highlighted {
-            let theme = AppState.shared.resolvedTheme
+        if isDropHighlighted {
             cardView.backgroundColor = theme.accent.withAlphaComponent(0.14)
             cardView.borderWidth = 1.8
             cardView.borderColor = theme.accent
         } else {
-            updateSelected(selected, entry: entry)
+            cardView.backgroundColor = isSelected ? theme.rowSelected : .clear
+            cardView.borderWidth = isSelected ? 1 : 0
+            cardView.borderColor = isSelected ? theme.accent.withAlphaComponent(0.55) : .clear
+        }
+    }
+
+    public func updateSelected(_ selected: Bool, entry: FileEntry) {
+        if isSelected != selected {
+            isSelected = selected
+        } else {
+            applySelectionAppearance()
+        }
+    }
+
+    public func setDropTarget(_ highlighted: Bool, selected: Bool, entry: FileEntry) {
+        isDropHighlighted = highlighted
+        if isSelected != selected {
+            isSelected = selected
+        } else {
+            applySelectionAppearance()
         }
     }
 }

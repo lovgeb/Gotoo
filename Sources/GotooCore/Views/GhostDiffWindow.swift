@@ -151,7 +151,7 @@ public final class GhostDiffWindowController: NSWindowController {
     private let batchStack = NSStackView()
 
     private let tableContainer = BackgroundView(frame: .zero)
-    private let scrollView = NSScrollView(frame: .zero)
+    private let scrollView = GotooScrollView(frame: .zero)
     private let table = GhostDiffTableView(frame: .zero)
     private let footerDivider = HairlineView(frame: .zero)
     private let footerIcon = NSImageView()
@@ -205,7 +205,7 @@ public final class GhostDiffWindowController: NSWindowController {
         root.layer?.backgroundColor = theme.windowBackground.cgColor
 
         originBadge.configure(text: plan.origin.displayTitle, tint: theme.accent)
-        let providerText = plan.isCloudSuggestion ? "云端模型 · \(plan.providerName)" : "本地引擎 · \(plan.providerName)"
+        let providerText = plan.isCloudSuggestion ? "云端 · \(plan.providerName)" : plan.providerName
         providerBadge.configure(text: providerText, tint: plan.isCloudSuggestion ? theme.warning : theme.inkSecondary)
 
         let badgeStack = NSStackView(views: [originBadge, providerBadge])
@@ -331,17 +331,17 @@ public final class GhostDiffWindowController: NSWindowController {
         }
 
         NSLayoutConstraint.activate([
-            badgeStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 11),
-            badgeStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-
-            originIconBg.topAnchor.constraint(equalTo: root.topAnchor, constant: 40),
+            originIconBg.topAnchor.constraint(equalTo: root.topAnchor, constant: 34),
             originIconBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             originIconBg.widthAnchor.constraint(equalToConstant: 36),
             originIconBg.heightAnchor.constraint(equalToConstant: 36),
 
+            badgeStack.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            badgeStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
             titleLabel.topAnchor.constraint(equalTo: originIconBg.topAnchor, constant: -1),
             titleLabel.leadingAnchor.constraint(equalTo: originIconBg.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: badgeStack.leadingAnchor, constant: -10),
 
             summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
@@ -413,8 +413,9 @@ public final class GhostDiffWindowController: NSWindowController {
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
         originBadge.configure(text: plan.origin.displayTitle, tint: theme.accent)
-        let providerText = plan.isCloudSuggestion ? "云端模型 · \(plan.providerName)" : "本地引擎 · \(plan.providerName)"
+        let providerText = plan.isCloudSuggestion ? "云端 · \(plan.providerName)" : plan.providerName
         providerBadge.configure(text: providerText, tint: plan.isCloudSuggestion ? theme.warning : theme.inkSecondary)
+        scrollView.applyThemeToScrollers()
         originIconBg.backgroundColor = theme.accentSoft
         originIconView.contentTintColor = theme.accent
         titleLabel.textColor = theme.inkPrimary
@@ -704,10 +705,11 @@ private final class GhostDiffRowCell: NSTableCellView {
         confLabel.stringValue = "\(Int((op.confidence * 100).rounded()))%"
         confLabel.textColor = theme.inkTertiary
 
-        let rowAlpha: CGFloat = op.isApproved ? 1.0 : 0.45
-        for v: NSView in [iconView, pathLabel, rationaleLabel, kindBadge, confLabel] {
-            v.alphaValue = rowAlpha
+        for v: NSView in [iconView, kindBadge, confLabel] {
+            v.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 0.65 : 0.45)
         }
+        pathLabel.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 0.88 : 0.45)
+        rationaleLabel.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 1.0 : 0.45)
         needsLayout = true
     }
 }

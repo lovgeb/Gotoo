@@ -985,8 +985,22 @@ public actor SemanticIndexStore {
             }
         }
 
-        let sortedCats = catCounts.map { (label: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
-        let topParts = sortedCats.prefix(3).map { "\($0.count) 个\($0.label)" }
+        let categoryOrder = ["文件夹", "文档", "代码", "图片", "音视频", "压缩包", "其他"]
+        let sortedCats = catCounts
+            .map { (label: $0.key, count: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                let li = categoryOrder.firstIndex(of: lhs.label) ?? categoryOrder.count
+                let ri = categoryOrder.firstIndex(of: rhs.label) ?? categoryOrder.count
+                if li != ri { return li < ri }
+                return lhs.label < rhs.label
+            }
+        var topParts = sortedCats.prefix(3).map { "\($0.count) 个\($0.label)" }
+        let shownCount = sortedCats.prefix(3).reduce(0) { $0 + $1.count }
+        let overflowCount = max(0, fileURLs.count - shownCount)
+        if overflowCount > 0 {
+            topParts.append("其余 \(overflowCount) 项")
+        }
         var text = topParts.isEmpty ? "空目录" : "含 " + topParts.joined(separator: "、")
         if recentCount > 0 {
             text += " · 近 7 天更新 \(recentCount) 项"

@@ -30,6 +30,29 @@ public enum ViewMode: String, CaseIterable, Codable, Sendable {
         case .spatial: return "空间语义视图 (⌘5)"
         }
     }
+
+    public var shortcutActionID: ShortcutActionID {
+        switch self {
+        case .list: return .viewList
+        case .icons: return .viewIcons
+        case .gallery: return .viewGallery
+        case .columns: return .viewColumns
+        case .spatial: return .viewSpatial
+        }
+    }
+
+    @MainActor
+    public func liveToolTip() -> String {
+        let base: String
+        switch self {
+        case .list: base = "列表视图"
+        case .icons: base = "图标视图"
+        case .gallery: base = "画廊视图"
+        case .columns: base = "分栏视图"
+        case .spatial: base = "空间语义视图"
+        }
+        return GotooTooltipController.tooltipText(base, action: shortcutActionID)
+    }
 }
 
 public enum SortKey: String, CaseIterable, Codable, Sendable {
@@ -675,6 +698,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var formattedSize: String {
         if isDirectory && !isPackage { return "—" }
         guard let fileSize else { return "—" }
+        if fileSize < 1000 { return "\(fileSize) B" }
         return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
     }
 
@@ -764,6 +788,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     public var windowFrame: SavedWindowFrame?
     public var showSidebar: Bool
     public var sidebarWidth: Double
+    public var sidebarCompactRail: Bool
     public var showPreview: Bool
     public var previewWidth: Double
     public var rightPanelMode: RightPanelMode
@@ -774,6 +799,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
         windowFrame: SavedWindowFrame? = nil,
         showSidebar: Bool = true,
         sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth),
+        sidebarCompactRail: Bool = false,
         showPreview: Bool = true,
         previewWidth: Double = Double(DesignTokens.previewDefaultWidth),
         rightPanelMode: RightPanelMode = .preview,
@@ -783,6 +809,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
         self.windowFrame = windowFrame
         self.showSidebar = showSidebar
         self.sidebarWidth = sidebarWidth
+        self.sidebarCompactRail = sidebarCompactRail
         self.showPreview = showPreview
         self.previewWidth = previewWidth
         self.rightPanelMode = rightPanelMode
@@ -791,7 +818,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case windowFrame, showSidebar, sidebarWidth, showPreview, previewWidth, rightPanelMode, showStash, activeTabIndex
+        case windowFrame, showSidebar, sidebarWidth, sidebarCompactRail, showPreview, previewWidth, rightPanelMode, showStash, activeTabIndex
     }
 
     public init(from decoder: Decoder) throws {
@@ -799,6 +826,7 @@ public struct WorkspaceWindowLayout: Codable, Hashable, Sendable {
         windowFrame = try c.decodeIfPresent(SavedWindowFrame.self, forKey: .windowFrame)
         showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? true
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
+        sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         showPreview = try c.decodeIfPresent(Bool.self, forKey: .showPreview) ?? true
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
         rightPanelMode = try c.decodeIfPresent(RightPanelMode.self, forKey: .rightPanelMode) ?? .preview
@@ -945,12 +973,12 @@ public struct WorkspaceChangeSummary: Equatable, Sendable {
 
     public var shortDescription: String {
         guard hasChanges else { return "已同步" }
-        if tabDelta > 0 { return "新增 \(tabDelta) 个标签页" }
-        if tabDelta < 0 { return "关闭 \(-tabDelta) 个标签页" }
-        if paneLayoutChanged { return "窗格布局已变动" }
-        if windowLayoutChanged { return "窗口布局已变动" }
-        if pathOrViewChanged { return "路径或视图已变动" }
-        return "布局已变动"
+        if tabDelta > 0 { return "+\(tabDelta) 标签" }
+        if tabDelta < 0 { return "-\(-tabDelta) 标签" }
+        if paneLayoutChanged { return "分栏变动" }
+        if windowLayoutChanged { return "布局变动" }
+        if pathOrViewChanged { return "路径变动" }
+        return "已变动"
     }
 }
 

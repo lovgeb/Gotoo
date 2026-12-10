@@ -14,6 +14,7 @@ public final class BatchRenameWindowController: NSWindowController {
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
 
     private let presetPopUp = GotooPopUpButton(frame: .zero)
+    private let delPresetBtn = GotooPillButton(title: "删除预置", style: .destructive)
     private let modePopUp = GotooPopUpButton(frame: .zero)
     private let extCheck = GotooCheckBox(title: "含扩展名", isChecked: false)
 
@@ -41,7 +42,7 @@ public final class BatchRenameWindowController: NSWindowController {
     private let rulesCard = GotooCardView(frame: .zero)
     private let previewCard = GotooCardView(frame: .zero)
     private let previewTable = NSTableView(frame: .zero)
-    private let previewScroll = NSScrollView(frame: .zero)
+    private let previewScroll = GotooScrollView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private let applyButton = GotooPillButton(title: "执行重命名", style: .accent)
@@ -136,7 +137,6 @@ public final class BatchRenameWindowController: NSWindowController {
         savePresetBtn.target = self
         savePresetBtn.action = #selector(savePreset)
 
-        let delPresetBtn = GotooPillButton(title: "删除预置", style: .destructive)
         delPresetBtn.controlSize = .small
         delPresetBtn.target = self
         delPresetBtn.action = #selector(deletePreset)
@@ -189,9 +189,9 @@ public final class BatchRenameWindowController: NSWindowController {
         findField.frame = NSRect(x: 70, y: 3, width: 230, height: 28)
         let repLbl = makeLbl("替换", x: 306, y: 8, w: 38)
         repLbl.tag = 201
-        replaceField.frame = NSRect(x: 350, y: 3, width: max(120, cardW - 444), height: 28)
+        replaceField.frame = NSRect(x: 350, y: 3, width: max(120, cardW - 424), height: 28)
         replaceField.autoresizingMask = [.width]
-        regexCheck.frame = NSRect(x: cardW - 84, y: 7, width: 70, height: 20)
+        regexCheck.frame = NSRect(x: cardW - 64, y: 7, width: 50, height: 20)
         regexCheck.autoresizingMask = [.minXMargin]
         for v: NSView in [findLbl, findField, repLbl, replaceField, regexCheck] { ctxFindReplaceRow.addSubview(v) }
         rc.addSubview(ctxFindReplaceRow)
@@ -297,6 +297,8 @@ public final class BatchRenameWindowController: NSWindowController {
 
         previewTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         previewTable.selectionHighlightStyle = .none
+        previewTable.gridStyleMask = [.solidHorizontalGridLineMask]
+        previewTable.gridColor = theme.hairline.scalingAlpha(by: 0.45)
         previewTable.addTableColumn(c1)
         previewTable.addTableColumn(c2)
 
@@ -425,8 +427,10 @@ public final class BatchRenameWindowController: NSWindowController {
         presets = RenamePresetStore.loadAll()
         if presets.isEmpty {
             presetPopUp.setItems(["无已存预置"], selectedIndex: 0)
+            delPresetBtn.isEnabled = false
         } else {
             presetPopUp.setItems(presets.map(\.name), selectedIndex: 0)
+            delPresetBtn.isEnabled = true
         }
     }
 
@@ -647,13 +651,13 @@ extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegat
             label = tf
         }
         let theme = AppState.shared.resolvedTheme
-        label.stringValue = isNew ? item.new : item.old
         let changed = (item.old != item.new)
+        label.stringValue = isNew ? (changed ? "→ \(item.new)" : item.new) : item.old
         if isNew && duplicateNames.contains(item.new) {
             label.textColor = theme.danger
             label.font = DesignTokens.fontMedium(12)
         } else if !changed {
-            label.textColor = theme.inkTertiary
+            label.textColor = isNew ? theme.inkTertiary : theme.inkSecondary
             label.font = DesignTokens.fontSmall(12)
         } else if isNew {
             label.textColor = theme.accent

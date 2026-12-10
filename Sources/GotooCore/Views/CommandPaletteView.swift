@@ -46,7 +46,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private let searchIcon = NSImageView()
     private let searchField = NSTextField(frame: .zero)
     private let divider = HairlineView(frame: .zero)
-    private let scrollView = NSScrollView(frame: .zero)
+    private let scrollView = GotooScrollView(frame: .zero)
+    private let bottomFade = BottomFadeScrimView(frame: .zero)
     private let table = NSTableView(frame: .zero)
     private let emptyLabel = NSTextField(labelWithString: "未找到匹配的结果")
     private let footerDivider = HairlineView(frame: .zero)
@@ -60,6 +61,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             defer: false
         )
         setup()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     private func setup() {
@@ -108,6 +113,17 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+
+        bottomFade.isHidden = true
 
         emptyLabel.font = DesignTokens.fontBody(13)
         emptyLabel.alignment = .center
@@ -116,7 +132,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         footerHintLabel.font = DesignTokens.fontMicro(10.5)
         footerHintLabel.alignment = .center
 
-        for v: NSView in [searchIcon, searchField, divider, scrollView, emptyLabel, footerDivider, footerHintLabel] {
+        for v: NSView in [searchIcon, searchField, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
             container.innerContentView.addSubview(v)
         }
         contentView = container
@@ -134,12 +150,32 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         searchField.frame = NSRect(x: 40, y: h - 37, width: max(100, w - 56), height: 22)
         divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
         scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
+        bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 14)
         let contentW = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : w
         table.tableColumns.first?.width = contentW
         table.frame = NSRect(x: 0, y: 0, width: contentW, height: max(table.frame.height, scrollView.contentSize.height))
         emptyLabel.frame = NSRect(x: 20, y: 30 + max(0, h - 80) / 2, width: w - 40, height: 20)
         footerDivider.frame = NSRect(x: 0, y: 28, width: w, height: 0.5)
         footerHintLabel.frame = NSRect(x: 14, y: 6, width: max(60, w - 28), height: 16)
+        updateBottomFadeVisibility()
+    }
+
+    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
+        updateBottomFadeVisibility()
+    }
+
+    private func updateBottomFadeVisibility() {
+        if container.isUsingLiquidGlass {
+            bottomFade.isHidden = true
+            return
+        }
+        guard !filtered.isEmpty, table.numberOfRows > 0, scrollView.frame.height > 20 else {
+            bottomFade.isHidden = true
+            return
+        }
+        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY + 6
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        bottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
     public func applyTheme() {
@@ -153,7 +189,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         footerDivider.lineColor = theme.hairline
         footerHintLabel.textColor = theme.inkTertiary
         emptyLabel.textColor = theme.inkTertiary
+        bottomFade.baseColor = theme.surfaceRaised
+        scrollView.applyThemeToScrollers()
         table.reloadData()
+        updateBottomFadeVisibility()
     }
 
     public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
@@ -325,9 +364,18 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
 
         // 3.5 多窗格分屏布局
         for layout in PaneLayout.allCases {
+            let layoutSub: String
+            switch layout {
+            case .single: layoutSub = "切换为单窗格浏览视图"
+            case .vertical: layoutSub = "左右双栏并排布局"
+            case .horizontal: layoutSub = "上下双栏堆叠布局"
+            case .topOneBottomTwo: layoutSub = "上方单窗格 + 下方双栏三分屏"
+            case .topTwoBottomOne: layoutSub = "上方双栏 + 下方单窗格三分屏"
+            case .quartered: layoutSub = "2×2 四窗格网格布局"
+            }
             list.append(Command(
                 title: "窗格布局：\(layout.displayName)",
-                subtitle: "切换为 \(layout.paneCount) 窗格布局",
+                subtitle: layoutSub,
                 icon: layout.symbol,
                 shortcut: "",
                 payload: .layout(layout)
@@ -488,6 +536,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             table.scrollRowToVisible(0)
         }
+        updateBottomFadeVisibility()
     }
 
     private func mergeFilteredWithSemantic(query q: String) {
@@ -515,6 +564,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         if !filtered.isEmpty && table.selectedRow < 0 {
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
+        updateBottomFadeVisibility()
     }
 
     private func buildIntentCommandIfApplicable(for q: String) -> Command? {
@@ -684,7 +734,7 @@ private final class PaletteCellView: NSTableCellView {
         titleLabel.stringValue = command.title
         titleLabel.textColor = theme.inkPrimary
         subLabel.stringValue = command.subtitle
-        subLabel.textColor = theme.inkSecondary
+        subLabel.textColor = theme.inkTertiary
         badge.text = command.shortcut
         badge.isHighlighted = isSelected
         needsLayout = true

@@ -17,7 +17,7 @@ public final class StashShelfView: NSView {
 
     private let cardContainer = BackgroundView(frame: .zero)
     private let titleLabel = NSTextField(labelWithString: "暂存架")
-    private let scrollView = NSScrollView()
+    private let scrollView = GotooScrollView()
     private let stackView = NSStackView()
     private let emptyHint = NSTextField(labelWithString: "拖拽文件到此处，或右键「添加到暂存架」，跨目录统一处理")
 
@@ -94,6 +94,7 @@ public final class StashShelfView: NSView {
         cardContainer.borderWidth = isDropHighlighted ? 1.8 : 0.75
         titleLabel.textColor = theme.inkSecondary
         emptyHint.textColor = theme.inkTertiary
+        scrollView.applyThemeToScrollers()
         for btn in [copyHereBtn, moveHereBtn, compressBtn, clearBtn, pasteClipBtn, renameBtn, hashBtn, shareBtn] {
             btn.needsDisplay = true
         }
@@ -108,17 +109,30 @@ public final class StashShelfView: NSView {
         let h = cardFrame.height
         titleLabel.frame = NSRect(x: 12, y: (h - 14) / 2, width: 46, height: 14)
 
+        let secondaryButtons: [GotooPillButton] = [shareBtn, hashBtn, renameBtn, pasteClipBtn]
+        let showSecondary = w >= 580
+        for btn in secondaryButtons {
+            btn.isHidden = !showSecondary
+        }
+
         var rx = w - 10
-        let buttons: [(GotooPillButton, CGFloat)] = [
-            (clearBtn, 46),
-            (shareBtn, 26),
-            (hashBtn, 26),
-            (renameBtn, 32),
-            (compressBtn, 56),
-            (moveHereBtn, 90),
-            (copyHereBtn, 90),
-            (pasteClipBtn, 26),
-        ]
+        let buttons: [(GotooPillButton, CGFloat)] = showSecondary
+            ? [
+                (clearBtn, 46),
+                (shareBtn, 26),
+                (hashBtn, 26),
+                (renameBtn, 32),
+                (compressBtn, 56),
+                (moveHereBtn, 90),
+                (copyHereBtn, 90),
+                (pasteClipBtn, 26),
+            ]
+            : [
+                (clearBtn, 46),
+                (compressBtn, 56),
+                (moveHereBtn, 90),
+                (copyHereBtn, 90),
+            ]
         for (btn, bw) in buttons {
             rx -= bw
             btn.frame = NSRect(x: rx, y: (h - 24) / 2, width: bw, height: 24)

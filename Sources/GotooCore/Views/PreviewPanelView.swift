@@ -19,15 +19,17 @@ public final class PreviewPanelView: NSView {
     private var sizeToken = UUID()
     nonisolated(unsafe) private var sizeCancellationToken: CancellationToken?
 
-    private let shadowHost = NSView(frame: .zero)
-    private let cardContainer = NSView(frame: .zero)
-    private let innerRimLayer = CALayer()
+    private let shadowHost = ShadowCardHostView(frame: .zero)
+    private let cardContainer = InnerRimCardView(frame: .zero)
     private let headerIcon = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "预览检查器")
-    private let subtitleLabel = NSTextField(labelWithString: "选中文件或文件夹以查看详情")
+    private let titleLabel = NSTextField(labelWithString: "检查器")
+    private let subtitleLabel = NSTextField(labelWithString: "未选择项目")
     private let quickLookContainer = BackgroundView(frame: .zero)
     private var quickLook: QLPreviewView?
     private let fallbackImageView = NSImageView()
+    private let emptyPreviewBox = NSView(frame: .zero)
+    private let emptyPreviewIcon = NSImageView()
+    private let emptyPreviewLabel = NSTextField(labelWithString: "选择项目以预览")
     private let lazyPreviewBox = NSView(frame: .zero)
     private let lazyCloudIcon = NSImageView()
     private let lazyStatusLabel = NSTextField(wrappingLabelWithString: "")
@@ -36,7 +38,8 @@ public final class PreviewPanelView: NSView {
     // 内联文本/代码片段预览卡
     private let codeCard = BackgroundView(frame: .zero)
     private let codeHeaderLabel = NSTextField(labelWithString: "")
-    private let codeScroll = NSScrollView(frame: .zero)
+    private let codeScroll = GotooScrollView(frame: .zero)
+    private let codeBottomFade = BottomFadeScrimView(frame: .zero)
     private let codeDocView = FlippedCodeDocView(frame: .zero)
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -53,13 +56,27 @@ public final class PreviewPanelView: NSView {
     private let pathRow = MetaRowView(key: "路径")
 
     private let tagBar = NSStackView()
-    private let clearTagBtn = GotooPillButton(title: "清除", style: .ghost, tooltip: "清除颜色标签")
+    private var dotButtons: [(button: GotooHoverButton, color: NSColor)] = []
+    private let clearTagBtn = GotooPillButton(title: "清除", style: .ghost, tooltip: "清除标签")
     private let actionBar = NSStackView()
-    private let openBtn = GotooPillButton(title: "打开", symbol: "arrow.up.forward.square", style: .neutral, tooltip: "打开选中项目")
+    private let openBtn = GotooPillButton(title: "打开", symbol: "arrow.up.forward.square", style: .neutral, tooltip: "打开 (⌘O)")
     private let qlBtn = GotooPillButton(title: "预览", symbol: "eye", style: .neutral, tooltip: "快速查看 (Space)")
-    private let infoBtn = GotooPillButton(title: "", symbol: "info.circle", style: .neutral, compactIconOnly: true, tooltip: "显示简介 (⌘I)")
-    private let hashBtn = GotooPillButton(title: "", symbol: "number", style: .neutral, compactIconOnly: true, tooltip: "计算哈希 (⌥⌘H)")
-    private let similarBtn = GotooPillButton(title: "", symbol: "sparkles", style: .neutral, compactIconOnly: true, tooltip: "查找视觉相似或语义相关文件")
+    private let infoBtn = GotooPillButton(title: "", symbol: "info.circle", style: .neutral, compactIconOnly: true, tooltip: "简介 (⌘I)")
+    private let hashBtn = GotooPillButton(title: "", symbol: "number", style: .neutral, compactIconOnly: true, tooltip: "哈希 (⌥⌘H)")
+    private let similarBtn = GotooPillButton(title: "", symbol: "sparkles", style: .neutral, compactIconOnly: true, tooltip: "查找相似文件")
+    private var actionIconWidthConstraints: [NSLayoutConstraint] = []
+    private var openQlEqualWidthConstraint: NSLayoutConstraint?
+    private var quickLookTopWithHeaderConstraint: NSLayoutConstraint?
+    private var quickLookTopNoHeaderConstraint: NSLayoutConstraint?
+    private var isCompactInspector = false
+
+    public var isCompactInspectorMode: Bool { isCompactInspector }
+    public var isHeaderVisible: Bool { !headerIcon.isHidden && !titleLabel.isHidden && !subtitleLabel.isHidden }
+    public var isActionBarCompactIconOnly: Bool { openBtn.compactIconOnly }
+    public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
+    public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
+    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
+    public var cardContainerBounds: NSRect { cardContainer.bounds }
 
     /// 无头截图模式禁用 QLPreviewView 渲染避免系统沙盒/WindowServer 挂起，改用高分缩略图与文本代码预览。
     public var disableLiveQuickLookView: Bool = false
@@ -72,6 +89,7 @@ public final class PreviewPanelView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         sizeCancellationToken?.cancel()
     }
 
@@ -79,21 +97,13 @@ public final class PreviewPanelView: NSView {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.wantsLayer = true
-        shadowHost.layer?.masksToBounds = false
-        shadowHost.layer?.cornerRadius = DesignTokens.paneCornerRadius
+        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
         shadowHost.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shadowHost)
 
-        cardContainer.wantsLayer = true
-        cardContainer.layer?.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.layer?.masksToBounds = true
+        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
         cardContainer.translatesAutoresizingMaskIntoConstraints = false
         shadowHost.addSubview(cardContainer)
-
-        innerRimLayer.cornerRadius = max(0, DesignTokens.paneCornerRadius - 0.75)
-        innerRimLayer.borderWidth = 0.75
-        cardContainer.layer?.addSublayer(innerRimLayer)
 
         headerIcon.imageScaling = .scaleProportionallyUpOrDown
         titleLabel.font = DesignTokens.fontTitle(14)
@@ -107,6 +117,17 @@ public final class PreviewPanelView: NSView {
         fallbackImageView.imageScaling = .scaleProportionallyUpOrDown
         fallbackImageView.translatesAutoresizingMaskIntoConstraints = false
         quickLookContainer.addSubview(fallbackImageView)
+
+        emptyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
+        emptyPreviewIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: "未选择项目")
+        emptyPreviewIcon.imageScaling = .scaleProportionallyUpOrDown
+        emptyPreviewIcon.translatesAutoresizingMaskIntoConstraints = false
+        emptyPreviewLabel.alignment = .center
+        emptyPreviewLabel.font = DesignTokens.fontSmall(11.5)
+        emptyPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyPreviewBox.addSubview(emptyPreviewIcon)
+        emptyPreviewBox.addSubview(emptyPreviewLabel)
+        quickLookContainer.addSubview(emptyPreviewBox)
 
         lazyPreviewBox.isHidden = true
         lazyPreviewBox.translatesAutoresizingMaskIntoConstraints = false
@@ -149,10 +170,21 @@ public final class PreviewPanelView: NSView {
         codeScroll.hasVerticalScroller = true
         codeScroll.drawsBackground = false
         codeScroll.borderType = .noBorder
+        codeScroll.contentView.postsBoundsChangedNotifications = true
         codeScroll.translatesAutoresizingMaskIntoConstraints = false
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleCodeScrollChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: codeScroll.contentView
+        )
+
+        codeBottomFade.isHidden = true
+        codeBottomFade.translatesAutoresizingMaskIntoConstraints = false
 
         codeCard.addSubview(codeHeaderLabel)
         codeCard.addSubview(codeScroll)
+        codeCard.addSubview(codeBottomFade)
         quickLookContainer.addSubview(codeCard)
 
         NSLayoutConstraint.activate([
@@ -160,6 +192,21 @@ public final class PreviewPanelView: NSView {
             fallbackImageView.centerYAnchor.constraint(equalTo: quickLookContainer.centerYAnchor),
             fallbackImageView.widthAnchor.constraint(lessThanOrEqualTo: quickLookContainer.widthAnchor, constant: -24),
             fallbackImageView.heightAnchor.constraint(lessThanOrEqualTo: quickLookContainer.heightAnchor, constant: -24),
+
+            emptyPreviewBox.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
+            emptyPreviewBox.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
+            emptyPreviewBox.trailingAnchor.constraint(equalTo: quickLookContainer.trailingAnchor),
+            emptyPreviewBox.bottomAnchor.constraint(equalTo: quickLookContainer.bottomAnchor),
+
+            emptyPreviewIcon.centerXAnchor.constraint(equalTo: emptyPreviewBox.centerXAnchor),
+            emptyPreviewIcon.centerYAnchor.constraint(equalTo: emptyPreviewBox.centerYAnchor, constant: -12),
+            emptyPreviewIcon.widthAnchor.constraint(equalToConstant: 26),
+            emptyPreviewIcon.heightAnchor.constraint(equalToConstant: 26),
+
+            emptyPreviewLabel.topAnchor.constraint(equalTo: emptyPreviewIcon.bottomAnchor, constant: 8),
+            emptyPreviewLabel.leadingAnchor.constraint(greaterThanOrEqualTo: emptyPreviewBox.leadingAnchor, constant: 12),
+            emptyPreviewLabel.trailingAnchor.constraint(lessThanOrEqualTo: emptyPreviewBox.trailingAnchor, constant: -12),
+            emptyPreviewLabel.centerXAnchor.constraint(equalTo: emptyPreviewBox.centerXAnchor),
 
             lazyPreviewBox.topAnchor.constraint(equalTo: quickLookContainer.topAnchor),
             lazyPreviewBox.leadingAnchor.constraint(equalTo: quickLookContainer.leadingAnchor),
@@ -190,7 +237,12 @@ public final class PreviewPanelView: NSView {
             codeScroll.topAnchor.constraint(equalTo: codeHeaderLabel.bottomAnchor, constant: 4),
             codeScroll.leadingAnchor.constraint(equalTo: codeCard.leadingAnchor, constant: 4),
             codeScroll.trailingAnchor.constraint(equalTo: codeCard.trailingAnchor, constant: -4),
-            codeScroll.bottomAnchor.constraint(equalTo: codeCard.bottomAnchor, constant: -4),
+            codeScroll.bottomAnchor.constraint(equalTo: codeCard.bottomAnchor, constant: -6),
+
+            codeBottomFade.leadingAnchor.constraint(equalTo: codeScroll.leadingAnchor),
+            codeBottomFade.trailingAnchor.constraint(equalTo: codeScroll.trailingAnchor),
+            codeBottomFade.bottomAnchor.constraint(equalTo: codeScroll.bottomAnchor),
+            codeBottomFade.heightAnchor.constraint(equalToConstant: 12),
 
             codeLabel.topAnchor.constraint(equalTo: codeDocView.topAnchor, constant: 6),
             codeLabel.leadingAnchor.constraint(equalTo: codeDocView.leadingAnchor, constant: 6),
@@ -224,9 +276,10 @@ public final class PreviewPanelView: NSView {
         for pair in FileService.standardTagPalette {
             let dotBtn = GotooHoverButton(title: "", target: self, action: #selector(tagClicked(_:)))
             dotBtn.isBordered = false
-            dotBtn.toolTip = "标记为「\(pair.name)」"
+            dotBtn.toolTip = pair.name
             dotBtn.identifier = NSUserInterfaceItemIdentifier(pair.name)
             dotBtn.image = circleImage(color: pair.color, size: 13)
+            dotButtons.append((dotBtn, pair.color))
             tagBar.addArrangedSubview(dotBtn)
         }
         clearTagBtn.font = DesignTokens.fontMicro(10)
@@ -257,24 +310,31 @@ public final class PreviewPanelView: NSView {
         }
         openBtn.horizontalPadding = 8
         qlBtn.horizontalPadding = 8
-        for iconBtn in [infoBtn, hashBtn, similarBtn] {
+        actionIconWidthConstraints = [infoBtn, hashBtn, similarBtn].map { iconBtn in
             iconBtn.horizontalPadding = 6
             iconBtn.symbolPointSize = 11.5
-            NSLayoutConstraint.activate([
-                iconBtn.widthAnchor.constraint(equalToConstant: 28),
-                iconBtn.heightAnchor.constraint(equalToConstant: 26),
-            ])
+            let w = iconBtn.widthAnchor.constraint(equalToConstant: 28)
+            let h = iconBtn.heightAnchor.constraint(equalToConstant: 26)
+            NSLayoutConstraint.activate([w, h])
+            return w
         }
+        let eqWidth = openBtn.widthAnchor.constraint(equalTo: qlBtn.widthAnchor)
+        openQlEqualWidthConstraint = eqWidth
         NSLayoutConstraint.activate([
             openBtn.heightAnchor.constraint(equalToConstant: 26),
             qlBtn.heightAnchor.constraint(equalToConstant: 26),
-            openBtn.widthAnchor.constraint(equalTo: qlBtn.widthAnchor),
+            eqWidth,
         ])
 
         for v: NSView in [headerIcon, titleLabel, subtitleLabel, quickLookContainer, metaCard, tagBar, actionBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             cardContainer.addSubview(v)
         }
+
+        let topWithHeader = quickLookContainer.topAnchor.constraint(equalTo: headerIcon.bottomAnchor, constant: 10)
+        let topNoHeader = quickLookContainer.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12)
+        quickLookTopWithHeaderConstraint = topWithHeader
+        quickLookTopNoHeaderConstraint = topNoHeader
 
         NSLayoutConstraint.activate([
             shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
@@ -300,10 +360,10 @@ public final class PreviewPanelView: NSView {
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
 
-            quickLookContainer.topAnchor.constraint(equalTo: headerIcon.bottomAnchor, constant: 10),
+            topNoHeader,
             quickLookContainer.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             quickLookContainer.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
-            quickLookContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            quickLookContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
 
             metaCard.topAnchor.constraint(equalTo: quickLookContainer.bottomAnchor, constant: 10),
             metaCard.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
@@ -319,15 +379,78 @@ public final class PreviewPanelView: NSView {
             actionBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -12),
         ])
 
+        setHeaderVisible(false)
+        updateTagBarEnabled(false)
         applyTheme()
     }
 
+    private func setHeaderVisible(_ visible: Bool) {
+        headerIcon.isHidden = !visible
+        titleLabel.isHidden = !visible
+        subtitleLabel.isHidden = !visible
+        if visible {
+            quickLookTopNoHeaderConstraint?.isActive = false
+            quickLookTopWithHeaderConstraint?.isActive = true
+        } else {
+            quickLookTopWithHeaderConstraint?.isActive = false
+            quickLookTopNoHeaderConstraint?.isActive = true
+        }
+    }
+
     public override func layout() {
+        let cardW = bounds.width > 20 ? max(0, bounds.width - DesignTokens.windowEdgeMargin) : cardContainer.bounds.width
+        if cardW > 20 {
+            let compact = cardW < 246
+            if compact != isCompactInspector {
+                isCompactInspector = compact
+                applyCompactInspectorMode(compact)
+            }
+        }
         super.layout()
-        let r = DesignTokens.paneCornerRadius
-        innerRimLayer.frame = cardContainer.bounds.insetBy(dx: 0.75, dy: 0.75)
-        shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
         syncCodeDocumentSize()
+    }
+
+    private func applyCompactInspectorMode(_ compact: Bool) {
+        if compact {
+            tagBar.spacing = 4
+            for pair in dotButtons {
+                pair.button.image = circleImage(color: pair.color, size: 11)
+            }
+            clearTagBtn.symbolName = "xmark"
+            clearTagBtn.symbolPointSize = 9.5
+            clearTagBtn.compactIconOnly = true
+            clearTagBtn.horizontalPadding = 4
+
+            for c in actionIconWidthConstraints { c.isActive = false }
+            openQlEqualWidthConstraint?.isActive = false
+            actionBar.distribution = .fillEqually
+            openBtn.compactIconOnly = true
+            openBtn.horizontalPadding = 5
+            qlBtn.compactIconOnly = true
+            qlBtn.horizontalPadding = 5
+            for iconBtn in [infoBtn, hashBtn, similarBtn] {
+                iconBtn.horizontalPadding = 5
+            }
+        } else {
+            tagBar.spacing = 6
+            for pair in dotButtons {
+                pair.button.image = circleImage(color: pair.color, size: 13)
+            }
+            clearTagBtn.symbolName = nil
+            clearTagBtn.compactIconOnly = false
+            clearTagBtn.horizontalPadding = 6
+
+            actionBar.distribution = .fill
+            for c in actionIconWidthConstraints { c.isActive = true }
+            openQlEqualWidthConstraint?.isActive = true
+            openBtn.compactIconOnly = false
+            openBtn.horizontalPadding = 8
+            qlBtn.compactIconOnly = false
+            qlBtn.horizontalPadding = 8
+            for iconBtn in [infoBtn, hashBtn, similarBtn] {
+                iconBtn.horizontalPadding = 6
+            }
+        }
     }
 
     private func syncCodeDocumentSize() {
@@ -335,6 +458,21 @@ public final class PreviewPanelView: NSView {
         codeLabel.preferredMaxLayoutWidth = max(120, w - 12)
         let fitting = codeLabel.fittingSize
         codeDocView.frame = NSRect(x: 0, y: 0, width: w, height: max(codeScroll.contentSize.height, fitting.height + 12))
+        updateCodeBottomFade()
+    }
+
+    @objc private func handleCodeScrollChanged(_ notification: Notification) {
+        updateCodeBottomFade()
+    }
+
+    private func updateCodeBottomFade() {
+        guard !codeCard.isHidden, codeScroll.frame.height > 20 else {
+            codeBottomFade.isHidden = true
+            return
+        }
+        let contentMaxY = codeDocView.frame.height
+        let visibleMaxY = codeScroll.contentView.bounds.maxY
+        codeBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
     public func applyTheme() {
@@ -348,14 +486,18 @@ public final class PreviewPanelView: NSView {
         cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
         cardContainer.layer?.borderWidth = 0.75
         cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
-        innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
 
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.textColor = theme.inkSecondary
         quickLookContainer.backgroundColor = theme.surfaceBackground
         quickLookContainer.borderColor = theme.hairline
+        emptyPreviewIcon.contentTintColor = theme.inkTertiary.withAlphaComponent(0.55)
+        emptyPreviewLabel.textColor = theme.inkTertiary
         codeCard.backgroundColor = theme.surfaceBackground
         codeCard.borderColor = theme.hairline
+        codeScroll.applyThemeToScrollers()
+        codeBottomFade.baseColor = theme.surfaceBackground
         codeHeaderLabel.textColor = theme.inkTertiary
         codeLabel.textColor = theme.inkPrimary
         lazyCloudIcon.contentTintColor = theme.inkSecondary
@@ -365,6 +507,7 @@ public final class PreviewPanelView: NSView {
         for row in [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow] {
             row.applyTheme()
         }
+        updateTagBarEnabled(!currentEntries.isEmpty)
         for btn in [downloadPreviewBtn, clearTagBtn, openBtn, qlBtn, infoBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
@@ -379,11 +522,13 @@ public final class PreviewPanelView: NSView {
         currentEntries = entries
 
         guard !entries.isEmpty else {
-            titleLabel.stringValue = "预览检查器"
-            subtitleLabel.stringValue = "选中项目以查看属性与预览"
+            setHeaderVisible(false)
+            titleLabel.stringValue = "检查器"
+            subtitleLabel.stringValue = "未选择项目"
             headerIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
             fallbackImageView.image = nil
-            fallbackImageView.isHidden = false
+            fallbackImageView.isHidden = true
+            emptyPreviewBox.isHidden = false
             lazyPreviewBox.isHidden = true
             codeCard.isHidden = true
             quickLook?.isHidden = true
@@ -398,6 +543,7 @@ public final class PreviewPanelView: NSView {
             modifiedRow.setValue("—")
             createdRow.setValue("—")
             pathRow.setValue("—")
+            updateTagBarEnabled(false)
             openBtn.isEnabled = false
             qlBtn.isEnabled = false
             infoBtn.isEnabled = false
@@ -405,6 +551,10 @@ public final class PreviewPanelView: NSView {
             similarBtn.isEnabled = false
             return
         }
+
+        setHeaderVisible(true)
+        emptyPreviewBox.isHidden = true
+        updateTagBarEnabled(true)
 
         if entries.count > 1 {
             titleLabel.stringValue = "已选择 \(entries.count) 个项目"
@@ -428,7 +578,7 @@ public final class PreviewPanelView: NSView {
             permRow.isHidden = true
             modifiedRow.setValue("—")
             createdRow.setValue("—")
-            pathRow.setValue(entries[0].parent?.path ?? "—")
+            pathRow.setValue(entries[0].parent.map { Self.displayPath(for: $0) } ?? "—")
             openBtn.isEnabled = false
             qlBtn.isEnabled = true
             infoBtn.isEnabled = false
@@ -451,7 +601,7 @@ public final class PreviewPanelView: NSView {
         }
         modifiedRow.setValue(entry.formattedDate)
         createdRow.setValue(entry.formattedCreatedDate)
-        pathRow.setValue(entry.url.isFileURL ? entry.url.path : entry.url.absoluteString)
+        pathRow.setValue(Self.displayPath(for: entry.url))
 
         let showCloudMeta = (entry.cloudSyncState != nil || entry.isRemote)
         if showCloudMeta {
@@ -618,6 +768,28 @@ public final class PreviewPanelView: NSView {
             quickLookContainer.addSubview(ql)
             quickLook = ql
         }
+    }
+
+    private static func displayPath(for url: URL) -> String {
+        guard url.isFileURL else { return url.absoluteString }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = url.path
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
+    }
+
+    private func updateTagBarEnabled(_ enabled: Bool) {
+        let isDark = AppState.shared.resolvedTheme.isDark
+        let dotAlpha: CGFloat = enabled ? 1.0 : (isDark ? 0.36 : 0.48)
+        for pair in dotButtons {
+            pair.button.isEnabled = enabled
+            pair.button.alphaValue = dotAlpha
+        }
+        clearTagBtn.isEnabled = enabled
+        clearTagBtn.alphaValue = enabled ? 1.0 : (isDark ? 0.45 : 0.56)
     }
 
     private func circleImage(color: NSColor, size: CGFloat) -> NSImage {

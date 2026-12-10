@@ -21,14 +21,16 @@ public final class ArchiveInspectorWindowController: NSWindowController {
     private let tableView = NSTableView(frame: .zero)
     private let dividerLine = HairlineView(frame: .zero)
     private let previewTitleLabel = NSTextField(labelWithString: "选择文件预览内容")
-    private let previewTextScroll = NSScrollView(frame: .zero)
+    private let previewHeaderDivider = HairlineView(frame: .zero)
+    private let previewTextScroll = GotooScrollView(frame: .zero)
     private let previewDocView = FlippedArchiveDocView(frame: .zero)
     private let previewTextLabel = NSTextField(wrappingLabelWithString: "")
     private let previewImageView = NSImageView(frame: .zero)
 
-    private let extractSelHereBtn = GotooPillButton(title: "提取所选到当前目录", symbol: "tray.and.arrow.down", style: .neutral)
-    private let extractSelToBtn = GotooPillButton(title: "提取所选到…", symbol: "folder.badge.plus", style: .neutral)
-    private let extractAllBtn = GotooPillButton(title: "全部解压到此处", symbol: "archivebox", style: .accent)
+    private let selectionSummaryLabel = NSTextField(labelWithString: "")
+    private let extractSelHereBtn = GotooPillButton(title: "解压所选到当前目录", symbol: "tray.and.arrow.down", style: .neutral)
+    private let extractSelToBtn = GotooPillButton(title: "解压所选到…", symbol: "folder.badge.plus", style: .neutral)
+    private let extractAllBtn = GotooPillButton(title: "全部解压到当前目录", symbol: "archivebox", style: .accent)
 
     public init(archiveURL: URL) {
         self.archiveURL = archiveURL.standardizedFileURL
@@ -91,7 +93,9 @@ public final class ArchiveInspectorWindowController: NSWindowController {
 
         let fileCount = allEntries.filter { !$0.isDirectory }.count
         let totalBytes = allEntries.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.uncompressedSize }
-        let formatted = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        let formatted = totalBytes < 1000
+            ? "\(totalBytes) B"
+            : ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
         statsLabel.stringValue = trimmed.isEmpty
             ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
             : "匹配 \(displayedEntries.count) 项"
@@ -127,7 +131,7 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             self?.reloadDisplayedEntries()
         }
 
-        for v: NSView in [upBtn, pathLabel, statsLabel, searchField, mainCard, extractSelHereBtn, extractSelToBtn, extractAllBtn] {
+        for v: NSView in [upBtn, pathLabel, statsLabel, searchField, mainCard, selectionSummaryLabel, extractSelHereBtn, extractSelToBtn, extractAllBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -136,7 +140,8 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         col.width = 480
         col.resizingMask = .autoresizingMask
         tableView.addTableColumn(col)
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.style = .plain
+        tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
         tableView.rowHeight = 36
@@ -146,21 +151,26 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
 
-        let tableScroll = NSScrollView(frame: .zero)
+        let tableScroll = GotooScrollView(frame: .zero)
         tableScroll.documentView = tableView
         tableScroll.hasVerticalScroller = true
         tableScroll.drawsBackground = false
         tableScroll.borderType = .noBorder
 
-        previewTitleLabel.font = DesignTokens.fontMedium(12)
+        previewTitleLabel.font = DesignTokens.fontMedium(12.5)
         previewTitleLabel.textColor = theme.inkPrimary
         previewTitleLabel.lineBreakMode = .byTruncatingMiddle
+        previewHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
 
         previewTextLabel.isSelectable = true
-        previewTextLabel.font = DesignTokens.fontMonoDigits(11.5)
+        previewTextLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
         previewTextLabel.textColor = theme.inkPrimary
         previewTextLabel.lineBreakMode = .byWordWrapping
         previewTextLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        selectionSummaryLabel.font = DesignTokens.fontSmall(11.5)
+        selectionSummaryLabel.textColor = theme.inkSecondary
+        selectionSummaryLabel.lineBreakMode = .byTruncatingTail
 
         previewDocView.translatesAutoresizingMaskIntoConstraints = false
         previewDocView.addSubview(previewTextLabel)
@@ -183,7 +193,7 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         previewImageView.isHidden = true
 
         let mc = mainCard.contentContainer
-        for v: NSView in [tableScroll, dividerLine, previewTitleLabel, previewTextScroll, previewImageView] {
+        for v: NSView in [tableScroll, dividerLine, previewTitleLabel, previewHeaderDivider, previewTextScroll, previewImageView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             mc.addSubview(v)
         }
@@ -231,15 +241,24 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             previewTitleLabel.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 14),
             previewTitleLabel.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -14),
 
-            previewTextScroll.topAnchor.constraint(equalTo: previewTitleLabel.bottomAnchor, constant: 8),
+            previewHeaderDivider.topAnchor.constraint(equalTo: previewTitleLabel.bottomAnchor, constant: 8),
+            previewHeaderDivider.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor),
+            previewHeaderDivider.trailingAnchor.constraint(equalTo: mc.trailingAnchor),
+            previewHeaderDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            previewTextScroll.topAnchor.constraint(equalTo: previewHeaderDivider.bottomAnchor, constant: 8),
             previewTextScroll.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 12),
             previewTextScroll.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -12),
             previewTextScroll.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -10),
 
-            previewImageView.topAnchor.constraint(equalTo: previewTitleLabel.bottomAnchor, constant: 12),
+            previewImageView.topAnchor.constraint(equalTo: previewHeaderDivider.bottomAnchor, constant: 10),
             previewImageView.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 14),
             previewImageView.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -14),
             previewImageView.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -14),
+
+            selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractAllBtn.centerYAnchor),
+            selectionSummaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractSelHereBtn.leadingAnchor, constant: -12),
 
             extractAllBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             extractAllBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -257,9 +276,13 @@ public final class ArchiveInspectorWindowController: NSWindowController {
     }
 
     private func updateActionButtons() {
-        let hasSel = !tableView.selectedRowIndexes.isEmpty
+        let selCount = tableView.selectedRowIndexes.count
+        let hasSel = selCount > 0
         extractSelHereBtn.isEnabled = hasSel
         extractSelToBtn.isEnabled = hasSel
+        selectionSummaryLabel.stringValue = hasSel
+            ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
+            : "当前目录 \(displayedEntries.count) 项"
     }
 
     private func updatePreviewForSelection() {
@@ -366,6 +389,10 @@ public final class ArchiveInspectorWindowController: NSWindowController {
 extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int { displayedEntries.count }
 
+    public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        ArchiveRowView()
+    }
+
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let entry = displayedEntries[safe: row] else { return nil }
         let cell = Reuse.cell(tableView, ArchiveRowCell.self)
@@ -422,11 +449,47 @@ private final class ArchiveRowCell: NSTableCellView {
         if entry.isDirectory {
             metaLabel.stringValue = "文件夹"
         } else {
-            let sz = ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)
-            metaLabel.stringValue = "\(sz) · \(entry.modifiedText)"
+            let sz = entry.uncompressedSize < 1000
+                ? "\(entry.uncompressedSize) B"
+                : ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)
+            let dateTxt = Self.formatArchiveDate(entry.modifiedText)
+            metaLabel.stringValue = dateTxt.isEmpty ? sz : "\(sz) · \(dateTxt)"
         }
         metaLabel.textColor = theme.inkTertiary
         needsLayout = true
+    }
+
+    private static let archiveDateInFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d HH:mm"
+        return f
+    }()
+
+    private static let archiveDateOutFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f
+    }()
+
+    private static func formatArchiveDate(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let dt = archiveDateInFormatter.date(from: trimmed) {
+            return archiveDateOutFormatter.string(from: dt)
+        }
+        return trimmed
+    }
+}
+
+@MainActor
+private final class ArchiveRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let visibleW = min(bounds.width, enclosingScrollView?.contentSize.width ?? bounds.width)
+        let pill = NSRect(x: 6, y: 2, width: max(20, visibleW - 12), height: max(10, bounds.height - 4))
+        theme.rowSelected.setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
     }
 }
 

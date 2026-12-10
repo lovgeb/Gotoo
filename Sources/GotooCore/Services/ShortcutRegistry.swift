@@ -5,12 +5,18 @@ import Foundation
 public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case openPreferences
     case newTab
+    case reopenClosedTab
     case closeTab
+    case nextTab
+    case previousTab
     case newFolder
     case newFile
     case newFolderWithSelection
+    case openSelected
     case quickLook
     case showInfo
+    case showOriginal
+    case emptyTrash
     case undo
     case redo
     case cut
@@ -53,8 +59,18 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case goBack
     case goForward
     case goUp
+    case goHome
+    case goDesktop
+    case goDocuments
+    case goDownloads
+    case goApplications
+    case goUtilities
+    case goComputer
     case refresh
     case focusPath
+    case zoomIn
+    case zoomOut
+    case zoomReset
     case connectServer
     case connectCloudDrive
     case commandPalette
@@ -77,6 +93,13 @@ public struct KeyBinding: Codable, Hashable, Sendable {
 
     public var modifierFlags: NSEvent.ModifierFlags {
         NSEvent.ModifierFlags(rawValue: modifierFlagsRaw).intersection(Self.allowedMask)
+    }
+
+    public var menuKeyEquivalent: String {
+        if modifierFlags.contains(.shift) && keyEquivalent == "`" {
+            return "~"
+        }
+        return keyEquivalent
     }
 
     public init(key: String, modifiers: NSEvent.ModifierFlags = []) {
@@ -145,6 +168,32 @@ public struct KeyBinding: Codable, Hashable, Sendable {
         }
         return KeyBinding(key: key, modifiers: mods)
     }
+
+    public func matches(event: NSEvent) -> Bool {
+        guard !keyEquivalent.isEmpty else { return false }
+        let mods = event.modifierFlags.intersection(Self.allowedMask)
+        guard mods == modifierFlags else { return false }
+
+        switch event.keyCode {
+        case 51:
+            return keyEquivalent == "\u{8}" || keyEquivalent == "\u{7F}"
+        case 48:
+            return keyEquivalent == "\t"
+        case 126:
+            return keyEquivalent == "\u{F700}"
+        case 125:
+            return keyEquivalent == "\u{F701}"
+        case 123:
+            return keyEquivalent == "\u{F702}"
+        case 124:
+            return keyEquivalent == "\u{F703}"
+        case 50:
+            return keyEquivalent == "`" || keyEquivalent == "~"
+        default:
+            let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+            return !chars.isEmpty && (chars == keyEquivalent || chars == menuKeyEquivalent)
+        }
+    }
 }
 
 public struct ShortcutDescriptor: Sendable {
@@ -160,12 +209,18 @@ public enum ShortcutRegistry {
     public static let allDescriptors: [ShortcutDescriptor] = [
         // 文件与新建
         ShortcutDescriptor(action: .newTab, title: "新建标签页", category: "文件", defaultBinding: KeyBinding(key: "t", modifiers: [.command])),
+        ShortcutDescriptor(action: .reopenClosedTab, title: "重新打开关闭的标签页", category: "文件", defaultBinding: KeyBinding(key: "t", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .closeTab, title: "关闭标签页", category: "文件", defaultBinding: KeyBinding(key: "w", modifiers: [.command])),
+        ShortcutDescriptor(action: .nextTab, title: "下一个标签页", category: "文件", defaultBinding: KeyBinding(key: "]", modifiers: [.command, .shift])),
+        ShortcutDescriptor(action: .previousTab, title: "上一个标签页", category: "文件", defaultBinding: KeyBinding(key: "[", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .newFolder, title: "新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .newFile, title: "新建文件", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .newFolderWithSelection, title: "用所选新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .control])),
+        ShortcutDescriptor(action: .openSelected, title: "打开所选项目", category: "文件", defaultBinding: KeyBinding(key: "o", modifiers: [.command])),
         ShortcutDescriptor(action: .quickLook, title: "快速查看", category: "文件", defaultBinding: KeyBinding(key: " ", modifiers: [])),
         ShortcutDescriptor(action: .showInfo, title: "显示文件简介", category: "文件", defaultBinding: KeyBinding(key: "i", modifiers: [.command])),
+        ShortcutDescriptor(action: .showOriginal, title: "显示原身", category: "文件", defaultBinding: KeyBinding(key: "l", modifiers: [.control, .command])),
+        ShortcutDescriptor(action: .emptyTrash, title: "清倒废纸篓", category: "文件", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .openPreferences, title: "偏好设置", category: "文件", defaultBinding: KeyBinding(key: ",", modifiers: [.command])),
 
         // 编辑与选择
@@ -192,6 +247,9 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .viewGallery, title: "画廊视图", category: "视图", defaultBinding: KeyBinding(key: "3", modifiers: [.command])),
         ShortcutDescriptor(action: .viewColumns, title: "分栏视图", category: "视图", defaultBinding: KeyBinding(key: "4", modifiers: [.command])),
         ShortcutDescriptor(action: .viewSpatial, title: "空间视图", category: "视图", defaultBinding: KeyBinding(key: "5", modifiers: [.command])),
+        ShortcutDescriptor(action: .zoomIn, title: "放大图标", category: "视图", defaultBinding: KeyBinding(key: "=", modifiers: [.command])),
+        ShortcutDescriptor(action: .zoomOut, title: "缩小图标", category: "视图", defaultBinding: KeyBinding(key: "-", modifiers: [.command])),
+        ShortcutDescriptor(action: .zoomReset, title: "重置图标大小", category: "视图", defaultBinding: KeyBinding(key: "0", modifiers: [.command])),
         ShortcutDescriptor(action: .sortByName, title: "按名称排序", category: "排序", defaultBinding: KeyBinding(key: "1", modifiers: [.control, .command])),
         ShortcutDescriptor(action: .sortByKind, title: "按类型排序", category: "排序", defaultBinding: KeyBinding(key: "2", modifiers: [.control, .command])),
         ShortcutDescriptor(action: .sortByDate, title: "按修改时间排序", category: "排序", defaultBinding: KeyBinding(key: "3", modifiers: [.control, .command])),
@@ -215,6 +273,13 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .goBack, title: "后退", category: "导航", defaultBinding: KeyBinding(key: "[", modifiers: [.command])),
         ShortcutDescriptor(action: .goForward, title: "前进", category: "导航", defaultBinding: KeyBinding(key: "]", modifiers: [.command])),
         ShortcutDescriptor(action: .goUp, title: "上一级目录", category: "导航", defaultBinding: KeyBinding(key: "\u{F700}", modifiers: [.command])),
+        ShortcutDescriptor(action: .goHome, title: "个人主目录", category: "导航", defaultBinding: KeyBinding(key: "h", modifiers: [.command, .shift])),
+        ShortcutDescriptor(action: .goDesktop, title: "桌面", category: "导航", defaultBinding: KeyBinding(key: "d", modifiers: [.control, .command])),
+        ShortcutDescriptor(action: .goDocuments, title: "文稿", category: "导航", defaultBinding: KeyBinding(key: "o", modifiers: [.command, .shift])),
+        ShortcutDescriptor(action: .goDownloads, title: "下载", category: "导航", defaultBinding: KeyBinding(key: "l", modifiers: [.command, .option])),
+        ShortcutDescriptor(action: .goApplications, title: "应用程序", category: "导航", defaultBinding: KeyBinding(key: "a", modifiers: [.command, .shift])),
+        ShortcutDescriptor(action: .goUtilities, title: "实用工具", category: "导航", defaultBinding: KeyBinding(key: "u", modifiers: [.command, .shift])),
+        ShortcutDescriptor(action: .goComputer, title: "电脑 (根目录)", category: "导航", defaultBinding: KeyBinding(key: "c", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .refresh, title: "刷新", category: "导航", defaultBinding: KeyBinding(key: "r", modifiers: [.command])),
         ShortcutDescriptor(action: .focusPath, title: "前往路径", category: "导航", defaultBinding: KeyBinding(key: "g", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .connectServer, title: "连接服务器", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .shift])),
@@ -271,5 +336,15 @@ public enum ShortcutRegistry {
             }
         }
         return nil
+    }
+}
+
+public extension NSMenuItem {
+    @MainActor
+    func applyShortcut(_ actionID: ShortcutActionID) {
+        let binding = AppState.shared.binding(for: actionID)
+        guard !binding.keyEquivalent.isEmpty else { return }
+        self.keyEquivalent = binding.menuKeyEquivalent
+        self.keyEquivalentModifierMask = binding.modifierFlags
     }
 }

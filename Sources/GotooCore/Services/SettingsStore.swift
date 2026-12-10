@@ -54,6 +54,7 @@ public struct UserSettings: Codable, Sendable {
 
     public var defaultViewMode: ViewMode = .list
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
+    public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
     public var showSidebar: Bool = true
     public var showPreview: Bool = true
@@ -93,7 +94,7 @@ public struct UserSettings: Codable, Sendable {
         case showFileExtensions, confirmDelete, sameVolumeMove
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
-        case defaultViewMode, sidebarWidth, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders
+        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders
         case bookmarks, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
@@ -147,6 +148,7 @@ public struct UserSettings: Codable, Sendable {
 
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
+        sidebarCompactRail = try c.decodeIfPresent(Bool.self, forKey: .sidebarCompactRail) ?? false
         previewWidth = try c.decodeIfPresent(Double.self, forKey: .previewWidth) ?? Double(DesignTokens.previewDefaultWidth)
         showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? true
         showPreview = try c.decodeIfPresent(Bool.self, forKey: .showPreview) ?? true

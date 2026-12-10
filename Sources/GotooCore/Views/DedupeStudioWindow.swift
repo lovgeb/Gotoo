@@ -17,18 +17,18 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     private let headerLabel = NSTextField(labelWithString: "")
-    private let thresholdLabel = NSTextField(labelWithString: "视觉相似度阈值: 86%")
+    private let thresholdLabel = NSTextField(labelWithString: "视觉相似度阈值：86%")
     private let thresholdSlider = NSSlider(value: 86, minValue: 75, maxValue: 99, target: nil, action: nil)
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
     private let recursiveSwitch = GotooToggleSwitch(isOn: false)
     private let recursiveLabel = NSTextField(labelWithString: "包含子目录")
 
     private let listCard = GotooCardView(frame: .zero)
-    private let scrollView = NSScrollView(frame: .zero)
+    private let scrollView = GotooScrollView(frame: .zero)
     private let table = NSTableView(frame: .zero)
     private let statusLabel = NSTextField(labelWithString: "")
     private let cancelBtn = GotooPillButton(title: "关闭", style: .neutral)
-    private let sendToDiffBtn = GotooPillButton(title: "送入 Ghost-Diff 废纸篓", symbol: "trash", style: .accent)
+    private let sendToDiffBtn = GotooPillButton(title: "预览并移入废纸篓", symbol: "trash", style: .accent)
 
     public init(directory: URL, precomputedGroups: [DuplicateGroup]? = nil) {
         self.targetDirectory = directory
@@ -68,6 +68,12 @@ public final class DedupeStudioWindowController: NSWindowController {
         thresholdLabel.font = DesignTokens.fontMonoDigits(11.5)
         thresholdLabel.textColor = theme.inkSecondary
 
+        thresholdSlider.cell = AccentFillSliderCell()
+        thresholdSlider.minValue = 75
+        thresholdSlider.maxValue = 99
+        thresholdSlider.doubleValue = 86
+        thresholdSlider.isContinuous = true
+        thresholdSlider.trackFillColor = theme.accent
         thresholdSlider.target = self
         thresholdSlider.action = #selector(sliderChanged)
 
@@ -161,7 +167,7 @@ public final class DedupeStudioWindowController: NSWindowController {
 
     @objc private func sliderChanged() {
         let val = Int(thresholdSlider.doubleValue.rounded())
-        thresholdLabel.stringValue = "视觉相似度阈值: \(val)%"
+        thresholdLabel.stringValue = "视觉相似度阈值：\(val)%"
     }
 
     @objc private func rescanClicked() {
@@ -246,7 +252,7 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[safe: row] {
         case .header: return 28
-        case .item, .none: return 42
+        case .item, .none: return 54
         }
     }
 
@@ -259,7 +265,7 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
             return cell
         case .item(_, _, let item):
             let cell = Reuse.cell(tableView, DedupeItemCell.self)
-            cell.configure(item: item, rowIndex: row, target: self, action: #selector(toggleTrashItem(_:)), theme: theme)
+            cell.configure(item: item, rowIndex: row, isLastRow: row == rows.count - 1, target: self, action: #selector(toggleTrashItem(_:)), theme: theme)
             return cell
         case .none:
             return nil
@@ -281,7 +287,7 @@ private final class DedupeHeaderCell: NSTableCellView {
 
     override func layout() {
         super.layout()
-        titleLbl.frame = NSRect(x: 10, y: 5, width: max(80, bounds.width - 20), height: 18)
+        titleLbl.frame = NSRect(x: 14, y: 5, width: max(80, bounds.width - 28), height: 18)
     }
 
     func configure(group: DuplicateGroup, theme: ResolvedTheme) {
@@ -294,17 +300,24 @@ private final class DedupeHeaderCell: NSTableCellView {
 @MainActor
 private final class DedupeItemCell: NSTableCellView {
     private let check = GotooCheckBox(title: "", isChecked: false)
+    private let thumbView = NSImageView()
     private let nameLbl = NSTextField(labelWithString: "")
     private let metaLbl = NSTextField(labelWithString: "")
     private let badge = GotooStatusBadge(frame: .zero)
+    private let divider = HairlineView(frame: .zero)
+    private var currentURL: URL?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        thumbView.wantsLayer = true
+        thumbView.layer?.cornerRadius = 6
+        thumbView.layer?.masksToBounds = true
+        thumbView.imageScaling = .scaleProportionallyUpOrDown
         nameLbl.font = DesignTokens.fontBody(12.5)
         nameLbl.lineBreakMode = .byTruncatingMiddle
         metaLbl.font = DesignTokens.fontSmall(10.5)
         metaLbl.lineBreakMode = .byTruncatingTail
-        for v: NSView in [check, nameLbl, metaLbl, badge] {
+        for v: NSView in [check, thumbView, nameLbl, metaLbl, badge, divider] {
             addSubview(v)
         }
     }
@@ -314,31 +327,85 @@ private final class DedupeItemCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        check.frame = NSRect(x: 16, y: 13, width: 18, height: 16)
-        badge.frame = NSRect(x: w - 108, y: 12, width: 94, height: 18)
-        nameLbl.frame = NSRect(x: 42, y: 20, width: max(120, w - 160), height: 17)
-        metaLbl.frame = NSRect(x: 42, y: 4, width: max(120, w - 160), height: 14)
+        check.frame = NSRect(x: 14, y: 19, width: 18, height: 16)
+        thumbView.frame = NSRect(x: 40, y: 7, width: 40, height: 40)
+        let badgeW = max(84, badge.intrinsicContentSize.width)
+        badge.frame = NSRect(x: w - 14 - badgeW, y: 18, width: badgeW, height: 18)
+        let textX: CGFloat = 90
+        let textW = max(120, badge.frame.minX - textX - 12)
+        nameLbl.frame = NSRect(x: textX, y: 27, width: textW, height: 17)
+        metaLbl.frame = NSRect(x: textX, y: 8, width: textW, height: 14)
+        divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 14), height: 0.5)
     }
 
-    func configure(item: DuplicateGroup.Item, rowIndex: Int, target: AnyObject?, action: Selector, theme: ResolvedTheme) {
+    func configure(item: DuplicateGroup.Item, rowIndex: Int, isLastRow: Bool, target: AnyObject?, action: Selector, theme: ResolvedTheme) {
         check.isChecked = item.selectedForTrash
         check.tag = rowIndex
         check.target = target
         check.action = action
+        divider.isHidden = isLastRow
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
 
-        nameLbl.stringValue = item.url.lastPathComponent
-        nameLbl.textColor = item.selectedForTrash ? theme.danger : theme.inkPrimary
+        let url = item.url
+        currentURL = url
+        let entry = FileEntry(url: url, isDirectory: false, fileSize: item.sizeBytes)
+        thumbView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 40)
+        ThumbnailService.shared.thumbnail(for: entry, size: 80) { [weak self] img in
+            guard let self, self.currentURL == url else { return }
+            self.thumbView.image = img
+        }
 
-        let sizeStr = ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
+        let name = url.lastPathComponent
+        if item.selectedForTrash {
+            let attr = NSAttributedString(string: name, attributes: [
+                .font: DesignTokens.fontBody(12.5),
+                .foregroundColor: theme.inkSecondary,
+                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+            ])
+            nameLbl.attributedStringValue = attr
+        } else {
+            nameLbl.attributedStringValue = NSAttributedString(string: name, attributes: [
+                .font: DesignTokens.fontBody(12.5),
+                .foregroundColor: theme.inkPrimary,
+            ])
+        }
+
+        let sizeStr = item.sizeBytes < 1000
+            ? "\(item.sizeBytes) B"
+            : ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""
-        metaLbl.stringValue = "\(sizeStr)\(dims) · \(item.url.deletingLastPathComponent().lastPathComponent)/"
+        metaLbl.stringValue = "\(sizeStr)\(dims) · \(url.deletingLastPathComponent().lastPathComponent)/"
         metaLbl.textColor = theme.inkSecondary
 
         if item.isRecommendedKeeper {
             badge.configure(text: "建议保留", tint: theme.success)
+        } else if item.selectedForTrash {
+            badge.configure(text: "移入废纸篓 · \(Int((item.similarity * 100).rounded()))%", tint: theme.danger)
         } else {
             badge.configure(text: "相似 \(Int((item.similarity * 100).rounded()))%", tint: theme.inkSecondary)
         }
         needsLayout = true
+    }
+}
+
+@MainActor
+private final class AccentFillSliderCell: NSSliderCell {
+    override func drawBar(inside rect: NSRect, flipped: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        let barH: CGFloat = 4
+        let barRect = NSRect(x: rect.minX, y: floor(rect.midY - barH * 0.5), width: rect.width, height: barH)
+        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: 2, yRadius: 2)
+        theme.controlPressed.setFill()
+        trackPath.fill()
+
+        let span = max(0.0001, maxValue - minValue)
+        let ratio = CGFloat(max(0, min(1, (doubleValue - minValue) / span)))
+        let fillW = barRect.width * ratio
+        if fillW > 1 {
+            let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: fillW, height: barH)
+            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 2, yRadius: 2)
+            (isEnabled ? theme.accent : theme.inkTertiary).setFill()
+            fillPath.fill()
+        }
     }
 }

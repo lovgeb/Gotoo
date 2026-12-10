@@ -7,6 +7,9 @@ public final class FileContextMenu: NSObject {
     public enum ContextAction {
         case open
         case openInNewTab
+        case showPackageContents
+        case showOriginal
+        case openWithOther
         case openInTerminal
         case openInEmbeddedTerminal
         case openInExternalTerminal
@@ -18,6 +21,7 @@ public final class FileContextMenu: NSObject {
         case copy
         case cut
         case paste
+        case copyTo
         case moveTo
         case copyToOtherPane
         case moveToOtherPane
@@ -47,9 +51,11 @@ public final class FileContextMenu: NSObject {
         case calculateHash
         case copyPath(PathCopyStyle)
         case revealInFinder
+        case share
         case showInfo
         case moveToTrash
         case deleteDirectly
+        case emptyTrash
         case refresh
         case addBookmark
         case sortBy(SortKey)
@@ -152,27 +158,34 @@ public final class FileContextMenu: NSObject {
         }
 
         if hasSel {
-            add(menu, "打开", #selector(actOpen), enabled: true)
+            let openTitle = entries.count > 1 ? "打开 \(entries.count) 个项目" : "打开"
+            add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
+            if single && entries[0].isPackage {
+                add(menu, "显示包内容", #selector(actShowPackageContents), enabled: true)
+            }
+            if single && (entries[0].isSymlink || FileService.isAliasFile(at: entries[0].url)) {
+                add(menu, "显示原身", #selector(actShowOriginal), enabled: true, actionID: .showOriginal)
+            }
             if single && entries[0].isDirectory {
                 add(menu, "在新标签页中打开", #selector(actOpenNewTab), enabled: true)
-                add(menu, "在终端中打开", #selector(actOpenTerminal), enabled: true)
+                add(menu, "在终端中打开", #selector(actOpenTerminal), enabled: true, actionID: .openTerminal)
                 if AppState.shared.settings.terminalLaunchMode == .embedded {
                     add(menu, "在外部终端中打开", #selector(actOpenExternalTerminal), enabled: true)
                 } else {
-                    add(menu, "在右栏内置终端打开", #selector(actOpenEmbeddedTerminal), enabled: true)
+                    add(menu, "在右栏内置终端打开", #selector(actOpenEmbeddedTerminal), enabled: true, actionID: .toggleRightTerminal)
                 }
                 add(menu, "在编辑器中打开", #selector(actOpenEditor), enabled: true)
             } else {
-                add(menu, "在终端中打开所在目录", #selector(actOpenTerminal), enabled: true)
+                add(menu, "在终端中打开所在目录", #selector(actOpenTerminal), enabled: true, actionID: .openTerminal)
                 if AppState.shared.settings.terminalLaunchMode == .embedded {
                     add(menu, "在外部终端中打开所在目录", #selector(actOpenExternalTerminal), enabled: true)
                 } else {
-                    add(menu, "在右栏内置终端打开所在目录", #selector(actOpenEmbeddedTerminal), enabled: true)
+                    add(menu, "在右栏内置终端打开所在目录", #selector(actOpenEmbeddedTerminal), enabled: true, actionID: .toggleRightTerminal)
                 }
                 add(menu, "在编辑器中打开", #selector(actOpenEditor), enabled: true)
             }
             addQuickLaunchSubmenu(to: menu)
-            add(menu, "快速查看 (空格)", #selector(actQuickLook), enabled: true)
+            add(menu, "快速查看", #selector(actQuickLook), enabled: true, actionID: .quickLook)
 
             let hasCloudOnly = entries.contains { !$0.isRemote && $0.cloudSyncState == .cloudOnly }
             let hasMaterialized = entries.contains { !$0.isRemote && $0.cloudSyncState == .materialized }
@@ -183,12 +196,14 @@ public final class FileContextMenu: NSObject {
                 add(menu, "移除本地下载", #selector(actCloudRemoveDownload), enabled: true)
             }
 
-            if single && !entries[0].isDirectory {
+            let canOpenWith = entries.allSatisfy { !$0.isEffectiveFolder && !$0.isRemote }
+            if canOpenWith {
                 let openWithItem = NSMenuItem(title: "打开方式", action: nil, keyEquivalent: "")
                 let sub = NSMenu()
-                let appURLs = cachedApplicationsToOpen(entries[0].url)
+                sub.autoenablesItems = false
+                let appURLs = commonApplicationsToOpen(entries)
                 if appURLs.isEmpty {
-                    let none = NSMenuItem(title: "无可用应用", action: nil, keyEquivalent: "")
+                    let none = NSMenuItem(title: "无推荐应用", action: nil, keyEquivalent: "")
                     none.isEnabled = false
                     sub.addItem(none)
                 } else {
@@ -196,27 +211,30 @@ public final class FileContextMenu: NSObject {
                         let name = appURL.deletingPathExtension().lastPathComponent
                         let ai = NSMenuItem(title: name, action: #selector(actOpenWithApp(_:)), keyEquivalent: "")
                         ai.target = self
-                        ai.representedObject = [entries[0].url, appURL]
+                        ai.representedObject = entries.map(\.url) + [appURL]
                         let icon = NSWorkspace.shared.icon(forFile: appURL.path)
                         icon.size = NSSize(width: 16, height: 16)
                         ai.image = icon
                         sub.addItem(ai)
                     }
                 }
+                sub.addItem(.separator())
+                add(sub, "其他应用…", #selector(actOpenWithOther), enabled: true)
                 openWithItem.submenu = sub
                 menu.addItem(openWithItem)
             }
 
             menu.addItem(.separator())
-            add(menu, "重命名", #selector(actRename), enabled: single)
-            add(menu, "批量重命名…", #selector(actBatchRename), enabled: entries.count > 1)
-            add(menu, "用所选新建文件夹", #selector(actNewFolderWithSel), enabled: true)
+            add(menu, "重命名", #selector(actRename), enabled: single, key: "\r", mods: [])
+            add(menu, "批量重命名…", #selector(actBatchRename), enabled: entries.count > 1, actionID: .batchRename)
+            add(menu, "用所选新建文件夹", #selector(actNewFolderWithSel), enabled: true, actionID: .newFolderWithSelection)
             add(menu, "添加到暂存架", #selector(actAddToStash), enabled: true)
 
             menu.addItem(.separator())
-            add(menu, "拷贝", #selector(actCopy), enabled: true)
-            add(menu, "剪切", #selector(actCut), enabled: true)
-            add(menu, "制作副本", #selector(actDuplicate), enabled: true)
+            add(menu, "拷贝", #selector(actCopy), enabled: true, actionID: .copy)
+            add(menu, "剪切", #selector(actCut), enabled: true, actionID: .cut)
+            add(menu, "制作副本", #selector(actDuplicate), enabled: true, actionID: .duplicate)
+            add(menu, "复制到…", #selector(actCopyTo), enabled: true)
             add(menu, "移动到…", #selector(actMoveTo), enabled: true)
             if hasOtherPane {
                 add(menu, "复制到另一窗格", #selector(actCopyOtherPane), enabled: true)
@@ -295,48 +313,52 @@ public final class FileContextMenu: NSObject {
             copyPathItem.submenu = copyPathSub
             menu.addItem(copyPathItem)
 
-            add(menu, "计算哈希值 (MD5 / SHA / CRC32)…", #selector(actCalcHash), enabled: single && !entries[0].isDirectory)
+            add(menu, "计算哈希值 (MD5 / SHA / CRC32)…", #selector(actCalcHash), enabled: single && !entries[0].isDirectory, actionID: .calcHash)
             add(menu, "在访达中显示", #selector(actReveal), enabled: true)
-            add(menu, "显示简介", #selector(actShowInfo), enabled: single)
+            add(menu, "共享…", #selector(actShare), enabled: true)
+            add(menu, single ? "显示简介" : "显示多项简介 (\(entries.count))", #selector(actShowInfo), enabled: true, actionID: .showInfo)
 
             menu.addItem(.separator())
             let aiItem = NSMenuItem(title: "AI 智能", action: nil, keyEquivalent: "")
             let aiSub = NSMenu()
-            add(aiSub, "整理所选或当前目录…", #selector(actAIOrganize), enabled: true)
+            add(aiSub, "整理所选或当前目录…", #selector(actAIOrganize), enabled: true, actionID: .aiOrganize)
             if single && entries[0].isImage {
                 add(aiSub, "查找视觉相似图片", #selector(actAIFindSimilar), enabled: true)
             } else {
                 add(aiSub, "查找语义关联文件", #selector(actAIFindSimilar), enabled: single)
             }
-            add(aiSub, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: true)
+            add(aiSub, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: true, actionID: .aiDedupe)
             add(aiSub, "AI 语义批量重命名…", #selector(actAISemanticRename), enabled: true)
             add(aiSub, "立即更新本地语义索引", #selector(actAIIndexFolder), enabled: true)
             aiItem.submenu = aiSub
             menu.addItem(aiItem)
 
             menu.addItem(.separator())
-            add(menu, "移到废纸篓", #selector(actTrash), enabled: true)
-            add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true)
+            add(menu, "移到废纸篓", #selector(actTrash), enabled: true, actionID: .moveToTrash)
+            add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true, actionID: .deleteDirectly)
         } else {
-            add(menu, "新建文件夹", #selector(actNewFolder), enabled: directory != nil)
+            add(menu, "新建文件夹", #selector(actNewFolder), enabled: directory != nil, actionID: .newFolder)
             addNewFileSubmenu(to: menu, enabled: directory != nil)
             add(menu, "在编辑器中打开当前目录", #selector(actOpenEditor), enabled: directory != nil)
             addQuickLaunchSubmenu(to: menu)
-            add(menu, "粘贴", #selector(actPaste), enabled: directory != nil && hasClipboard)
+            add(menu, "粘贴", #selector(actPaste), enabled: directory != nil && hasClipboard, actionID: .paste)
+            if let dir = directory, FileService.isTrashDirectory(dir) {
+                add(menu, "清倒废纸篓…", #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash)
+            }
             menu.addItem(.separator())
             add(menu, "添加当前目录到书签", #selector(actAddBookmark), enabled: directory != nil)
-            add(menu, "AI 整理当前目录…", #selector(actAIOrganize), enabled: directory != nil)
-            add(menu, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: directory != nil)
+            add(menu, "AI 整理当前目录…", #selector(actAIOrganize), enabled: directory != nil, actionID: .aiOrganize)
+            add(menu, "视觉与字节去重工作室…", #selector(actAIDedupe), enabled: directory != nil, actionID: .aiDedupe)
             add(menu, "立即更新当前目录语义索引", #selector(actAIIndexFolder), enabled: directory != nil)
-            add(menu, "反向选择", #selector(actInvertSelection), enabled: directory != nil)
-            add(menu, "在终端中打开当前目录", #selector(actOpenTerminal), enabled: directory != nil)
+            add(menu, "反向选择", #selector(actInvertSelection), enabled: directory != nil, actionID: .invertSelection)
+            add(menu, "在终端中打开当前目录", #selector(actOpenTerminal), enabled: directory != nil, actionID: .openTerminal)
             if AppState.shared.settings.terminalLaunchMode == .embedded {
                 add(menu, "在外部终端中打开当前目录", #selector(actOpenExternalTerminal), enabled: directory != nil)
             } else {
-                add(menu, "在右栏内置终端打开当前目录", #selector(actOpenEmbeddedTerminal), enabled: directory != nil)
+                add(menu, "在右栏内置终端打开当前目录", #selector(actOpenEmbeddedTerminal), enabled: directory != nil, actionID: .toggleRightTerminal)
             }
-            add(menu, "刷新", #selector(actRefresh), enabled: true)
-            add(menu, "切换多窗格布局", #selector(actToggleDualPane), enabled: true)
+            add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            add(menu, "切换多窗格布局", #selector(actToggleDualPane), enabled: true, actionID: .cycleLayout)
             menu.addItem(.separator())
             let activePane = pane ?? AppState.shared.activePane
             let settings = AppState.shared.settings
@@ -347,11 +369,18 @@ public final class FileContextMenu: NSObject {
             let sortItem = NSMenuItem(title: "排序方式", action: nil, keyEquivalent: "")
             let sortSub = NSMenu()
             sortSub.autoenablesItems = false
+            let sortShortcutMap: [SortKey: ShortcutActionID] = [
+                .name: .sortByName,
+                .kind: .sortByKind,
+                .date: .sortByDate,
+                .size: .sortBySize,
+            ]
             for key in SortKey.allCases {
                 let si = NSMenuItem(title: key.rawValue, action: #selector(actSort(_:)), keyEquivalent: "")
                 si.target = self
                 si.representedObject = key.rawValue
                 si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)
+                if let aid = sortShortcutMap[key] { si.applyShortcut(aid) }
                 if key == currentSort { si.state = .on }
                 sortSub.addItem(si)
             }
@@ -417,6 +446,22 @@ public final class FileContextMenu: NSObject {
 
     private static var openWithCache: [String: (timestamp: TimeInterval, apps: [URL])] = [:]
 
+    private func commonApplicationsToOpen(_ entries: [FileEntry]) -> [URL] {
+        guard let first = entries.first else { return [] }
+        let primary = cachedApplicationsToOpen(first.url)
+        guard entries.count > 1 else { return primary }
+        var seenExts: Set<String> = [first.fileExtension.lowercased()]
+        var common = Set(primary.map { $0.standardizedFileURL.path })
+        for e in entries.dropFirst() {
+            let ext = e.fileExtension.lowercased()
+            if seenExts.insert(ext).inserted {
+                let paths = Set(cachedApplicationsToOpen(e.url).map { $0.standardizedFileURL.path })
+                common.formIntersection(paths)
+            }
+        }
+        return primary.filter { common.contains($0.standardizedFileURL.path) }
+    }
+
     private func cachedApplicationsToOpen(_ url: URL) -> [URL] {
         let key = url.pathExtension.isEmpty ? "__noext__" : url.pathExtension.lowercased()
         let now = ProcessInfo.processInfo.systemUptime
@@ -437,10 +482,22 @@ public final class FileContextMenu: NSObject {
         }
     }
 
-    private func add(_ menu: NSMenu, _ title: String, _ sel: Selector, enabled: Bool) {
-        let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+    private func add(
+        _ menu: NSMenu,
+        _ title: String,
+        _ sel: Selector,
+        enabled: Bool,
+        actionID: ShortcutActionID? = nil,
+        key: String = "",
+        mods: NSEvent.ModifierFlags = []
+    ) {
+        let item = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+        item.keyEquivalentModifierMask = mods
         item.target = self
         item.isEnabled = enabled
+        if let actionID {
+            item.applyShortcut(actionID)
+        }
         menu.addItem(item)
     }
 
@@ -460,7 +517,7 @@ public final class FileContextMenu: NSObject {
         if !templates.isEmpty {
             sub.addItem(.separator())
         }
-        add(sub, "自定义空白文件…", #selector(actNewFile), enabled: enabled)
+        add(sub, "自定义空白文件…", #selector(actNewFile), enabled: enabled, actionID: .newFile)
         rootItem.submenu = sub
         menu.addItem(rootItem)
     }
@@ -483,6 +540,9 @@ public final class FileContextMenu: NSObject {
 
     @objc private func actOpen() { onAction?(.open) }
     @objc private func actOpenNewTab() { onAction?(.openInNewTab) }
+    @objc private func actShowPackageContents() { onAction?(.showPackageContents) }
+    @objc private func actShowOriginal() { onAction?(.showOriginal) }
+    @objc private func actOpenWithOther() { onAction?(.openWithOther) }
     @objc private func actOpenTerminal() { onAction?(.openInTerminal) }
     @objc private func actOpenEmbeddedTerminal() { onAction?(.openInEmbeddedTerminal) }
     @objc private func actOpenExternalTerminal() { onAction?(.openInExternalTerminal) }
@@ -499,9 +559,11 @@ public final class FileContextMenu: NSObject {
     }
     @objc private func actQuickLook() { onAction?(.quickLook) }
     @objc private func actOpenWithApp(_ sender: NSMenuItem) {
-        guard let pair = sender.representedObject as? [URL], pair.count == 2 else { return }
+        guard let urls = sender.representedObject as? [URL], urls.count >= 2,
+              let appURL = urls.last else { return }
+        let fileURLs = Array(urls.dropLast())
         let cfg = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open([pair[0]], withApplicationAt: pair[1], configuration: cfg)
+        NSWorkspace.shared.open(fileURLs, withApplicationAt: appURL, configuration: cfg)
     }
     @objc private func actRename() { onAction?(.rename) }
     @objc private func actBatchRename() { onAction?(.batchRename) }
@@ -510,6 +572,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actCopy() { onAction?(.copy) }
     @objc private func actCut() { onAction?(.cut) }
     @objc private func actPaste() { onAction?(.paste) }
+    @objc private func actCopyTo() { onAction?(.copyTo) }
     @objc private func actMoveTo() { onAction?(.moveTo) }
     @objc private func actCopyOtherPane() { onAction?(.copyToOtherPane) }
     @objc private func actMoveOtherPane() { onAction?(.moveToOtherPane) }
@@ -556,9 +619,11 @@ public final class FileContextMenu: NSObject {
     @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }
     @objc private func actCopyURL() { onAction?(.copyPath(.fileURL)) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
+    @objc private func actShare() { onAction?(.share) }
     @objc private func actShowInfo() { onAction?(.showInfo) }
     @objc private func actTrash() { onAction?(.moveToTrash) }
     @objc private func actDeleteDirect() { onAction?(.deleteDirectly) }
+    @objc private func actEmptyTrash() { onAction?(.emptyTrash) }
     @objc private func actNewFolder() { onAction?(.newFolder) }
     @objc private func actNewFile() { onAction?(.newFile) }
     @objc private func actRefresh() { onAction?(.refresh) }

@@ -70,6 +70,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     // MARK: - 菜单构建（统一使用小写 keyEquivalent + 显式 modifierMask）
 
+    @discardableResult
+    public func buildMainMenuForTesting() -> NSMenu {
+        buildMainMenu()
+        return NSApp.mainMenu ?? NSMenu()
+    }
+
     private func buildMainMenu() {
         shortcutMenuItems.removeAll()
         let mainMenu = NSMenu()
@@ -80,6 +86,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         appMenu.addItem(makeItem("关于 Gotoo", #selector(showAbout)))
         appMenu.addItem(.separator())
         appMenu.addItem(makeItem("偏好设置…", #selector(openPreferences), key: ",", mods: [.command], actionID: .openPreferences))
+        appMenu.addItem(.separator())
+        appMenu.addItem(makeItem("清倒废纸篓…", #selector(emptyTrash), key: "\u{8}", mods: [.command, .shift], actionID: .emptyTrash))
         appMenu.addItem(.separator())
         appMenu.addItem(makeItem("隐藏 Gotoo", #selector(NSApplication.hide(_:)), key: "h", mods: [.command], target: NSApp))
         appMenu.addItem(makeItem("隐藏其他", #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: NSApp))
@@ -93,14 +101,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "文件")
         fileMenu.addItem(makeItem("新建标签页", #selector(newTab), key: "t", mods: [.command], actionID: .newTab))
+        fileMenu.addItem(makeItem("重新打开关闭的标签页", #selector(reopenClosedTab), key: "t", mods: [.command, .shift], actionID: .reopenClosedTab))
         fileMenu.addItem(makeItem("关闭标签页", #selector(closeTab), key: "w", mods: [.command], actionID: .closeTab))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeItem("新建文件夹", #selector(newFolder), key: "n", mods: [.command, .shift], actionID: .newFolder))
         fileMenu.addItem(makeItem("新建文件…", #selector(newFile), key: "n", mods: [.command, .option], actionID: .newFile))
         fileMenu.addItem(makeItem("用所选新建文件夹", #selector(newFolderWithSelection), key: "n", mods: [.command, .control], actionID: .newFolderWithSelection))
         fileMenu.addItem(.separator())
+        fileMenu.addItem(makeItem("打开", #selector(openSelected), key: "o", mods: [.command], actionID: .openSelected))
         fileMenu.addItem(makeItem("快速查看", #selector(quickLook), key: " ", mods: [], actionID: .quickLook))
         fileMenu.addItem(makeItem("显示简介", #selector(showInfo), key: "i", mods: [.command], actionID: .showInfo))
+        fileMenu.addItem(makeItem("显示原身", #selector(showOriginal), key: "l", mods: [.control, .command], actionID: .showOriginal))
+        fileMenu.addItem(makeItem("共享…", #selector(shareSelected)))
         fileMenu.addItem(.separator())
         fileMenu.addItem(makeItem("压缩为 ZIP", #selector(compressSelected)))
         fileMenu.addItem(makeItem("压缩选项…", #selector(compressWithOptions)))
@@ -145,6 +157,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             item.tag = idx
             viewMenu.addItem(item)
         }
+        viewMenu.addItem(.separator())
+        viewMenu.addItem(makeItem("放大图标", #selector(zoomInIcons), key: "=", mods: [.command], actionID: .zoomIn))
+        viewMenu.addItem(makeItem("缩小图标", #selector(zoomOutIcons), key: "-", mods: [.command], actionID: .zoomOut))
+        viewMenu.addItem(makeItem("重置图标大小", #selector(resetIconZoom), key: "0", mods: [.command], actionID: .zoomReset))
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeItem("切换窗格布局", #selector(cycleLayout), key: "d", mods: [.command], actionID: .cycleLayout))
         layoutSubMenu.removeAllItems()
@@ -292,6 +308,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(makeItem("上一级目录", #selector(goUp), key: "\u{F700}", mods: [.command], actionID: .goUp))
         goMenu.addItem(makeItem("刷新", #selector(refresh), key: "r", mods: [.command], actionID: .refresh))
         goMenu.addItem(.separator())
+        goMenu.addItem(makeItem("个人主目录", #selector(goHome), key: "h", mods: [.command, .shift], actionID: .goHome))
+        goMenu.addItem(makeItem("桌面", #selector(goDesktop), key: "d", mods: [.control, .command], actionID: .goDesktop))
+        goMenu.addItem(makeItem("文稿", #selector(goDocuments), key: "o", mods: [.command, .shift], actionID: .goDocuments))
+        goMenu.addItem(makeItem("下载", #selector(goDownloads), key: "l", mods: [.command, .option], actionID: .goDownloads))
+        goMenu.addItem(makeItem("应用程序", #selector(goApplications), key: "a", mods: [.command, .shift], actionID: .goApplications))
+        goMenu.addItem(makeItem("实用工具", #selector(goUtilities), key: "u", mods: [.command, .shift], actionID: .goUtilities))
+        goMenu.addItem(makeItem("电脑", #selector(goComputer), key: "c", mods: [.command, .shift], actionID: .goComputer))
+        goMenu.addItem(makeItem("废纸篓", #selector(goTrash)))
+        goMenu.addItem(.separator())
         goMenu.addItem(makeItem("前往路径…", #selector(focusPath), key: "g", mods: [.command, .shift], actionID: .focusPath))
         goMenu.addItem(makeItem("编辑地址栏", #selector(focusPath), key: "l", mods: [.command]))
         goMenu.addItem(makeItem("连接服务器…", #selector(connectServer), key: "k", mods: [.command, .shift], actionID: .connectServer))
@@ -330,6 +355,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         winMenu.addItem(makeItem("最小化", #selector(NSWindow.performMiniaturize(_:)), key: "m", mods: [.command], target: nil))
         winMenu.addItem(makeItem("缩放", #selector(NSWindow.performZoom(_:)), target: nil))
         winMenu.addItem(.separator())
+        winMenu.addItem(makeItem("下一个标签页", #selector(nextTab), key: "]", mods: [.command, .shift], actionID: .nextTab))
+        winMenu.addItem(makeItem("上一个标签页", #selector(previousTab), key: "[", mods: [.command, .shift], actionID: .previousTab))
+        winMenu.addItem(.separator())
         winMenu.addItem(makeItem("前置全部窗口", #selector(NSApplication.arrangeInFront(_:)), target: NSApp))
         winMenuItem.submenu = winMenu
         mainMenu.addItem(winMenuItem)
@@ -342,7 +370,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func applyShortcuts(from settings: UserSettings) {
         for (actionID, item) in shortcutMenuItems {
             let binding = ShortcutRegistry.effectiveBinding(for: actionID, custom: settings.customShortcuts)
-            item.keyEquivalent = binding.keyEquivalent
+            item.keyEquivalent = binding.menuKeyEquivalent
             item.keyEquivalentModifierMask = binding.modifierFlags
         }
     }
@@ -421,36 +449,87 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(toggleDarkMode) {
+        guard let action = menuItem.action else { return true }
+        if action == #selector(toggleDarkMode) {
             menuItem.title = state.resolvedTheme.isDark ? "切换为浅色模式" : "切换为深色模式"
             return true
         }
+
+        let editing = isEditingText
+        let pane = state.activePane
+        let sel = pane?.selectedEntries ?? []
+        let hasSel = !sel.isEmpty
+
+        if action == #selector(smartUndo) {
+            if editing && !isTerminalFocused {
+                menuItem.title = "撤销"
+                return true
+            }
+            if isTerminalFocused {
+                menuItem.title = "撤销"
+                return false
+            }
+            if let title = state.undoService.nextUndoTitle {
+                menuItem.title = "撤销「\(title)」"
+            } else {
+                menuItem.title = "撤销"
+            }
+            return state.undoService.canUndo
+        }
+        if action == #selector(smartRedo) {
+            if editing && !isTerminalFocused {
+                menuItem.title = "重做"
+                return true
+            }
+            if isTerminalFocused {
+                menuItem.title = "重做"
+                return false
+            }
+            if let title = state.undoService.nextRedoTitle {
+                menuItem.title = "重做「\(title)」"
+            } else {
+                menuItem.title = "重做"
+            }
+            return state.undoService.canRedo
+        }
+
         if isTerminalFocused {
             let terminalBlockedActions: Set<Selector> = [
                 #selector(moveToTrash),
                 #selector(deleteDirectly),
                 #selector(smartCut),
-                #selector(smartUndo),
-                #selector(smartRedo),
                 #selector(moveHere),
                 #selector(duplicateSelected),
                 #selector(renameSelected),
                 #selector(batchRename),
             ]
-            if let act = menuItem.action, terminalBlockedActions.contains(act) {
+            if terminalBlockedActions.contains(action) {
                 return false
             }
-            if menuItem.action == #selector(smartCopy) {
+            if action == #selector(smartCopy) {
                 return (NSApp.keyWindow?.firstResponder as? TerminalCanvasView)?.hasSelection ?? false
             }
-            if menuItem.action == #selector(smartPaste) {
+            if action == #selector(smartPaste) {
                 return NSPasteboard.general.string(forType: .string)?.isEmpty == false
             }
         }
-        if menuItem.action == #selector(quickLook) || menuItem.action == #selector(openQuickFilter) {
-            if isEditingText { return false }
+
+        if action == #selector(smartCopy) || action == #selector(smartCut) || action == #selector(smartSelectAll) {
+            if editing { return true }
+            if action == #selector(smartSelectAll) {
+                return !(pane?.entries.isEmpty ?? true)
+            }
+            return hasSel
+        }
+        if action == #selector(smartPaste) {
+            if editing { return true }
+            return state.clipboardService.hasItems
+        }
+
+        if action == #selector(quickLook) || action == #selector(openQuickFilter) {
+            if editing { return false }
             if let keyWin = NSApp.keyWindow {
-                if keyWin !== mainController?.window || keyWin.attachedSheet != nil {
+                if let mainWin = mainController?.window, keyWin !== mainWin || keyWin.attachedSheet != nil {
                     return false
                 }
                 if let resp = keyWin.firstResponder,
@@ -458,8 +537,63 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     return false
                 }
             }
+            if action == #selector(quickLook) { return hasSel }
+            return pane != nil
         }
-        return true
+
+        switch action {
+        case #selector(showInfo):
+            menuItem.title = sel.count > 1 ? "显示多项简介 (\(sel.count))" : "显示简介"
+            if !sel.isEmpty { return true }
+            return pane?.currentURL.isFileURL == true && pane?.activeServerID == nil && pane?.activeCloudAccountID == nil
+        case #selector(openSelected),
+             #selector(moveToTrash),
+             #selector(deleteDirectly),
+             #selector(newFolderWithSelection),
+             #selector(compressSelected),
+             #selector(compressWithOptions),
+             #selector(deselectAll),
+             #selector(invertSelection),
+             #selector(selectSameType),
+             #selector(duplicateSelected),
+             #selector(batchRename):
+            if action == #selector(batchRename) { return sel.count > 1 }
+            return hasSel
+        case #selector(renameSelected):
+            return sel.count == 1
+        case #selector(shareSelected):
+            return sel.contains { !$0.isRemote && $0.url.isFileURL }
+        case #selector(showOriginal):
+            guard sel.count == 1, let first = sel.first, !first.isRemote else { return false }
+            return first.isSymlink || FileService.isAliasFile(at: first.url)
+        case #selector(extractSelected), #selector(extractToFolder):
+            return sel.contains { $0.isArchive && !$0.isRemote }
+        case #selector(calcHash):
+            return sel.count == 1 && !sel[0].isDirectory && !sel[0].isRemote
+        case #selector(convertImages), #selector(rotateImageLeft), #selector(rotateImageRight):
+            return sel.contains { $0.isImage && !$0.isRemote }
+        case #selector(moveHere):
+            return state.clipboardService.hasItems
+        case #selector(emptyTrash):
+            return !FileService.trashContents().isEmpty
+        case #selector(goBack):
+            return pane?.canGoBack == true
+        case #selector(goForward):
+            return pane?.canGoForward == true
+        case #selector(goUp):
+            guard let pane else { return false }
+            if pane.activeCloudAccountID != nil { return pane.cloudBreadcrumbs.count > 1 }
+            if pane.activeServerID != nil { return (pane.remotePath ?? "/") != "/" }
+            return pane.currentURL.path != "/"
+        case #selector(reopenClosedTab):
+            return !state.closedTabs.isEmpty
+        case #selector(nextTab), #selector(previousTab):
+            return state.tabs.count > 1
+        case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
+            return pane?.viewMode == .icons
+        default:
+            return true
+        }
     }
 
     @objc private func smartUndo() {
@@ -491,12 +625,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func openPreferences() { mainController?.showPreferences() }
     @objc private func newTab() { mainController?.newTab() }
+    @objc private func reopenClosedTab() { mainController?.reopenClosedTab() }
     @objc private func closeTab() { mainController?.closeCurrentTab() }
+    @objc private func nextTab() { mainController?.selectNextTab() }
+    @objc private func previousTab() { mainController?.selectPreviousTab() }
     @objc private func newFolder() { mainController?.newFolder() }
     @objc private func newFile() { mainController?.newFile() }
     @objc private func newFolderWithSelection() { mainController?.newFolderWithSelection() }
+    @objc private func openSelected() { mainController?.openSelectedEntries() }
     @objc private func quickLook() { mainController?.toggleQuickLookPanel() }
     @objc private func showInfo() { mainController?.showInfoDialog() }
+    @objc private func showOriginal() { mainController?.showOriginal() }
+    @objc private func shareSelected() { mainController?.shareSelected() }
+    @objc private func emptyTrash() { mainController?.emptyTrash() }
     @objc private func compressSelected() {
         if let sel = state.activePane?.selectedEntries { mainController?.compressEntries(sel) }
     }
@@ -518,6 +659,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func switchView(_ sender: NSMenuItem) {
         if let m = ViewMode.allCases[safe: sender.tag] { mainController?.setViewMode(m) }
     }
+    @objc private func zoomInIcons() { mainController?.zoomInIcons() }
+    @objc private func zoomOutIcons() { mainController?.zoomOutIcons() }
+    @objc private func resetIconZoom() { mainController?.resetIconZoom() }
     @objc private func cycleLayout() { mainController?.cyclePaneLayout() }
     @objc private func selectPaneLayout(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let layout = PaneLayout(rawValue: raw) {
@@ -567,12 +711,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func goBack() { mainController?.goBack() }
     @objc private func goForward() { mainController?.goForward() }
     @objc private func goUp() { mainController?.goUp() }
+    @objc private func goHome() { mainController?.goHome() }
+    @objc private func goDesktop() { mainController?.goDesktop() }
+    @objc private func goDocuments() { mainController?.goDocuments() }
+    @objc private func goDownloads() { mainController?.goDownloads() }
+    @objc private func goApplications() { mainController?.goApplications() }
+    @objc private func goUtilities() { mainController?.goUtilities() }
+    @objc private func goComputer() { mainController?.goComputer() }
+    @objc private func goTrash() { mainController?.goTrash() }
     @objc private func refresh() { mainController?.refresh() }
     @objc private func focusPath() { mainController?.focusPathEditor() }
     @objc private func connectServer() { mainController?.showConnectServer() }
     @objc private func connectCloudDrive() { mainController?.openConnectCloudDrive() }
     @objc private func openPalette() { mainController?.openPalette() }
-    @objc private func openTerminal() { mainController?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: false) }
+    @objc private func openTerminal() { mainController?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
     @objc private func openExternalTerminal() { mainController?.openExternalTerminal() }
     @objc private func showTasks() { mainController?.showTaskList() }
     @objc private func calcHash() { mainController?.showHashWindow() }

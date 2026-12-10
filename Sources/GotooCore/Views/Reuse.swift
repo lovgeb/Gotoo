@@ -117,14 +117,21 @@ public final class ShortcutBadgeView: NSView {
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        label.font = DesignTokens.fontMicro(10)
+        let cell = VerticallyCenteredTextFieldCell(textCell: "")
+        cell.isEditable = false
+        cell.isSelectable = false
+        cell.isBezeled = false
+        cell.drawsBackground = false
+        label.cell = cell
+        label.font = DesignTokens.fontMonoDigits(10, weight: .medium)
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.topAnchor.constraint(equalTo: topAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -158,8 +165,8 @@ public final class ShortcutBadgeView: NSView {
 @MainActor
 public final class EmptyFolderView: NSView {
     private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "此文件夹为空")
-    private let subLabel = NSTextField(labelWithString: "按 ⇧⌘N 新建文件夹，或按 / 进行当前目录快速筛选")
+    private let titleLabel = NSTextField(wrappingLabelWithString: "此文件夹为空")
+    private let subLabel = NSTextField(wrappingLabelWithString: "按 ⇧⌘N 新建文件夹，或按 / 进行当前目录快速筛选")
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -174,8 +181,12 @@ public final class EmptyFolderView: NSView {
         iconView.imageScaling = .scaleProportionallyUpOrDown
         titleLabel.font = DesignTokens.fontTitle(14)
         titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 0
         subLabel.font = DesignTokens.fontSmall(11.5)
         subLabel.alignment = .center
+        subLabel.lineBreakMode = .byWordWrapping
+        subLabel.maximumNumberOfLines = 0
 
         for v: NSView in [iconView, titleLabel, subLabel] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -188,8 +199,12 @@ public final class EmptyFolderView: NSView {
             iconView.heightAnchor.constraint(equalToConstant: 42),
             titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 10),
             titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
             subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             subLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            subLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
         ])
         applyTheme()
     }
@@ -636,6 +651,35 @@ public enum GotooSymbolMetrics {
         }
         tinted.draw(in: NSRect(x: drawX, y: drawY, width: s.width, height: s.height))
     }
+
+    public static func opticallyCenteredTemplateImage(
+        _ name: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        canvasSize: NSSize,
+        accessibilityDescription: String? = nil
+    ) -> NSImage? {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return nil }
+        guard configuredImage(name, pointSize: pointSize, weight: weight, accessibilityDescription: accessibilityDescription) != nil else {
+            return nil
+        }
+        let img = NSImage(size: canvasSize, flipped: false) { bounds in
+            drawCenteredSymbol(
+                name,
+                pointSize: pointSize,
+                weight: weight,
+                tint: .black,
+                in: bounds,
+                accessibilityDescription: accessibilityDescription,
+                backingScale: 2.0,
+                isFlipped: false
+            )
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = accessibilityDescription
+        return img
+    }
 }
 
 /// 基于实际墨迹包围盒光学居中的纯符号视图（替代易受 SF Symbol 留白影响的 NSImageView）。
@@ -736,6 +780,7 @@ public final class GotooPillButton: NSButton {
     }
 
     private var isHovered = false
+    private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     public override var toolTip: String? {
@@ -847,6 +892,7 @@ public final class GotooPillButton: NSButton {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        showsKeyboardFocusRing = false
         GotooTooltipController.shared.hide(for: self)
         super.mouseDown(with: event)
     }
@@ -856,6 +902,31 @@ public final class GotooPillButton: NSButton {
         if newWindow == nil {
             GotooTooltipController.shared.hide(for: self)
         }
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        showsKeyboardFocusRing = !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    public override func accessibilityLabel() -> String? {
+        if !title.isEmpty { return title }
+        if let custom = customTooltipText {
+            let parsed = GotooTooltipController.parseTooltipLine(custom).label
+            if !parsed.isEmpty { return parsed }
+        }
+        return super.accessibilityLabel()
+    }
+
+    public override func accessibilityHelp() -> String? {
+        customTooltipText ?? super.accessibilityHelp()
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -1039,7 +1110,20 @@ public final class GotooPillButton: NSButton {
                 )
             }
         }
+
+        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
+            theme.accent.setStroke()
+            focusPath.lineWidth = 1.75
+            focusPath.stroke()
+        }
     }
+}
+
+@MainActor
+private func isCurrentEventMouseClick() -> Bool {
+    guard let type = NSApp?.currentEvent?.type else { return false }
+    return type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
 }
 
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
@@ -1073,6 +1157,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
 
     private var items: [Item] = []
     private var hoveredIndex: Int?
+    private var showsKeyboardFocusRing = false
     public var iconItemWidth: CGFloat = 28 {
         didSet {
             if iconItemWidth != oldValue {
@@ -1185,6 +1270,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        showsKeyboardFocusRing = false
         GotooTooltipController.shared.hide(for: self)
         let pt = convert(event.locationInWindow, from: nil)
         if let idx = index(at: pt), items.indices.contains(idx) {
@@ -1199,6 +1285,53 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
         if newWindow == nil {
             GotooTooltipController.shared.hide(for: self)
         }
+    }
+
+    public override var acceptsFirstResponder: Bool {
+        !items.isEmpty && !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        showsKeyboardFocusRing = !isCurrentEventMouseClick()
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        guard !items.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        if event.keyCode == 123 { // Left arrow
+            let next = max(0, selectedIndex - 1)
+            if next != selectedIndex {
+                selectedIndex = next
+                onSelect?(next)
+            }
+            return
+        }
+        if event.keyCode == 124 { // Right arrow
+            let next = min(items.count - 1, selectedIndex + 1)
+            if next != selectedIndex {
+                selectedIndex = next
+                onSelect?(next)
+            }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .radioGroup }
+    public override func accessibilityValue() -> Any? {
+        guard let item = items[safe: selectedIndex] else { return nil }
+        return item.title ?? item.tooltip
     }
 
     private func index(at point: NSPoint) -> Int? {
@@ -1247,10 +1380,12 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                 shadow.shadowBlurRadius = 2.5
                 shadow.shadowOffset = NSSize(width: 0, height: -0.5)
                 shadow.set()
-                theme.surfaceRaised.setFill()
+                (theme.isDark
+                    ? (theme.surfaceRaised.blended(withFraction: 0.14, of: .white) ?? theme.surfaceRaised)
+                    : theme.surfaceRaised).setFill()
                 pill.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                theme.tabActiveBorder.setStroke()
+                (theme.isDark ? theme.strokeStrong.withAlphaComponent(0.75) : theme.tabActiveBorder).setStroke()
                 pill.lineWidth = DesignTokens.strokeHairline
                 pill.stroke()
             } else if isHovered {
@@ -1318,6 +1453,13 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                 )
             }
         }
+
+        if showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6.5, yRadius: 6.5)
+            theme.accent.setStroke()
+            focusPath.lineWidth = 1.75
+            focusPath.stroke()
+        }
     }
 }
 
@@ -1332,6 +1474,9 @@ public final class GotooCardView: NSView {
         }
     }
     public var showsShadow: Bool = true {
+        didSet { applyTheme() }
+    }
+    public var useSheetCanvasSurface: Bool = false {
         didSet { applyTheme() }
     }
 
@@ -1372,6 +1517,8 @@ public final class GotooCardView: NSView {
 
     public override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         shadowHost.frame = bounds
         cardContainer.frame = shadowHost.bounds
         innerRimLayer.frame = cardContainer.bounds
@@ -1386,12 +1533,13 @@ public final class GotooCardView: NSView {
         } else {
             shadowHost.layer?.shadowPath = nil
         }
+        CATransaction.commit()
     }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         cardContainer.layer?.cornerRadius = cornerRadius
-        cardContainer.layer?.backgroundColor = theme.surfaceRaised.cgColor
+        cardContainer.layer?.backgroundColor = (useSheetCanvasSurface ? theme.surfaceBackground : theme.surfaceRaised).cgColor
         cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
 
         innerRimLayer.cornerRadius = cornerRadius
@@ -1406,6 +1554,98 @@ public final class GotooCardView: NSView {
             shadowHost.layer?.shadowOpacity = 0
             shadowHost.layer?.shadowRadius = 0
         }
+    }
+}
+
+/// 负责承载外投影且自身不裁剪子视图的卡片宿主视图；在自身 `layout()` 时无动画同步 `shadowPath`。
+@MainActor
+public final class ShadowCardHostView: NSView {
+    public var cornerRadius: CGFloat = DesignTokens.paneCornerRadius {
+        didSet {
+            if cornerRadius != oldValue {
+                layer?.cornerRadius = cornerRadius
+                needsLayout = true
+            }
+        }
+    }
+    public var showsShadow: Bool = true {
+        didSet {
+            if showsShadow != oldValue {
+                needsLayout = true
+            }
+        }
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.cornerRadius = cornerRadius
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.cornerRadius = cornerRadius
+        if showsShadow, bounds.width > 2, bounds.height > 2 {
+            layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+        } else {
+            layer?.shadowPath = nil
+        }
+        CATransaction.commit()
+    }
+}
+
+/// 负责裁剪圆角与同步内描边高光框（`innerRimLayer`）的卡片容器；在自身 `layout()` 时无动画同步 `innerRimLayer.frame`。
+@MainActor
+public final class InnerRimCardView: NSView {
+    public let innerRimLayer = CALayer()
+    public var cornerRadius: CGFloat = DesignTokens.paneCornerRadius {
+        didSet {
+            if cornerRadius != oldValue {
+                layer?.cornerRadius = cornerRadius
+                needsLayout = true
+            }
+        }
+    }
+    public var rimInset: CGFloat = 0.75 {
+        didSet {
+            if rimInset != oldValue {
+                needsLayout = true
+            }
+        }
+    }
+    public var rimBorderWidth: CGFloat = 0.75 {
+        didSet {
+            if rimBorderWidth != oldValue {
+                innerRimLayer.borderWidth = rimBorderWidth
+            }
+        }
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.cornerRadius = cornerRadius
+        innerRimLayer.borderWidth = rimBorderWidth
+        innerRimLayer.cornerRadius = max(0, cornerRadius - rimInset)
+        layer?.addSublayer(innerRimLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.cornerRadius = cornerRadius
+        innerRimLayer.frame = bounds.insetBy(dx: rimInset, dy: rimInset)
+        innerRimLayer.cornerRadius = max(0, cornerRadius - rimInset)
+        CATransaction.commit()
     }
 }
 
@@ -1432,6 +1672,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     private let bgView = BackgroundView(frame: .zero)
     private let iconView = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 11.5, weight: .medium, accessibilityLabel: "搜索")
     private let clearBtn = GotooPillButton(symbol: "xmark.circle.fill", style: .ghost, compactIconOnly: true, tooltip: "清空搜索")
+    private var isFocusedField = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1492,11 +1733,24 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        bgView.backgroundColor = theme.controlBg
-        bgView.borderColor = theme.hairline.scalingAlpha(by: 0.75)
+        bgView.backgroundColor = isFocusedField ? theme.surfaceRaised : theme.controlBg
+        bgView.borderColor = isFocusedField
+            ? theme.accent.withAlphaComponent(0.85)
+            : theme.hairline.scalingAlpha(by: 0.75)
+        bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline)
         iconView.tintColor = theme.inkTertiary
         textField.textColor = theme.inkPrimary
         clearBtn.applyTheme()
+    }
+
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        isFocusedField = true
+        applyTheme()
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        isFocusedField = false
+        applyTheme()
     }
 
     public func controlTextDidChange(_ obj: Notification) {
@@ -1523,6 +1777,15 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
 public final class GotooCanvasSplitView: NSSplitView {
     private let customThickness: CGFloat
 
+    /// 当首栏（如左侧边栏）被折叠/隐藏时，用于提供左边缘拉出拖拽热区的区域计算回调（坐标在当前 splitView 坐标系中）。
+    public var collapsedLeadingEdgeDragRectProvider: ((GotooCanvasSplitView) -> NSRect)?
+    /// 用户通过鼠标交互开始拖拽分栏（参数为 dividerIndex）时的回调。
+    public var onInteractiveDragDidBegin: ((Int) -> Void)?
+    /// 用户通过鼠标交互结束拖拽分栏（参数为 dividerIndex）时的回调。
+    public var onInteractiveDragDidEnd: ((Int) -> Void)?
+    /// 在折叠状态下的左边缘热区双击时的回调。
+    public var onCollapsedLeadingEdgeDoubleClick: (() -> Void)?
+
     public init(frame frameRect: NSRect = .zero, dividerThickness: CGFloat = DesignTokens.paneGutter) {
         self.customThickness = dividerThickness
         super.init(frame: frameRect)
@@ -1536,6 +1799,329 @@ public final class GotooCanvasSplitView: NSSplitView {
     public override var dividerThickness: CGFloat { customThickness }
     public override var dividerColor: NSColor { .clear }
     public override func drawDivider(in rect: NSRect) {}
+
+    public var collapsedLeadingEdgeDragRect: NSRect {
+        guard isVertical,
+              arrangedSubviews.count >= 2,
+              let leading = arrangedSubviews.first,
+              (isSubviewCollapsed(leading) || leading.isHidden),
+              let rect = collapsedLeadingEdgeDragRectProvider?(self),
+              rect.width > 0,
+              rect.height > 0 else {
+            return .zero
+        }
+        return rect
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        let rect = collapsedLeadingEdgeDragRect
+        if rect.width > 0 && rect.height > 0 {
+            addCursorRect(rect, cursor: .resizeRight)
+        }
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        let rect = collapsedLeadingEdgeDragRect
+        if rect.width > 0 && rect.height > 0 {
+            let localPoint = convert(point, from: superview)
+            if rect.contains(localPoint) {
+                return self
+            }
+        }
+        return super.hitTest(point)
+    }
+
+    public func applyCollapsedLeadingEdgeDrag(toX x: CGFloat) {
+        guard isVertical,
+              arrangedSubviews.count >= 2,
+              let leading = arrangedSubviews.first else { return }
+        let minCoord = delegate?.splitView?(self, constrainMinCoordinate: 0, ofSubviewAt: 0) ?? DesignTokens.sidebarCompactRailWidth
+        let maxCoord = delegate?.splitView?(self, constrainMaxCoordinate: bounds.width, ofSubviewAt: 0) ?? bounds.width
+        let collapseThreshold = minCoord * 0.5
+        if x >= collapseThreshold {
+            if leading.isHidden || isSubviewCollapsed(leading) {
+                leading.isHidden = false
+            }
+            let pos = min(maxCoord, max(minCoord, x))
+            setPosition(pos, ofDividerAt: 0)
+            layoutSubtreeIfNeeded()
+        } else {
+            if !leading.isHidden || !isSubviewCollapsed(leading) {
+                setPosition(0, ofDividerAt: 0)
+                leading.isHidden = true
+                layoutSubtreeIfNeeded()
+            }
+        }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        let localDown = convert(event.locationInWindow, from: nil)
+        let edgeRect = collapsedLeadingEdgeDragRect
+        if edgeRect.width > 0 && edgeRect.contains(localDown) {
+            guard let window else { return }
+            let startX = localDown.x
+            var didDrag = false
+            onInteractiveDragDidBegin?(0)
+            NSCursor.resizeRight.push()
+            defer { NSCursor.pop() }
+            window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .greatestFiniteMagnitude, mode: .eventTracking) { nextEvent, stop in
+                guard let nextEvent else {
+                    stop.pointee = true
+                    return
+                }
+                switch nextEvent.type {
+                case .leftMouseDragged:
+                    let pt = self.convert(nextEvent.locationInWindow, from: nil)
+                    if !didDrag && abs(pt.x - startX) >= 3 {
+                        didDrag = true
+                    }
+                    if didDrag {
+                        self.applyCollapsedLeadingEdgeDrag(toX: pt.x)
+                        if let first = self.arrangedSubviews.first,
+                           !self.isSubviewCollapsed(first),
+                           !first.isHidden {
+                            NSCursor.resizeLeftRight.set()
+                        } else {
+                            NSCursor.resizeRight.set()
+                        }
+                    }
+                case .leftMouseUp:
+                    stop.pointee = true
+                default:
+                    break
+                }
+            }
+            onInteractiveDragDidEnd?(0)
+            if !didDrag && event.clickCount == 2 {
+                onCollapsedLeadingEdgeDoubleClick?()
+            }
+            window.invalidateCursorRects(for: self)
+            return
+        }
+
+        if isVertical,
+           arrangedSubviews.count >= 2,
+           (onInteractiveDragDidBegin != nil || onInteractiveDragDidEnd != nil) {
+            onInteractiveDragDidBegin?(0)
+            super.mouseDown(with: event)
+            onInteractiveDragDidEnd?(0)
+            window?.invalidateCursorRects(for: self)
+            return
+        }
+
+        super.mouseDown(with: event)
+    }
+}
+
+/// 列表/分栏视图橡皮筋框选半透明矩形覆盖层。
+@MainActor
+private final class MarqueeSelectionOverlayView: NSView {
+    override var frame: NSRect {
+        didSet { needsDisplay = true }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0 && rect.height > 0 else { return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+        theme.accent.withAlphaComponent(0.14).setFill()
+        path.fill()
+        theme.accent.withAlphaComponent(0.75).setStroke()
+        path.lineWidth = 1.0
+        path.stroke()
+    }
+}
+
+/// 统一的 NSTableView Shift / Command 点击与橡皮筋框选控制器（适配列表视图与分栏视图）。
+@MainActor
+public final class TableMarqueeSelectionController {
+    public private(set) var selectionAnchorRow: Int?
+    private var marqueeOverlay: MarqueeSelectionOverlayView?
+
+    public init() {}
+
+    public func resetAnchor() {
+        selectionAnchorRow = nil
+    }
+
+    public func noteSingleRowSelection(_ row: Int) {
+        selectionAnchorRow = row >= 0 ? row : nil
+    }
+
+    private func isRowSelectable(_ tableView: NSTableView, row: Int) -> Bool {
+        guard row >= 0, row < tableView.numberOfRows else { return false }
+        return tableView.delegate?.tableView?(tableView, shouldSelectRow: row) ?? true
+    }
+
+    public func applyClickSelection(in tableView: NSTableView, row: Int, modifiers: NSEvent.ModifierFlags) {
+        let flags = modifiers.intersection(.deviceIndependentFlagsMask)
+        guard isRowSelectable(tableView, row: row) else {
+            if !flags.contains(.command) && !flags.contains(.shift) {
+                tableView.deselectAll(nil)
+                selectionAnchorRow = nil
+            }
+            return
+        }
+
+        if flags.contains(.shift) {
+            let anchor = selectionAnchorRow.flatMap { isRowSelectable(tableView, row: $0) ? $0 : nil }
+                ?? tableView.selectedRowIndexes.first
+                ?? row
+            var rangeSelection = IndexSet()
+            for r in min(anchor, row)...max(anchor, row) where isRowSelectable(tableView, row: r) {
+                rangeSelection.insert(r)
+            }
+            let next = flags.contains(.command)
+                ? tableView.selectedRowIndexes.union(rangeSelection)
+                : rangeSelection
+            tableView.selectRowIndexes(next, byExtendingSelection: false)
+            selectionAnchorRow = anchor
+        } else if flags.contains(.command) {
+            var next = tableView.selectedRowIndexes
+            if next.contains(row) {
+                next.remove(row)
+            } else {
+                next.insert(row)
+            }
+            tableView.selectRowIndexes(next, byExtendingSelection: false)
+            selectionAnchorRow = row
+        } else {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            selectionAnchorRow = row
+        }
+    }
+
+    public func applyMarqueeSelection(
+        in tableView: NSTableView,
+        from startPoint: NSPoint,
+        to currentPoint: NSPoint,
+        baseSelection: IndexSet,
+        modifiers: NSEvent.ModifierFlags
+    ) {
+        let flags = modifiers.intersection(.deviceIndependentFlagsMask)
+        let rect = NSRect(
+            x: min(startPoint.x, currentPoint.x),
+            y: min(startPoint.y, currentPoint.y),
+            width: max(1, abs(currentPoint.x - startPoint.x)),
+            height: max(1, abs(currentPoint.y - startPoint.y))
+        )
+        let candidateRange = tableView.rows(in: rect)
+        var hitRows = IndexSet()
+        if candidateRange.length > 0 {
+            let end = candidateRange.location + candidateRange.length
+            for r in candidateRange.location..<end where isRowSelectable(tableView, row: r) {
+                if tableView.rect(ofRow: r).intersects(rect) {
+                    hitRows.insert(r)
+                }
+            }
+        }
+
+        let next: IndexSet
+        if flags.contains(.command) {
+            next = baseSelection.symmetricDifference(hitRows)
+        } else if flags.contains(.shift) {
+            next = baseSelection.union(hitRows)
+        } else {
+            next = hitRows
+        }
+
+        if tableView.selectedRowIndexes != next {
+            tableView.selectRowIndexes(next, byExtendingSelection: false)
+        }
+        if selectionAnchorRow == nil {
+            selectionAnchorRow = hitRows.first
+        }
+    }
+
+    public func handleMouseDown(
+        in tableView: NSTableView,
+        event: NSEvent,
+        isBlankRowPoint: (Int, NSPoint) -> Bool
+    ) -> Bool {
+        guard tableView.allowsMultipleSelection else { return false }
+
+        let downPt = tableView.convert(event.locationInWindow, from: nil)
+        let hitRow = tableView.row(at: downPt)
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let selectable = isRowSelectable(tableView, row: hitRow)
+
+        if event.clickCount >= 2 && selectable {
+            return false
+        }
+
+        let isHitRowSelected = selectable && tableView.isRowSelected(hitRow)
+        let shouldIntercept: Bool
+        if !selectable {
+            shouldIntercept = true
+        } else if !isHitRowSelected {
+            shouldIntercept = isBlankRowPoint(hitRow, downPt) || flags.contains(.command) || flags.contains(.shift)
+        } else {
+            shouldIntercept = flags.contains(.command) || flags.contains(.shift)
+        }
+
+        guard shouldIntercept else { return false }
+
+        guard let window = tableView.window else {
+            applyClickSelection(in: tableView, row: hitRow, modifiers: flags)
+            return true
+        }
+        if window.firstResponder !== tableView {
+            window.makeFirstResponder(tableView)
+        }
+
+        let baseSelection = tableView.selectedRowIndexes
+        var didMarqueeDrag = false
+
+        window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .greatestFiniteMagnitude, mode: .eventTracking) { nextEvent, stop in
+            guard let nextEvent else {
+                stop.pointee = true
+                return
+            }
+            switch nextEvent.type {
+            case .leftMouseDragged:
+                tableView.autoscroll(with: nextEvent)
+                let curPt = tableView.convert(nextEvent.locationInWindow, from: nil)
+                if !didMarqueeDrag && hypot(curPt.x - downPt.x, curPt.y - downPt.y) >= 4.0 {
+                    didMarqueeDrag = true
+                    let overlay = MarqueeSelectionOverlayView(frame: .zero)
+                    tableView.addSubview(overlay)
+                    self.marqueeOverlay = overlay
+                }
+                if didMarqueeDrag {
+                    let rawRect = NSRect(
+                        x: min(downPt.x, curPt.x),
+                        y: min(downPt.y, curPt.y),
+                        width: max(1, abs(curPt.x - downPt.x)),
+                        height: max(1, abs(curPt.y - downPt.y))
+                    )
+                    self.marqueeOverlay?.frame = rawRect.intersection(tableView.bounds)
+                    self.applyMarqueeSelection(
+                        in: tableView,
+                        from: downPt,
+                        to: curPt,
+                        baseSelection: baseSelection,
+                        modifiers: flags
+                    )
+                }
+            case .leftMouseUp:
+                stop.pointee = true
+            default:
+                break
+            }
+        }
+
+        marqueeOverlay?.removeFromSuperview()
+        marqueeOverlay = nil
+
+        if !didMarqueeDrag {
+            applyClickSelection(in: tableView, row: hitRow, modifiers: flags)
+        }
+        return true
+    }
 }
 
 // MARK: - Gotoo 表单控件（开关、胶囊输入框、下拉选择器）
@@ -1555,9 +2141,10 @@ public final class GotooToggleSwitch: NSControl {
 
     private var isHovered = false
     private var isPressed = false
+    private var showsKeyboardFocusRing = false
 
     public convenience init(isOn: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
-        self.init(frame: NSRect(x: 0, y: 0, width: 34, height: 19))
+        self.init(frame: NSRect(x: 0, y: 0, width: 36, height: 20))
         self.isOn = isOn
         self.onToggle = onToggle
     }
@@ -1572,8 +2159,30 @@ public final class GotooToggleSwitch: NSControl {
         wantsLayer = true
     }
 
-    public override var acceptsFirstResponder: Bool { true }
-    public override var intrinsicContentSize: NSSize { NSSize(width: 34, height: 19) }
+    public override var acceptsFirstResponder: Bool { isEnabled && !isCurrentEventMouseClick() }
+    public override var intrinsicContentSize: NSSize { NSSize(width: 36, height: 20) }
+
+    public override func becomeFirstResponder() -> Bool {
+        showsKeyboardFocusRing = !isCurrentEventMouseClick()
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .switch }
+    public override func accessibilityValue() -> Any? { isOn ? 1 : 0 }
+    public override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        toggleValue()
+        return true
+    }
 
     public func applyTheme() {
         needsDisplay = true
@@ -1602,6 +2211,7 @@ public final class GotooToggleSwitch: NSControl {
 
     public override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
+        showsKeyboardFocusRing = false
         isPressed = true
         needsDisplay = true
     }
@@ -1637,12 +2247,12 @@ public final class GotooToggleSwitch: NSControl {
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let trackRect = NSRect(
-            x: floor((bounds.width - 34) / 2),
-            y: floor((bounds.height - 19) / 2),
-            width: 34,
-            height: 19
+            x: floor((bounds.width - 36) / 2),
+            y: floor((bounds.height - 20) / 2),
+            width: 36,
+            height: 20
         )
-        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 9.5, yRadius: 9.5)
+        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 10, yRadius: 10)
 
         let bg: NSColor
         if !isEnabled {
@@ -1657,13 +2267,13 @@ public final class GotooToggleSwitch: NSControl {
         trackPath.fill()
 
         if !isOn {
-            theme.hairline.scalingAlpha(by: 0.9).setStroke()
-            trackPath.lineWidth = DesignTokens.strokeHairline
+            (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline.scalingAlpha(by: 0.9)).setStroke()
+            trackPath.lineWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
             trackPath.stroke()
         }
 
-        let knobW: CGFloat = isPressed ? 17 : 15
-        let knobH: CGFloat = 15
+        let knobW: CGFloat = isPressed ? 18 : 16
+        let knobH: CGFloat = 16
         let knobX = isOn ? (trackRect.maxX - 2 - knobW) : (trackRect.minX + 2)
         let knobRect = NSRect(x: knobX, y: trackRect.minY + 2, width: knobW, height: knobH)
         let knobPath = NSBezierPath(roundedRect: knobRect, xRadius: knobH / 2, yRadius: knobH / 2)
@@ -1678,6 +2288,13 @@ public final class GotooToggleSwitch: NSControl {
         knobColor.setFill()
         knobPath.fill()
         NSGraphicsContext.restoreGraphicsState()
+
+        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusPath = NSBezierPath(roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 9.5, yRadius: 9.5)
+            theme.accent.setStroke()
+            focusPath.lineWidth = 1.75
+            focusPath.stroke()
+        }
     }
 }
 
@@ -1736,6 +2353,7 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         set {
             textField.isEnabled = newValue
             alphaValue = newValue ? 1.0 : 0.6
+            applyTheme()
         }
     }
 
@@ -1794,10 +2412,11 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        bgView.backgroundColor = textField.isEditable ? theme.controlBg : theme.surfaceBackground
+        let editableBg = theme.isDark ? theme.controlBg : NSColor.white
+        bgView.backgroundColor = textField.isEditable ? editableBg : theme.surfaceBackground
         bgView.borderColor = isFocusedField
             ? theme.accent.withAlphaComponent(0.78)
-            : theme.hairline.scalingAlpha(by: textField.isEditable ? 0.78 : 0.6)
+            : theme.strokeStrong.withAlphaComponent(textField.isEditable ? (theme.isDark ? 0.62 : 0.45) : 0.35)
         bgView.borderWidth = isFocusedField ? 1.2 : DesignTokens.strokeHairline
         textField.textColor = theme.inkPrimary
     }
@@ -1841,6 +2460,7 @@ public final class GotooPopUpButton: NSView {
 
     private var isHovered = false
     private var isPressed = false
+    private var showsKeyboardFocusRing = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1905,8 +2525,46 @@ public final class GotooPopUpButton: NSView {
         needsDisplay = true
     }
 
+    public override var acceptsFirstResponder: Bool {
+        !items.isEmpty && !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        showsKeyboardFocusRing = !isCurrentEventMouseClick()
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if !items.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 125) {
+            openMenu()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
+    public override func accessibilityValue() -> Any? { titleOfSelectedItem }
+    public override func accessibilityPerformPress() -> Bool {
+        guard !items.isEmpty else { return false }
+        openMenu()
+        return true
+    }
+
     public override func mouseDown(with event: NSEvent) {
+        showsKeyboardFocusRing = false
         guard !items.isEmpty else { return }
+        openMenu()
+    }
+
+    private func openMenu() {
         isPressed = true
         needsDisplay = true
 
@@ -1934,15 +2592,21 @@ public final class GotooPopUpButton: NSView {
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let isFocused = showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self
+        let rect = bounds.insetBy(dx: isFocused ? 1.0 : 0.5, dy: isFocused ? 1.0 : 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
 
         let bg = isPressed ? theme.controlPressed : (isHovered ? theme.controlHover : theme.controlBg)
         bg.setFill()
         path.fill()
 
-        theme.hairline.scalingAlpha(by: isHovered ? 1.0 : 0.8).setStroke()
-        path.lineWidth = DesignTokens.strokeHairline
+        if isFocused {
+            theme.accent.setStroke()
+            path.lineWidth = 1.5
+        } else {
+            theme.hairline.scalingAlpha(by: isHovered ? 1.0 : 0.8).setStroke()
+            path.lineWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        }
         path.stroke()
 
         let text = titleOfSelectedItem ?? "—"
@@ -2010,9 +2674,10 @@ public final class GotooCheckBox: NSControl {
 
     private var isHovered = false
     private var isPressed = false
+    private var showsKeyboardFocusRing = false
 
     public convenience init(title: String = "", isChecked: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
-        self.init(frame: NSRect(x: 0, y: 0, width: 18, height: 20))
+        self.init(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
         self.title = title
         self.isChecked = isChecked
         self.onToggle = onToggle
@@ -2029,11 +2694,35 @@ public final class GotooCheckBox: NSControl {
         wantsLayer = true
     }
 
-    public override var acceptsFirstResponder: Bool { true }
+    public override var acceptsFirstResponder: Bool { isEnabled && !isCurrentEventMouseClick() }
+
+    public override func becomeFirstResponder() -> Bool {
+        showsKeyboardFocusRing = !isCurrentEventMouseClick()
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    public override func accessibilityLabel() -> String? {
+        title.isEmpty ? super.accessibilityLabel() : title
+    }
+    public override func accessibilityValue() -> Any? { isChecked ? 1 : 0 }
+    public override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        toggleValue()
+        return true
+    }
 
     public override var intrinsicContentSize: NSSize {
         if title.isEmpty {
-            return NSSize(width: 18, height: 20)
+            return NSSize(width: 20, height: 20)
         }
         let w = (title as NSString).size(withAttributes: [.font: titleFont]).width
         return NSSize(width: ceil(w) + 26, height: 20)
@@ -2066,6 +2755,7 @@ public final class GotooCheckBox: NSControl {
 
     public override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
+        showsKeyboardFocusRing = false
         isPressed = true
         needsDisplay = true
     }
@@ -2141,7 +2831,7 @@ public final class GotooCheckBox: NSControl {
             let fill = isPressed ? theme.controlPressed : (isHovered ? theme.controlHover : theme.controlBg)
             fill.setFill()
             boxPath.fill()
-            theme.hairline.scalingAlpha(by: isHovered ? 1.2 : 0.9).setStroke()
+            theme.strokeStrong.withAlphaComponent(isHovered ? 0.85 : (theme.isDark ? 0.68 : 0.55)).setStroke()
             boxPath.lineWidth = DesignTokens.strokeHairline
             boxPath.stroke()
         }
@@ -2164,6 +2854,13 @@ public final class GotooCheckBox: NSControl {
                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                 attributes: attrs
             )
+        }
+
+        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusPath = NSBezierPath(roundedRect: boxRect.insetBy(dx: -1.5, dy: -1.5), xRadius: 5.5, yRadius: 5.5)
+            theme.accent.setStroke()
+            focusPath.lineWidth = 1.5
+            focusPath.stroke()
         }
     }
 }
@@ -2201,9 +2898,9 @@ public final class GotooStatusBadge: NSView {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-        tint.withAlphaComponent(theme.isDark ? 0.22 : 0.13).setFill()
+        tint.scalingAlpha(by: theme.isDark ? 0.24 : 0.14).setFill()
         path.fill()
-        tint.withAlphaComponent(theme.isDark ? 0.36 : 0.26).setStroke()
+        tint.scalingAlpha(by: theme.isDark ? 0.38 : 0.24).setStroke()
         path.lineWidth = 0.6
         path.stroke()
 
@@ -2240,8 +2937,9 @@ public final class GotooTableHeaderCell: NSTableHeaderCell {
             .paragraphStyle: para,
         ]
         let sz = (title as NSString).size(withAttributes: attrs)
-        let leftInset: CGFloat = cellFrame.minX < 1 ? DesignTokens.listPillInset + DesignTokens.listInnerPadding : 10
-        let rightInset: CGFloat = 10
+        let isFirstCol = cellFrame.minX < 1
+        let leftInset: CGFloat = isFirstCol ? (DesignTokens.listPillInset + DesignTokens.listInnerPadding) : 12
+        let rightInset: CGFloat = isFirstCol ? 10 : 12
         let textRect = NSRect(
             x: cellFrame.minX + leftInset,
             y: cellFrame.minY + floor((cellFrame.height - sz.height) / 2),
@@ -2286,6 +2984,227 @@ public final class VerticalOnlyClipView: NSClipView {
         var rect = super.constrainBoundsRect(proposedBounds)
         rect.origin.x = 0
         return rect
+    }
+}
+
+/// 细款悬浮滚动条（8pt 命中区、3–4pt 静息滑块、无灰底槽与边框，兼容 Overlay 模式）。
+@MainActor
+public final class GotooSlimScroller: NSScroller {
+    public var restingKnobThickness: CGFloat = 4.0 {
+        didSet {
+            if restingKnobThickness != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+    public var hoveredKnobThickness: CGFloat = 5.5 {
+        didSet {
+            if hoveredKnobThickness != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+    public var edgeInset: CGFloat = 2.0 {
+        didSet {
+            if edgeInset != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+
+    private var isHovered = false
+    private var hoverTrackingArea: NSTrackingArea?
+
+    public override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+    public override class func scrollerWidth(
+        for controlSize: NSControl.ControlSize,
+        scrollerStyle: NSScroller.Style
+    ) -> CGFloat {
+        8
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+        super.mouseEntered(with: event)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
+        super.mouseExited(with: event)
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isHovered {
+            isHovered = false
+            needsDisplay = true
+        }
+    }
+
+    public override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+        // 保持全透明背景，不绘制灰底槽或边框
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        drawKnob()
+    }
+
+    public override func drawKnob() {
+        let knobRect = rect(for: .knob)
+        guard !knobRect.isEmpty, usableParts == .allScrollerParts else { return }
+
+        let theme = AppState.shared.resolvedTheme
+        let thickness = isHovered ? hoveredKnobThickness : restingKnobThickness
+        let isVertical = bounds.height >= bounds.width
+
+        let pillRect: NSRect
+        if isVertical {
+            let w = min(thickness, max(2, bounds.width - edgeInset))
+            let x = bounds.maxX - edgeInset - w
+            let y = knobRect.minY + 2
+            let h = max(14, knobRect.height - 4)
+            pillRect = NSRect(x: x, y: y, width: w, height: min(h, max(0, bounds.height - y - 2)))
+        } else {
+            let h = min(thickness, max(2, bounds.height - edgeInset))
+            let y = bounds.maxY - edgeInset - h
+            let x = knobRect.minX + 2
+            let w = max(14, knobRect.width - 4)
+            pillRect = NSRect(x: x, y: y, width: min(w, max(0, bounds.width - x - 2)), height: h)
+        }
+
+        guard pillRect.width > 0.5, pillRect.height > 0.5 else { return }
+        let radius = min(pillRect.width, pillRect.height) / 2
+        let color: NSColor
+        if theme.isDark {
+            color = NSColor.white.withAlphaComponent(isHovered ? 0.38 : 0.22)
+        } else {
+            color = NSColor.black.withAlphaComponent(isHovered ? 0.36 : 0.20)
+        }
+        color.setFill()
+        NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius).fill()
+    }
+}
+
+/// 统一细款悬浮滚动容器：强制保持 `.overlay` + `autohidesScrollers`，避免系统“始终显示滚动条”在外接鼠标下把窄栏挤出 15pt 灰条。
+@MainActor
+public class GotooScrollView: NSScrollView {
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureSlimScrollers()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureSlimScrollers()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set {
+            super.scrollerStyle = .overlay
+            super.autohidesScrollers = true
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        super.scrollerStyle = .overlay
+        autohidesScrollers = true
+    }
+
+    private func configureSlimScrollers() {
+        let v = GotooSlimScroller()
+        v.scrollerStyle = .overlay
+        verticalScroller = v
+        let h = GotooSlimScroller()
+        h.scrollerStyle = .overlay
+        horizontalScroller = h
+        super.scrollerStyle = .overlay
+        autohidesScrollers = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePreferredScrollerStyleChanged(_:)),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handlePreferredScrollerStyleChanged(_ notification: Notification) {
+        super.scrollerStyle = .overlay
+        autohidesScrollers = true
+        tile()
+        applyThemeToScrollers()
+    }
+
+    public func applyThemeToScrollers() {
+        verticalScroller?.needsDisplay = true
+        horizontalScroller?.needsDisplay = true
+    }
+
+    public func configureCompactVerticalScroller(_ compact: Bool) {
+        guard let scroller = verticalScroller as? GotooSlimScroller else { return }
+        scroller.restingKnobThickness = compact ? 3.0 : 4.0
+        scroller.hoveredKnobThickness = compact ? 4.5 : 5.5
+        scroller.edgeInset = compact ? 1.5 : 2.0
+    }
+}
+
+/// 窗格底边柔和渐隐遮罩：吸收滚动区域底边 1–5pt 截断行的亮色图标与文字边缘，不拦截任何鼠标事件。
+@MainActor
+public final class BottomFadeScrimView: NSView {
+    public var baseColor: NSColor = .clear {
+        didSet {
+            if baseColor != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
+
+    public override var isOpaque: Bool { false }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 0, bounds.height > 0, baseColor.alphaComponent > 0.01 else { return }
+        let gradient = NSGradient(colorsAndLocations:
+            (baseColor, 0.0),
+            (baseColor.withAlphaComponent(0.78), 0.38),
+            (baseColor.withAlphaComponent(0.0), 1.0)
+        )
+        gradient?.draw(in: bounds, angle: 90)
     }
 }
 
@@ -2347,6 +3266,12 @@ public final class GotooHoverButton: NSButton {
 public enum TooltipBeakEdge: Equatable, Sendable {
     case top
     case bottom
+    case leading
+}
+
+public enum TooltipPreferredSide: Equatable, Sendable {
+    case vertical
+    case trailing
 }
 
 public struct TooltipPlacement: Equatable, Sendable {
@@ -2354,9 +3279,24 @@ public struct TooltipPlacement: Equatable, Sendable {
     public let panelFrame: NSRect
     public let beakEdge: TooltipBeakEdge
     public let beakCenterXInPanel: CGFloat
+    public let beakCenterYInPanel: CGFloat
+
+    public init(
+        visualFrame: NSRect,
+        panelFrame: NSRect,
+        beakEdge: TooltipBeakEdge,
+        beakCenterXInPanel: CGFloat,
+        beakCenterYInPanel: CGFloat = 0
+    ) {
+        self.visualFrame = visualFrame
+        self.panelFrame = panelFrame
+        self.beakEdge = beakEdge
+        self.beakCenterXInPanel = beakCenterXInPanel
+        self.beakCenterYInPanel = beakCenterYInPanel
+    }
 }
 
-/// Gotoo 全局轻量悬停浮层控制器：鼠标悬停按钮时无感浮现简洁按钮名称（不抢焦点、不穿透误触、自动防重）。
+/// Gotoo 全局轻量悬停浮层控制器：鼠标悬停按钮/图标时无感浮现简洁名称（支持单/双行与侧栏右置）。
 @MainActor
 public final class GotooTooltipController {
     public static let shared = GotooTooltipController()
@@ -2374,6 +3314,7 @@ public final class GotooTooltipController {
 
     private weak var pendingOwner: NSView?
     private weak var currentOwner: NSView?
+    private var currentPreferredSide: TooltipPreferredSide = .vertical
     private var pendingWork: DispatchWorkItem?
     private var lastDismissTime: CFAbsoluteTime = 0
     private var eventMonitor: Any?
@@ -2382,6 +3323,7 @@ public final class GotooTooltipController {
     public private(set) var isVisible: Bool = false
     public private(set) var currentDisplayedText: String?
     public private(set) var currentBeakEdge: TooltipBeakEdge?
+    public var currentPanelFrame: NSRect { panel.frame }
 
     private init() {
         let p = NSPanel(
@@ -2404,21 +3346,63 @@ public final class GotooTooltipController {
         installDismissMonitors()
     }
 
-    /// 剥离尾部快捷键注释（如 `后退 (⌘[)` -> `后退`、`快速查看 (Space)` -> `快速查看`），保留普通括号说明（如 `(≤ 8 MB)`）。
-    public static func displayButtonName(from raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+    /// 拼接命令名称与 ShortcutRegistry 实时快捷键绑定（如 `后退 (⌘[)`）。
+    public static func tooltipText(_ label: String, action: ShortcutActionID) -> String {
+        let sc = AppState.shared.binding(for: action).displayString
+        return sc.isEmpty ? label : "\(label) (\(sc))"
+    }
+
+    /// 拆分单行提示文本中的操作名称与快捷键徽标，兼容括号形式 `名称 (⌘[)` 与空格分隔形式 `名称 ⌘[`。
+    public static func parseTooltipLine(_ rawLine: String) -> (label: String, shortcut: String?) {
+        let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "Space", "Esc", "Return", "Enter", "Tab", "⌫", "↵", "↑", "↓", "←", "→"]
+        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("", nil) }
+
         if let openRange = trimmed.range(of: " (", options: .backwards),
            trimmed.hasSuffix(")") {
             let innerStart = openRange.upperBound
             let innerEnd = trimmed.index(before: trimmed.endIndex)
-            let inner = String(trimmed[innerStart..<innerEnd])
-            let shortcutHints = ["⌘", "⌥", "⌃", "⇧", "Space", "Esc", "Return", "Enter", "Tab", "⌫", "↑", "↓", "←", "→"]
-            if shortcutHints.contains(where: { inner.contains($0) }) {
-                return String(trimmed[..<openRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let inner = String(trimmed[innerStart..<innerEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty && shortcutHints.contains(where: { inner.contains($0) }) {
+                let label = String(trimmed[..<openRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return label.isEmpty ? (inner, nil) : (label, inner)
             }
         }
-        return trimmed
+
+        if let lastSpace = trimmed.range(of: " ", options: .backwards) {
+            let trailing = String(trimmed[lastSpace.upperBound...])
+            let startsWithModifier = trailing.hasPrefix("⌘")
+                || trailing.hasPrefix("⌥")
+                || trailing.hasPrefix("⌃")
+                || trailing.hasPrefix("⇧")
+            if startsWithModifier {
+                let label = String(trimmed[..<lastSpace.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty {
+                    return (label, trailing)
+                }
+            }
+        }
+
+        return (trimmed, nil)
+    }
+
+    /// 规范化提示文本：保留操作名称与快捷键组合（如 `后退 (⌘[)` -> `后退 ⌘[`），最多保留两行。
+    public static func displayButtonName(from raw: String) -> String {
+        let rawLines = raw.components(separatedBy: .newlines)
+        var formattedLines: [String] = []
+        for line in rawLines {
+            let parsed = parseTooltipLine(line)
+            guard !parsed.label.isEmpty else { continue }
+            if let shortcut = parsed.shortcut {
+                formattedLines.append("\(parsed.label) \(shortcut)")
+            } else {
+                formattedLines.append(parsed.label)
+            }
+            if formattedLines.count >= 2 {
+                break
+            }
+        }
+        return formattedLines.joined(separator: "\n")
     }
 
     public static func computedPanelFrame(
@@ -2449,7 +3433,52 @@ public final class GotooTooltipController {
         visibleScreenFrame: NSRect,
         gap: CGFloat = 4
     ) -> TooltipPlacement {
-        let visualSize = NSSize(width: pillWidth, height: pillHeight + beakHeight)
+        computedPlacement(
+            pillSize: NSSize(width: pillWidth, height: pillHeight),
+            anchorScreenRect: anchorScreenRect,
+            visibleScreenFrame: visibleScreenFrame,
+            preferredSide: .vertical,
+            gap: gap
+        )
+    }
+
+    public static func computedPlacement(
+        pillSize: NSSize,
+        anchorScreenRect: NSRect,
+        visibleScreenFrame: NSRect,
+        preferredSide: TooltipPreferredSide = .vertical,
+        gap: CGFloat = 4
+    ) -> TooltipPlacement {
+        if preferredSide == .trailing {
+            let marginX: CGFloat = 8
+            let marginY: CGFloat = 6
+            let visualSize = NSSize(width: pillSize.width + beakHeight, height: pillSize.height)
+            let maxX = max(visibleScreenFrame.minX + marginX, visibleScreenFrame.maxX - visualSize.width - marginX)
+            let x = min(maxX, max(visibleScreenFrame.minX + marginX, round(anchorScreenRect.maxX + gap)))
+            let minY = visibleScreenFrame.minY + marginY
+            let maxY = max(minY, visibleScreenFrame.maxY - visualSize.height - marginY)
+            let y = min(maxY, max(minY, round(anchorScreenRect.midY - visualSize.height / 2)))
+            let visualFrame = NSRect(origin: NSPoint(x: x, y: y), size: visualSize)
+            let panelFrame = NSRect(
+                x: visualFrame.minX - shadowPadX,
+                y: visualFrame.minY - shadowPadBottom,
+                width: visualFrame.width + shadowPadX * 2,
+                height: visualFrame.height + shadowPadTop + shadowPadBottom
+            )
+            let rawBeakY = anchorScreenRect.midY - panelFrame.minY
+            let minBeakY = shadowPadBottom + pillCornerRadius + beakWidth / 2 + 1
+            let maxBeakY = max(minBeakY, shadowPadBottom + pillSize.height - pillCornerRadius - beakWidth / 2 - 1)
+            let clampedBeakY = min(maxBeakY, max(minBeakY, round(rawBeakY)))
+            return TooltipPlacement(
+                visualFrame: visualFrame,
+                panelFrame: panelFrame,
+                beakEdge: .leading,
+                beakCenterXInPanel: shadowPadX,
+                beakCenterYInPanel: clampedBeakY
+            )
+        }
+
+        let visualSize = NSSize(width: pillSize.width, height: pillSize.height + beakHeight)
         let visualFrame = computedPanelFrame(
             panelSize: visualSize,
             anchorScreenRect: anchorScreenRect,
@@ -2465,18 +3494,25 @@ public final class GotooTooltipController {
         )
         let rawBeakX = anchorScreenRect.midX - panelFrame.minX
         let minBeakX = shadowPadX + pillCornerRadius + beakWidth / 2 + 1
-        let maxBeakX = max(minBeakX, shadowPadX + pillWidth - pillCornerRadius - beakWidth / 2 - 1)
+        let maxBeakX = max(minBeakX, shadowPadX + pillSize.width - pillCornerRadius - beakWidth / 2 - 1)
         let clampedBeakX = min(maxBeakX, max(minBeakX, round(rawBeakX)))
         return TooltipPlacement(
             visualFrame: visualFrame,
             panelFrame: panelFrame,
             beakEdge: beakEdge,
-            beakCenterXInPanel: clampedBeakX
+            beakCenterXInPanel: clampedBeakX,
+            beakCenterYInPanel: shadowPadBottom + pillSize.height / 2
         )
     }
 
-    public func schedule(text: String?, for owner: NSView, anchorRect: NSRect) {
-        let clean = Self.displayButtonName(from: text ?? "")
+    public func schedule(
+        text: String?,
+        for owner: NSView,
+        anchorRect: NSRect,
+        preferredSide: TooltipPreferredSide = .vertical
+    ) {
+        let rawText = text ?? ""
+        let clean = Self.displayButtonName(from: rawText)
         guard !clean.isEmpty, owner.window != nil, !owner.isHiddenOrHasHiddenAncestor else {
             hide(for: owner)
             return
@@ -2498,13 +3534,18 @@ public final class GotooTooltipController {
                   !owner.isHiddenOrHasHiddenAncestor else {
                 return
             }
-            self.showImmediately(text: clean, for: owner, anchorRect: anchorRect)
+            self.showImmediately(text: rawText, for: owner, anchorRect: anchorRect, preferredSide: preferredSide)
         }
         pendingWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    public func showImmediately(text: String, for owner: NSView, anchorRect: NSRect) {
+    public func showImmediately(
+        text: String,
+        for owner: NSView,
+        anchorRect: NSRect,
+        preferredSide: TooltipPreferredSide = .vertical
+    ) {
         let clean = Self.displayButtonName(from: text)
         guard !clean.isEmpty, let window = owner.window else {
             hide(for: owner)
@@ -2515,35 +3556,42 @@ public final class GotooTooltipController {
         pendingWork = nil
         pendingOwner = nil
 
-        let pillWidth = bubbleView.measurePillWidth(for: clean)
+        let pillSize = bubbleView.measurePillSize(for: text)
         let rectInWindow = owner.convert(anchorRect, to: nil)
         let anchorScreenRect = window.convertToScreen(rectInWindow)
         let visibleFrame = window.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let placement = Self.computedPlacement(
-            pillWidth: pillWidth,
+            pillSize: pillSize,
             anchorScreenRect: anchorScreenRect,
-            visibleScreenFrame: visibleFrame
+            visibleScreenFrame: visibleFrame,
+            preferredSide: preferredSide
         )
 
         let wasVisible = isVisible
         currentOwner = owner
+        currentPreferredSide = preferredSide
         currentDisplayedText = clean
         currentBeakEdge = placement.beakEdge
         isVisible = true
 
         bubbleView.configure(
-            text: clean,
-            pillWidth: pillWidth,
+            text: text,
+            pillSize: pillSize,
             beakEdge: placement.beakEdge,
-            beakCenterX: placement.beakCenterXInPanel
+            beakCenterX: placement.beakCenterXInPanel,
+            beakCenterY: placement.beakCenterYInPanel
         )
         bubbleView.frame = NSRect(origin: .zero, size: placement.panelFrame.size)
 
-        if !wasVisible && AppState.shared.settings.motionSpeed != .off {
+        if !wasVisible && AppState.shared.settings.motionSpeed.effectiveDuration > 0 {
             var startFrame = placement.panelFrame
-            startFrame.origin.y += (placement.beakEdge == .top ? 3 : -3)
+            switch placement.beakEdge {
+            case .top: startFrame.origin.y += 3
+            case .bottom: startFrame.origin.y -= 3
+            case .leading: startFrame.origin.x -= 3
+            }
             panel.alphaValue = 0
             panel.setFrame(startFrame, display: true)
             panel.orderFront(nil)
@@ -2562,13 +3610,14 @@ public final class GotooTooltipController {
 
     public func updateIfShowing(text: String?, for owner: NSView) {
         guard isVisible, currentOwner === owner else { return }
-        let clean = Self.displayButtonName(from: text ?? "")
+        let rawText = text ?? ""
+        let clean = Self.displayButtonName(from: rawText)
         guard !clean.isEmpty else {
             hide(for: owner)
             return
         }
         guard clean != currentDisplayedText else { return }
-        showImmediately(text: clean, for: owner, anchorRect: owner.bounds)
+        showImmediately(text: rawText, for: owner, anchorRect: owner.bounds, preferredSide: currentPreferredSide)
     }
 
     public func hide(for owner: NSView) {
@@ -2639,12 +3688,21 @@ public final class GotooTooltipController {
 
 @MainActor
 private final class GotooTooltipBubbleView: NSView {
-    private var text: String = ""
-    private var pillWidth: CGFloat = 60
+    private var parsedLines: [(label: String, shortcut: String?)] = []
+    private var pillSize: NSSize = NSSize(width: 60, height: GotooTooltipController.pillHeight)
     private var beakEdge: TooltipBeakEdge = .top
     private var beakCenterX: CGFloat = 30
+    private var beakCenterY: CGFloat = 27
 
-    private static let textFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let primaryFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let multiPrimaryFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    private static let secondaryFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+    private static let shortcutFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+
+    private static let labelPadLeading: CGFloat = 10
+    private static let keycapPadTrailing: CGFloat = 5.5
+    private static let keycapPadX: CGFloat = 5.5
+    private static let keycapGap: CGFloat = 6.5
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2653,17 +3711,62 @@ private final class GotooTooltipBubbleView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func measurePillWidth(for text: String) -> CGFloat {
-        let attrs: [NSAttributedString.Key: Any] = [.font: Self.textFont]
-        let measured = (text as NSString).size(withAttributes: attrs).width
-        return min(280, max(42, ceil(measured) + 22))
+    private static func shortcutAttributes(paragraphStyle: NSParagraphStyle) -> [NSAttributedString.Key: Any] {
+        [
+            .font: shortcutFont,
+            .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 0.96),
+            .kern: 0.85,
+            .paragraphStyle: paragraphStyle,
+        ]
     }
 
-    func configure(text: String, pillWidth: CGFloat, beakEdge: TooltipBeakEdge, beakCenterX: CGFloat) {
-        self.text = text
-        self.pillWidth = pillWidth
+    private static func parseLines(from text: String) -> [(label: String, shortcut: String?)] {
+        Array(
+            text
+                .components(separatedBy: .newlines)
+                .map { GotooTooltipController.parseTooltipLine($0) }
+                .filter { !$0.label.isEmpty }
+                .prefix(2)
+        )
+    }
+
+    private func measureRequiredPillWidth(for line: (label: String, shortcut: String?), font: NSFont) -> CGFloat {
+        let labelW = ceil((line.label as NSString).size(withAttributes: [.font: font]).width) + 1
+        guard let sc = line.shortcut else {
+            return labelW + 20
+        }
+        let scPara = NSMutableParagraphStyle()
+        scPara.alignment = .center
+        let scW = ceil((sc as NSString).size(withAttributes: Self.shortcutAttributes(paragraphStyle: scPara)).width)
+        let keycapW = scW + Self.keycapPadX * 2
+        return Self.labelPadLeading + labelW + Self.keycapGap + keycapW + Self.keycapPadTrailing
+    }
+
+    func measurePillSize(for text: String) -> NSSize {
+        let parts = Self.parseLines(from: text)
+        if parts.count >= 2 {
+            let w0 = measureRequiredPillWidth(for: parts[0], font: Self.multiPrimaryFont)
+            let w1 = measureRequiredPillWidth(for: parts[1], font: Self.secondaryFont)
+            let s1H = ceil(("A" as NSString).size(withAttributes: [.font: Self.multiPrimaryFont]).height)
+            let s2H = ceil(("A" as NSString).size(withAttributes: [.font: Self.secondaryFont]).height)
+            let hasShortcut = parts.contains { $0.shortcut != nil }
+            let w = min(304, max(56, ceil(max(w0, w1))))
+            let h = ceil(s1H + 3 + s2H) + (hasShortcut ? 14 : 12)
+            return NSSize(width: w, height: max(GotooTooltipController.pillHeight, h))
+        }
+        if let first = parts.first {
+            let measuredW = measureRequiredPillWidth(for: first, font: Self.primaryFont)
+            return NSSize(width: min(304, max(38, ceil(measuredW))), height: GotooTooltipController.pillHeight)
+        }
+        return NSSize(width: 48, height: GotooTooltipController.pillHeight)
+    }
+
+    func configure(text: String, pillSize: NSSize, beakEdge: TooltipBeakEdge, beakCenterX: CGFloat, beakCenterY: CGFloat) {
+        self.parsedLines = Self.parseLines(from: text)
+        self.pillSize = pillSize
         self.beakEdge = beakEdge
         self.beakCenterX = beakCenterX
+        self.beakCenterY = beakCenterY
         needsDisplay = true
     }
 
@@ -2678,6 +3781,9 @@ private final class GotooTooltipBubbleView: NSView {
         let minBx = x0 + r + hw
         let maxBx = max(minBx, x1 - r - hw)
         let bx = min(maxBx, max(minBx, beakCenterX))
+        let minBy = y0 + r + hw
+        let maxBy = max(minBy, y1 - r - hw)
+        let by = min(maxBy, max(minBy, beakCenterY))
 
         let path = NSBezierPath()
         path.move(to: NSPoint(x: x0 + r, y: y0))
@@ -2715,6 +3821,19 @@ private final class GotooTooltipBubbleView: NSView {
         }
         path.line(to: NSPoint(x: x0 + r, y: y1))
         path.appendArc(withCenter: NSPoint(x: x0 + r, y: y1 - r), radius: r, startAngle: 90, endAngle: 180)
+        if beakEdge == .leading {
+            path.line(to: NSPoint(x: x0, y: by + hw))
+            path.curve(
+                to: NSPoint(x: x0 - bh, y: by),
+                controlPoint1: NSPoint(x: x0, y: by + hw * 0.45),
+                controlPoint2: NSPoint(x: x0 - bh, y: by + 1.6)
+            )
+            path.curve(
+                to: NSPoint(x: x0, y: by - hw),
+                controlPoint1: NSPoint(x: x0 - bh, y: by - 1.6),
+                controlPoint2: NSPoint(x: x0, y: by - hw * 0.45)
+            )
+        }
         path.line(to: NSPoint(x: x0, y: y0 + r))
         path.appendArc(withCenter: NSPoint(x: x0 + r, y: y0 + r), radius: r, startAngle: 180, endAngle: 270)
         path.close()
@@ -2722,46 +3841,46 @@ private final class GotooTooltipBubbleView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard !text.isEmpty else { return }
+        guard !parsedLines.isEmpty else { return }
         let theme = AppState.shared.resolvedTheme
         let isDark = theme.isDark
         let padX = GotooTooltipController.shadowPadX
         let padBottom = GotooTooltipController.shadowPadBottom
-        let pillH = GotooTooltipController.pillHeight
+        let pillX = padX + (beakEdge == .leading ? GotooTooltipController.beakHeight : 0)
         let pillY = padBottom + (beakEdge == .bottom ? GotooTooltipController.beakHeight : 0)
-        let pillRect = NSRect(x: padX, y: pillY, width: pillWidth, height: pillH)
+        let pillRect = NSRect(x: pillX, y: pillY, width: pillSize.width, height: pillSize.height)
         let path = makeBubblePath(pillRect: pillRect)
 
-        // 1. 环境大阴影（柔和扩散层）
+        // 1. 环境柔和阴影
         NSGraphicsContext.saveGraphicsState()
         let ambient = NSShadow()
-        ambient.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.42 : 0.22)
-        ambient.shadowBlurRadius = 11
-        ambient.shadowOffset = NSSize(width: 0, height: -4)
+        ambient.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.36 : 0.18)
+        ambient.shadowBlurRadius = 10
+        ambient.shadowOffset = NSSize(width: 0, height: -3)
         ambient.set()
         NSColor(calibratedWhite: 0.12, alpha: 1.0).setFill()
         path.fill()
         NSGraphicsContext.restoreGraphicsState()
 
-        // 2. 近距接触阴影（锚定感）
+        // 2. 近距接触阴影
         NSGraphicsContext.saveGraphicsState()
         let contact = NSShadow()
-        contact.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.34 : 0.14)
-        contact.shadowBlurRadius = 2.5
+        contact.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.28 : 0.12)
+        contact.shadowBlurRadius = 2
         contact.shadowOffset = NSSize(width: 0, height: -1)
         contact.set()
         NSColor(calibratedWhite: 0.12, alpha: 1.0).setFill()
         path.fill()
         NSGraphicsContext.restoreGraphicsState()
 
-        // 3. 烟熏石墨纵向微渐变填充 + 4. 内侧高光细描边
+        // 3. 烟熏石墨纵向微渐变填充 + 内侧高光细描边
         NSGraphicsContext.saveGraphicsState()
         path.addClip()
         let topColor = isDark
-            ? NSColor(calibratedRed: 0.23, green: 0.245, blue: 0.29, alpha: 0.97)
-            : NSColor(calibratedRed: 0.16, green: 0.175, blue: 0.21, alpha: 0.96)
+            ? NSColor(calibratedRed: 0.22, green: 0.235, blue: 0.28, alpha: 0.97)
+            : NSColor(calibratedRed: 0.155, green: 0.17, blue: 0.205, alpha: 0.96)
         let bottomColor = isDark
-            ? NSColor(calibratedRed: 0.165, green: 0.18, blue: 0.215, alpha: 0.97)
+            ? NSColor(calibratedRed: 0.16, green: 0.175, blue: 0.21, alpha: 0.97)
             : NSColor(calibratedRed: 0.105, green: 0.115, blue: 0.145, alpha: 0.96)
         if let gradient = NSGradient(starting: bottomColor, ending: topColor) {
             gradient.draw(in: path.bounds, angle: 90)
@@ -2769,35 +3888,180 @@ private final class GotooTooltipBubbleView: NSView {
             topColor.setFill()
             path.fill()
         }
-        NSColor.white.withAlphaComponent(isDark ? 0.16 : 0.13).setStroke()
-        path.lineWidth = 1.4
+        NSColor.white.withAlphaComponent(isDark ? 0.15 : 0.12).setStroke()
+        path.lineWidth = 1.2
         path.stroke()
         NSGraphicsContext.restoreGraphicsState()
 
-        // 4b. 外侧 Crisp 发丝边框
-        NSColor.black.withAlphaComponent(isDark ? 0.50 : 0.24).setStroke()
+        // 4. 外侧发丝边框
+        NSColor.black.withAlphaComponent(isDark ? 0.48 : 0.22).setStroke()
         path.lineWidth = 0.75
         path.stroke()
 
-        // 5. 光学居中精细文本排版
-        let para = NSMutableParagraphStyle()
-        para.alignment = .center
-        para.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: Self.textFont,
-            .foregroundColor: NSColor(calibratedWhite: 0.98, alpha: 1.0),
-            .paragraphStyle: para,
-        ]
-        let availW = max(12, pillRect.width - 22)
-        let ts = (text as NSString).size(withAttributes: attrs)
+        // 5. 光学居中排版（支持单行/双行及右侧同心圆角快捷键键帽徽标）
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-        let drawW = min(availW, ceil(ts.width) + 2)
-        let drawX = round((pillRect.minX + (pillRect.width - drawW) / 2) * scale) / scale
-        let drawY = round((pillRect.minY + (pillRect.height - ts.height) / 2) * scale) / scale
-        (text as NSString).draw(
-            with: NSRect(x: drawX, y: drawY, width: drawW, height: ts.height + 1),
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            attributes: attrs
-        )
+        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+
+        func drawLine(
+            _ item: (label: String, shortcut: String?),
+            centerY: CGFloat,
+            font: NSFont,
+            textColor: NSColor
+        ) {
+            let para = NSMutableParagraphStyle()
+            para.alignment = .left
+            para.lineBreakMode = .byTruncatingTail
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: textColor,
+                .paragraphStyle: para,
+            ]
+            let labelSize = (item.label as NSString).size(withAttributes: labelAttrs)
+
+            if let sc = item.shortcut {
+                let scPara = NSMutableParagraphStyle()
+                scPara.alignment = .center
+                let scAttrs = Self.shortcutAttributes(paragraphStyle: scPara)
+                let scSize = (sc as NSString).size(withAttributes: scAttrs)
+                let keycapW = ceil(scSize.width) + Self.keycapPadX * 2
+                let keycapH: CGFloat = max(17, ceil(scSize.height) + 4)
+                let availW = max(16, pillRect.width - Self.labelPadLeading - Self.keycapPadTrailing)
+                let maxLabelW = max(16, availW - keycapW - Self.keycapGap)
+                let drawLabelW = min(maxLabelW, ceil(labelSize.width) + 1)
+                let totalW = drawLabelW + Self.keycapGap + keycapW
+                let startX = align(pillRect.minX + Self.labelPadLeading + max(0, (availW - totalW) / 2))
+                let labelY = align(centerY - labelSize.height / 2)
+                (item.label as NSString).draw(
+                    with: NSRect(x: startX, y: labelY, width: drawLabelW, height: labelSize.height + 1),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: labelAttrs
+                )
+
+                let capRect = NSRect(
+                    x: align(startX + drawLabelW + Self.keycapGap),
+                    y: align(centerY - keycapH / 2),
+                    width: keycapW,
+                    height: keycapH
+                )
+                let capPath = NSBezierPath(roundedRect: capRect, xRadius: 4.5, yRadius: 4.5)
+                NSColor.white.withAlphaComponent(0.12).setFill()
+                capPath.fill()
+                NSColor.white.withAlphaComponent(0.16).setStroke()
+                capPath.lineWidth = 0.5
+                capPath.stroke()
+
+                let scY = align(capRect.midY - scSize.height / 2 + 0.5)
+                (sc as NSString).draw(
+                    with: NSRect(x: capRect.minX, y: scY, width: capRect.width, height: scSize.height + 1),
+                    options: [.usesLineFragmentOrigin],
+                    attributes: scAttrs
+                )
+            } else {
+                let availW = max(16, pillRect.width - 20)
+                let drawW = min(availW, ceil(labelSize.width) + 2)
+                let drawX = align(pillRect.minX + (pillRect.width - drawW) / 2)
+                let drawY = align(centerY - labelSize.height / 2)
+                (item.label as NSString).draw(
+                    with: NSRect(x: drawX, y: drawY, width: drawW, height: labelSize.height + 1),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: labelAttrs
+                )
+            }
+        }
+
+        if parsedLines.count >= 2 {
+            let s1H = ceil(("A" as NSString).size(withAttributes: [.font: Self.multiPrimaryFont]).height)
+            let s2H = ceil(("A" as NSString).size(withAttributes: [.font: Self.secondaryFont]).height)
+            let totalH = s1H + 3 + s2H
+            let baseBottom = pillRect.minY + (pillRect.height - totalH) / 2
+            drawLine(
+                parsedLines[0],
+                centerY: baseBottom + s2H + 3 + s1H / 2,
+                font: Self.multiPrimaryFont,
+                textColor: NSColor(calibratedWhite: 0.98, alpha: 1.0)
+            )
+            drawLine(
+                parsedLines[1],
+                centerY: baseBottom + s2H / 2,
+                font: Self.secondaryFont,
+                textColor: NSColor(calibratedWhite: 0.78, alpha: 1.0)
+            )
+        } else if let line = parsedLines.first {
+            drawLine(
+                line,
+                centerY: pillRect.midY,
+                font: Self.primaryFont,
+                textColor: NSColor(calibratedWhite: 0.98, alpha: 1.0)
+            )
+        }
+    }
+}
+
+/// 全视图统一的 Type-Ahead 键盘快速跳转匹配器。
+@MainActor
+public final class TypeAheadMatcher {
+    private var buffer: String = ""
+    private var lastTimestamp: Date = .distantPast
+    private let resetInterval: TimeInterval
+
+    public init(resetInterval: TimeInterval = 0.9) {
+        self.resetInterval = resetInterval
+    }
+
+    public func reset() {
+        buffer = ""
+        lastTimestamp = .distantPast
+    }
+
+    public func feed(event: NSEvent, entries: [FileEntry], currentIndex: Int?) -> Int? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let disallowed = flags.subtracting([.shift, .capsLock])
+        guard disallowed.isEmpty,
+              let chars = event.charactersIgnoringModifiers,
+              chars.count == 1,
+              let ch = chars.first,
+              ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-" else {
+            return nil
+        }
+        return feed(character: String(ch), entries: entries, currentIndex: currentIndex)
+    }
+
+    public func feed(
+        character: String,
+        entries: [FileEntry],
+        currentIndex: Int?,
+        now: Date = Date()
+    ) -> Int? {
+        guard !entries.isEmpty, character.count == 1, let ch = character.first else { return nil }
+        guard ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-" else { return nil }
+
+        if now.timeIntervalSince(lastTimestamp) > resetInterval {
+            buffer = ""
+        }
+        lastTimestamp = now
+
+        let lowerChar = String(ch).lowercased()
+        let isRepeatedSingle = buffer == lowerChar && buffer.count == 1
+
+        if isRepeatedSingle {
+            let start = currentIndex.map { ($0 + 1) % entries.count } ?? 0
+            for offset in 0..<entries.count {
+                let idx = (start + offset) % entries.count
+                if entries[idx].name.lowercased().hasPrefix(lowerChar) {
+                    return idx
+                }
+            }
+        }
+
+        buffer.append(lowerChar)
+        let needle = buffer
+
+        if let prefixIdx = entries.firstIndex(where: { $0.name.lowercased().hasPrefix(needle) }) {
+            return prefixIdx
+        }
+        if let containsIdx = entries.firstIndex(where: { $0.name.localizedCaseInsensitiveContains(needle) }) {
+            return containsIdx
+        }
+        return nil
     }
 }

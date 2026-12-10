@@ -36,6 +36,7 @@ public final class AppState {
     }
 
     public private(set) var tabs: [WindowTab] = []
+    public private(set) var closedTabs: [WindowTab] = []
     public var activeTabID: UUID? {
         didSet { emit(.activeTab) }
     }
@@ -124,6 +125,14 @@ public final class AppState {
             self.cachedCloudProviderRoots = [("iCloud Drive", icloud, true)]
         }
         rebuildSidebarNodes()
+        let a11yToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshAccessibilityAppearanceIfNeeded() }
+        }
+        workspaceObservers.append(a11yToken)
         if monitorVolumes {
             refreshVolumesAndCloudsAsync(force: true)
             let center = NSWorkspace.shared.notificationCenter
@@ -276,6 +285,11 @@ public final class AppState {
         emit(.theme)
     }
 
+    public func refreshAccessibilityAppearanceIfNeeded() {
+        resolvedTheme = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: settings.appearanceMode)
+        emit(.theme)
+    }
+
     public func applyDensity(_ density: DensityMode) {
         settings.density = density
         SettingsStore.save(settings, to: settingsURL)
@@ -405,6 +419,7 @@ public final class AppState {
             return
         }
         if tabs.count == 1 {
+            recordClosedTabSnapshot(tabs[idx])
             // 保留最后一个标签页并回到主目录（重置全部窗格状态）
             let home = FileManager.default.homeDirectoryForCurrentUser
             let pref = settings.resolvedSortPreference(for: home)
@@ -432,11 +447,73 @@ public final class AppState {
             }
             return
         }
-        tabs.remove(at: idx)
+        let closed = tabs.remove(at: idx)
+        recordClosedTabSnapshot(closed)
         if activeTabID == id {
             let nextIdx = min(idx, tabs.count - 1)
             activeTabID = tabs[nextIdx].id
         }
+        emit(.tabs)
+    }
+
+    private func recordClosedTabSnapshot(_ tab: WindowTab) {
+        let panes = tab.panes.map { p -> PaneState in
+            var copy = PaneState(
+                currentURL: p.currentURL,
+                viewMode: p.viewMode,
+                activeServerID: p.activeServerID,
+                remotePath: p.remotePath,
+                activeCloudAccountID: p.activeCloudAccountID,
+                cloudFolderID: p.cloudFolderID,
+                cloudBreadcrumbs: p.cloudBreadcrumbs,
+                cloudErrorMessage: p.cloudErrorMessage
+            )
+            copy.backStack = p.backStack
+            copy.forwardStack = p.forwardStack
+            copy.sortKey = p.sortKey
+            copy.sortAscending = p.sortAscending
+            copy.groupBy = p.groupBy
+            copy.searchScope = p.searchScope
+            return copy
+        }
+        let snapshot = WindowTab(
+            customTitle: tab.customTitle,
+            isPinned: false,
+            layout: tab.layout,
+            panes: panes,
+            activePaneID: panes.first?.id,
+            syncBrowsing: tab.syncBrowsing
+        )
+        closedTabs.append(snapshot)
+        if closedTabs.count > 20 {
+            closedTabs.removeFirst(closedTabs.count - 20)
+        }
+    }
+
+    @discardableResult
+    public func reopenLastClosedTab() -> WindowTab? {
+        guard let restored = closedTabs.popLast() else { return nil }
+        tabs.append(restored)
+        activeTabID = restored.id
+        emit(.tabs)
+        return restored
+    }
+
+    public func selectNextTab() {
+        guard tabs.count > 1,
+              let curID = activeTabID,
+              let idx = tabs.firstIndex(where: { $0.id == curID }) else { return }
+        let nextIdx = (idx + 1) % tabs.count
+        activeTabID = tabs[nextIdx].id
+        emit(.tabs)
+    }
+
+    public func selectPreviousTab() {
+        guard tabs.count > 1,
+              let curID = activeTabID,
+              let idx = tabs.firstIndex(where: { $0.id == curID }) else { return }
+        let prevIdx = (idx - 1 + tabs.count) % tabs.count
+        activeTabID = tabs[prevIdx].id
         emit(.tabs)
     }
 
@@ -839,6 +916,7 @@ public final class AppState {
         var windowLayoutChanged = false
         if let savedLayout {
             if savedLayout.showSidebar != currentLayout.showSidebar
+                || (savedLayout.showSidebar && savedLayout.sidebarCompactRail != currentLayout.sidebarCompactRail)
                 || savedLayout.showPreview != currentLayout.showPreview
                 || savedLayout.rightPanelMode != currentLayout.rightPanelMode
                 || savedLayout.showStash != currentLayout.showStash

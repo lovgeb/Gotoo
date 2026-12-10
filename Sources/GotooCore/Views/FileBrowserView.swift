@@ -6,11 +6,14 @@ import GotooAI
 public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     public var onOpen: ((FileEntry) -> Void)?
+    public var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     public var onSelectionChanged: (([FileEntry]) -> Void)?
     public var onSortChanged: ((SortKey) -> Void)?
     public var onInlineRename: ((FileEntry, String) -> Void)?
     public var onInlineRenameInColumn: ((FileEntry, String, Int) -> Void)?
     public var onRenameRequested: (() -> Void)?
+    public var onRequestBatchRename: (() -> Void)?
+    public var onCancelOrClearSelection: (() -> Void)?
     public var onQuickLook: (() -> Void)?
     public var onGoUp: (() -> Void)?
     public var onDeleteRequested: (() -> Void)?
@@ -28,13 +31,21 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
+    public var cutPaths: Set<String> = [] {
+        didSet {
+            listView.cutPaths = cutPaths
+            iconsView.cutPaths = cutPaths
+            galleryView.cutPaths = cutPaths
+            columnsView.cutPaths = cutPaths
+        }
+    }
     public let folderBriefBar = FolderBriefBarView(frame: .zero)
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
     private let quickFilterField = NSTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
-    private let quickFilterCloseBtn = GotooHoverButton(title: "✕", target: nil, action: nil)
+    private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
 
     private var currentMode: ViewMode = .list
     private var lastPane: PaneState?
@@ -42,9 +53,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var unfilteredEntries: [FileEntry] = []
     private var filterText: String = ""
     private var isQuickFilterOpen = false
+    private var isQuickFilterFocused = false
     private var currentBrief: FolderBrief?
     private var briefDismissedForDir = false
     private var isActivePane = true
+    private var isMultiPane = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -80,8 +93,18 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterCount.alignment = .right
 
         quickFilterCloseBtn.isBordered = false
-        quickFilterCloseBtn.font = DesignTokens.fontSmall(11)
-        quickFilterCloseBtn.toolTip = "关闭筛选"
+        quickFilterCloseBtn.title = ""
+        if let closeImg = GotooSymbolMetrics.configuredImage(
+            "xmark.circle.fill",
+            pointSize: 12,
+            weight: .medium,
+            accessibilityDescription: "关闭筛选"
+        ) {
+            closeImg.isTemplate = true
+            quickFilterCloseBtn.image = closeImg
+        }
+        quickFilterCloseBtn.toolTip = "关闭筛选 (Esc)"
+        quickFilterCloseBtn.setAccessibilityLabel("关闭筛选")
         quickFilterCloseBtn.target = self
         quickFilterCloseBtn.action = #selector(closeQuickFilter)
 
@@ -100,23 +123,29 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         addSubview(folderBriefBar)
 
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
         listView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
         listView.onSortChanged = { [weak self] k in self?.onSortChanged?(k) }
         listView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
+        listView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
         listView.onQuickLook = { [weak self] in self?.onQuickLook?() }
         listView.onGoUp = { [weak self] in self?.onGoUp?() }
         listView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
+        listView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         listView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         listView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         listView.onFocused = { [weak self] in self?.onFocused?() }
         listView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
 
         iconsView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        iconsView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
         iconsView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
         iconsView.onQuickLook = { [weak self] in self?.onQuickLook?() }
         iconsView.onGoUp = { [weak self] in self?.onGoUp?() }
         iconsView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
         iconsView.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
+        iconsView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
+        iconsView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         iconsView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
         iconsView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
@@ -124,21 +153,28 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onFocused = { [weak self] in self?.onFocused?() }
 
         galleryView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        galleryView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
         galleryView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
         galleryView.onQuickLook = { [weak self] in self?.onQuickLook?() }
         galleryView.onGoUp = { [weak self] in self?.onGoUp?() }
         galleryView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
+        galleryView.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
+        galleryView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
+        galleryView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         galleryView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         galleryView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         galleryView.onFocused = { [weak self] in self?.onFocused?() }
         galleryView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
 
         columnsView.onOpen = { [weak self] e in self?.onOpen?(e) }
+        columnsView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
         columnsView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
         columnsView.onQuickLook = { [weak self] in self?.onQuickLook?() }
         columnsView.onGoUp = { [weak self] in self?.onGoUp?() }
         columnsView.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
         columnsView.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
+        columnsView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
+        columnsView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         columnsView.onInlineRename = { [weak self] e, n, depth in
             if let handler = self?.onInlineRenameInColumn {
                 handler(e, n, depth)
@@ -169,11 +205,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    public func setMultiPane(_ multiPane: Bool) {
+        guard isMultiPane != multiPane else { return }
+        isMultiPane = multiPane
+        needsLayout = true
+    }
+
     public override func layout() {
         super.layout()
         let barH: CGFloat = isQuickFilterOpen ? 30 : 0
         let showBrief = AppState.shared.settings.ai.showFolderBrief
             && isActivePane
+            && !isMultiPane
+            && currentMode != .spatial
+            && bounds.width >= 460
             && !briefDismissedForDir
             && (currentBrief?.totalCount ?? 0) > 0
             && !(lastPane?.isSearching ?? false)
@@ -299,6 +344,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         focusContentView()
     }
 
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        if obj.object as? NSTextField === quickFilterField {
+            isQuickFilterFocused = true
+            applyQuickFilterTheme()
+        }
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if obj.object as? NSTextField === quickFilterField {
+            isQuickFilterFocused = false
+            applyQuickFilterTheme()
+        }
+    }
+
     public func controlTextDidChange(_ obj: Notification) {
         if obj.object as? NSTextField === quickFilterField {
             filterText = quickFilterField.stringValue
@@ -357,8 +416,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         switch currentMode {
         case .list: listView.selectAllEntries()
         case .icons: iconsView.selectAllEntries()
+        case .gallery: galleryView.selectAllEntries()
+        case .columns: columnsView.selectAllEntries()
         case .spatial: spatialView.selectAllEntries()
-        default: break
         }
     }
 
@@ -366,8 +426,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         switch currentMode {
         case .list: listView.deselectAllEntries()
         case .icons: iconsView.deselectAllEntries()
+        case .gallery: galleryView.deselectAllEntries()
+        case .columns: columnsView.deselectAllEntries()
         case .spatial: spatialView.deselectAllEntries()
-        default: break
         }
     }
 
@@ -375,8 +436,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         switch currentMode {
         case .list: listView.invertSelection()
         case .icons: iconsView.invertSelection()
+        case .gallery: galleryView.invertSelection()
+        case .columns: columnsView.invertSelection()
         case .spatial: spatialView.invertSelection()
-        default: break
         }
     }
 
@@ -384,8 +446,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         switch currentMode {
         case .list: listView.selectSameType()
         case .icons: iconsView.selectSameType()
+        case .gallery: galleryView.selectSameType()
+        case .columns: columnsView.selectSameType()
         case .spatial: spatialView.selectSameType()
-        default: break
         }
     }
 
@@ -397,6 +460,24 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         case .columns: columnsView.focusActiveColumn()
         case .spatial: spatialView.focusCanvas()
         }
+    }
+
+    @discardableResult
+    public func zoomInIcons() -> Bool {
+        iconsView.zoomIn()
+    }
+
+    @discardableResult
+    public func zoomOutIcons() -> Bool {
+        iconsView.zoomOut()
+    }
+
+    public func resetIconZoom() {
+        iconsView.resetZoom()
+    }
+
+    public func refreshWindowFocusState() {
+        listView.refreshWindowFocusState()
     }
 
     public func applyTheme() {
@@ -412,6 +493,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private func applyQuickFilterTheme() {
         let theme = AppState.shared.resolvedTheme
         quickFilterBar.backgroundColor = theme.toolbarBackground
+        quickFilterBar.borderColor = isQuickFilterFocused ? theme.accent.withAlphaComponent(0.75) : theme.hairline
+        quickFilterBar.borderWidth = isQuickFilterFocused ? 1.0 : DesignTokens.strokeHairline
         quickFilterIcon.tintColor = theme.accent
         quickFilterField.textColor = theme.inkPrimary
         quickFilterField.placeholderAttributedString = NSAttributedString(

@@ -2065,6 +2065,120 @@ public enum FileService {
         try FileManager.default.evictUbiquitousItem(at: url)
     }
 
+    // MARK: - 替身/原身解析、锁定属性与废纸篓管理
+
+    public static func isAliasFile(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let vals = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
+        return (vals?.isAliasFile == true) && (vals?.isSymbolicLink != true)
+    }
+
+    public static func resolveOriginalURL(for url: URL) -> URL? {
+        guard url.isFileURL else { return nil }
+        let fm = FileManager.default
+        let vals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isAliasFileKey])
+        let stdSource = url.standardizedFileURL.path
+
+        if vals?.isSymbolicLink == true {
+            if let destPath = try? fm.destinationOfSymbolicLink(atPath: url.path) {
+                let rawTarget: URL
+                if destPath.hasPrefix("/") {
+                    rawTarget = URL(fileURLWithPath: destPath)
+                } else {
+                    rawTarget = url.deletingLastPathComponent().appendingPathComponent(destPath)
+                }
+                let resolved = rawTarget.standardizedFileURL
+                if resolved.path != stdSource {
+                    return resolved
+                }
+            }
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            if resolved.path != stdSource {
+                return resolved
+            }
+        }
+
+        if vals?.isAliasFile == true {
+            if let resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]) {
+                let std = resolved.standardizedFileURL
+                if std.path != stdSource {
+                    return std
+                }
+            }
+        }
+
+        return nil
+    }
+
+    public static func isLocked(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        return (try? url.resourceValues(forKeys: [.isUserImmutableKey]).isUserImmutable) == true
+    }
+
+    public static func setLocked(_ locked: Bool, for urls: [URL]) -> OpResult {
+        var failures: [String] = []
+        for url in urls where url.isFileURL {
+            do {
+                var vals = URLResourceValues()
+                vals.isUserImmutable = locked
+                var mutableURL = url
+                try mutableURL.setResourceValues(vals)
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
+    }
+
+    public static func defaultTrashURL() -> URL {
+        FileManager.default.urls(for: .trashDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+    }
+
+    public static func isTrashDirectory(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        return url.standardizedFileURL.path == defaultTrashURL().standardizedFileURL.path
+    }
+
+    public static func trashContents(in trashURL: URL? = nil) -> [URL] {
+        let target = trashURL ?? defaultTrashURL()
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: target,
+            includingPropertiesForKeys: nil,
+            options: []
+        )) ?? []
+        return items.filter { $0.lastPathComponent != ".DS_Store" }
+    }
+
+    public static func emptyTrash(in trashURL: URL? = nil) -> Result<Int, FileOpError> {
+        let target = trashURL ?? defaultTrashURL()
+        let fm = FileManager.default
+        let items: [URL]
+        do {
+            items = try fm.contentsOfDirectory(at: target, includingPropertiesForKeys: nil, options: [])
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+        var removedCount = 0
+        var firstError: String?
+        for item in items {
+            do {
+                try fm.removeItem(at: item)
+                if item.lastPathComponent != ".DS_Store" {
+                    removedCount += 1
+                }
+            } catch {
+                if firstError == nil {
+                    firstError = "\(item.lastPathComponent)：\(error.localizedDescription)"
+                }
+            }
+        }
+        if let firstError {
+            return .failure(FileOpError(message: firstError))
+        }
+        return .success(removedCount)
+    }
+
     // MARK: - 冲突与命名辅助
 
     public static func resolveTarget(destination: URL, name: String, policy: ConflictPolicy, fm: FileManager = .default) -> URL? {

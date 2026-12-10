@@ -30,6 +30,8 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     private func setup() {
         wantsLayer = true
         registerForDraggedTypes([.fileURL])
+        scrollContainer.wantsLayer = true
+        scrollContainer.clipsToBounds = true
         addSubview(scrollContainer)
 
         textField.font = DesignTokens.fontSmall(12)
@@ -62,6 +64,13 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             theme.hairline.scalingAlpha(by: 0.55).setStroke()
             path.lineWidth = DesignTokens.strokeHairline
             path.stroke()
+        }
+    }
+
+    public var visibleSegmentTitles: [String] {
+        segmentViews.compactMap { v -> String? in
+            guard !v.isHidden, let seg = v as? SegmentButton else { return nil }
+            return seg.segmentTitle
         }
     }
 
@@ -368,28 +377,73 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     }
 
     private func layoutSegments() {
-        var x: CGFloat = 4
-        let maxW = max(60, bounds.width - 10)
-        for v in segmentViews {
-            if let iconView = v as? NSImageView {
-                if x + 16 >= maxW - 10 {
-                    iconView.isHidden = true
+        let rightMargin: CGFloat = 8
+        let maxX = max(56, bounds.width - rightMargin)
+        let leftPad: CGFloat = 4
+        guard !segmentViews.isEmpty else { return }
+
+        struct ItemMetric {
+            let view: NSView
+            let isIcon: Bool
+            let desiredWidth: CGFloat
+            let strideWidth: CGFloat
+        }
+
+        let metrics: [ItemMetric] = segmentViews.map { v in
+            if v is NSImageView {
+                return ItemMetric(view: v, isIcon: true, desiredWidth: 15, strideWidth: 20)
+            }
+            let w = max(24, ceil(v.intrinsicContentSize.width))
+            return ItemMetric(view: v, isIcon: false, desiredWidth: w, strideWidth: w + 2)
+        }
+
+        let availW = max(24, maxX - leftPad)
+        let totalStride = metrics.dropLast().reduce(CGFloat(0)) { $0 + $1.strideWidth } + (metrics.last?.desiredWidth ?? 0)
+
+        var visibleIndices = Set(metrics.indices)
+        if totalStride > availW, metrics.count > 1 {
+            // 优先保留首段根图标（若存在）与最右侧当前层级，从左向右折叠中间层级，避免右侧当前目录被裁切。
+            var currentW = totalStride
+            let firstDrop = metrics.first?.isIcon == true ? 1 : 0
+            if metrics.count - 1 > firstDrop {
+                for idx in firstDrop..<(metrics.count - 1) {
+                    if currentW <= availW { break }
+                    visibleIndices.remove(idx)
+                    currentW -= metrics[idx].strideWidth
+                }
+            }
+        }
+
+        var x = leftPad
+        let orderedVisible = metrics.indices.filter { visibleIndices.contains($0) }
+        for (pos, idx) in orderedVisible.enumerated() {
+            let m = metrics[idx]
+            let isLast = (pos == orderedVisible.count - 1)
+            let remaining = maxX - x
+            if m.isIcon {
+                if remaining < 16 {
+                    m.view.isHidden = true
+                    m.view.frame = .zero
                     continue
                 }
-                iconView.isHidden = false
-                iconView.frame = NSRect(x: x + 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
+                m.view.isHidden = false
+                m.view.frame = NSRect(x: x + 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
                 x += 20
-                continue
+            } else {
+                if (!isLast && remaining < 28) || remaining < 16 {
+                    m.view.isHidden = true
+                    m.view.frame = .zero
+                    continue
+                }
+                let clampedW = min(m.desiredWidth, remaining)
+                m.view.isHidden = false
+                m.view.frame = NSRect(x: x, y: (bounds.height - 20) / 2, width: clampedW, height: 20)
+                x += clampedW + 2
             }
-            let sz = v.intrinsicContentSize
-            let w = min(sz.width, max(48, maxW - x))
-            if x >= maxW - 10 {
-                v.isHidden = true
-                continue
-            }
-            v.isHidden = false
-            v.frame = NSRect(x: x, y: (bounds.height - 20) / 2, width: w, height: 20)
-            x += w + 2
+        }
+        for idx in metrics.indices where !visibleIndices.contains(idx) {
+            metrics[idx].view.isHidden = true
+            metrics[idx].view.frame = .zero
         }
     }
 
@@ -431,6 +485,7 @@ private final class SegmentButton: NSView {
     var onClick: ((URL) -> Void)?
     var onShowSiblings: ((URL, NSView) -> Void)?
     var onDropFiles: (([URL], URL, Bool) -> Void)?
+    var segmentTitle: String { title }
 
     init(title: String, url: URL, isLast: Bool, hasSiblingMenu: Bool = true) {
         self.title = title
@@ -444,6 +499,14 @@ private final class SegmentButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { title }
+    override func accessibilityPerformPress() -> Bool {
+        onClick?(url)
+        return true
+    }
 
     override var intrinsicContentSize: NSSize {
         let font = isLast ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5)

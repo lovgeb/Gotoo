@@ -9,12 +9,22 @@ public final class StatusBarView: NSView {
 
     private let summaryLabel = NSTextField(labelWithString: "")
     private let messageLabel = NSTextField(labelWithString: "")
-    private let hiddenButton = GotooPillButton(title: "隐藏: 关", symbol: "eye.slash", style: .ghost, tooltip: "切换显示隐藏文件 (⇧⌘.)")
+    private let hiddenButton = GotooPillButton(title: "隐藏: 关", symbol: "eye.slash", style: .ghost, tooltip: "隐藏文件 (⇧⌘.)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
-    private let taskButton = GotooPillButton(title: "任务: 0", symbol: "checklist", style: .ghost, tooltip: "打开任务队列 (⇧⌘L)")
+    private let taskButton = GotooPillButton(title: "任务: 0", symbol: "checklist", style: .ghost, tooltip: "任务队列 (⇧⌘L)")
     private let freeSpaceLabel = NSTextField(labelWithString: "")
     private var lastCapacityPath: String = ""
     private var capacityGeneration: UInt64 = 0
+    private var isCompactBar = false
+    private var lastActiveTasks = 0
+    private var lastTotalTasks = 0
+    private var lastShowHidden = false
+
+    public var visibleSummaryFrame: NSRect { summaryLabel.frame }
+    public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
+    public var visibleHiddenButtonFrame: NSRect { hiddenButton.frame }
+    public var visibleTaskButtonFrame: NSRect { taskButton.frame }
+    public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
 
     private static let sizeFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -88,32 +98,81 @@ public final class StatusBarView: NSView {
         }
     }
 
-    public override func layout() {
-        super.layout()
-        let h = bounds.height
-        let labelY = (h - 15) / 2
-        summaryLabel.frame = NSRect(x: 10, y: labelY, width: 240, height: 15)
-
-        let spaceW: CGFloat = freeSpaceLabel.stringValue.isEmpty
-            ? 0
-            : min(220, max(116, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
-        let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
-        freeSpaceLabel.frame = NSRect(x: bounds.width - 10 - spaceW, y: labelY, width: spaceW, height: 15)
-
-        let taskW = max(78, taskButton.intrinsicContentSize.width)
-        let taskX = bounds.width - 10 - spaceW - spaceGap - taskW
-        taskButton.frame = NSRect(x: taskX, y: (h - 20) / 2, width: taskW, height: 20)
-        let progW: CGFloat = taskProgress.isHidden ? 0 : 48
-        if !taskProgress.isHidden {
-            taskProgress.frame = NSRect(x: taskX - 52, y: (h - 10) / 2, width: 46, height: 10)
+    private func applyCompactButtonAppearance() {
+        if isCompactBar {
+            hiddenButton.compactIconOnly = true
+            hiddenButton.horizontalPadding = 5
+            if lastActiveTasks > 0 {
+                taskButton.compactIconOnly = false
+                taskButton.horizontalPadding = 5
+                taskButton.title = "\(lastActiveTasks)"
+            } else if lastTotalTasks > 0 {
+                taskButton.compactIconOnly = false
+                taskButton.horizontalPadding = 5
+                taskButton.title = "\(lastTotalTasks)"
+            } else {
+                taskButton.compactIconOnly = true
+                taskButton.horizontalPadding = 5
+                taskButton.title = ""
+            }
+        } else {
+            hiddenButton.compactIconOnly = false
+            hiddenButton.horizontalPadding = 7
+            hiddenButton.title = lastShowHidden ? "隐藏: 开" : "隐藏: 关"
+            taskButton.compactIconOnly = false
+            taskButton.horizontalPadding = 7
+            taskButton.title = lastActiveTasks > 0 ? "进行中: \(lastActiveTasks)" : "任务: \(lastTotalTasks)"
         }
-        let hidW = max(76, hiddenButton.intrinsicContentSize.width)
+    }
+
+    public override func layout() {
+        let w = bounds.width
+        let h = bounds.height
+        let compact = w > 0 && w < 680
+        if compact != isCompactBar {
+            isCompactBar = compact
+            applyCompactButtonAppearance()
+        }
+        super.layout()
+
+        let labelY = (h - 15) / 2
+        let showFreeSpace = w >= 460 && !freeSpaceLabel.stringValue.isEmpty
+        freeSpaceLabel.isHidden = !showFreeSpace
+        let spaceW: CGFloat = showFreeSpace
+            ? min(compact ? 136 : 220, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
+            : 0
+        let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
+        freeSpaceLabel.frame = NSRect(x: w - 10 - spaceW, y: labelY, width: spaceW, height: 15)
+
+        let taskW = max(taskButton.compactIconOnly ? 24 : (compact ? 42 : 78), ceil(taskButton.intrinsicContentSize.width))
+        let taskX = w - 10 - spaceW - spaceGap - taskW
+        taskButton.frame = NSRect(x: taskX, y: (h - 20) / 2, width: taskW, height: 20)
+        let progW: CGFloat = (!compact && !taskProgress.isHidden) ? 46 : 0
+        if !taskProgress.isHidden {
+            taskProgress.isHidden = compact
+            if progW > 0 {
+                taskProgress.frame = NSRect(x: taskX - 52, y: (h - 10) / 2, width: 46, height: 10)
+            }
+        }
+        let hidW = max(hiddenButton.compactIconOnly ? 24 : 76, ceil(hiddenButton.intrinsicContentSize.width))
         let hidX = taskX - hidW - 6 - (progW > 0 ? progW + 4 : 0)
         hiddenButton.frame = NSRect(x: hidX, y: (h - 20) / 2, width: hidW, height: 20)
 
-        let msgX: CGFloat = 254
-        let msgW = max(40, hidX - msgX - 10)
-        messageLabel.frame = NSRect(x: msgX, y: labelY, width: msgW, height: 15)
+        let rightClusterMinX = progW > 0 ? min(hidX, taskProgress.frame.minX) : hidX
+        let summaryAvailW = max(56, min(floor(w * 0.42), rightClusterMinX - 18))
+        let summaryDesiredW = ceil(summaryLabel.intrinsicContentSize.width) + 4
+        let summaryW = min(summaryAvailW, summaryDesiredW)
+        summaryLabel.frame = NSRect(x: 10, y: labelY, width: summaryW, height: 15)
+
+        let msgX = summaryLabel.frame.maxX + 8
+        let msgMaxW = rightClusterMinX - 8 - msgX
+        if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
+            messageLabel.isHidden = false
+            messageLabel.frame = NSRect(x: msgX, y: labelY, width: msgMaxW, height: 15)
+        } else {
+            messageLabel.isHidden = true
+            messageLabel.frame = .zero
+        }
     }
 
     public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool) {
@@ -121,10 +180,11 @@ public final class StatusBarView: NSView {
             let totalCount = pane.entries.count
             let sel = pane.selectedEntries
             if sel.isEmpty {
-                summaryLabel.stringValue = "\(totalCount) 个项目"
+                summaryLabel.stringValue = "\(totalCount) 项"
             } else {
                 let bytes = sel.compactMap(\.fileSize).reduce(0, +)
-                let sizeTxt = bytes > 0 ? " · \(Self.sizeFormatter.string(fromByteCount: bytes))" : ""
+                let sizeStr = bytes < 1000 ? "\(bytes) B" : Self.sizeFormatter.string(fromByteCount: bytes)
+                let sizeTxt = bytes > 0 ? " · \(sizeStr)" : ""
                 summaryLabel.stringValue = "\(totalCount) 项 · 已选 \(sel.count) 项\(sizeTxt)"
             }
 
@@ -173,21 +233,26 @@ public final class StatusBarView: NSView {
         let isRedundantSummary = AppState.shared.statusSeverity == .info && (
             statusText == summaryLabel.stringValue
             || statusText.contains("个项目 ·")
+            || statusText.contains("项 ·")
             || statusText == "1 个项目"
             || statusText.hasSuffix(" 个项目")
+            || statusText.hasSuffix(" 项")
         )
         messageLabel.stringValue = isRedundantSummary ? "" : statusText
         updateMessageColor()
 
+        lastShowHidden = showHidden
+        lastActiveTasks = activeTasks
+        lastTotalTasks = totalTasks
+
         hiddenButton.isToggledOn = showHidden
         hiddenButton.symbolName = showHidden ? "eye" : "eye.slash"
-        hiddenButton.title = showHidden ? "隐藏: 开" : "隐藏: 关"
 
         let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
         if activeTasks > 0 {
-            taskButton.title = "进行中: \(activeTasks)"
             taskButton.style = .neutral
             taskButton.isToggledOn = true
+            taskButton.alphaValue = 1.0
             let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
             taskProgress.isIndeterminate = avgProg <= 0.01
             if taskProgress.isIndeterminate {
@@ -196,17 +261,26 @@ public final class StatusBarView: NSView {
                 taskProgress.stopAnimation(nil)
                 taskProgress.doubleValue = avgProg
             }
-            taskProgress.isHidden = false
-            taskButton.toolTip = activeItems.first?.transferSummary
+            taskProgress.isHidden = isCompactBar
+            taskButton.toolTip = GotooTooltipController.tooltipText(activeItems.first?.transferSummary ?? "进行中任务", action: .showTasks)
         } else {
-            taskButton.title = "任务: \(totalTasks)"
             taskButton.style = .ghost
             taskButton.isToggledOn = false
+            taskButton.alphaValue = 1.0
             taskProgress.stopAnimation(nil)
             taskProgress.isHidden = true
-            taskButton.toolTip = "打开任务队列 (⇧⌘L)"
+            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
         }
+        hiddenButton.toolTip = GotooTooltipController.tooltipText("隐藏文件", action: .toggleHidden)
+        applyCompactButtonAppearance()
         needsLayout = true
+    }
+
+    public func refreshShortcutTooltips() {
+        hiddenButton.toolTip = GotooTooltipController.tooltipText("隐藏文件", action: .toggleHidden)
+        if lastActiveTasks <= 0 {
+            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
+        }
     }
 
     @objc private func toggleHidden() { onToggleHidden?() }

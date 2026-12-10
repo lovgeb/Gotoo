@@ -124,7 +124,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         pendingTable.dataSource = self
         pendingTable.delegate = self
 
-        let scroll = NSScrollView(frame: .zero)
+        let scroll = GotooScrollView(frame: .zero)
         scroll.documentView = pendingTable
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -175,7 +175,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         addRuleBtn.action = #selector(addRuleClicked)
 
         astPreviewLbl.font = DesignTokens.fontSmall(11)
-        astPreviewLbl.textColor = theme.accent
+        astPreviewLbl.textColor = theme.inkTertiary
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("rule"))
         col.width = 710
@@ -184,12 +184,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rulesTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         rulesTable.headerView = nil
         rulesTable.backgroundColor = .clear
-        rulesTable.rowHeight = 50
+        rulesTable.rowHeight = 52
         rulesTable.selectionHighlightStyle = .none
         rulesTable.dataSource = self
         rulesTable.delegate = self
 
-        let scroll = NSScrollView(frame: .zero)
+        let scroll = GotooScrollView(frame: .zero)
         scroll.documentView = rulesTable
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -256,12 +256,15 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func promptTextChanged() {
+        let theme = AppState.shared.resolvedTheme
         let p = promptField.stringValue
         guard !p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            astPreviewLbl.textColor = theme.inkTertiary
             astPreviewLbl.stringValue = "输入一句自然语言即可编译为低功耗确定性过滤规则"
             return
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
+        astPreviewLbl.textColor = theme.accent
         astPreviewLbl.stringValue = "AST 预览：" + WatchRuleCompiler.describeAST(compiled.ast)
     }
 
@@ -276,6 +279,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         )
         _ = try? engine.saveRule(rule)
         promptField.stringValue = ""
+        astPreviewLbl.textColor = AppState.shared.resolvedTheme.accent
         astPreviewLbl.stringValue = "已编译规则：\(WatchRuleCompiler.describeAST(rule.ast))"
         reloadData()
     }
@@ -362,7 +366,7 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
         if tableView === pendingTable {
             guard let item = pendingItems[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, InboxPendingCell.self)
-            cell.configure(item: item, row: row, target: self, approveAction: #selector(approveSinglePending(_:)), theme: theme)
+            cell.configure(item: item, row: row, isLastRow: row == pendingItems.count - 1, target: self, approveAction: #selector(approveSinglePending(_:)), theme: theme)
             return cell
         }
         guard let rule = rules[safe: row] else { return nil }
@@ -371,6 +375,7 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
             rule: rule,
             astSummary: WatchRuleCompiler.describeAST(rule.ast),
             row: row,
+            isLastRow: row == rules.count - 1,
             target: self,
             toggleAction: #selector(toggleRuleRow(_:)),
             deleteAction: #selector(deleteRuleRow(_:)),
@@ -385,6 +390,7 @@ private final class InboxPendingCell: NSTableCellView {
     private let titleLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
     private let reviewBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
+    private let divider = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -393,7 +399,7 @@ private final class InboxPendingCell: NSTableCellView {
         subLbl.font = DesignTokens.fontSmall(10.5)
         subLbl.lineBreakMode = .byTruncatingTail
         reviewBtn.controlSize = .small
-        for v: NSView in [titleLbl, subLbl, reviewBtn] { addSubview(v) }
+        for v: NSView in [titleLbl, subLbl, reviewBtn, divider] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -401,16 +407,19 @@ private final class InboxPendingCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        reviewBtn.frame = NSRect(x: w - 84, y: 12, width: 74, height: 22)
-        titleLbl.frame = NSRect(x: 10, y: 24, width: max(80, w - 102), height: 17)
-        subLbl.frame = NSRect(x: 10, y: 5, width: max(80, w - 102), height: 15)
+        reviewBtn.frame = NSRect(x: w - 88, y: 12, width: 74, height: 22)
+        titleLbl.frame = NSRect(x: 14, y: 24, width: max(80, w - 110), height: 17)
+        subLbl.frame = NSRect(x: 14, y: 5, width: max(80, w - 110), height: 15)
+        divider.frame = NSRect(x: 14, y: 0, width: max(0, w - 28), height: 0.5)
     }
 
-    func configure(item: PendingInboxItem, row: Int, target: AnyObject?, approveAction: Selector, theme: ResolvedTheme) {
+    func configure(item: PendingInboxItem, row: Int, isLastRow: Bool, target: AnyObject?, approveAction: Selector, theme: ResolvedTheme) {
         titleLbl.stringValue = item.matchedURL.lastPathComponent
         titleLbl.textColor = theme.inkPrimary
         subLbl.stringValue = "规则「\(item.ruleName)」· \(item.proposedPlan.summary)"
         subLbl.textColor = theme.inkSecondary
+        divider.isHidden = isLastRow
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
         reviewBtn.tag = row
         reviewBtn.target = target
         reviewBtn.action = approveAction
@@ -422,8 +431,10 @@ private final class InboxPendingCell: NSTableCellView {
 private final class InboxRuleCell: NSTableCellView {
     private let toggle = GotooToggleSwitch(isOn: false)
     private let titleLbl = NSTextField(labelWithString: "")
+    private let modeBadge = GotooStatusBadge(frame: .zero)
     private let astLbl = NSTextField(labelWithString: "")
     private let deleteBtn = GotooPillButton(title: "删除", style: .destructive)
+    private let divider = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -432,7 +443,7 @@ private final class InboxRuleCell: NSTableCellView {
         astLbl.font = DesignTokens.fontSmall(10.5)
         astLbl.lineBreakMode = .byTruncatingTail
         deleteBtn.controlSize = .small
-        for v: NSView in [toggle, titleLbl, astLbl, deleteBtn] { addSubview(v) }
+        for v: NSView in [toggle, titleLbl, modeBadge, astLbl, deleteBtn, divider] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -440,16 +451,21 @@ private final class InboxRuleCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        toggle.frame = NSRect(x: 10, y: 15, width: 34, height: 19)
-        deleteBtn.frame = NSRect(x: w - 66, y: 14, width: 56, height: 22)
-        titleLbl.frame = NSRect(x: 52, y: 26, width: max(80, w - 128), height: 17)
-        astLbl.frame = NSRect(x: 52, y: 6, width: max(80, w - 128), height: 15)
+        toggle.frame = NSRect(x: 14, y: 16, width: 34, height: 19)
+        deleteBtn.frame = NSRect(x: w - 70, y: 15, width: 56, height: 22)
+        titleLbl.frame = NSRect(x: 56, y: 27, width: max(80, w - 134), height: 17)
+        let badgeW = max(56, modeBadge.intrinsicContentSize.width)
+        modeBadge.frame = NSRect(x: 56, y: 5, width: badgeW, height: 17)
+        let astX = modeBadge.frame.maxX + 6
+        astLbl.frame = NSRect(x: astX, y: 6, width: max(60, deleteBtn.frame.minX - astX - 8), height: 15)
+        divider.frame = NSRect(x: 56, y: 0, width: max(0, w - 70), height: 0.5)
     }
 
     func configure(
         rule: WatchRule,
         astSummary: String,
         row: Int,
+        isLastRow: Bool,
         target: AnyObject?,
         toggleAction: Selector,
         deleteAction: Selector,
@@ -462,8 +478,14 @@ private final class InboxRuleCell: NSTableCellView {
 
         titleLbl.stringValue = rule.naturalPrompt
         titleLbl.textColor = rule.isEnabled ? theme.inkPrimary : theme.inkTertiary
-        astLbl.stringValue = "[\(rule.executionMode.rawValue)] \(astSummary)"
+
+        let modeTint = (rule.executionMode == .reviewFirst) ? theme.warning : theme.accent
+        modeBadge.configure(text: rule.executionMode.rawValue, tint: modeTint)
+        astLbl.stringValue = astSummary.replacingOccurrences(of: " · →", with: " →")
         astLbl.textColor = theme.inkSecondary
+
+        divider.isHidden = isLastRow
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
 
         deleteBtn.tag = row
         deleteBtn.target = target

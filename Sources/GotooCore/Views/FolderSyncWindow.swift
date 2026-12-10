@@ -28,7 +28,8 @@ public final class FolderSyncWindowController: NSWindowController {
     private let hiddenSwitch = GotooToggleSwitch(isOn: false)
     private let hiddenLabel = NSTextField(labelWithString: "包含隐藏文件")
     private let deleteSwitch = GotooToggleSwitch(isOn: false)
-    private let deleteLabel = NSTextField(labelWithString: "清理多余项(移废纸篓)")
+    private let deleteLabel = NSTextField(labelWithString: "清理多余项")
+    private let excludeLabel = NSTextField(labelWithString: "忽略:")
     private let excludeField = GotooCapsuleTextField(frame: .zero)
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
 
@@ -42,14 +43,14 @@ public final class FolderSyncWindowController: NSWindowController {
         self.leftURL = leftURL.standardizedFileURL
         self.rightURL = rightURL.standardizedFileURL
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 570),
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "文件夹同步工作室"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 720, height: 460)
+        window.minSize = NSSize(width: 760, height: 420)
         super.init(window: window)
         buildUI()
         rescan()
@@ -93,24 +94,38 @@ public final class FolderSyncWindowController: NSWindowController {
 
         leftPathLabel.font = DesignTokens.fontMonoDigits(11.5)
         leftPathLabel.textColor = theme.inkPrimary
-        leftPathLabel.lineBreakMode = .byTruncatingHead
+        leftPathLabel.lineBreakMode = .byTruncatingMiddle
+        leftPathLabel.usesSingleLineMode = true
+        leftPathLabel.cell?.truncatesLastVisibleLine = true
+        leftPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        leftPathLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
         rightPathLabel.font = DesignTokens.fontMonoDigits(11.5)
         rightPathLabel.textColor = theme.inkPrimary
-        rightPathLabel.lineBreakMode = .byTruncatingHead
+        rightPathLabel.lineBreakMode = .byTruncatingMiddle
+        rightPathLabel.usesSingleLineMode = true
+        rightPathLabel.cell?.truncatesLastVisibleLine = true
+        rightPathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        rightPathLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         chooseLeftBtn.controlSize = .small
+        chooseLeftBtn.setContentHuggingPriority(.required, for: .horizontal)
         chooseLeftBtn.target = self
         chooseLeftBtn.action = #selector(pickLeftFolder)
 
         swapBtn.controlSize = .small
+        swapBtn.setContentHuggingPriority(.required, for: .horizontal)
         swapBtn.target = self
         swapBtn.action = #selector(swapFolders)
 
         chooseRightBtn.controlSize = .small
+        chooseRightBtn.setContentHuggingPriority(.required, for: .horizontal)
         chooseRightBtn.target = self
         chooseRightBtn.action = #selector(pickRightFolder)
 
         modeSeg.selectedIndex = 0
+        modeSeg.setContentHuggingPriority(.required, for: .horizontal)
+        modeSeg.setContentCompressionResistancePriority(.required, for: .horizontal)
         modeSeg.onSelect = { [weak self] idx in
             guard let self, let picked = FolderSyncMode.allCases[safe: idx] else { return }
             self.mode = picked
@@ -121,6 +136,7 @@ public final class FolderSyncWindowController: NSWindowController {
 
         hiddenLabel.font = DesignTokens.fontSmall(11.5)
         hiddenLabel.textColor = theme.inkSecondary
+        hiddenLabel.setContentHuggingPriority(.required, for: .horizontal)
         hiddenSwitch.onToggle = { [weak self] on in
             self?.includeHidden = on
             self?.rescan()
@@ -128,26 +144,32 @@ public final class FolderSyncWindowController: NSWindowController {
 
         deleteLabel.font = DesignTokens.fontSmall(11.5)
         deleteLabel.textColor = theme.inkSecondary
+        deleteLabel.setContentHuggingPriority(.required, for: .horizontal)
         deleteSwitch.onToggle = { [weak self] on in
             self?.deleteExtraneous = on
             self?.rescan()
         }
 
+        excludeLabel.font = DesignTokens.fontSmall(11.5)
+        excludeLabel.textColor = theme.inkSecondary
+        excludeLabel.setContentHuggingPriority(.required, for: .horizontal)
+
         excludeField.font = DesignTokens.fontMonoDigits(11)
         excludeField.stringValue = excludePatterns.joined(separator: ", ")
-        excludeField.placeholderString = "排除通配符，例如 .DS_Store, *.tmp"
+        excludeField.placeholderString = ".DS_Store, *.tmp"
         excludeField.onEndEditing = { [weak self] _ in
             self?.rescan()
         }
 
         rescanBtn.controlSize = .small
+        rescanBtn.setContentHuggingPriority(.required, for: .horizontal)
         rescanBtn.target = self
         rescanBtn.action = #selector(rescanClicked)
 
         let hc = headerCard.contentContainer
         for v: NSView in [
             chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
-            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, excludeField, rescanBtn,
+            modeSeg, hiddenSwitch, hiddenLabel, deleteSwitch, deleteLabel, excludeLabel, excludeField, rescanBtn,
         ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             hc.addSubview(v)
@@ -185,9 +207,13 @@ public final class FolderSyncWindowController: NSWindowController {
             deleteLabel.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
             deleteLabel.leadingAnchor.constraint(equalTo: deleteSwitch.trailingAnchor, constant: 5),
 
+            excludeLabel.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
+            excludeLabel.leadingAnchor.constraint(equalTo: deleteLabel.trailingAnchor, constant: 12),
+
             excludeField.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
-            excludeField.leadingAnchor.constraint(equalTo: deleteLabel.trailingAnchor, constant: 12),
+            excludeField.leadingAnchor.constraint(equalTo: excludeLabel.trailingAnchor, constant: 5),
             excludeField.trailingAnchor.constraint(equalTo: rescanBtn.leadingAnchor, constant: -8),
+            excludeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
             excludeField.heightAnchor.constraint(equalToConstant: 26),
 
             rescanBtn.centerYAnchor.constraint(equalTo: modeSeg.centerYAnchor),
@@ -206,7 +232,7 @@ public final class FolderSyncWindowController: NSWindowController {
         tableView.dataSource = self
         tableView.delegate = self
 
-        let scroll = NSScrollView(frame: .zero)
+        let scroll = GotooScrollView(frame: .zero)
         scroll.documentView = tableView
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -234,7 +260,7 @@ public final class FolderSyncWindowController: NSWindowController {
         executeBtn.target = self
         executeBtn.action = #selector(executeClicked)
 
-        for v: NSView in [headerCard, listCard, summaryLabel, selectAllBtn, deselectAllBtn, executeBtn] {
+        for v: NSView in [headerCard, summaryLabel, selectAllBtn, deselectAllBtn, listCard, executeBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -244,23 +270,23 @@ public final class FolderSyncWindowController: NSWindowController {
             headerCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             headerCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
 
-            listCard.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 10),
+            summaryLabel.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 10),
+            summaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: selectAllBtn.leadingAnchor, constant: -12),
+
+            deselectAllBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
+            deselectAllBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+
+            selectAllBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
+            selectAllBtn.trailingAnchor.constraint(equalTo: deselectAllBtn.leadingAnchor, constant: -8),
+
+            listCard.topAnchor.constraint(equalTo: deselectAllBtn.bottomAnchor, constant: 8),
             listCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             listCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             listCard.bottomAnchor.constraint(equalTo: executeBtn.topAnchor, constant: -12),
 
-            summaryLabel.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
-            summaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: selectAllBtn.leadingAnchor, constant: -12),
-
             executeBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             executeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-
-            deselectAllBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
-            deselectAllBtn.trailingAnchor.constraint(equalTo: executeBtn.leadingAnchor, constant: -8),
-
-            selectAllBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
-            selectAllBtn.trailingAnchor.constraint(equalTo: deselectAllBtn.leadingAnchor, constant: -8),
         ])
     }
 
@@ -362,6 +388,7 @@ extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate
         cell.configure(
             item: item,
             theme: theme,
+            isLastRow: row == items.count - 1,
             onToggle: { [weak self] on in
                 guard let self, self.items.indices.contains(row) else { return }
                 self.items[row].isIncluded = on
@@ -386,6 +413,7 @@ private final class FolderSyncRowCell: NSTableCellView {
     private let metaLabel = NSTextField(labelWithString: "")
     private let statusBadge = StatusPillLabel(frame: .zero)
     private let actionPop = GotooPopUpButton(frame: .zero)
+    private let divider = HairlineView(frame: .zero)
 
     private var onToggleChanged: ((Bool) -> Void)?
     private var onActionChanged: ((FolderSyncAction) -> Void)?
@@ -396,7 +424,7 @@ private final class FolderSyncRowCell: NSTableCellView {
         pathLabel.lineBreakMode = .byTruncatingMiddle
         metaLabel.font = DesignTokens.fontSmall(10.5)
         metaLabel.lineBreakMode = .byTruncatingTail
-        for v: NSView in [toggle, pathLabel, metaLabel, statusBadge, actionPop] {
+        for v: NSView in [toggle, pathLabel, metaLabel, statusBadge, actionPop, divider] {
             addSubview(v)
         }
         toggle.onToggle = { [weak self] on in self?.onToggleChanged?(on) }
@@ -418,23 +446,33 @@ private final class FolderSyncRowCell: NSTableCellView {
         let textW = max(80, w - 294)
         pathLabel.frame = NSRect(x: 52, y: 24, width: textW, height: 16)
         metaLabel.frame = NSRect(x: 52, y: 5, width: textW, height: 14)
+        divider.frame = NSRect(x: 52, y: 0, width: max(0, w - 62), height: 0.5)
+    }
+
+    private static func formatByteCount(_ bytes: Int64?) -> String {
+        guard let bytes else { return "—" }
+        if bytes < 1000 { return "\(bytes) B" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     func configure(
         item: FolderSyncItem,
         theme: ResolvedTheme,
+        isLastRow: Bool,
         onToggle: @escaping (Bool) -> Void,
         onSelectAction: @escaping (FolderSyncAction) -> Void
     ) {
         self.onToggleChanged = onToggle
         self.onActionChanged = onSelectAction
+        divider.isHidden = isLastRow
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
         toggle.isOn = item.isIncluded
         pathLabel.stringValue = item.relativePath
         pathLabel.textColor = item.isIncluded ? theme.inkPrimary : theme.inkTertiary
 
-        let lTxt = item.leftSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
-        let rTxt = item.rightSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
-        metaLabel.stringValue = "左: \(lTxt)  |  右: \(rTxt)"
+        let lTxt = Self.formatByteCount(item.leftSize)
+        let rTxt = Self.formatByteCount(item.rightSize)
+        metaLabel.stringValue = "左：\(lTxt)  ·  右：\(rTxt)"
         metaLabel.textColor = theme.inkSecondary
 
         let badgeColor: NSColor

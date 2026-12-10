@@ -10,9 +10,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private let state = AppState.shared
 
     public let toolbarView = ToolbarView(frame: .zero)
+    public let sidebarZoomButton = IconToolButton(symbol: "sidebar.left", tooltip: "展开侧栏")
     public let workspaceSwitcher = WorkspaceSwitcherButton(frame: .zero)
     public let tabBarView = TabBarView(frame: .zero)
-    public let mainSplitView = GotooCanvasSplitView(frame: .zero, dividerThickness: 2)
+    public let mainSplitView = GotooCanvasSplitView(frame: .zero, dividerThickness: 6)
     public let contentSplitView = GotooCanvasSplitView(frame: .zero, dividerThickness: DesignTokens.paneGutter)
     public let sidebarView = SidebarView(frame: .zero)
     public let workspaceGrid = WorkspaceGridView(frame: .zero)
@@ -38,10 +39,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var previewVisible: Bool = true
     private var rightPanelMode: RightPanelMode = .preview
     private var stashVisible: Bool = false
+    private var isCompactWindowMode: Bool = false
     private var workspacePopover: WorkspacePopoverController?
     private var sessionBaselineTabs: [SavedWorkspaceTab] = []
     private var sessionBaselineLayout: WorkspaceWindowLayout?
     private var isApplyingWorkspaceLayout = false
+    private var isApplyingResponsiveLayout = false
+    private var isApplyingRightPanelLayout = false
+    private var isDraggingSidebarDivider = false
+    private var sidebarDividerMovedDuringDrag = false
+    private var isSnappingSidebarWidth = false
+    private var sidebarSnapState: (startDate: Date, duration: TimeInterval, startW: CGFloat, targetW: CGFloat)?
+    nonisolated(unsafe) private var sidebarSnapTimer: DispatchSourceTimer?
 
     private var batchRenameWindow: BatchRenameWindowController?
     private var taskListWindow: TaskListWindowController?
@@ -78,7 +87,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public init() {
         let size = DesignTokens.defaultWindowSize
-        let window = NSWindow(
+        let window = GotooMainWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -100,6 +109,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         self.rightPanelContainer = RightPanelContainerView(previewPanel: previewPanel, terminalPanel: terminalPanel)
         super.init(window: window)
         window.delegate = self
+        window.onMouseButtonNavigation = { [weak self] btn in
+            self?.handleMouseButtonNavigation(buttonNumber: btn) ?? false
+        }
+        window.onSwipeNavigation = { [weak self] dx in
+            self?.handleSwipeNavigation(deltaX: dx) ?? false
+        }
+        window.onInterceptKeyDown = { [weak self] event in
+            self?.handleWindowKeyDownIntercept(event) ?? false
+        }
 
         sidebarVisible = state.settings.showSidebar
         previewVisible = state.settings.showPreview
@@ -113,6 +131,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     deinit {
         splitSaveDebounceWork?.cancel()
+        sidebarSnapTimer?.cancel()
+        sidebarSnapTimer = nil
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -137,6 +157,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.isVertical = true
         mainSplitView.dividerStyle = .thin
         mainSplitView.delegate = self
+        mainSplitView.collapsedLeadingEdgeDragRectProvider = { [weak self] sv in
+            guard let self,
+                  self.mainSplitView.isSubviewCollapsed(self.sidebarView) || self.sidebarView.isHidden else {
+                return .zero
+            }
+            let topInset = self.effectiveToolbarHeight
+            let h = max(0, sv.bounds.height - topInset - 6)
+            guard h > 0 else { return .zero }
+            return NSRect(x: 0, y: topInset, width: 14, height: h)
+        }
+        mainSplitView.onInteractiveDragDidBegin = { [weak self] dividerIndex in
+            guard let self, dividerIndex == 0 else { return }
+            self.cancelSidebarSnapAnimation()
+            self.isDraggingSidebarDivider = true
+            self.sidebarDividerMovedDuringDrag = false
+        }
+        mainSplitView.onInteractiveDragDidEnd = { [weak self] dividerIndex in
+            guard let self, dividerIndex == 0 else { return }
+            self.handleSidebarInteractiveDragDidEnd()
+        }
+        mainSplitView.onCollapsedLeadingEdgeDoubleClick = { [weak self] in
+            self?.expandSidebarToOptimalWidth(animated: true)
+        }
 
         contentSplitView.isVertical = true
         contentSplitView.dividerStyle = .thin
@@ -164,6 +207,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.setHoldingPriority(.defaultLow - 10, forSubviewAt: 1)
         mainSplitView.autoresizingMask = [.width, .height]
         root.addSubview(mainSplitView)
+        root.addSubview(sidebarZoomButton)
         root.addSubview(workspaceSwitcher)
 
         tabBarView.isHidden = state.tabs.count <= 1
@@ -178,17 +222,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         window.layoutIfNeeded()
         layoutWindowSubtree()
 
-        let sw = CGFloat(state.settings.sidebarWidth)
-        mainSplitView.setPosition(sw, ofDividerAt: 0)
+        let wantCompact = state.settings.sidebarCompactRail || isCompactWindowMode
+        let sw = wantCompact
+            ? DesignTokens.sidebarCompactRailWidth
+            : CGFloat(max(Double(DesignTokens.sidebarMinWidth), state.settings.sidebarWidth))
+        isApplyingResponsiveLayout = true
+        if sidebarVisible {
+            mainSplitView.setPosition(sw, ofDividerAt: 0)
+        }
         mainSplitView.layoutSubtreeIfNeeded()
+        sidebarView.setCompactRail(wantCompact)
+        sidebarView.layoutSubtreeIfNeeded()
+        isApplyingResponsiveLayout = false
 
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         layoutRightColumn()
-        let pw = CGFloat(state.settings.previewWidth)
-        let divT = contentSplitView.dividerThickness
-        contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
+        isApplyingRightPanelLayout = true
+        if previewVisible {
+            let pw = CGFloat(state.settings.previewWidth)
+            let divT = contentSplitView.dividerThickness
+            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
+        } else {
+            contentSplitView.adjustSubviews()
+        }
         contentSplitView.layoutSubtreeIfNeeded()
+        isApplyingRightPanelLayout = false
         syncWorkspaceSwitcher()
     }
 
@@ -215,7 +274,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         layoutWindowSubtree()
     }
 
+    public func windowDidBecomeKey(_ notification: Notification) {
+        sidebarView.setWindowActive(true)
+        workspaceGrid.refreshWindowFocusState()
+    }
+
+    public func windowDidResignKey(_ notification: Notification) {
+        sidebarView.setWindowActive(false)
+        workspaceGrid.refreshWindowFocusState()
+    }
+
     public func windowWillClose(_ notification: Notification) {
+        cancelSidebarSnapAnimation()
         terminalPanel.terminateSession()
     }
 
@@ -239,28 +309,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let isFullScreen = window?.styleMask.contains(.fullScreen) == true
         let trafficMaxX = trafficLightsTrailingX()
-        let startX: CGFloat
+        let btnStartX: CGFloat
         if isFullScreen {
-            startX = DesignTokens.windowEdgeMargin
+            btnStartX = DesignTokens.windowEdgeMargin
         } else if trafficMaxX > 0 {
-            startX = ceil(trafficMaxX) + 12
+            btnStartX = ceil(trafficMaxX) + 8
         } else {
-            startX = DesignTokens.trafficLightsClearance
+            btnStartX = DesignTokens.trafficLightsClearance
         }
+        sidebarZoomButton.frame = NSRect(x: btnStartX, y: midY, width: 26, height: 26)
+        let startX = sidebarZoomButton.frame.maxX + 4
 
-        let idealW = max(68, workspaceSwitcher.intrinsicContentSize.width)
-        let width: CGFloat
-        if sidebarVisible {
-            let sidebarW = sidebarView.bounds.width >= DesignTokens.sidebarMinWidth
-                ? sidebarView.bounds.width
-                : CGFloat(state.settings.sidebarWidth)
-            let maxAllowed = max(72, floor(sidebarW) - startX - 10)
-            width = min(min(176, idealW), maxAllowed)
+        let windowW = root.bounds.width
+        let adaptiveMaxW: CGFloat
+        if windowW >= 1160 {
+            adaptiveMaxW = min(240, max(168, floor(windowW * 0.19)))
+        } else if windowW >= DesignTokens.compactWindowWidthThreshold {
+            adaptiveMaxW = min(200, max(144, floor(windowW * 0.18)))
         } else {
-            width = min(168, idealW)
+            adaptiveMaxW = min(156, max(112, floor(windowW * 0.19)))
         }
+        let idealW = max(68, workspaceSwitcher.intrinsicContentSize.width)
+        let width = min(adaptiveMaxW, idealW)
 
         workspaceSwitcher.frame = NSRect(x: startX, y: midY, width: width, height: 26)
+        workspaceSwitcher.layoutSubtreeIfNeeded()
+        syncSidebarZoomButton()
+    }
+
+    private func syncSidebarZoomButton() {
+        let isExpanded = sidebarVisible && !sidebarView.isCompactRail
+        sidebarZoomButton.isToggledOn = isExpanded
+        if !isExpanded {
+            sidebarZoomButton.toolTip = GotooTooltipController.tooltipText("展开侧栏", action: .toggleSidebar)
+        } else {
+            let idealFull = optimalSidebarFullWidth()
+            let base = abs(sidebarView.bounds.width - idealFull) > 8 ? "最佳宽度" : "收起侧栏"
+            sidebarZoomButton.toolTip = GotooTooltipController.tooltipText(base, action: .toggleSidebar)
+        }
+    }
+
+    private var effectiveCenterMinWidth: CGFloat {
+        isCompactWindowMode ? DesignTokens.centerCompactMinWidth : DesignTokens.centerMinWidth
+    }
+
+    private var effectivePreviewMinWidth: CGFloat {
+        isCompactWindowMode ? DesignTokens.previewCompactMinWidth : DesignTokens.previewMinWidth
     }
 
     private var effectiveToolbarHeight: CGFloat {
@@ -275,11 +369,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private var effectiveToolbarLeadingInset: CGFloat {
+        let rightColMinX: CGFloat
+        if rightColumnView.frame.width > 0 {
+            rightColMinX = rightColumnView.frame.minX
+        } else if sidebarVisible {
+            let sidebarW: CGFloat
+            if sidebarView.bounds.width > 0 {
+                sidebarW = sidebarView.bounds.width
+            } else {
+                sidebarW = sidebarView.isCompactRail
+                    ? DesignTokens.sidebarCompactRailWidth
+                    : DesignTokens.sidebarMinWidth
+            }
+            rightColMinX = sidebarW + mainSplitView.dividerThickness
+        } else {
+            rightColMinX = mainSplitView.dividerThickness
+        }
+
+        if workspaceSwitcher.frame.width > 0 {
+            let switcherOverflow = ceil(workspaceSwitcher.frame.maxX) - rightColMinX
+            if switcherOverflow > 0 {
+                return max(DesignTokens.spacingS, switcherOverflow + 8)
+            }
+        }
         if sidebarVisible {
             return DesignTokens.spacingS
-        }
-        if workspaceSwitcher.frame.width > 0 {
-            return ceil(workspaceSwitcher.frame.maxX) + 8
         }
         if window?.styleMask.contains(.fullScreen) == true {
             return DesignTokens.windowEdgeMargin
@@ -291,8 +405,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return DesignTokens.trafficLightsClearance
     }
 
+    private func updateResponsiveLayoutMode(windowWidth: CGFloat) {
+        let shouldBeCompact = windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold
+        guard shouldBeCompact != isCompactWindowMode else { return }
+        cancelSidebarSnapAnimation()
+        isApplyingResponsiveLayout = true
+        defer { isApplyingResponsiveLayout = false }
+        isCompactWindowMode = shouldBeCompact
+        let wantCompactRail = shouldBeCompact || state.settings.sidebarCompactRail
+        if sidebarVisible {
+            let targetSidebarW = wantCompactRail
+                ? DesignTokens.sidebarCompactRailWidth
+                : CGFloat(max(Double(DesignTokens.sidebarMinWidth), state.settings.sidebarWidth))
+            mainSplitView.setPosition(targetSidebarW, ofDividerAt: 0)
+            mainSplitView.layoutSubtreeIfNeeded()
+        }
+        sidebarView.setCompactRail(wantCompactRail)
+        sidebarView.layoutSubtreeIfNeeded()
+        if !shouldBeCompact && previewVisible {
+            let pw = CGFloat(max(Double(DesignTokens.previewMinWidth), state.settings.previewWidth))
+            let divT = contentSplitView.dividerThickness
+            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
+        }
+    }
+
     public func layoutWindowSubtree() {
         guard let root = window?.contentView else { return }
+        updateResponsiveLayoutMode(windowWidth: root.bounds.width)
         sidebarView.headerHeight = effectiveToolbarHeight
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
@@ -328,38 +467,88 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
         if splitView === mainSplitView {
-            return DesignTokens.sidebarMinWidth
+            return DesignTokens.sidebarCompactRailWidth
         }
-        return DesignTokens.centerMinWidth
+        return effectiveCenterMinWidth
     }
 
     public func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
         if splitView === mainSplitView {
-            let previewMin = previewVisible ? DesignTokens.previewMinWidth : 0
-            return min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarMinWidth, splitView.bounds.width - DesignTokens.centerMinWidth - previewMin))
+            let previewMin = previewVisible ? effectivePreviewMinWidth : 0
+            let available = splitView.bounds.width - effectiveCenterMinWidth - previewMin
+            return min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarCompactRailWidth, available))
         }
-        return max(DesignTokens.centerMinWidth, splitView.bounds.width - DesignTokens.previewMinWidth)
+        return max(effectiveCenterMinWidth, splitView.bounds.width - splitView.dividerThickness - effectivePreviewMinWidth)
     }
 
     public func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
         subview === sidebarView || subview === rightPanelContainer
     }
 
-    public func splitViewDidResizeSubviews(_ notification: Notification) {
-        let newSidebarW: Double? = (sidebarVisible && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
-            ? Double(sidebarView.bounds.width) : nil
-        let newPreviewW: Double? = (previewVisible && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
-            ? Double(rightPanelContainer.bounds.width) : nil
-        guard newSidebarW != nil || newPreviewW != nil else { return }
-        if newSidebarW != nil {
-            layoutWorkspaceSwitcher()
+    public func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
+        splitView === contentSplitView
+    }
+
+    public func splitView(
+        _ splitView: NSSplitView,
+        effectiveRect proposedEffectiveRect: NSRect,
+        forDrawnRect drawnRect: NSRect,
+        ofDividerAt dividerIndex: Int
+    ) -> NSRect {
+        if splitView === mainSplitView && dividerIndex == 0 && (mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden) {
+            let topInset = effectiveToolbarHeight
+            let h = max(0, splitView.bounds.height - topInset - 6)
+            return NSRect(x: 0, y: topInset, width: max(proposedEffectiveRect.width, 14), height: h)
         }
+        return proposedEffectiveRect
+    }
+
+    public func splitViewDidResizeSubviews(_ notification: Notification) {
+        let resizedSplit = notification.object as? NSSplitView
+        if resizedSplit === mainSplitView {
+            if isDraggingSidebarDivider {
+                sidebarDividerMovedDuringDrag = true
+            }
+            let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
+            let effectiveVisible = !isCollapsed
+            if effectiveVisible != sidebarVisible {
+                sidebarVisible = effectiveVisible
+                toolbarView.setSidebarVisible(sidebarVisible)
+                syncWorkspace()
+                window?.invalidateCursorRects(for: mainSplitView)
+            }
+        }
+        if sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0 {
+            let shouldBeCompactRail = sidebarView.bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold
+            sidebarView.setCompactRail(shouldBeCompactRail)
+        }
+        if resizedSplit === mainSplitView || sidebarVisible {
+            layoutWorkspaceSwitcher()
+            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+            syncSidebarZoomButton()
+        }
+
+        if isDraggingSidebarDivider || isSnappingSidebarWidth {
+            return
+        }
+
+        let newShowSidebar: Bool? = (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
+            ? sidebarVisible : nil
+        let newSidebarW: Double? = (sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+            ? Double(sidebarView.bounds.width) : nil
+        let newCompactRail: Bool? = (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0 && sidebarView.isCompactRail != state.settings.sidebarCompactRail)
+            ? sidebarView.isCompactRail : nil
+        let newPreviewW: Double? = (!isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === contentSplitView && previewVisible && !rightPanelContainer.isHidden && !contentSplitView.isSubviewCollapsed(rightPanelContainer) && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+            ? Double(rightPanelContainer.bounds.width) : nil
+        guard newShowSidebar != nil || newSidebarW != nil || newCompactRail != nil || newPreviewW != nil else { return }
 
         splitSaveDebounceWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.state.updateSettings { s in
+                if let ss = newShowSidebar { s.showSidebar = ss }
                 if let sw = newSidebarW { s.sidebarWidth = sw }
+                if let cr = newCompactRail { s.sidebarCompactRail = cr }
                 if let pw = newPreviewW { s.previewWidth = pw }
             }
             if !self.isApplyingWorkspaceLayout {
@@ -370,9 +559,158 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
+    private func optimalSidebarFullWidth() -> CGFloat {
+        let maxAllowed = splitView(mainSplitView, constrainMaxCoordinate: DesignTokens.sidebarMaxWidth, ofSubviewAt: 0)
+        return min(maxAllowed, max(DesignTokens.sidebarCompactRailWidth, sidebarView.preferredFullWidth()))
+    }
+
+    private func cancelSidebarSnapAnimation() {
+        sidebarSnapTimer?.cancel()
+        sidebarSnapTimer = nil
+        sidebarSnapState = nil
+        isSnappingSidebarWidth = false
+    }
+
+    private func handleSidebarInteractiveDragDidEnd() {
+        let didMove = sidebarDividerMovedDuringDrag
+        isDraggingSidebarDivider = false
+        sidebarDividerMovedDuringDrag = false
+
+        let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
+        if isCollapsed {
+            sidebarVisible = false
+            sidebarView.isHidden = true
+            toolbarView.setSidebarVisible(false)
+            state.updateSettings { $0.showSidebar = false }
+            layoutWorkspaceSwitcher()
+            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+            layoutRightColumn()
+            syncSidebarZoomButton()
+            syncWorkspace()
+            if !isApplyingWorkspaceLayout {
+                syncWorkspaceSwitcher()
+            }
+            syncToolbarAndStatus()
+            window?.invalidateCursorRects(for: mainSplitView)
+            return
+        }
+
+        guard didMove else { return }
+
+        let currentW = sidebarView.bounds.width
+        let idealFull = optimalSidebarFullWidth()
+        let canExpandToFull = idealFull >= DesignTokens.sidebarCompactRailSwitchThreshold
+        let targetW: CGFloat
+        if currentW < DesignTokens.sidebarCompactRailSwitchThreshold {
+            targetW = DesignTokens.sidebarCompactRailWidth
+        } else {
+            targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
+        }
+        snapSidebar(to: targetW, animated: true)
+    }
+
+    private func expandSidebarToOptimalWidth(animated: Bool) {
+        cancelSidebarSnapAnimation()
+        let idealFull = optimalSidebarFullWidth()
+        let canExpandToFull = idealFull >= DesignTokens.sidebarCompactRailSwitchThreshold
+        let targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
+
+        if !sidebarVisible || sidebarView.isHidden || mainSplitView.isSubviewCollapsed(sidebarView) {
+            sidebarVisible = true
+            sidebarView.isHidden = false
+            toolbarView.setSidebarVisible(true)
+            isApplyingResponsiveLayout = true
+            mainSplitView.setPosition(DesignTokens.sidebarCompactRailWidth, ofDividerAt: 0)
+            mainSplitView.layoutSubtreeIfNeeded()
+            isApplyingResponsiveLayout = false
+        }
+        snapSidebar(to: targetW, animated: animated)
+    }
+
+    private func commitSidebarSnap(targetW: CGFloat) {
+        cancelSidebarSnapAnimation()
+        let targetCompact = targetW < DesignTokens.sidebarCompactRailSwitchThreshold
+        isApplyingResponsiveLayout = true
+        mainSplitView.setPosition(targetW, ofDividerAt: 0)
+        mainSplitView.layoutSubtreeIfNeeded()
+        sidebarView.setCompactRail(targetCompact)
+        sidebarView.layoutSubtreeIfNeeded()
+        isApplyingResponsiveLayout = false
+        sidebarVisible = true
+        toolbarView.setSidebarVisible(true)
+
+        state.updateSettings { s in
+            s.showSidebar = true
+            s.sidebarCompactRail = targetCompact
+            if !isCompactWindowMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
+                s.sidebarWidth = Double(targetW)
+            }
+        }
+
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        layoutRightColumn()
+        syncSidebarZoomButton()
+        syncWorkspace()
+        if !isApplyingWorkspaceLayout {
+            syncWorkspaceSwitcher()
+        }
+        syncToolbarAndStatus()
+        window?.invalidateCursorRects(for: mainSplitView)
+    }
+
+    private func stepSidebarSnapAnimation() {
+        guard let snap = sidebarSnapState else {
+            cancelSidebarSnapAnimation()
+            return
+        }
+        let elapsed = Date().timeIntervalSince(snap.startDate)
+        let progress = min(1.0, elapsed / snap.duration)
+        if progress >= 1.0 {
+            commitSidebarSnap(targetW: snap.targetW)
+            return
+        }
+        let eased = 1.0 - pow(1.0 - progress, 3.0)
+        let w = snap.startW + (snap.targetW - snap.startW) * CGFloat(eased)
+        isApplyingResponsiveLayout = true
+        mainSplitView.setPosition(w, ofDividerAt: 0)
+        mainSplitView.layoutSubtreeIfNeeded()
+        isApplyingResponsiveLayout = false
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        layoutRightColumn()
+        syncSidebarZoomButton()
+    }
+
+    private func snapSidebar(to targetW: CGFloat, animated: Bool) {
+        cancelSidebarSnapAnimation()
+        let startW = sidebarView.bounds.width
+        let dur = animated ? state.settings.motionSpeed.effectiveDuration : 0
+        if dur <= 0 || window?.isVisible != true || abs(targetW - startW) <= 1.0 {
+            commitSidebarSnap(targetW: targetW)
+            return
+        }
+
+        let animDuration = min(0.24, max(0.14, dur))
+        isSnappingSidebarWidth = true
+        sidebarSnapState = (startDate: Date(), duration: animDuration, startW: startW, targetW: targetW)
+        let timer = DispatchSource.makeTimerSource(flags: [], queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.stepSidebarSnapAnimation()
+            }
+        }
+        sidebarSnapTimer = timer
+        timer.resume()
+    }
+
     // MARK: - 事件绑定
 
     private func wireUpEvents() {
+        sidebarZoomButton.onClick = { [weak self] in
+            self?.toggleSidebarOptimalWidth()
+        }
         workspaceSwitcher.onClick = { [weak self] in
             self?.toggleWorkspacePopover()
         }
@@ -483,6 +821,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let entry = FileService.makeEntry(for: url)
             self?.showInfoDialog(for: entry)
         }
+        sidebarView.onEmptyTrash = { [weak self] in
+            self?.emptyTrash()
+        }
 
         paneProxy.onActivated = { [weak self] pid in self?.state.setActivePane(id: pid) }
         paneProxy.onNavigate = { [weak self] pid, url in self?.navigatePane(pid, to: url) }
@@ -491,6 +832,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onUp = { [weak self] pid in self?.goUp(paneID: pid) }
         paneProxy.onViewModeChanged = { [weak self] pid, mode in self?.setViewMode(mode, paneID: pid) }
         paneProxy.onOpenEntry = { [weak self] pid, entry in self?.openEntry(entry, inPane: pid) }
+        paneProxy.onOpenSelectedEntries = { [weak self] pid, entries in self?.openSelectedEntries(inPane: pid, entries: entries) }
         paneProxy.onSelectionChanged = { [weak self] pid, sel in self?.handleSelectionChanged(paneID: pid, entries: sel) }
         paneProxy.onSortChanged = { [weak self] pid, key in self?.sortBy(key, paneID: pid) }
         paneProxy.onInlineRename = { [weak self] pid, entry, newName in self?.commitInlineRename(entry: entry, to: newName, paneID: pid) }
@@ -498,6 +840,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.commitInlineRenameInColumn(entry: entry, to: newName, paneID: pid, depth: depth)
         }
         paneProxy.onRenameRequested = { [weak self] _ in self?.renameSelected() }
+        paneProxy.onRequestBatchRename = { [weak self] _ in self?.showBatchRename() }
+        paneProxy.onCancelOrClearSelection = { [weak self] _ in
+            self?.syncCutDimmingAcrossVisiblePanes()
+            self?.syncToolbarAndStatus()
+        }
         paneProxy.onQuickLook = { [weak self] _ in self?.toggleQuickLookPanel() }
         paneProxy.onDeleteRequested = { [weak self] _ in self?.moveToTrash() }
         paneProxy.onDropURLs = { [weak self] pid, urls, dest, isCopy in self?.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid) }
@@ -601,6 +948,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.handleContextAction(action)
         }
 
+        state.clipboardService.onChange = { [weak self] in
+            self?.syncCutDimmingAcrossVisiblePanes()
+        }
+
         TaskQueue.shared.onDestinationUpdated = { [weak self] dest in
             self?.reloadVisiblePanesMatching(url: dest)
         }
@@ -628,6 +979,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.terminalPanel.applyFontSize(CGFloat(self.state.settings.embeddedTerminalFontSize))
             self.syncToolbarAndStatus()
+        })
+        observerIDs.append(state.observe(.shortcuts) { [weak self] in
+            guard let self else { return }
+            self.toolbarView.refreshShortcutTooltips()
+            self.statusBar.refreshShortcutTooltips()
+            self.syncSidebarZoomButton()
+            self.syncWorkspace()
         })
         observerIDs.append(state.observe(.sidebar, fireImmediately: true) { [weak self] in
             guard let self else { return }
@@ -750,6 +1108,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
         toolbarView.applyTheme()
+        sidebarZoomButton.needsDisplay = true
         workspaceSwitcher.applyTheme()
         workspacePopover?.applyTheme()
         tabBarView.needsDisplay = true
@@ -782,8 +1141,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             hasSidebar: sidebarVisible,
             hasPreview: previewVisible
         )
+        let cutPaths = state.clipboardService.activeCutPaths
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             if let pv = workspaceGrid.paneView(for: pane.id) {
+                pv.browserView.cutPaths = cutPaths
                 let locKey = state.locationKey(forPane: pane)
                 let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
                 pv.updateLocationAppearance(
@@ -920,9 +1281,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let pane {
             let highlightKey = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
             sidebarView.highlightMatching(path: highlightKey)
+            window?.title = resolvedWindowTitle(for: pane)
+        } else {
+            window?.title = "Gotoo"
         }
         syncWorkspaceSwitcher()
         syncStatusBarOnly()
+    }
+
+    private func resolvedWindowTitle(for pane: PaneState) -> String {
+        if pane.activeCloudAccountID != nil {
+            if let lastCrumb = pane.cloudBreadcrumbs.last?.name, !lastCrumb.isEmpty {
+                return lastCrumb
+            }
+            return "云端存储"
+        }
+        if pane.activeServerID != nil {
+            let remote = pane.remotePath ?? "/"
+            let name = URL(fileURLWithPath: remote).lastPathComponent
+            return name.isEmpty || name == "/" ? "远程服务器" : name
+        }
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let stdPath = pane.currentURL.standardizedFileURL.path
+        if stdPath == homePath {
+            return "主目录"
+        }
+        let display = FileManager.default.displayName(atPath: stdPath)
+        return display.isEmpty ? "Gotoo" : display
     }
 
     private func syncStatusBarOnly() {
@@ -1231,6 +1616,211 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    public func openSelectedEntries(inPane paneID: UUID? = nil, entries overrideEntries: [FileEntry]? = nil) {
+        guard let pid = paneID ?? state.activePane?.id else { return }
+        let entries = overrideEntries ?? activeSelection
+        guard !entries.isEmpty else { return }
+        if entries.count == 1 {
+            openEntry(entries[0], inPane: pid)
+            return
+        }
+
+        var folderEntries: [FileEntry] = []
+        var nonFolderLocalURLs: [URL] = []
+        for item in entries {
+            if item.isRemote || CloudLocationURL.parse(item.url) != nil {
+                openEntry(item, inPane: pid)
+            } else if item.isEffectiveFolder {
+                folderEntries.append(item)
+            } else {
+                nonFolderLocalURLs.append(item.url)
+            }
+        }
+        if !nonFolderLocalURLs.isEmpty {
+            let cfg = NSWorkspace.OpenConfiguration()
+            var groupedByApp: [URL: [URL]] = [:]
+            var ungrouped: [URL] = []
+            for url in nonFolderLocalURLs {
+                if let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) {
+                    groupedByApp[appURL, default: []].append(url)
+                } else {
+                    ungrouped.append(url)
+                }
+            }
+            for (appURL, urls) in groupedByApp {
+                NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: cfg) { _, _ in }
+            }
+            for url in ungrouped {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        if !folderEntries.isEmpty {
+            let cappedFolders = Array(folderEntries.prefix(10))
+            var startNewTabIdx = 0
+            if nonFolderLocalURLs.isEmpty, let firstFolder = cappedFolders.first {
+                navigatePane(pid, to: firstFolder.url)
+                startNewTabIdx = 1
+            }
+            for folder in cappedFolders.dropFirst(startNewTabIdx) {
+                _ = state.addTab(url: folder.url, activate: false)
+            }
+            if cappedFolders.count > startNewTabIdx {
+                reloadAllVisiblePanes()
+                syncTabBar()
+                syncWorkspace()
+                syncToolbarAndStatus()
+            }
+        }
+    }
+
+    public func showPackageContents(for overrideEntry: FileEntry? = nil) {
+        guard let pid = state.activePane?.id,
+              let target = overrideEntry ?? activeSelection.first,
+              target.isPackage,
+              !target.isRemote,
+              target.url.isFileURL else {
+            return
+        }
+        navigatePane(pid, to: target.url)
+    }
+
+    public func showOriginal(for overrideEntry: FileEntry? = nil) {
+        guard let pid = state.activePane?.id,
+              let target = overrideEntry ?? activeSelection.first,
+              !target.isRemote,
+              let original = FileService.resolveOriginalURL(for: target.url) else {
+            state.setStatus("未能解析原身路径", severity: .info)
+            return
+        }
+        let parent = original.deletingLastPathComponent()
+        navigatePane(pid, to: parent)
+        if FileService.itemExistsAtPath(original.path) {
+            let selection: Set<URL> = [original]
+            state.updatePane(id: pid) { $0.selection = selection }
+            workspaceGrid.paneView(for: pid)?.browserView.selectURLs(selection)
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+    }
+
+    public func navigateActivePane(to url: URL) {
+        guard let pid = state.activePane?.id else { return }
+        navigatePane(pid, to: url)
+    }
+
+    public func goHome() { navigateActivePane(to: FileManager.default.homeDirectoryForCurrentUser) }
+    public func goDesktop() {
+        if let u = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first {
+            navigateActivePane(to: u)
+        }
+    }
+    public func goDocuments() {
+        if let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            navigateActivePane(to: u)
+        }
+    }
+    public func goDownloads() {
+        if let u = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            navigateActivePane(to: u)
+        }
+    }
+    public func goApplications() {
+        navigateActivePane(to: URL(fileURLWithPath: "/Applications"))
+    }
+    public func goUtilities() {
+        navigateActivePane(to: URL(fileURLWithPath: "/Applications/Utilities"))
+    }
+    public func goComputer() {
+        navigateActivePane(to: URL(fileURLWithPath: "/"))
+    }
+    public func goTrash() {
+        navigateActivePane(to: FileService.defaultTrashURL())
+    }
+
+    public func zoomInIcons() {
+        guard let pid = state.activePane?.id else { return }
+        _ = workspaceGrid.paneView(for: pid)?.browserView.zoomInIcons()
+    }
+
+    public func zoomOutIcons() {
+        guard let pid = state.activePane?.id else { return }
+        _ = workspaceGrid.paneView(for: pid)?.browserView.zoomOutIcons()
+    }
+
+    public func resetIconZoom() {
+        guard let pid = state.activePane?.id else { return }
+        workspaceGrid.paneView(for: pid)?.browserView.resetIconZoom()
+    }
+
+    @discardableResult
+    public func handleMouseButtonNavigation(buttonNumber: Int) -> Bool {
+        if buttonNumber == 3 {
+            guard state.activePane?.canGoBack == true else { return false }
+            goBack()
+            return true
+        }
+        if buttonNumber == 4 {
+            guard state.activePane?.canGoForward == true else { return false }
+            goForward()
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    public func handleSwipeNavigation(deltaX: CGFloat) -> Bool {
+        if deltaX > 0 {
+            guard state.activePane?.canGoBack == true else { return false }
+            goBack()
+            return true
+        }
+        if deltaX < 0 {
+            guard state.activePane?.canGoForward == true else { return false }
+            goForward()
+            return true
+        }
+        return false
+    }
+
+    private func syncCutDimmingAcrossVisiblePanes() {
+        guard let tab = state.activeTab else { return }
+        let cutPaths = state.clipboardService.activeCutPaths
+        for pane in tab.panes.prefix(tab.layout.paneCount) {
+            workspaceGrid.paneView(for: pane.id)?.browserView.cutPaths = cutPaths
+        }
+    }
+
+    private func activeTargetDirectory(for pane: PaneState) -> URL {
+        if pane.viewMode == .columns,
+           let pv = workspaceGrid.paneView(for: pane.id),
+           let colDir = pv.browserView.columnsView.activeColumnDirectoryURL,
+           colDir.isFileURL {
+            return colDir
+        }
+        return pane.currentURL
+    }
+
+    private func reloadAndSelect(urls: [URL], inPane paneID: UUID, directory: URL) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        if pane.viewMode == .columns,
+           directory.standardizedFileURL.path != pane.currentURL.standardizedFileURL.path,
+           let pv = workspaceGrid.paneView(for: paneID) {
+            let depth = pv.browserView.columnsView.activeColumnDepth
+            pv.browserView.columnsView.reloadColumn(at: depth, directory: directory, selecting: urls.first)
+            let updatedSelection = pv.browserView.columnsView.selectedEntries
+            handleSelectionChanged(paneID: paneID, entries: updatedSelection)
+            return
+        }
+        reloadPane(paneID)
+        let selection = Set(urls)
+        if !selection.isEmpty {
+            state.updatePane(id: paneID) { $0.selection = selection }
+            workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(selection)
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
+    }
+
     public func cycleActivePane(reverse: Bool = false) {
         state.cycleActivePane(reverse: reverse)
         workspaceGrid.activePaneView(for: state.activeTab)?.browserView.focusContentView()
@@ -1422,25 +2012,80 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func toggleSidebar() {
+        cancelSidebarSnapAnimation()
         sidebarVisible.toggle()
         state.updateSettings { $0.showSidebar = sidebarVisible }
         let dur = state.settings.motionSpeed.effectiveDuration
         if dur > 0 {
-            NSAnimationContext.runAnimationGroup { ctx in
+            NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = dur
                 sidebarView.animator().isHidden = !sidebarVisible
-            }
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.window?.invalidateCursorRects(for: self.mainSplitView)
+                }
+            })
         } else {
             sidebarView.isHidden = !sidebarVisible
         }
         if sidebarVisible {
-            mainSplitView.setPosition(CGFloat(state.settings.sidebarWidth), ofDividerAt: 0)
+            let targetW = sidebarView.isCompactRail
+                ? DesignTokens.sidebarCompactRailWidth
+                : CGFloat(state.settings.sidebarWidth)
+            mainSplitView.setPosition(targetW, ofDividerAt: 0)
         }
         toolbarView.setSidebarVisible(sidebarVisible)
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         layoutRightColumn()
+        syncSidebarZoomButton()
         syncWorkspace()
+        syncToolbarAndStatus()
+        window?.invalidateCursorRects(for: mainSplitView)
+    }
+
+    public func toggleSidebarOptimalWidth() {
+        cancelSidebarSnapAnimation()
+        let idealFull = optimalSidebarFullWidth()
+        let canExpandToFull = idealFull >= DesignTokens.sidebarCompactRailSwitchThreshold
+
+        let targetW: CGFloat
+        if !sidebarVisible {
+            sidebarVisible = true
+            state.updateSettings { $0.showSidebar = true }
+            sidebarView.isHidden = false
+            toolbarView.setSidebarVisible(true)
+            targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
+        } else if sidebarView.isCompactRail || abs(sidebarView.bounds.width - idealFull) > 8 {
+            targetW = canExpandToFull ? idealFull : DesignTokens.sidebarCompactRailWidth
+        } else {
+            targetW = DesignTokens.sidebarCompactRailWidth
+        }
+
+        let targetCompact = targetW < DesignTokens.sidebarCompactRailSwitchThreshold
+        isApplyingResponsiveLayout = true
+        mainSplitView.setPosition(targetW, ofDividerAt: 0)
+        mainSplitView.layoutSubtreeIfNeeded()
+        sidebarView.setCompactRail(targetCompact)
+        sidebarView.layoutSubtreeIfNeeded()
+        isApplyingResponsiveLayout = false
+
+        state.updateSettings { s in
+            s.sidebarCompactRail = targetCompact
+            if !isCompactWindowMode && !targetCompact && targetW >= DesignTokens.sidebarMinWidth {
+                s.sidebarWidth = Double(targetW)
+            }
+        }
+
+        layoutWorkspaceSwitcher()
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        layoutRightColumn()
+        syncSidebarZoomButton()
+        syncWorkspace()
+        if !isApplyingWorkspaceLayout {
+            syncWorkspaceSwitcher()
+        }
         syncToolbarAndStatus()
     }
 
@@ -1448,6 +2093,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if previewVisible && rightPanelMode == .terminal {
             rightPanelMode = .preview
             rightPanelContainer.setMode(.preview, notify: false)
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: true)
             syncWorkspace()
             syncToolbarAndStatus()
             return
@@ -1463,24 +2109,67 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func setRightPanelVisible(_ visible: Bool, preferredMinWidth: CGFloat? = nil) {
         previewVisible = visible
         state.updateSettings { $0.showPreview = visible }
-        let dur = state.settings.motionSpeed.effectiveDuration
-        if dur > 0 {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = dur
-                rightPanelContainer.animator().isHidden = !visible
-            }
-        } else {
-            rightPanelContainer.isHidden = !visible
-        }
+        isApplyingRightPanelLayout = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         if visible {
+            rightPanelContainer.isHidden = false
+            let divT = contentSplitView.dividerThickness
             let baseW = CGFloat(state.settings.previewWidth)
             let desiredW = preferredMinWidth.map { max(baseW, $0) } ?? baseW
-            let maxAllowed = max(DesignTokens.previewMinWidth, contentSplitView.bounds.width - DesignTokens.centerMinWidth)
+            let maxAllowed = max(effectivePreviewMinWidth, contentSplitView.bounds.width - effectiveCenterMinWidth - divT)
             let clampedW = min(maxAllowed, desiredW)
-            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - clampedW), ofDividerAt: 0)
+            contentSplitView.setPosition(max(effectiveCenterMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
+        } else {
+            rightPanelContainer.isHidden = true
+            contentSplitView.adjustSubviews()
         }
         syncWorkspace()
+        contentSplitView.layoutSubtreeIfNeeded()
+        workspaceGrid.layoutSubtreeIfNeeded()
+        if visible {
+            rightPanelContainer.layoutSubtreeIfNeeded()
+        }
+        CATransaction.commit()
+        isApplyingRightPanelLayout = false
+        if !visible {
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
+        }
         syncToolbarAndStatus()
+    }
+
+    private func restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: Bool) {
+        guard let responderView = window?.firstResponder as? NSView else { return }
+        let container: NSView = onlyIfInTerminal ? terminalPanel : rightPanelContainer
+        guard responderView === container || responderView.isDescendant(of: container) else { return }
+        if let activeID = state.activePane?.id, let paneView = workspaceGrid.paneView(for: activeID) {
+            paneView.browserView.focusContentView()
+        } else {
+            window?.makeFirstResponder(nil)
+        }
+    }
+
+    private func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
+        guard window?.attachedSheet == nil else { return false }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        let isNonCommandShortcut = !mods.contains(.command)
+        let isNonASCIIGraveKey = (event.keyCode == 50 && chars != "`" && chars != "~")
+        guard isNonCommandShortcut || isNonASCIIGraveKey else { return false }
+
+        if state.binding(for: .openTerminal).matches(event: event) {
+            if !event.isARepeat {
+                invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true)
+            }
+            return true
+        }
+        if state.binding(for: .toggleRightTerminal).matches(event: event) {
+            if !event.isARepeat {
+                toggleRightTerminal()
+            }
+            return true
+        }
+        return false
     }
 
     public func toggleStashShelf() {
@@ -1709,6 +2398,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
     }
 
+    public func reopenClosedTab() {
+        guard state.reopenLastClosedTab() != nil else {
+            state.setStatus("没有可恢复的已关闭标签页", severity: .info)
+            return
+        }
+        reloadAllVisiblePanes()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func selectNextTab() {
+        state.selectNextTab()
+        reloadAllVisiblePanes()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
+    public func selectPreviousTab() {
+        state.selectPreviousTab()
+        reloadAllVisiblePanes()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+    }
+
     public func newFolder() {
         guard let pane = state.activePane else { return }
         guard let name = promptInput(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
@@ -1723,12 +2439,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             createRemoteDirectory(name: name, config: cfg, parentRemotePath: pane.remotePath ?? "/", paneID: pane.id)
             return
         }
-        let dir = pane.currentURL
+        let dir = activeTargetDirectory(for: pane)
         switch FileService.createNewFolder(at: dir, name: name) {
         case .success(let created):
             state.undoService.record(.createdCopies([created], label: "新建文件夹 \(name)"))
             state.setStatus("已创建文件夹：\(name)", severity: .success)
-            refresh()
+            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -1740,13 +2456,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("云端/远程目录不支持直接新建空白文件，请上传本地文件", severity: .info)
             return
         }
-        let dir = pane.currentURL
+        let dir = activeTargetDirectory(for: pane)
         guard let name = promptInput(title: "新建文件", message: "输入文件名（含扩展名）", initial: "untitled.txt") else { return }
         switch FileService.createNewFile(at: dir, name: name) {
         case .success(let created):
             state.undoService.record(.createdCopies([created], label: "新建文件 \(name)"))
             state.setStatus("已创建文件：\(name)", severity: .success)
-            refresh()
+            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -1772,7 +2488,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let sel = activeSelection
         guard !sel.isEmpty else { return }
-        let dir = pane.currentURL
+        let dir = activeTargetDirectory(for: pane)
         switch FileService.newFolderWithSelectionMoving(sel, in: dir, folderName: folderName) {
         case .success(let result):
             if !result.moved.isEmpty {
@@ -1835,7 +2551,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .success(let newURL):
             state.undoService.record(.renames([(entry.url, newURL)], label: "重命名 \(entry.name)"))
             state.setStatus("已重命名：\(newURL.lastPathComponent)", severity: .success)
-            if let pid = paneID { reloadPane(pid) }
+            if let pid = paneID {
+                reloadAndSelect(urls: [newURL], inPane: pid, directory: newURL.deletingLastPathComponent())
+            }
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -1911,7 +2629,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        let dir = pane.currentURL
+        let dir = activeTargetDirectory(for: pane)
         let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
         let localURLs = urls.filter { $0.isFileURL }
         if !cloudURLs.isEmpty {
@@ -2016,7 +2734,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .success(let created):
             state.undoService.record(.createdCopies(created, label: "制作副本 \(created.count) 项"))
             state.setStatus("已制作副本 \(created.count) 项", severity: .success)
-            refresh()
+            if let pane = state.activePane {
+                let dir = created.first?.deletingLastPathComponent() ?? activeTargetDirectory(for: pane)
+                reloadAndSelect(urls: created, inPane: pane.id, directory: dir)
+            } else {
+                refresh()
+            }
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -2052,6 +2775,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success)
             refresh()
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func emptyTrash(confirm: Bool = true) {
+        let items = FileService.trashContents()
+        guard !items.isEmpty else {
+            state.setStatus("废纸篓已经是空的", severity: .info)
+            return
+        }
+        if confirm {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "清倒废纸篓？"
+            alert.informativeText = "废纸篓中有 \(items.count) 个项目，清倒后将永久抹除且无法恢复。"
+            alert.addButton(withTitle: "清倒废纸篓")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        switch FileService.emptyTrash() {
+        case .success(let count):
+            state.setStatus("已清倒废纸篓（移除 \(count) 项）", severity: .success)
+            reloadVisiblePanesMatching(url: FileService.defaultTrashURL())
+            state.rebuildSidebarNodes()
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -2875,9 +3623,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let tab = state.activeTab
         let pane = tab?.panes.first(where: { $0.id == paneID })
         let hasOther = (tab?.layout.paneCount ?? 1) > 1
+        let targetDir = pane.map { activeTargetDirectory(for: $0) }
         return contextMenuHelper.buildMenu(
             for: entries,
-            directory: pane?.currentURL,
+            directory: targetDir,
             hasClipboard: state.clipboardService.hasItems,
             hasOtherPane: hasOther,
             isRemoteDirectory: pane?.activeServerID != nil,
@@ -2891,7 +3640,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sel = activeSelection
         switch action {
         case .open:
-            if let first = sel.first { openEntry(first, inPane: pid) }
+            openSelectedEntries(inPane: pid, entries: sel)
+        case .showPackageContents:
+            showPackageContents(for: sel.first)
+        case .showOriginal:
+            showOriginal(for: sel.first)
+        case .openWithOther:
+            openSelectedWithOtherApp()
         case .openInNewTab:
             if let first = sel.first {
                 let tab = state.addTab(url: first.url)
@@ -2931,6 +3686,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .copy: copySelected()
         case .cut: cutSelected()
         case .paste: pasteHere()
+        case .copyTo: copySelectedWithPanel()
         case .moveTo: moveSelectedWithPanel()
         case .copyToOtherPane: transferToOtherPane(from: pid, isMove: false)
         case .moveToOtherPane: transferToOtherPane(from: pid, isMove: true)
@@ -2992,9 +3748,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("已复制路径", severity: .success)
         case .revealInFinder:
             NSWorkspace.shared.activateFileViewerSelecting(sel.map(\.url))
+        case .share:
+            shareSelected()
         case .showInfo: showInfoDialog()
         case .moveToTrash: moveToTrash()
         case .deleteDirectly: deleteDirectly()
+        case .emptyTrash: emptyTrash()
         case .refresh: refresh()
         case .addBookmark:
             if let dir = state.activePane?.currentURL { state.addBookmark(url: dir) }
@@ -3106,8 +3865,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
-        if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal && terminalPanel.isSessionRunning {
-            if terminalPanel.currentDirectoryPath == resolvedDir.standardizedFileURL.path {
+        if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
+            if directory == nil {
+                setRightPanelVisible(false)
+                return
+            }
+            if terminalPanel.isSessionRunning,
+               let curPath = terminalPanel.currentDirectoryPath,
+               URL(fileURLWithPath: curPath).resolvingSymlinksInPath().path == resolvedDir.resolvingSymlinksInPath().path {
                 setRightPanelVisible(false)
                 return
             }
@@ -3190,11 +3955,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         guard let template = state.settings.newFileTemplates.first(where: { $0.id == id }) else { return }
-        switch FileService.createFileFromTemplate(template, in: pane.currentURL) {
+        let dir = activeTargetDirectory(for: pane)
+        switch FileService.createFileFromTemplate(template, in: dir) {
         case .success(let created):
             state.undoService.record(.createdCopies([created], label: "新建文件 \(created.lastPathComponent)"))
             state.setStatus("已由模板「\(template.name)」创建：\(created.lastPathComponent)", severity: .success)
-            refresh()
+            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -3217,6 +3983,47 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func openSelectedWithOtherApp() {
+        let localFiles = activeSelection.filter { !$0.isRemote && !$0.isEffectiveFolder && $0.url.isFileURL }.map(\.url)
+        guard !localFiles.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择打开方式应用"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let appURL = panel.url else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        NSWorkspace.shared.open(localFiles, withApplicationAt: appURL, configuration: cfg)
+    }
+
+    private func copySelectedWithPanel() {
+        let sel = activeSelection
+        guard !sel.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.message = "选择复制目标文件夹"
+        panel.prompt = "复制到此处"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        enqueueTransferWithConflictCheck(entries: sel, isMove: false, destination: dest)
+    }
+
+    public func shareSelected(from anchorView: NSView? = nil) {
+        let localURLs = activeSelection.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        guard !localURLs.isEmpty else {
+            state.setStatus("请先选择可共享的本地文件或文件夹", severity: .info)
+            return
+        }
+        guard let anchor = anchorView
+            ?? workspaceGrid.activePaneView(for: state.activeTab)?.browserView
+            ?? window?.contentView else { return }
+        let picker = NSSharingServicePicker(items: localURLs)
+        let rect = NSRect(x: anchor.bounds.midX - 1, y: anchor.bounds.midY - 1, width: 2, height: 2)
+        picker.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
+    }
+
     private func moveSelectedWithPanel() {
         let sel = activeSelection
         guard !sel.isEmpty else { return }
@@ -3230,11 +4037,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func showInfoDialog(for overrideEntry: FileEntry? = nil) {
-        guard let entry = overrideEntry ?? activeSelection.first else {
+        let ctrl: FileInfoWindowController
+        if let overrideEntry {
+            ctrl = FileInfoWindowController(entry: overrideEntry)
+        } else if !activeSelection.isEmpty {
+            ctrl = FileInfoWindowController(entries: activeSelection)
+        } else if let pane = state.activePane, pane.activeCloudAccountID == nil, pane.activeServerID == nil, pane.currentURL.isFileURL {
+            ctrl = FileInfoWindowController(entry: FileService.makeEntry(for: activeTargetDirectory(for: pane)))
+        } else {
             state.setStatus("请先选择项目", severity: .info)
             return
         }
-        let ctrl = FileInfoWindowController(entry: entry)
         ctrl.onRenamed = { [weak self] target, newName in
             self?.commitInlineRename(entry: target, to: newName, paneID: self?.state.activePane?.id)
         }
@@ -3351,7 +4164,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
             case "saveWorkspace": promptSaveWorkspace()
             case "openPrefs": showPreferences()
-            case "openTerminal": invokeTerminalInCurrentFolder(toggleIfAlreadyActive: false)
+            case "openTerminal": invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true)
             case "toggleRightTerminal": toggleRightTerminal()
             case "openExternalTerminal": openExternalTerminal()
             case "openEditor": openActiveOrSelectionInEditor()
@@ -3779,10 +4592,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 工作区切换、布局记忆与变动恢复
 
     public func captureCurrentWindowLayout() -> WorkspaceWindowLayout {
-        let savedSidebarW: Double = (sidebarVisible && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+        let savedSidebarW: Double = (sidebarVisible && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width)
             : state.settings.sidebarWidth
-        let savedPreviewW: Double = (previewVisible && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+        let savedPreviewW: Double = (previewVisible && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
             ? Double(rightPanelContainer.bounds.width)
             : state.settings.previewWidth
         let activeTabIdx = state.activeTabIndex ?? 0
@@ -3793,6 +4606,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             windowFrame: frame,
             showSidebar: sidebarVisible,
             sidebarWidth: savedSidebarW,
+            sidebarCompactRail: sidebarView.isCompactRail,
             showPreview: previewVisible,
             previewWidth: savedPreviewW,
             rightPanelMode: rightPanelMode,
@@ -3802,6 +4616,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func applyWorkspaceWindowLayout(_ layout: WorkspaceWindowLayout) {
+        cancelSidebarSnapAnimation()
         isApplyingWorkspaceLayout = true
         defer { isApplyingWorkspaceLayout = false }
 
@@ -3832,6 +4647,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.updateSettings { s in
             s.showSidebar = layout.showSidebar
             s.sidebarWidth = targetSidebarW
+            s.sidebarCompactRail = layout.sidebarCompactRail
             s.showPreview = layout.showPreview
             s.previewWidth = targetPreviewW
         }
@@ -3844,20 +4660,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         layoutWindowSubtree()
 
+        let finalCompact = layout.sidebarCompactRail || isCompactWindowMode
+        isApplyingResponsiveLayout = true
         if sidebarVisible {
-            mainSplitView.setPosition(CGFloat(targetSidebarW), ofDividerAt: 0)
+            let appliedW = finalCompact
+                ? DesignTokens.sidebarCompactRailWidth
+                : CGFloat(targetSidebarW)
+            mainSplitView.setPosition(appliedW, ofDividerAt: 0)
         }
         mainSplitView.layoutSubtreeIfNeeded()
+        sidebarView.setCompactRail(finalCompact)
+        sidebarView.layoutSubtreeIfNeeded()
+        isApplyingResponsiveLayout = false
         layoutRightColumn()
+        isApplyingRightPanelLayout = true
         if previewVisible {
             let divT = contentSplitView.dividerThickness
-            let maxAllowed = max(DesignTokens.previewMinWidth, contentSplitView.bounds.width - DesignTokens.centerMinWidth - divT)
+            let maxAllowed = max(effectivePreviewMinWidth, contentSplitView.bounds.width - effectiveCenterMinWidth - divT)
             let clampedW = min(maxAllowed, CGFloat(targetPreviewW))
-            contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
+            contentSplitView.setPosition(max(effectiveCenterMinWidth, contentSplitView.bounds.width - divT - clampedW), ofDividerAt: 0)
+            contentSplitView.layoutSubtreeIfNeeded()
+        } else {
+            contentSplitView.adjustSubviews()
             contentSplitView.layoutSubtreeIfNeeded()
         }
+        isApplyingRightPanelLayout = false
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+        syncSidebarZoomButton()
         if previewVisible && rightPanelMode == .terminal && window?.isVisible == true {
             let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
             if !terminalPanel.isSessionRunning {
@@ -3986,9 +4816,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
         }
         layoutWorkspaceSwitcher()
-        if !sidebarVisible {
-            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
-        }
+        toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         workspacePopover?.reloadData()
     }
 
@@ -4947,5 +5775,33 @@ private final class RightColumnContainerView: NSView {
     override func layout() {
         super.layout()
         onDidLayout?()
+    }
+}
+
+@MainActor
+private final class GotooMainWindow: NSWindow {
+    var onMouseButtonNavigation: ((Int) -> Bool)?
+    var onSwipeNavigation: ((CGFloat) -> Bool)?
+    var onInterceptKeyDown: ((NSEvent) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onInterceptKeyDown?(event) == true {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        if onMouseButtonNavigation?(event.buttonNumber) == true {
+            return
+        }
+        super.otherMouseDown(with: event)
+    }
+
+    override func swipe(with event: NSEvent) {
+        if abs(event.deltaX) > abs(event.deltaY), onSwipeNavigation?(event.deltaX) == true {
+            return
+        }
+        super.swipe(with: event)
     }
 }

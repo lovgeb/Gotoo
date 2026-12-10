@@ -12,14 +12,25 @@ public final class ClipboardService {
     public private(set) var items: [URL] = []
     public private(set) var mode: Mode = .copy
     private var lastWrittenChangeCount: Int = -1
+    public var onChange: (() -> Void)?
 
     public init() {}
+
+    public var activeCutPaths: Set<String> {
+        guard mode == .cut, !items.isEmpty else { return [] }
+        let pb = NSPasteboard.general
+        if lastWrittenChangeCount >= 0 && pb.changeCount != lastWrittenChangeCount {
+            return []
+        }
+        return Set(items.map { $0.standardizedFileURL.path })
+    }
 
     public func copy(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         items = urls
         mode = .copy
         writeToSystemPasteboard(urls)
+        onChange?()
     }
 
     public func cut(_ urls: [URL]) {
@@ -27,6 +38,20 @@ public final class ClipboardService {
         items = urls
         mode = .cut
         writeToSystemPasteboard(urls)
+        onChange?()
+    }
+
+    @discardableResult
+    public func cancelCut() -> Bool {
+        guard mode == .cut, !items.isEmpty else { return false }
+        items.removeAll()
+        mode = .copy
+        if NSPasteboard.general.changeCount == lastWrittenChangeCount {
+            NSPasteboard.general.clearContents()
+        }
+        lastWrittenChangeCount = -1
+        onChange?()
+        return true
     }
 
     public var hasItems: Bool {
@@ -63,6 +88,7 @@ public final class ClipboardService {
                 NSPasteboard.general.clearContents()
             }
             lastWrittenChangeCount = -1
+            onChange?()
         }
     }
 

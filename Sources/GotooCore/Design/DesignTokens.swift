@@ -103,7 +103,8 @@ public enum MotionSpeed: String, CaseIterable, Codable, Sendable {
 public enum DesignTokens {
     // MARK: - 窗口与栏宽尺度
     public static let defaultWindowSize = NSSize(width: 1240, height: 780)
-    public static let minWindowSize = NSSize(width: 840, height: 520)
+    public static let minWindowSize = NSSize(width: 680, height: 420)
+    public static let compactWindowWidthThreshold: CGFloat = 960
 
     public static let titleToolbarHeight: CGFloat = 40
     public static let trafficLightsClearance: CGFloat = 84
@@ -117,11 +118,15 @@ public enum DesignTokens {
     public static let sidebarDefaultWidth: CGFloat = 224
     public static let sidebarMinWidth: CGFloat = 180
     public static let sidebarMaxWidth: CGFloat = 320
+    public static let sidebarCompactRailWidth: CGFloat = 62
+    public static let sidebarCompactRailSwitchThreshold: CGFloat = 132
 
     public static let previewDefaultWidth: CGFloat = 280
     public static let previewMinWidth: CGFloat = 220
+    public static let previewCompactMinWidth: CGFloat = 196
     public static let previewMaxWidth: CGFloat = 460
     public static let centerMinWidth: CGFloat = 420
+    public static let centerCompactMinWidth: CGFloat = 300
 
     // MARK: - 4px 间距刻度
     public static let spacingXS: CGFloat = 4
@@ -184,6 +189,7 @@ public enum DesignTokens {
 public struct ResolvedTheme: Sendable {
     public let preset: ThemePreset
     public let isDark: Bool
+    public let isIncreasedContrast: Bool
 
     public let windowBackground: NSColor
     public let sidebarBackground: NSColor
@@ -234,18 +240,104 @@ public struct ResolvedTheme: Sendable {
         NSAppearance(named: isDark ? .darkAqua : .aqua) ?? NSAppearance.currentDrawing()
     }
 
+    public init(
+        preset: ThemePreset,
+        isDark: Bool,
+        isIncreasedContrast: Bool = false,
+        windowBackground: NSColor,
+        sidebarBackground: NSColor,
+        sidebarBackgroundInactive: NSColor,
+        canvasBackground: NSColor,
+        surfaceBackground: NSColor,
+        surfaceRaised: NSColor,
+        toolbarBackground: NSColor,
+        tabBarBackground: NSColor,
+        statusBarBackground: NSColor,
+        hairline: NSColor,
+        strokeStrong: NSColor,
+        sheetInnerStroke: NSColor,
+        sheetOuterStroke: NSColor,
+        paneInactiveDim: NSColor,
+        paneBorderOuter: NSColor,
+        paneInnerRim: NSColor,
+        paneShadowOpacity: Float,
+        tabTrackBackground: NSColor,
+        tabActiveBorder: NSColor,
+        inkPrimary: NSColor,
+        inkSecondary: NSColor,
+        inkTertiary: NSColor,
+        sidebarSectionTitle: NSColor,
+        accent: NSColor,
+        accentSoft: NSColor,
+        accentForeground: NSColor,
+        controlBg: NSColor,
+        controlHover: NSColor,
+        controlPressed: NSColor,
+        rowHover: NSColor,
+        rowSelected: NSColor,
+        rowSelectedUnfocused: NSColor,
+        sidebarSelected: NSColor,
+        danger: NSColor,
+        success: NSColor,
+        warning: NSColor,
+        searchHit: NSColor
+    ) {
+        self.preset = preset
+        self.isDark = isDark
+        self.isIncreasedContrast = isIncreasedContrast
+        self.windowBackground = windowBackground
+        self.sidebarBackground = sidebarBackground
+        self.sidebarBackgroundInactive = sidebarBackgroundInactive
+        self.canvasBackground = canvasBackground
+        self.surfaceBackground = surfaceBackground
+        self.surfaceRaised = surfaceRaised
+        self.toolbarBackground = toolbarBackground
+        self.tabBarBackground = tabBarBackground
+        self.statusBarBackground = statusBarBackground
+        self.hairline = hairline
+        self.strokeStrong = strokeStrong
+        self.sheetInnerStroke = sheetInnerStroke
+        self.sheetOuterStroke = sheetOuterStroke
+        self.paneInactiveDim = paneInactiveDim
+        self.paneBorderOuter = paneBorderOuter
+        self.paneInnerRim = paneInnerRim
+        self.paneShadowOpacity = paneShadowOpacity
+        self.tabTrackBackground = tabTrackBackground
+        self.tabActiveBorder = tabActiveBorder
+        self.inkPrimary = inkPrimary
+        self.inkSecondary = inkSecondary
+        self.inkTertiary = inkTertiary
+        self.sidebarSectionTitle = sidebarSectionTitle
+        self.accent = accent
+        self.accentSoft = accentSoft
+        self.accentForeground = accentForeground
+        self.controlBg = controlBg
+        self.controlHover = controlHover
+        self.controlPressed = controlPressed
+        self.rowHover = rowHover
+        self.rowSelected = rowSelected
+        self.rowSelectedUnfocused = rowSelectedUnfocused
+        self.sidebarSelected = sidebarSelected
+        self.danger = danger
+        self.success = success
+        self.warning = warning
+        self.searchHit = searchHit
+    }
+
     @MainActor
     public static func resolve(preset: ThemePreset, appearanceMode: AppearanceMode) -> ResolvedTheme {
         let isDark = appearanceMode.effectiveIsDark()
-        return resolve(preset: preset, isDark: isDark)
+        let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return resolve(preset: preset, isDark: isDark, increasedContrast: increasedContrast)
     }
 
-    public static func resolve(preset: ThemePreset, isDark: Bool) -> ResolvedTheme {
+    public static func resolve(preset: ThemePreset, isDark: Bool, increasedContrast: Bool = false) -> ResolvedTheme {
+        let base: ResolvedTheme
         switch (preset, isDark) {
         case (.classic, false):
             let ink = NSColor(hex: 0x091321, alpha: 0.90)
-            let accent = NSColor(hex: 0x2F7CF6)
-            return ResolvedTheme(
+            let accent = NSColor(hex: 0x1E6AE5)
+            base = ResolvedTheme(
                 preset: preset, isDark: false,
                 windowBackground: NSColor(hex: 0xF2F4F7),
                 sidebarBackground: NSColor(hex: 0xF2F4F7),
@@ -267,9 +359,9 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: ink.withAlphaComponent(0.05),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x091321, alpha: 0.62),
-                inkTertiary: NSColor(hex: 0x091321, alpha: 0.38),
-                sidebarSectionTitle: NSColor(hex: 0x747A84),
+                inkSecondary: NSColor(hex: 0x091321, alpha: 0.72),
+                inkTertiary: NSColor(hex: 0x091321, alpha: 0.60),
+                sidebarSectionTitle: NSColor(hex: 0x636973),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.14),
                 accentForeground: .white,
@@ -289,7 +381,7 @@ public struct ResolvedTheme: Sendable {
         case (.classic, true):
             let ink = NSColor(hex: 0xF4F8FF, alpha: 0.94)
             let accent = NSColor(hex: 0x5B9AFF)
-            return ResolvedTheme(
+            base = ResolvedTheme(
                 preset: preset, isDark: true,
                 windowBackground: NSColor(hex: 0x1B1E22),
                 sidebarBackground: NSColor(hex: 0x1B1E22),
@@ -311,12 +403,12 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0xF4F8FF, alpha: 0.68),
-                inkTertiary: NSColor(hex: 0xEFF6FF, alpha: 0.44),
-                sidebarSectionTitle: NSColor(hex: 0x8A93A0),
+                inkSecondary: NSColor(hex: 0xF4F8FF, alpha: 0.72),
+                inkTertiary: NSColor(hex: 0xEFF6FF, alpha: 0.56),
+                sidebarSectionTitle: NSColor(hex: 0x8D96A4),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.20),
-                accentForeground: .white,
+                accentForeground: NSColor(hex: 0x081321),
                 controlBg: ink.withAlphaComponent(0.05),
                 controlHover: ink.withAlphaComponent(0.09),
                 controlPressed: ink.withAlphaComponent(0.14),
@@ -324,7 +416,7 @@ public struct ResolvedTheme: Sendable {
                 rowSelected: NSColor(hex: 0x2B497E),
                 rowSelectedUnfocused: NSColor(hex: 0x3D4249),
                 sidebarSelected: NSColor(hex: 0x3A3C3F),
-                danger: NSColor(hex: 0xF85149),
+                danger: NSColor(hex: 0xFF6B63),
                 success: NSColor(hex: 0x3FB950),
                 warning: NSColor(hex: 0xD29922),
                 searchHit: NSColor(hex: 0xFFD60A, alpha: 0.28)
@@ -333,7 +425,7 @@ public struct ResolvedTheme: Sendable {
         case (.nordic, false):
             let ink = NSColor(hex: 0x202328)
             let accent = NSColor(hex: 0x0B60ED)
-            return ResolvedTheme(
+            base = ResolvedTheme(
                 preset: preset, isDark: false,
                 windowBackground: NSColor(hex: 0xEFF1F5),
                 sidebarBackground: NSColor(hex: 0xEFF1F5),
@@ -355,9 +447,9 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: ink.withAlphaComponent(0.048),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x6A6D71),
-                inkTertiary: NSColor(hex: 0x878A8D),
-                sidebarSectionTitle: NSColor(hex: 0x7A7E85),
+                inkSecondary: NSColor(hex: 0x5E6268),
+                inkTertiary: NSColor(hex: 0x666A70),
+                sidebarSectionTitle: NSColor(hex: 0x63676E),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.13),
                 accentForeground: .white,
@@ -376,8 +468,8 @@ public struct ResolvedTheme: Sendable {
 
         case (.nordic, true):
             let ink = NSColor(hex: 0xE7EDF3)
-            let accent = NSColor(hex: 0x4582F9)
-            return ResolvedTheme(
+            let accent = NSColor(hex: 0x5B95FF)
+            base = ResolvedTheme(
                 preset: preset, isDark: true,
                 windowBackground: NSColor(hex: 0x0A0C10),
                 sidebarBackground: NSColor(hex: 0x0A0C10),
@@ -399,12 +491,12 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x8D96A0),
-                inkTertiary: NSColor(hex: 0x656E78),
-                sidebarSectionTitle: NSColor(hex: 0x6E7681),
+                inkSecondary: NSColor(hex: 0x96A0AB),
+                inkTertiary: NSColor(hex: 0x7D8793),
+                sidebarSectionTitle: NSColor(hex: 0x7A8490),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.22),
-                accentForeground: .white,
+                accentForeground: NSColor(hex: 0x08101C),
                 controlBg: ink.withAlphaComponent(0.04),
                 controlHover: ink.withAlphaComponent(0.08),
                 controlPressed: ink.withAlphaComponent(0.13),
@@ -420,8 +512,8 @@ public struct ResolvedTheme: Sendable {
 
         case (.neutral, false):
             let ink = NSColor(hex: 0x1A1A1A)
-            let accent = NSColor(hex: 0x007AFF)
-            return ResolvedTheme(
+            let accent = NSColor(hex: 0x006CE6)
+            base = ResolvedTheme(
                 preset: preset, isDark: false,
                 windowBackground: NSColor(hex: 0xEFEFF2),
                 sidebarBackground: NSColor(hex: 0xEFEFF2),
@@ -443,9 +535,9 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: ink.withAlphaComponent(0.045),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x666666),
-                inkTertiary: NSColor(hex: 0x999999),
-                sidebarSectionTitle: NSColor(hex: 0x767676),
+                inkSecondary: NSColor(hex: 0x5C5C5E),
+                inkTertiary: NSColor(hex: 0x68686D),
+                sidebarSectionTitle: NSColor(hex: 0x636366),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.12),
                 accentForeground: .white,
@@ -464,8 +556,8 @@ public struct ResolvedTheme: Sendable {
 
         case (.neutral, true):
             let ink = NSColor(hex: 0xEEEEEE)
-            let accent = NSColor(hex: 0x0A84FF)
-            return ResolvedTheme(
+            let accent = NSColor(hex: 0x4DA3FF)
+            base = ResolvedTheme(
                 preset: preset, isDark: true,
                 windowBackground: NSColor(hex: 0x18181A),
                 sidebarBackground: NSColor(hex: 0x18181A),
@@ -487,12 +579,12 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x98989D),
-                inkTertiary: NSColor(hex: 0x78787D),
-                sidebarSectionTitle: NSColor(hex: 0x8A8A8E),
+                inkSecondary: NSColor(hex: 0xA4A4AA),
+                inkTertiary: NSColor(hex: 0x8E8E93),
+                sidebarSectionTitle: NSColor(hex: 0x8E8E93),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.22),
-                accentForeground: .white,
+                accentForeground: NSColor(hex: 0x0A1320),
                 controlBg: NSColor(white: 1, alpha: 0.065),
                 controlHover: NSColor(white: 1, alpha: 0.11),
                 controlPressed: NSColor(white: 1, alpha: 0.16),
@@ -500,7 +592,7 @@ public struct ResolvedTheme: Sendable {
                 rowSelected: accent.withAlphaComponent(0.26),
                 rowSelectedUnfocused: NSColor(white: 1, alpha: 0.10),
                 sidebarSelected: NSColor(white: 1, alpha: 0.11),
-                danger: NSColor(hex: 0xF85149),
+                danger: NSColor(hex: 0xFF6961),
                 success: NSColor(hex: 0x3FB950),
                 warning: NSColor(hex: 0xD29922),
                 searchHit: NSColor(hex: 0xFFD60A, alpha: 0.30)
@@ -508,8 +600,8 @@ public struct ResolvedTheme: Sendable {
 
         case (.abyssal, false):
             let ink = NSColor(hex: 0x132736)
-            let accent = NSColor(hex: 0x0B8A72)
-            return ResolvedTheme(
+            let accent = NSColor(hex: 0x087E68)
+            base = ResolvedTheme(
                 preset: preset, isDark: false,
                 windowBackground: NSColor(hex: 0xE7F0F2),
                 sidebarBackground: NSColor(hex: 0xE7F0F2),
@@ -531,9 +623,9 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: ink.withAlphaComponent(0.05),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x4A6373),
-                inkTertiary: NSColor(hex: 0x7A909E),
-                sidebarSectionTitle: NSColor(hex: 0x627B8A),
+                inkSecondary: NSColor(hex: 0x455E6E),
+                inkTertiary: NSColor(hex: 0x526A79),
+                sidebarSectionTitle: NSColor(hex: 0x526B7A),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.14),
                 accentForeground: .white,
@@ -545,15 +637,15 @@ public struct ResolvedTheme: Sendable {
                 rowSelectedUnfocused: ink.withAlphaComponent(0.08),
                 sidebarSelected: ink.withAlphaComponent(0.09),
                 danger: NSColor(hex: 0xC9343A),
-                success: NSColor(hex: 0x0B8A72),
-                warning: NSColor(hex: 0xA36C00),
+                success: NSColor(hex: 0x087E68),
+                warning: NSColor(hex: 0x946100),
                 searchHit: NSColor(hex: 0xFFCC00, alpha: 0.35)
             )
 
         case (.abyssal, true):
             let ink = NSColor(hex: 0xBCCCD8)
             let accent = NSColor(hex: 0x57E7C1)
-            return ResolvedTheme(
+            base = ResolvedTheme(
                 preset: preset, isDark: true,
                 windowBackground: NSColor(hex: 0x060E17),
                 sidebarBackground: NSColor(hex: 0x060E17),
@@ -575,9 +667,9 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x798894),
-                inkTertiary: NSColor(hex: 0x5D6B77),
-                sidebarSectionTitle: NSColor(hex: 0x627585),
+                inkSecondary: NSColor(hex: 0x8697A4),
+                inkTertiary: NSColor(hex: 0x748594),
+                sidebarSectionTitle: NSColor(hex: 0x738696),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.18),
                 accentForeground: NSColor(hex: 0x06101A),
@@ -588,7 +680,7 @@ public struct ResolvedTheme: Sendable {
                 rowSelected: NSColor(hex: 0x1A4C68),
                 rowSelectedUnfocused: NSColor(hex: 0x183144),
                 sidebarSelected: NSColor(hex: 0x173C52),
-                danger: NSColor(hex: 0xDD6766),
+                danger: NSColor(hex: 0xE6706E),
                 success: NSColor(hex: 0x5ACA98),
                 warning: NSColor(hex: 0xD1B361),
                 searchHit: NSColor(hex: 0x57E7C1, alpha: 0.22)
@@ -597,7 +689,7 @@ public struct ResolvedTheme: Sendable {
         case (.ivory, false):
             let ink = NSColor(hex: 0x202328)
             let accent = NSColor(hex: 0x1D68E4)
-            return ResolvedTheme(
+            base = ResolvedTheme(
                 preset: preset, isDark: false,
                 windowBackground: NSColor(hex: 0xF2F0EC),
                 sidebarBackground: NSColor(hex: 0xF2F0EC),
@@ -619,9 +711,9 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: ink.withAlphaComponent(0.048),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x595E65),
-                inkTertiary: NSColor(hex: 0x8A8E94),
-                sidebarSectionTitle: NSColor(hex: 0x7A7873),
+                inkSecondary: NSColor(hex: 0x575C63),
+                inkTertiary: NSColor(hex: 0x676A6F),
+                sidebarSectionTitle: NSColor(hex: 0x66645F),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.13),
                 accentForeground: .white,
@@ -641,7 +733,7 @@ public struct ResolvedTheme: Sendable {
         case (.ivory, true):
             let ink = NSColor(hex: 0xEFECE6)
             let accent = NSColor(hex: 0x6CA4FF)
-            return ResolvedTheme(
+            base = ResolvedTheme(
                 preset: preset, isDark: true,
                 windowBackground: NSColor(hex: 0x1D1B19),
                 sidebarBackground: NSColor(hex: 0x1D1B19),
@@ -663,12 +755,12 @@ public struct ResolvedTheme: Sendable {
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0xADA89E),
-                inkTertiary: NSColor(hex: 0x7E7971),
-                sidebarSectionTitle: NSColor(hex: 0x918B82),
+                inkSecondary: NSColor(hex: 0xB3AEA4),
+                inkTertiary: NSColor(hex: 0x979187),
+                sidebarSectionTitle: NSColor(hex: 0x9A948A),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.22),
-                accentForeground: .white,
+                accentForeground: NSColor(hex: 0x12100E),
                 controlBg: ink.withAlphaComponent(0.05),
                 controlHover: ink.withAlphaComponent(0.09),
                 controlPressed: ink.withAlphaComponent(0.14),
@@ -682,6 +774,56 @@ public struct ResolvedTheme: Sendable {
                 searchHit: NSColor(hex: 0xFFD60A, alpha: 0.28)
             )
         }
+        return increasedContrast ? base.withIncreasedContrast() : base
+    }
+
+    private func withIncreasedContrast() -> ResolvedTheme {
+        let sharpSecondary = inkSecondary.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
+        let sharpTertiary = inkTertiary.blended(withFraction: 0.50, of: inkPrimary) ?? inkPrimary
+        let sharpSection = sidebarSectionTitle.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
+        let borderWhite: CGFloat = isDark ? 1 : 0
+        return ResolvedTheme(
+            preset: preset,
+            isDark: isDark,
+            isIncreasedContrast: true,
+            windowBackground: windowBackground,
+            sidebarBackground: sidebarBackground,
+            sidebarBackgroundInactive: sidebarBackgroundInactive,
+            canvasBackground: canvasBackground,
+            surfaceBackground: surfaceBackground,
+            surfaceRaised: surfaceRaised,
+            toolbarBackground: toolbarBackground,
+            tabBarBackground: tabBarBackground,
+            statusBarBackground: statusBarBackground,
+            hairline: NSColor(white: borderWhite, alpha: isDark ? 0.36 : 0.30),
+            strokeStrong: NSColor(white: borderWhite, alpha: isDark ? 0.56 : 0.48),
+            sheetInnerStroke: NSColor(white: borderWhite, alpha: isDark ? 0.48 : 0.36),
+            sheetOuterStroke: sheetOuterStroke,
+            paneInactiveDim: paneInactiveDim,
+            paneBorderOuter: NSColor(white: borderWhite, alpha: isDark ? 0.44 : 0.36),
+            paneInnerRim: paneInnerRim,
+            paneShadowOpacity: paneShadowOpacity,
+            tabTrackBackground: tabTrackBackground,
+            tabActiveBorder: NSColor(white: borderWhite, alpha: isDark ? 0.48 : 0.38),
+            inkPrimary: inkPrimary,
+            inkSecondary: sharpSecondary,
+            inkTertiary: sharpTertiary,
+            sidebarSectionTitle: sharpSection,
+            accent: accent,
+            accentSoft: accentSoft,
+            accentForeground: accentForeground,
+            controlBg: controlBg,
+            controlHover: controlHover,
+            controlPressed: controlPressed,
+            rowHover: rowHover,
+            rowSelected: rowSelected,
+            rowSelectedUnfocused: rowSelectedUnfocused,
+            sidebarSelected: sidebarSelected,
+            danger: danger,
+            success: success,
+            warning: warning,
+            searchHit: searchHit
+        )
     }
 }
 
@@ -710,6 +852,7 @@ public final class FloatingSurfaceView: NSView {
         didSet { updateCorners() }
     }
     public var isInteractiveGlass: Bool = false
+    public private(set) var isUsingLiquidGlass: Bool = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -744,8 +887,10 @@ public final class FloatingSurfaceView: NSView {
 
     public func applyAppearance(theme: ResolvedTheme, useLiquidGlass: Bool) {
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || theme.isIncreasedContrast
         let isSnapshot = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
-        let enableGlass = useLiquidGlass && !reduceTransparency && !isSnapshot
+        let enableGlass = useLiquidGlass && !reduceTransparency && !increaseContrast && !isSnapshot
+        isUsingLiquidGlass = false
 
         if #available(macOS 26.0, *), enableGlass {
             let gv: NSGlassEffectView
@@ -760,7 +905,7 @@ public final class FloatingSurfaceView: NSView {
             gv.isHidden = false
             gv.style = .regular
             gv.cornerRadius = cornerRadius
-            gv.tintColor = theme.surfaceRaised.withAlphaComponent(theme.isDark ? 0.55 : 0.72)
+            gv.tintColor = theme.surfaceRaised.withAlphaComponent(theme.isDark ? 0.32 : 0.42)
             if #available(macOS 27.0, *) {
                 gv.effectIsInteractive = isInteractiveGlass
             }
@@ -769,6 +914,7 @@ public final class FloatingSurfaceView: NSView {
                 gv.contentView = innerContentView
             }
             fallbackSurface.isHidden = true
+            isUsingLiquidGlass = true
             gv.frame = bounds
             innerContentView.frame = gv.bounds
             return
@@ -782,8 +928,10 @@ public final class FloatingSurfaceView: NSView {
         }
         fallbackSurface.layer?.cornerRadius = cornerRadius
         fallbackSurface.layer?.backgroundColor = theme.surfaceRaised.cgColor
-        fallbackSurface.layer?.borderWidth = 1
-        fallbackSurface.layer?.borderColor = (theme.isDark ? theme.sheetInnerStroke : theme.strokeStrong).cgColor
+        fallbackSurface.layer?.borderWidth = increaseContrast ? 1.5 : 1.0
+        fallbackSurface.layer?.borderColor = (increaseContrast
+            ? theme.strokeStrong
+            : (theme.isDark ? theme.sheetInnerStroke : theme.strokeStrong)).cgColor
         fallbackSurface.frame = bounds
         innerContentView.frame = fallbackSurface.bounds
     }

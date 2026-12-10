@@ -1,5 +1,6 @@
 import AppKit
 import GotooAI
+import QuartzCore
 
 /// 单个文件浏览窗格：激活指示条 + 窗格微顶栏 + 全视图 FileBrowserView + 目录监听。
 @MainActor
@@ -14,11 +15,14 @@ public final class PaneView: NSView {
     public var onUp: ((UUID) -> Void)?
     public var onViewModeChanged: ((UUID, ViewMode) -> Void)?
     public var onOpenEntry: ((UUID, FileEntry) -> Void)?
+    public var onOpenSelectedEntries: ((UUID, [FileEntry]) -> Void)?
     public var onSelectionChanged: ((UUID, [FileEntry]) -> Void)?
     public var onSortChanged: ((UUID, SortKey) -> Void)?
     public var onInlineRename: ((UUID, FileEntry, String) -> Void)?
     public var onInlineRenameInColumn: ((UUID, FileEntry, String, Int) -> Void)?
     public var onRenameRequested: ((UUID) -> Void)?
+    public var onRequestBatchRename: ((UUID) -> Void)?
+    public var onCancelOrClearSelection: ((UUID) -> Void)?
     public var onQuickLook: ((UUID) -> Void)?
     public var onDeleteRequested: ((UUID) -> Void)?
     public var onDropURLs: ((UUID, [URL], URL, Bool) -> Void)?
@@ -80,11 +84,14 @@ public final class PaneView: NSView {
         header.onToggleMaximize = { [weak self] in guard let self else { return }; self.onToggleMaximize?(self.paneID) }
 
         browserView.onOpen = { [weak self] e in guard let self else { return }; self.onOpenEntry?(self.paneID, e) }
+        browserView.onOpenSelectedEntries = { [weak self] ents in guard let self else { return }; self.onOpenSelectedEntries?(self.paneID, ents) }
         browserView.onSelectionChanged = { [weak self] sel in guard let self else { return }; self.onSelectionChanged?(self.paneID, sel) }
         browserView.onSortChanged = { [weak self] k in guard let self else { return }; self.onSortChanged?(self.paneID, k) }
         browserView.onInlineRename = { [weak self] e, n in guard let self else { return }; self.onInlineRename?(self.paneID, e, n) }
         browserView.onInlineRenameInColumn = { [weak self] e, n, depth in guard let self else { return }; self.onInlineRenameInColumn?(self.paneID, e, n, depth) }
         browserView.onRenameRequested = { [weak self] in guard let self else { return }; self.onRenameRequested?(self.paneID) }
+        browserView.onRequestBatchRename = { [weak self] in guard let self else { return }; self.onRequestBatchRename?(self.paneID) }
+        browserView.onCancelOrClearSelection = { [weak self] in guard let self else { return }; self.onCancelOrClearSelection?(self.paneID) }
         browserView.onQuickLook = { [weak self] in guard let self else { return }; self.onQuickLook?(self.paneID) }
         browserView.onGoUp = { [weak self] in guard let self else { return }; self.onUp?(self.paneID) }
         browserView.onDeleteRequested = { [weak self] in guard let self else { return }; self.onDeleteRequested?(self.paneID) }
@@ -126,6 +133,8 @@ public final class PaneView: NSView {
 
     public override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         shadowHost.frame = bounds
         cardContainer.frame = shadowHost.bounds
         let hh: CGFloat = headerVisible ? DesignTokens.paneHeaderHeight : 0
@@ -142,6 +151,7 @@ public final class PaneView: NSView {
         if !glowBorderLayer.isHidden {
             glowBorderLayer.shadowPath = CGPath(roundedRect: glowBorderLayer.bounds, cornerWidth: max(0, r - 1), cornerHeight: max(0, r - 1), transform: nil)
         }
+        CATransaction.commit()
     }
 
     public func configure(
@@ -182,10 +192,13 @@ public final class PaneView: NSView {
             isMultiPane: isMultiPane,
             isMaximized: isMaximized,
             syncOn: syncOn,
+            hasSelection: !pane.selectedEntries.isEmpty,
             displayPath: displayPath,
             canUp: canUp
         )
+        isMultiPaneLayout = isMultiPane
         browserView.setActivePane(isActive)
+        browserView.setMultiPane(isMultiPane)
         browserView.update(pane: pane)
 
         if !pane.isSearching && pane.currentURL.isFileURL && !pane.currentURL.path.isEmpty && pane.activeServerID == nil && pane.activeCloudAccountID == nil {
@@ -238,8 +251,10 @@ public final class PaneView: NSView {
             layer?.shadowOpacity = 0
             layer?.shadowRadius = 0
 
-            cardContainer.layer?.borderWidth = 0.75
-            cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
+            cardContainer.layer?.borderWidth = (isMultiPaneLayout && isActivePane) ? 1.4 : 0.75
+            cardContainer.layer?.borderColor = (isMultiPaneLayout && isActivePane)
+                ? theme.accent.withAlphaComponent(0.72).cgColor
+                : theme.paneBorderOuter.cgColor
             glowBorderLayer.isHidden = true
             glowBorderLayer.borderWidth = 0
             glowBorderLayer.shadowOpacity = 0
@@ -291,7 +306,15 @@ public final class PaneView: NSView {
         applyLocationRingAppearance()
     }
 
+    public func refreshWindowFocusState() {
+        browserView.refreshWindowFocusState()
+    }
+
+    private var isMultiPaneLayout = false
+
     private func applyActiveAppearance(isMultiPane: Bool) {
+        isMultiPaneLayout = isMultiPane
+        applyLocationRingAppearance()
         let theme = AppState.shared.resolvedTheme
         if isMultiPane && !isActivePane {
             inactiveOverlay.isHidden = false
@@ -318,14 +341,14 @@ public final class PaneHeaderBar: NSView {
     public var onMoveOther: (() -> Void)?
     public var onToggleMaximize: (() -> Void)?
 
-    private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "窗格后退")
-    private let fwdBtn = IconToolButton(symbol: "chevron.right", tooltip: "窗格前进")
-    private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级")
+    private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "窗格后退 (⌘[)")
+    private let fwdBtn = IconToolButton(symbol: "chevron.right", tooltip: "窗格前进 (⌘])")
+    private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级 (⌘↑)")
     private let pathLabel = NSTextField(labelWithString: "")
     private let syncBadge = NSTextField(labelWithString: "同步")
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
-    private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格")
+    private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
 
     private var isActive = true
     private var isMultiPane = false
@@ -376,6 +399,7 @@ public final class PaneHeaderBar: NSView {
         isMultiPane: Bool,
         isMaximized: Bool,
         syncOn: Bool,
+        hasSelection: Bool = true,
         displayPath: String? = nil,
         canUp: Bool = true
     ) {
@@ -395,9 +419,15 @@ public final class PaneHeaderBar: NSView {
         backBtn.isEnabled = canBack
         fwdBtn.isEnabled = canForward
         upBtn.isEnabled = canUp
+        backBtn.toolTip = GotooTooltipController.tooltipText("窗格后退", action: .goBack)
+        fwdBtn.toolTip = GotooTooltipController.tooltipText("窗格前进", action: .goForward)
+        upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
+        maxBtn.toolTip = GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane)
         let showTransferBtns = isMultiPane && isActive
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
+        copyOtherBtn.isEnabled = hasSelection
+        moveOtherBtn.isEnabled = hasSelection
         maxBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
         maxBtn.symbolName = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
@@ -487,7 +517,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private var contentInsetFrame: NSRect {
-        let leftPad: CGFloat = hasSidebar ? 8 : DesignTokens.windowEdgeMargin
+        let leftPad: CGFloat = hasSidebar ? 4 : DesignTokens.windowEdgeMargin
         let rightPad: CGFloat = hasPreview ? 0 : DesignTokens.windowEdgeMargin
         let topPad: CGFloat = 2
         let bottomPad: CGFloat = 8
@@ -602,6 +632,12 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     public func applyTheme(isMultiPane: Bool) {
         for pv in paneViews.values {
             pv.applyTheme(isMultiPane: isMultiPane)
+        }
+    }
+
+    public func refreshWindowFocusState() {
+        for pv in paneViews.values {
+            pv.refreshWindowFocusState()
         }
     }
 
@@ -793,11 +829,14 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onUp = { [weak self] pid in self?.paneActionProxy?.onUp?(pid) }
         pv.onViewModeChanged = { [weak self] pid, m in self?.paneActionProxy?.onViewModeChanged?(pid, m) }
         pv.onOpenEntry = { [weak self] pid, e in self?.paneActionProxy?.onOpenEntry?(pid, e) }
+        pv.onOpenSelectedEntries = { [weak self] pid, ents in self?.paneActionProxy?.onOpenSelectedEntries?(pid, ents) }
         pv.onSelectionChanged = { [weak self] pid, s in self?.paneActionProxy?.onSelectionChanged?(pid, s) }
         pv.onSortChanged = { [weak self] pid, k in self?.paneActionProxy?.onSortChanged?(pid, k) }
         pv.onInlineRename = { [weak self] pid, e, n in self?.paneActionProxy?.onInlineRename?(pid, e, n) }
         pv.onInlineRenameInColumn = { [weak self] pid, e, n, depth in self?.paneActionProxy?.onInlineRenameInColumn?(pid, e, n, depth) }
         pv.onRenameRequested = { [weak self] pid in self?.paneActionProxy?.onRenameRequested?(pid) }
+        pv.onRequestBatchRename = { [weak self] pid in self?.paneActionProxy?.onRequestBatchRename?(pid) }
+        pv.onCancelOrClearSelection = { [weak self] pid in self?.paneActionProxy?.onCancelOrClearSelection?(pid) }
         pv.onQuickLook = { [weak self] pid in self?.paneActionProxy?.onQuickLook?(pid) }
         pv.onDeleteRequested = { [weak self] pid in self?.paneActionProxy?.onDeleteRequested?(pid) }
         pv.onDropURLs = { [weak self] pid, u, d, c in self?.paneActionProxy?.onDropURLs?(pid, u, d, c) }
@@ -824,11 +863,14 @@ public final class PaneViewActionProxy {
     public var onUp: ((UUID) -> Void)?
     public var onViewModeChanged: ((UUID, ViewMode) -> Void)?
     public var onOpenEntry: ((UUID, FileEntry) -> Void)?
+    public var onOpenSelectedEntries: ((UUID, [FileEntry]) -> Void)?
     public var onSelectionChanged: ((UUID, [FileEntry]) -> Void)?
     public var onSortChanged: ((UUID, SortKey) -> Void)?
     public var onInlineRename: ((UUID, FileEntry, String) -> Void)?
     public var onInlineRenameInColumn: ((UUID, FileEntry, String, Int) -> Void)?
     public var onRenameRequested: ((UUID) -> Void)?
+    public var onRequestBatchRename: ((UUID) -> Void)?
+    public var onCancelOrClearSelection: ((UUID) -> Void)?
     public var onQuickLook: ((UUID) -> Void)?
     public var onDeleteRequested: ((UUID) -> Void)?
     public var onDropURLs: ((UUID, [URL], URL, Bool) -> Void)?

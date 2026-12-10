@@ -92,11 +92,11 @@ public final class WorkspaceSwitcherButton: NSView {
         titleLabel.stringValue = resolvedTitle
 
         if isNamedWorkspace {
-            let statusLine = isModified ? (changeHint ?? "布局已变动") : "已同步当前窗口布局"
-            self.toolTip = "工作区：\(resolvedTitle)\n\(statusLine)\n点击切换、保存或恢复布局"
+            let status = isModified ? (changeHint ?? "已变动") : "已同步"
+            self.toolTip = "\(resolvedTitle) · \(status)"
         } else {
-            let statusLine = isModified ? (changeHint ?? "窗口布局已变动") : "尚未保存为命名工作区"
-            self.toolTip = "工作区（未命名）\n\(statusLine)\n点击保存、搜索或切换工作区"
+            let status = isModified ? (changeHint ?? "已变动") : "未保存"
+            self.toolTip = "工作区 · \(status)"
         }
 
         applyTheme()
@@ -126,11 +126,24 @@ public final class WorkspaceSwitcherButton: NSView {
         return ceil((workspaceTitle as NSString).size(withAttributes: [.font: font]).width)
     }
 
+    private var fittingTitleWidth: CGFloat {
+        let cellW = ceil(titleLabel.sizeThatFits(NSSize(width: 10_000, height: 26)).width)
+        return max(measuredTitleWidth, cellW)
+    }
+
+    public var displayedTitleFrame: NSRect {
+        titleLabel.isHidden ? .zero : titleLabel.frame
+    }
+
+    public var isTitleFullyVisible: Bool {
+        !titleLabel.isHidden && titleLabel.frame.width + 0.5 >= fittingTitleWidth
+    }
+
     public override var intrinsicContentSize: NSSize {
-        let textW = measuredTitleWidth
+        let textW = fittingTitleWidth
         let dotW: CGFloat = isModified ? 9 : 0
-        // 6(left) + 15(icon) + 5 + textW + dotW + 4 + 9(chevron) + 6(right)
-        let total = 6 + 15 + 5 + textW + dotW + 4 + 9 + 6
+        // 5(left) + 15(icon) + 5 + textW + dotW + 4 + 9(chevron) + 5(right)
+        let total = 5 + 15 + 5 + textW + dotW + 4 + 9 + 5
         return NSSize(width: max(68, total), height: 26)
     }
 
@@ -138,20 +151,26 @@ public final class WorkspaceSwitcherButton: NSView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        let leftPad: CGFloat = 6
+        let leftPad: CGFloat = 5
         let iconSize: CGFloat = 15
         let chevronW: CGFloat = 9
-        let rightPad: CGFloat = 6
-        let chevronX = max(leftPad + iconSize + 8, w - rightPad - chevronW)
+        let rightPad: CGFloat = 5
+        let chevronX = max(leftPad + iconSize + 6, w - rightPad - chevronW)
 
         iconView.frame = NSRect(x: leftPad, y: floor((h - iconSize) / 2), width: iconSize, height: iconSize)
         chevronView.frame = NSRect(x: chevronX, y: floor((h - 10) / 2), width: chevronW, height: 10)
 
         let titleX = leftPad + iconSize + 5
         let dotReserve: CGFloat = isModified ? 9 : 0
-        let titleW = max(18, chevronX - 4 - dotReserve - titleX)
-        let textHeight = ceil(titleLabel.intrinsicContentSize.height)
-        titleLabel.frame = NSRect(x: titleX, y: floor((h - textHeight) / 2), width: titleW, height: textHeight)
+        let rawTitleW = chevronX - 4 - dotReserve - titleX
+        if rawTitleW < 24 {
+            titleLabel.isHidden = true
+            titleLabel.frame = .zero
+        } else {
+            titleLabel.isHidden = false
+            let textHeight = ceil(titleLabel.intrinsicContentSize.height)
+            titleLabel.frame = NSRect(x: titleX, y: floor((h - textHeight) / 2), width: rawTitleW, height: textHeight)
+        }
     }
 
     public override func updateTrackingAreas() {
@@ -204,6 +223,15 @@ public final class WorkspaceSwitcherButton: NSView {
         }
     }
 
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
+    public override func accessibilityLabel() -> String? { "工作区：\(workspaceTitle)" }
+    public override func accessibilityHelp() -> String? { customTooltipText }
+    public override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
+
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
@@ -225,8 +253,8 @@ public final class WorkspaceSwitcherButton: NSView {
 
         if isModified {
             let dotSize: CGFloat = 5
-            let renderedTextW = min(measuredTitleWidth, titleLabel.frame.width)
-            let dotX = min(chevronView.frame.minX - 4 - dotSize, titleLabel.frame.minX + renderedTextW + 4)
+            let renderedTextW = min(measuredTitleWidth + 2, titleLabel.frame.width)
+            let dotX = min(chevronView.frame.minX - 4 - dotSize, titleLabel.frame.minX + renderedTextW + 3)
             if dotX >= titleLabel.frame.minX + 6 {
                 let dotRect = NSRect(x: dotX, y: floor((bounds.height - dotSize) / 2), width: dotSize, height: dotSize)
                 theme.accent.setFill()
@@ -295,16 +323,21 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let formCancelBtn = GotooPillButton(title: "取消", style: .ghost)
 
     // 4. 已保存工作区列表
-    private let listSectionLabel = NSTextField(labelWithString: "已保存的工作区")
+    private let listSectionLabel = NSTextField(labelWithString: "已保存")
     private let listCountLabel = NSTextField(labelWithString: "0")
     private let listScrollView = NSScrollView(frame: .zero)
     private let listDocumentView = FlippedWorkspaceListDocView(frame: .zero)
     private var rowViews: [WorkspaceRowView] = []
     private let emptyLabel = NSTextField(labelWithString: "")
 
-    // 5. 条件底部操作栏（仅当存在可更新的已命名工作区且有变动时，提供「另存为新工作区」快捷入口）
+    // 5. 条件底部操作栏 + 键盘快捷键提示条
     private let footerDivider = HairlineView(frame: .zero)
-    private let saveAsNewBtn = GotooPillButton(title: "另存为新工作区", symbol: "plus", style: .ghost)
+    private let saveAsNewBtn = GotooPillButton(title: "另存为新工作区", symbol: "plus", style: .ghost, tooltip: "另存为新工作区 (⇧⌘S)")
+    private let saveAsNewShortcutLabel = NSTextField(labelWithString: "⇧⌘S")
+    private let keyboardHintsLabel = NSTextField(labelWithString: "")
+
+    public var keyboardHintText: String { keyboardHintsLabel.stringValue }
+    public var hasFooterHintsVisible: Bool { !keyboardHintsLabel.isHidden }
 
     private var filteredWorkspaces: [SavedWorkspace] = []
     private var highlightedIndex: Int?
@@ -365,7 +398,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         activeSubtitleLabel.maximumNumberOfLines = 1
 
         statusBadgeBg.cornerRadius = 9
-        statusBadgeLabel.font = DesignTokens.fontMicro(9.5)
+        statusBadgeLabel.font = DesignTokens.fontMicro(10)
         statusBadgeLabel.alignment = .center
         statusBadgeBg.addSubview(statusBadgeLabel)
 
@@ -461,14 +494,24 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         emptyLabel.lineBreakMode = .byTruncatingTail
         emptyLabel.isHidden = true
 
-        // 5. 条件底部栏
+        // 5. 条件底部栏 + 快捷键提示
         saveAsNewBtn.font = DesignTokens.fontMedium(11)
         saveAsNewBtn.symbolPointSize = 10.5
         saveAsNewBtn.cornerRadius = 6.5
         saveAsNewBtn.horizontalPadding = 8
         saveAsNewBtn.verticalPadding = 3
+        saveAsNewBtn.toolTip = "另存为新工作区 (⇧⌘S)"
         saveAsNewBtn.target = self
         saveAsNewBtn.action = #selector(openCreateFormClicked)
+
+        saveAsNewShortcutLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        saveAsNewShortcutLabel.alignment = .right
+        saveAsNewShortcutLabel.isHidden = true
+
+        keyboardHintsLabel.font = DesignTokens.fontSmall(10.5)
+        keyboardHintsLabel.lineBreakMode = .byTruncatingTail
+        keyboardHintsLabel.maximumNumberOfLines = 1
+        keyboardHintsLabel.stringValue = "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 保存  ·  Esc 关闭"
 
         for v: NSView in [
             searchIcon,
@@ -483,6 +526,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             emptyLabel,
             footerDivider,
             saveAsNewBtn,
+            saveAsNewShortcutLabel,
+            keyboardHintsLabel,
         ] {
             root.addSubview(v)
         }
@@ -507,6 +552,18 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.delegate = self
         p.contentView = view
+        p.onCommandShortcut = { [weak self] key, mods in
+            guard let self else { return false }
+            if key == "s" && mods == .command {
+                self.savePrimaryClicked()
+                return true
+            }
+            if key == "s" && mods == [.command, .shift] {
+                self.openCreateFormClicked()
+                return true
+            }
+            return false
+        }
         panel = p
         return p
     }
@@ -606,6 +663,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         emptyLabel.textColor = theme.inkTertiary
         footerDivider.lineColor = theme.hairline
         saveAsNewBtn.applyTheme()
+        saveAsNewShortcutLabel.textColor = theme.inkTertiary
+        keyboardHintsLabel.textColor = theme.inkTertiary
 
         for row in rowViews {
             row.applyTheme()
@@ -627,17 +686,17 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 savePrimaryBtn.title = "保存变动"
                 savePrimaryBtn.symbolName = "checkmark.circle"
                 savePrimaryBtn.style = .accent
-                savePrimaryBtn.toolTip = "将当前窗口标签、分栏和面板布局覆盖保存到「\(activeWS.name)」"
+                savePrimaryBtn.toolTip = "覆盖保存「\(activeWS.name)」 (⌘S)"
             } else {
                 savePrimaryBtn.title = "另存为…"
                 savePrimaryBtn.symbolName = "plus"
                 savePrimaryBtn.style = .neutral
-                savePrimaryBtn.toolTip = "将当前布局另存为新的命名工作区"
+                savePrimaryBtn.toolTip = "另存为新工作区 (⌘S)"
             }
             restoreBtn.isEnabled = summary.hasChanges
             restoreBtn.toolTip = summary.hasChanges
-                ? "放弃未保存变动（\(summary.shortDescription)），退回「\(activeWS.name)」已保存布局"
-                : "当前窗口与「\(activeWS.name)」已保存布局一致"
+                ? "恢复「\(activeWS.name)」布局"
+                : "与已保存布局一致"
             statusBadgeLabel.stringValue = summary.shortDescription
             showFooterRow = summary.hasChanges
         } else {
@@ -647,11 +706,11 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             savePrimaryBtn.title = "保存工作区"
             savePrimaryBtn.symbolName = "square.and.arrow.down"
             savePrimaryBtn.style = .accent
-            savePrimaryBtn.toolTip = "将当前窗口所有标签页、分栏和面板布局保存为命名工作区"
+            savePrimaryBtn.toolTip = "保存当前布局 (⌘S)"
             restoreBtn.isEnabled = summary.hasChanges
             restoreBtn.toolTip = summary.hasChanges
-                ? "退回进入本次会话时的初始窗口布局"
-                : "当前窗口尚未发生布局变动"
+                ? "恢复初始布局"
+                : "暂无变动"
             statusBadgeLabel.stringValue = summary.hasChanges ? summary.shortDescription : "未保存"
             showFooterRow = false
         }
@@ -713,8 +772,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         if filteredWorkspaces.isEmpty {
             emptyLabel.isHidden = false
             emptyLabel.stringValue = trimmed.isEmpty
-                ? "暂无已保存的工作区"
-                : "未找到匹配「\(trimmed)」的工作区"
+                ? "暂无工作区"
+                : "未找到「\(trimmed)」"
             return
         }
 
@@ -763,6 +822,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         selectedIconName = AppState.shared.activeWorkspace?.iconName ?? SavedWorkspace.defaultIconName
         nameField.stringValue = AppState.shared.activeWorkspace?.name ?? suggestedWorkspaceName()
         syncIconSelection()
+        updateFooterHintsText()
         layoutContent(resizePanel: true)
         view.window?.makeFirstResponder(nameField)
         nameField.selectText(nil)
@@ -778,6 +838,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         selectedIconName = ws.iconName
         nameField.stringValue = ws.name
         syncIconSelection()
+        updateFooterHintsText()
         layoutContent(resizePanel: true)
         view.window?.makeFirstResponder(nameField)
         nameField.selectText(nil)
@@ -787,7 +848,16 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         isFormVisible = false
         editingWorkspaceID = nil
         formCard.isHidden = true
+        updateFooterHintsText()
         layoutContent(resizePanel: true)
+    }
+
+    private func updateFooterHintsText() {
+        keyboardHintsLabel.stringValue = isFormVisible
+            ? "↵ 保存工作区  ·  Esc 取消编辑"
+            : (showFooterRow
+                ? "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 更新  ·  ⇧⌘S 另存"
+                : "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 保存  ·  Esc 关闭")
     }
 
     private func suggestedWorkspaceName() -> String {
@@ -851,7 +921,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             ? 38
             : CGFloat(filteredWorkspaces.count) * rowH + CGFloat(max(0, filteredWorkspaces.count - 1)) * rowGap
         let scrollH: CGFloat = min(210, max(38, contentListH))
-        let footerBlockH: CGFloat = showFooterRow ? (8 + 36) : 12
+        let footerH: CGFloat = showFooterRow ? 62 : 28
+        let footerBlockH: CGFloat = 8 + footerH
 
         let totalH = searchH
             + 12 + activeCardH
@@ -958,14 +1029,21 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
         emptyLabel.frame = NSRect(x: pad + 8, y: y + floor((scrollH - 16) / 2), width: innerW - 16, height: 16)
 
-        // 5. 条件底部操作栏
-        footerDivider.isHidden = !showFooterRow
+        // 5. 底部快捷键提示条 + 条件「另存为新工作区」操作行
+        footerDivider.isHidden = false
+        keyboardHintsLabel.isHidden = false
+        updateFooterHintsText()
         saveAsNewBtn.isHidden = !showFooterRow
+        saveAsNewShortcutLabel.isHidden = !showFooterRow
+        footerDivider.frame = NSRect(x: 0, y: footerH, width: w, height: DesignTokens.strokeHairline)
         if showFooterRow {
-            let footerH: CGFloat = 36
-            footerDivider.frame = NSRect(x: 0, y: footerH, width: w, height: DesignTokens.strokeHairline)
-            let newBtnW = max(124, ceil(saveAsNewBtn.intrinsicContentSize.width))
-            saveAsNewBtn.frame = NSRect(x: pad, y: 6, width: min(innerW, newBtnW), height: 24)
+            let scW: CGFloat = 46
+            saveAsNewShortcutLabel.frame = NSRect(x: w - pad - scW, y: 36, width: scW, height: 14)
+            let newBtnW = max(140, ceil(saveAsNewBtn.intrinsicContentSize.width))
+            saveAsNewBtn.frame = NSRect(x: pad, y: 31, width: min(innerW - scW - 6, newBtnW), height: 24)
+            keyboardHintsLabel.frame = NSRect(x: pad + 2, y: 7, width: innerW - 4, height: 14)
+        } else {
+            keyboardHintsLabel.frame = NSRect(x: pad + 2, y: 7, width: innerW - 4, height: 14)
         }
     }
 
@@ -1070,8 +1148,21 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
 @MainActor
 private final class WorkspaceDropdownPanel: NSPanel {
+    var onCommandShortcut: ((String, NSEvent.ModifierFlags) -> Bool)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if !chars.isEmpty && flags.contains(.command) {
+            if onCommandShortcut?(chars, flags) == true {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 @MainActor
@@ -1206,8 +1297,9 @@ private final class WorkspaceRowView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let activeBadge = GotooCenteredSymbolView(symbol: "checkmark.circle.fill", pointSize: 12, weight: .medium, accessibilityLabel: "当前工作区")
-    private let editBtn = IconToolButton(symbol: "pencil", tooltip: "重命名与更换图标")
-    private let deleteBtn = IconToolButton(symbol: "trash", tooltip: "删除工作区")
+    private let returnHintLabel = NSTextField(labelWithString: "↵")
+    private let editBtn = IconToolButton(symbol: "pencil", tooltip: "编辑")
+    private let deleteBtn = IconToolButton(symbol: "trash", tooltip: "删除")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1234,8 +1326,12 @@ private final class WorkspaceRowView: NSView {
         deleteBtn.isHidden = true
         deleteBtn.onClick = { [weak self] in self?.onDelete?() }
 
+        returnHintLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        returnHintLabel.alignment = .center
+        returnHintLabel.isHidden = true
+
         iconBg.addSubview(iconView)
-        for v: NSView in [iconBg, titleLabel, subtitleLabel, activeBadge, editBtn, deleteBtn] {
+        for v: NSView in [iconBg, titleLabel, subtitleLabel, activeBadge, returnHintLabel, editBtn, deleteBtn] {
             addSubview(v)
         }
     }
@@ -1257,6 +1353,7 @@ private final class WorkspaceRowView: NSView {
     func setKeyboardHighlighted(_ highlighted: Bool) {
         guard isKeyboardHighlighted != highlighted else { return }
         isKeyboardHighlighted = highlighted
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -1267,6 +1364,7 @@ private final class WorkspaceRowView: NSView {
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.textColor = theme.inkTertiary
         activeBadge.tintColor = theme.accent
+        returnHintLabel.textColor = theme.inkSecondary
         editBtn.needsDisplay = true
         deleteBtn.needsDisplay = true
         needsDisplay = true
@@ -1297,6 +1395,15 @@ private final class WorkspaceRowView: NSView {
             rightX -= 18
             activeBadge.frame = NSRect(x: rightX, y: floor((h - 14) / 2), width: 14, height: 14)
             rightX -= 4
+        }
+
+        if isKeyboardHighlighted && !isHovered {
+            returnHintLabel.isHidden = false
+            rightX -= 18
+            returnHintLabel.frame = NSRect(x: rightX, y: floor((h - 14) / 2), width: 16, height: 14)
+            rightX -= 4
+        } else {
+            returnHintLabel.isHidden = true
         }
 
         let textX: CGFloat = 42

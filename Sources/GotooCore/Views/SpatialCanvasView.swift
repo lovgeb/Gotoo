@@ -36,8 +36,9 @@ public final class SpatialCanvasView: NSView {
     private let zoomBadge = NSTextField(labelWithString: "100% · ⌘+滚轮缩放")
     private let headerHairline = HairlineView(frame: .zero)
 
-    private let clusterScroll = NSScrollView(frame: .zero)
+    private let clusterScroll = GotooScrollView(frame: .zero)
     private let clusterDoc = FlippedSpatialDocView(frame: .zero)
+    private let clusterBottomFade = BottomFadeScrimView(frame: .zero)
     private var clusterCardViews: [ClusterCardView] = []
     private let emptyView = EmptyFolderView(frame: .zero)
 
@@ -49,6 +50,10 @@ public final class SpatialCanvasView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     private func setup() {
         wantsLayer = true
@@ -78,6 +83,14 @@ public final class SpatialCanvasView: NSView {
         clusterScroll.hasVerticalScroller = true
         clusterScroll.drawsBackground = false
         clusterScroll.borderType = .noBorder
+        clusterScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleClusterScrollChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clusterScroll.contentView
+        )
+        clusterBottomFade.isHidden = true
 
         relationCanvas.isHidden = true
         relationCanvas.onSelectEntry = { [weak self] entry in
@@ -101,6 +114,7 @@ public final class SpatialCanvasView: NSView {
         }
 
         addSubview(clusterScroll)
+        addSubview(clusterBottomFade)
         addSubview(relationCanvas)
         addSubview(emptyView)
         addSubview(headerBar)
@@ -130,9 +144,25 @@ public final class SpatialCanvasView: NSView {
 
         let bodyFrame = NSRect(x: 0, y: 0, width: w, height: max(0, h - hh))
         clusterScroll.frame = bodyFrame
+        clusterBottomFade.frame = NSRect(x: 0, y: 0, width: w, height: min(12, bodyFrame.height))
         relationCanvas.frame = bodyFrame
         emptyView.frame = bodyFrame
         layoutClusterCards()
+        updateClusterBottomFade()
+    }
+
+    @objc private func handleClusterScrollChanged(_ notification: Notification) {
+        updateClusterBottomFade()
+    }
+
+    private func updateClusterBottomFade() {
+        guard !clusterScroll.isHidden, !clusterCardViews.isEmpty, clusterScroll.frame.height > 20 else {
+            clusterBottomFade.isHidden = true
+            return
+        }
+        let contentMaxY = clusterDoc.frame.height
+        let visibleMaxY = clusterScroll.contentView.bounds.maxY
+        clusterBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
     // MARK: - 拖放接收
@@ -327,6 +357,8 @@ public final class SpatialCanvasView: NSView {
         modeSeg.applyTheme()
         infoLabel.textColor = theme.inkSecondary
         zoomBadge.textColor = theme.inkTertiary
+        clusterScroll.applyThemeToScrollers()
+        clusterBottomFade.baseColor = theme.canvasBackground
         for card in clusterCardViews { card.applyTheme() }
         emptyView.applyTheme()
         relationCanvas.needsDisplay = true
@@ -467,19 +499,25 @@ public final class SpatialCanvasView: NSView {
         let gap: CGFloat = 12
         let cols = w >= 860 ? 3 : (w >= 540 ? 2 : 1)
         let cardW = floor((w - pad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
-        let cardH: CGFloat = 228
 
-        for (idx, card) in clusterCardViews.enumerated() {
-            let row = idx / cols
-            let col = idx % cols
-            let x = pad + CGFloat(col) * (cardW + gap)
-            let y = pad + CGFloat(row) * (cardH + gap)
-            card.frame = NSRect(x: x, y: y, width: cardW, height: cardH)
+        var yCursor = pad
+        var idx = 0
+        while idx < clusterCardViews.count {
+            let rowEnd = min(clusterCardViews.count, idx + cols)
+            let rowSlice = clusterCardViews[idx..<rowEnd]
+            let rowH = rowSlice.map(\.preferredHeight).max() ?? 140
+            for colOffset in 0..<rowSlice.count {
+                let x = pad + CGFloat(colOffset) * (cardW + gap)
+                rowSlice[rowSlice.startIndex + colOffset].frame = NSRect(x: x, y: yCursor, width: cardW, height: rowH)
+            }
+            yCursor += rowH + gap
+            idx = rowEnd
         }
 
-        let rowsCount = max(1, (clusterCardViews.count + cols - 1) / cols)
-        let totalH = max(clusterScroll.bounds.height, pad * 2 + CGFloat(rowsCount) * cardH + CGFloat(max(0, rowsCount - 1)) * gap)
+        let contentH = clusterCardViews.isEmpty ? pad * 2 : (yCursor - gap + pad)
+        let totalH = max(clusterScroll.bounds.height, contentH)
         clusterDoc.frame = NSRect(x: 0, y: 0, width: w, height: totalH)
+        updateClusterBottomFade()
     }
 }
 
@@ -547,9 +585,12 @@ private final class ClusterCardView: NSView {
         addSubview(subLbl)
 
         for (idx, entry) in entries.prefix(5).enumerated() {
-            let btn = NSButton(title: "  " + entry.name, target: self, action: #selector(itemClicked(_:)))
+            let btn = NSButton(title: " " + entry.name, target: self, action: #selector(itemClicked(_:)))
             btn.isBordered = false
             btn.alignment = .left
+            btn.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
+            btn.imagePosition = .imageLeading
+            btn.imageScaling = .scaleProportionallyDown
             btn.font = DesignTokens.fontSmall(11.5)
             btn.lineBreakMode = .byTruncatingMiddle
             btn.tag = idx
@@ -577,6 +618,12 @@ private final class ClusterCardView: NSView {
 
         addSubview(stashBtn)
         addSubview(materializeBtn)
+    }
+
+    var preferredHeight: CGFloat {
+        let visibleCount = min(5, entries.count)
+        let hasOverflow = entries.count > 5
+        return max(136, 70 + CGFloat(visibleCount) * 21 + (hasOverflow ? 18 : 0) + 42)
     }
 
     override func layout() {
@@ -696,11 +743,17 @@ private final class RelationMapCanvasView: NSView {
         guard let focus else { return }
 
         let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
-        let baseRadius = min(bounds.width, bounds.height) * 0.35 * zoom
-        let radiusX = max(baseRadius, min(bounds.width * 0.37, baseRadius * 1.32))
-        let radiusY = baseRadius
-        let nodeW: CGFloat = 152 * min(1.15, max(0.82, zoom))
-        let nodeH: CGFloat = 46 * min(1.15, max(0.82, zoom))
+        let nodeScale = min(1.15, max(0.82, zoom))
+        let nodeW: CGFloat = min(136, max(112, bounds.width * 0.19)) * nodeScale
+        let nodeH: CGFloat = 42 * nodeScale
+        let centerW: CGFloat = min(168, max(136, bounds.width * 0.24))
+        let centerRect = NSRect(x: centerPt.x - centerW / 2, y: centerPt.y - 25, width: centerW, height: 50)
+
+        let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
+        let maxRadiusY = max(48, bounds.height * 0.5 - nodeH * 0.5 - 16)
+        let desiredBase = min(bounds.width * 0.36, bounds.height * 0.36) * zoom
+        let radiusX = min(maxRadiusX, max(desiredBase * 1.25, centerW * 0.5 + nodeW * 0.5 + 32))
+        let radiusY = min(maxRadiusY, desiredBase)
 
         var computedPositions: [(Int, FileEntry, RelationEdge, NSPoint, NSRect)] = []
         let count = max(1, neighbors.count)
@@ -711,8 +764,14 @@ private final class RelationMapCanvasView: NSView {
             computedPositions.append((i, pair.entry, pair.edge, pt, rect))
         }
 
-        // 1. 绘制贝塞尔连接弧与关系权重胶囊
-        for (_, _, edge, pt, _) in computedPositions {
+        // 1. 先绘制所有连接弧，并计算可见弧段中点胶囊（避免与焦点卡、外围卡及其他胶囊碰撞）
+        struct RelationBadgeCandidate {
+            let rect: NSRect
+            let text: NSString
+            let attrs: [NSAttributedString.Key: Any]
+        }
+        var pendingBadges: [RelationBadgeCandidate] = []
+        for (_, _, edge, pt, nodeRect) in computedPositions {
             let path = NSBezierPath()
             path.move(to: centerPt)
             let midX = (centerPt.x + pt.x) / 2
@@ -723,24 +782,37 @@ private final class RelationMapCanvasView: NSView {
             theme.accent.withAlphaComponent(0.22 + CGFloat(edge.affinity) * 0.35).setStroke()
             path.stroke()
 
-            let labelPos = NSPoint(
-                x: centerPt.x * 0.36 + pt.x * 0.64,
-                y: centerPt.y * 0.36 + pt.y * 0.64
+            let dx = pt.x - centerPt.x
+            let dy = pt.y - centerPt.y
+            let tStart = min(
+                abs(dx) > 0.001 ? (centerRect.width * 0.5) / abs(dx) : 1.0,
+                abs(dy) > 0.001 ? (centerRect.height * 0.5) / abs(dy) : 1.0
             )
+            let tEndDelta = min(
+                abs(dx) > 0.001 ? (nodeRect.width * 0.5) / abs(dx) : 1.0,
+                abs(dy) > 0.001 ? (nodeRect.height * 0.5) / abs(dy) : 1.0
+            )
+            let t0 = min(0.95, tStart)
+            let t1 = max(t0, 1.0 - tEndDelta)
+            let visibleChordLen = hypot(dx * (t1 - t0), dy * (t1 - t0))
+
             let badgeText = "\(edge.relationLabel)" as NSString
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: DesignTokens.fontMicro(9.5),
+                .font: DesignTokens.fontMicro(10),
                 .foregroundColor: theme.inkSecondary
             ]
             let ts = badgeText.size(withAttributes: attrs)
-            let bRect = NSRect(x: labelPos.x - ts.width / 2 - 6, y: labelPos.y - ts.height / 2 - 2.5, width: ts.width + 12, height: ts.height + 5)
-            let bPath = NSBezierPath(roundedRect: bRect, xRadius: 5, yRadius: 5)
-            (theme.isDark ? theme.surfaceRaised.withAlphaComponent(0.95) : theme.surfaceRaised).setFill()
-            bPath.fill()
-            theme.hairline.scalingAlpha(by: theme.isDark ? 1.0 : 0.85).setStroke()
-            bPath.lineWidth = 0.75
-            bPath.stroke()
-            badgeText.draw(at: NSPoint(x: bRect.minX + 6, y: bRect.minY + 2.5), withAttributes: attrs)
+            let badgeW = ts.width + 12
+            guard visibleChordLen >= badgeW + 2 else { continue }
+
+            let tMid = (t0 + t1) * 0.5
+            let mt = 1.0 - tMid
+            let labelPos = NSPoint(
+                x: mt * mt * mt * centerPt.x + 3 * mt * mt * tMid * ctrl1.x + 3 * mt * tMid * tMid * ctrl2.x + tMid * tMid * tMid * pt.x,
+                y: mt * mt * mt * centerPt.y + 3 * mt * mt * tMid * ctrl1.y + 3 * mt * tMid * tMid * ctrl2.y + tMid * tMid * tMid * pt.y
+            )
+            let bRect = NSRect(x: labelPos.x - badgeW / 2, y: labelPos.y - ts.height / 2 - 2.5, width: badgeW, height: ts.height + 5)
+            pendingBadges.append(RelationBadgeCandidate(rect: bRect, text: badgeText, attrs: attrs))
         }
 
         // 2. 绘制外围关联节点
@@ -757,8 +829,25 @@ private final class RelationMapCanvasView: NSView {
             nodeRects.append((i, entry, rect))
         }
 
-        // 3. 绘制中心焦点节点
-        let centerRect = NSRect(x: centerPt.x - 92, y: centerPt.y - 28, width: 184, height: 56)
+        // 3. 在可见边中点绘制非重叠关系胶囊
+        let allCardRects = [centerRect] + computedPositions.map(\.4)
+        var placedBadgeRects: [NSRect] = []
+        for badge in pendingBadges {
+            let padded = badge.rect.insetBy(dx: -1.5, dy: -1.5)
+            let hitsCard = allCardRects.contains { $0.intersects(padded) }
+            let hitsBadge = placedBadgeRects.contains { $0.intersects(padded) }
+            guard !hitsCard && !hitsBadge else { continue }
+            placedBadgeRects.append(badge.rect)
+            let bPath = NSBezierPath(roundedRect: badge.rect, xRadius: 5, yRadius: 5)
+            (theme.isDark ? theme.surfaceRaised.withAlphaComponent(0.95) : theme.surfaceRaised).setFill()
+            bPath.fill()
+            theme.hairline.scalingAlpha(by: theme.isDark ? 1.0 : 0.85).setStroke()
+            bPath.lineWidth = 0.75
+            bPath.stroke()
+            badge.text.draw(at: NSPoint(x: badge.rect.minX + 6, y: badge.rect.minY + 2.5), withAttributes: badge.attrs)
+        }
+
+        // 4. 绘制中心焦点节点
         drawNodeCard(
             rect: centerRect,
             title: focus.name,
@@ -797,7 +886,7 @@ private final class RelationMapCanvasView: NSView {
             .paragraphStyle: para
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
-            .font: DesignTokens.fontMicro(9.5),
+            .font: DesignTokens.fontMicro(10),
             .foregroundColor: isFocus ? theme.accent : theme.inkSecondary,
             .paragraphStyle: para
         ]

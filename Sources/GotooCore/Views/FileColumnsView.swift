@@ -6,6 +6,7 @@ import AppKit
 public final class FileColumnsView: NSView {
 
     public var onOpen: ((FileEntry) -> Void)?
+    public var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     public var onSelectionChanged: (([FileEntry]) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
@@ -13,6 +14,8 @@ public final class FileColumnsView: NSView {
     public var onGoUp: (() -> Void)?
     public var onDeleteRequested: (() -> Void)?
     public var onRenameRequested: (() -> Void)?
+    public var onRequestBatchRename: (() -> Void)?
+    public var onCancelOrClearSelection: (() -> Void)?
     public var onInlineRename: ((FileEntry, String, Int) -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
@@ -23,6 +26,18 @@ public final class FileColumnsView: NSView {
                 firstCol.directoryURL = dir
             }
         }
+    }
+    public var cutPaths: Set<String> = [] {
+        didSet {
+            if cutPaths != oldValue {
+                for col in columnViews {
+                    col.cutPaths = cutPaths
+                }
+            }
+        }
+    }
+    public var activeColumnDirectoryURL: URL? {
+        columnViews[safe: activeColumnDepth]?.directoryURL ?? currentDirectory
     }
 
     private let scrollView = ColumnsHorizontalScrollView(frame: .zero)
@@ -154,6 +169,7 @@ public final class FileColumnsView: NSView {
 
     public func applyTheme() {
         layer?.backgroundColor = AppState.shared.resolvedTheme.canvasBackground.cgColor
+        scrollView.applyThemeToScrollers()
         for col in columnViews { col.applyTheme() }
         emptyView.applyTheme()
         layoutColumns()
@@ -214,10 +230,34 @@ public final class FileColumnsView: NSView {
 
     public func selectURLs(_ urls: Set<URL>) {
         layoutSubtreeIfNeeded()
-        guard let first = urls.first, let col0 = columnViews.first else { return }
+        guard !urls.isEmpty, let col0 = columnViews.first else { return }
         isSyncReveal = true
         defer { isSyncReveal = false }
-        col0.select(url: first)
+        col0.select(urls: urls)
+    }
+
+    public func selectAllEntries() {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.selectAllEntries()
+    }
+
+    public func deselectAllEntries() {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.deselectAllEntries()
+    }
+
+    public func invertSelection() {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.invertSelection()
+    }
+
+    public func selectSameType() {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.selectSameType()
+    }
+
+    public func simulateClickSelection(inColumn depth: Int = 0, row: Int, modifiers: NSEvent.ModifierFlags) {
+        columnViews[safe: depth]?.simulateClickSelection(row: row, modifiers: modifiers)
+    }
+
+    public func simulateMarqueeSelection(inColumn depth: Int = 0, from startPoint: NSPoint, to currentPoint: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
+        columnViews[safe: depth]?.simulateMarqueeSelection(from: startPoint, to: currentPoint, modifiers: modifiers)
     }
 
     public func focusActiveColumn() {
@@ -266,7 +306,7 @@ public final class FileColumnsView: NSView {
                     clearColumns(from: depth + 1)
                     isSyncReveal = true
                     defer { isSyncReveal = false }
-                    handleSelect(entry: selected, atDepth: depth)
+                    handleSelection([selected], atDepth: depth)
                 }
             } else {
                 clearColumns(from: depth + 1)
@@ -289,7 +329,7 @@ public final class FileColumnsView: NSView {
 
     /// 供测试检查各列选中与活跃状态。
     public var columnSelectionCounts: [Int] {
-        columnViews.map { $0.selectedEntry == nil ? 0 : 1 }
+        columnViews.map { $0.selectedEntries.count }
     }
 
     private func clearColumns(from depth: Int) {
@@ -310,11 +350,19 @@ public final class FileColumnsView: NSView {
             folderPlacement: folderPlacement
         )
         col.isActiveColumn = (depth == activeColumnDepth)
-        col.onSelect = { [weak self] entry, colDepth in
-            self?.handleSelect(entry: entry, atDepth: colDepth)
+        col.cutPaths = cutPaths
+        col.onSelectionChanged = { [weak self] entries, colDepth in
+            self?.handleSelection(entries, atDepth: colDepth)
         }
         col.onDoubleClick = { [weak self] entry in
             self?.onOpen?(entry)
+        }
+        col.onOpenSelectedEntries = { [weak self] entries in
+            if let handler = self?.onOpenSelectedEntries {
+                handler(entries)
+            } else if let first = entries.first {
+                self?.onOpen?(first)
+            }
         }
         col.onContextMenuRequested = { [weak self] targets in
             self?.onContextMenuRequested?(targets)
@@ -333,6 +381,8 @@ public final class FileColumnsView: NSView {
         col.onGoUp = { [weak self] in self?.onGoUp?() }
         col.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
         col.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
+        col.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
+        col.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
         col.onRequestQuickFilter = { [weak self] in self?.onRequestQuickFilter?() }
         col.onDropURLs = { [weak self] urls, dest, isCopy in
             self?.onDropURLs?(urls, dest, isCopy)
@@ -372,19 +422,17 @@ public final class FileColumnsView: NSView {
         setActiveColumn(depth: depth - 1)
         prevCol.focusTable()
         scrollToRevealColumn(at: depth - 1)
-        if let entry = prevCol.selectedEntry {
-            selectedEntries = [entry]
-            onSelectionChanged?(selectedEntries)
-        }
+        selectedEntries = prevCol.selectedEntries
+        onSelectionChanged?(selectedEntries)
     }
 
-    private func handleSelect(entry: FileEntry, atDepth depth: Int) {
+    private func handleSelection(_ entries: [FileEntry], atDepth depth: Int) {
         activeColumnDepth = depth
-        selectedEntries = [entry]
-        onSelectionChanged?(selectedEntries)
+        selectedEntries = entries
+        onSelectionChanged?(entries)
         clearColumns(from: depth + 1)
 
-        if entry.isDirectory && !entry.isRemote {
+        if entries.count == 1, let entry = entries.first, entry.isDirectory && !entry.isRemote {
             loadToken &+= 1
             let token = loadToken
             let targetURL = entry.url
@@ -509,7 +557,7 @@ public final class FileColumnsView: NSView {
 }
 
 @MainActor
-private final class ColumnsHorizontalScrollView: NSScrollView {
+private final class ColumnsHorizontalScrollView: GotooScrollView {
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.shift),
            event.scrollingDeltaX == 0,
@@ -527,7 +575,7 @@ private final class ColumnsHorizontalScrollView: NSScrollView {
 }
 
 @MainActor
-private final class VerticalPassthroughScrollView: NSScrollView {
+private final class VerticalPassthroughScrollView: GotooScrollView {
     private var forwardingHorizontalGesture = false
 
     override func scrollWheel(with event: NSEvent) {
@@ -561,6 +609,15 @@ private final class MillerTableView: NSTableView {
     var onKeyAction: ((NSEvent) -> Bool)?
     var onBecameFirstResponder: (() -> Void)?
     var onDropEnded: (() -> Void)?
+    var isBlankRowPoint: ((Int, NSPoint) -> Bool)?
+    let marqueeController = TableMarqueeSelectionController()
+
+    override func reloadData() {
+        super.reloadData()
+        if selectedRowIndexes.isEmpty {
+            marqueeController.resetAnchor()
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -584,8 +641,21 @@ private final class MillerTableView: NSTableView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
         onBecameFirstResponder?()
+        if marqueeController.handleMouseDown(in: self, event: event, isBlankRowPoint: { [weak self] row, pt in
+            self?.isBlankRowPoint?(row, pt) ?? false
+        }) {
+            return
+        }
         super.mouseDown(with: event)
+        if selectedRowIndexes.count == 1, let single = selectedRowIndexes.first {
+            marqueeController.noteSingleRowSelection(single)
+        } else if selectedRowIndexes.isEmpty {
+            marqueeController.resetAnchor()
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -596,8 +666,9 @@ private final class MillerTableView: NSTableView {
 
 @MainActor
 private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
-    var onSelect: ((FileEntry, Int) -> Void)?
+    var onSelectionChanged: (([FileEntry], Int) -> Void)?
     var onDoubleClick: ((FileEntry) -> Void)?
+    var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     var onContextMenuRequested: (([FileEntry]) -> NSMenu?)?
     var onFocused: ((Int) -> Void)?
     var onStepRight: ((Int) -> Void)?
@@ -606,10 +677,20 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onGoUp: (() -> Void)?
     var onDeleteRequested: (() -> Void)?
     var onRenameRequested: (() -> Void)?
+    var onRequestBatchRename: (() -> Void)?
+    var onCancelOrClearSelection: (() -> Void)?
     var onRequestQuickFilter: (() -> Void)?
     var onDropURLs: (([URL], URL, Bool) -> Void)?
     var directoryURL: URL?
     var columnDepth: Int { depth }
+    var cutPaths: Set<String> = [] {
+        didSet {
+            if cutPaths != oldValue {
+                refreshRowHighlights()
+            }
+        }
+    }
+    private let typeAheadMatcher = TypeAheadMatcher()
 
     var isActiveColumn: Bool = true {
         didSet { refreshRowHighlights() }
@@ -629,6 +710,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private var folderPlacement: FolderPlacement
     private let scrollView = VerticalPassthroughScrollView()
     private let table = MillerTableView()
+    private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let rightHairline = HairlineView(frame: .zero)
     private var isSuppressingSelectCallback = false
     private var dropHighlightRow: Int?
@@ -649,8 +731,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     var firstEntry: FileEntry? { entries.first }
+    var selectedEntries: [FileEntry] {
+        table.selectedRowIndexes.compactMap { entryAtRow($0) }
+    }
     var selectedEntry: FileEntry? {
-        table.selectedRow >= 0 ? entryAtRow(table.selectedRow) : nil
+        selectedEntries.first
     }
 
     var idealWidth: CGFloat {
@@ -706,6 +791,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func rebuildDisplayRows(with newEntries: [FileEntry]) {
         if groupBy == .none {
             entries = newEntries
@@ -748,7 +837,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.selectionHighlightStyle = .none
         table.intercellSpacing = NSSize(width: 0, height: 1)
         table.allowsEmptySelection = true
-        table.allowsMultipleSelection = false
+        table.allowsMultipleSelection = true
         table.rowHeight = AppState.shared.settings.density.listRowHeight
         table.dataSource = self
         table.delegate = self
@@ -767,6 +856,14 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.onDropEnded = { [weak self] in
             self?.clearDropHighlights()
         }
+        table.isBlankRowPoint = { [weak self] row, pt in
+            guard let self,
+                  let cell = self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? MillerCellView else {
+                return false
+            }
+            let ptInCell = cell.convert(pt, from: self.table)
+            return cell.isPointInBlankArea(ptInCell)
+        }
 
         let menu = NSMenu()
         menu.delegate = self
@@ -774,6 +871,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
+        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -782,15 +880,27 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         addSubview(scrollView)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScrollBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
+        bottomFadeScrim.isHidden = true
+        addSubview(bottomFadeScrim)
         addSubview(rightHairline)
         applyTheme()
         table.reloadData()
+        updateBottomFadeVisibility()
     }
 
     override func layout() {
         super.layout()
-        scrollView.frame = NSRect(x: 0, y: 0, width: max(10, bounds.width - 1), height: bounds.height)
+        let bottomSafeInset: CGFloat = 6
+        let scrollW = max(10, bounds.width - 1)
+        scrollView.frame = NSRect(x: 0, y: bottomSafeInset, width: scrollW, height: max(0, bounds.height - bottomSafeInset))
         scrollView.layoutSubtreeIfNeeded()
+        bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: scrollW, height: min(12, scrollView.frame.height))
         rightHairline.frame = NSRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height)
         let colW = max(80, floor(scrollView.contentSize.width))
         if let col = table.tableColumns.first {
@@ -798,15 +908,33 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             col.width = colW
         }
         table.setFrameSize(NSSize(width: colW, height: max(table.frame.height, scrollView.contentSize.height)))
+        updateBottomFadeVisibility()
+    }
+
+    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
+        updateBottomFadeVisibility()
+    }
+
+    private func updateBottomFadeVisibility() {
+        guard table.numberOfRows > 0, scrollView.frame.height > 20 else {
+            bottomFadeScrim.isHidden = true
+            return
+        }
+        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
     func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor
+        bottomFadeScrim.baseColor = theme.canvasBackground
+        scrollView.applyThemeToScrollers()
         rightHairline.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         table.rowHeight = AppState.shared.settings.density.listRowHeight
         table.reloadData()
         refreshRowHighlights()
+        updateBottomFadeVisibility()
     }
 
     func focusTable() {
@@ -894,20 +1022,94 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     func select(url: URL) {
+        select(urls: [url])
+    }
+
+    func select(urls: Set<URL>) {
         layoutSubtreeIfNeeded()
-        let targetPath = url.standardizedFileURL.path
-        if let idx = displayRows.firstIndex(where: { row in
-            guard case .entry(let e) = row else { return false }
-            return e.url.standardizedFileURL.path == targetPath
-        }) {
-            let alreadySelected = (table.selectedRow == idx)
-            table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
-            table.scrollRowToVisible(idx)
-            if alreadySelected, let entry = entryAtRow(idx) {
-                onSelect?(entry, depth)
+        let keys = Set(urls.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString })
+        var idxSet = IndexSet()
+        for (idx, row) in displayRows.enumerated() {
+            guard case .entry(let e) = row else { continue }
+            let key = e.url.isFileURL ? e.url.standardizedFileURL.path : e.url.absoluteString
+            if keys.contains(key) {
+                idxSet.insert(idx)
             }
-            refreshRowHighlights()
         }
+        guard !idxSet.isEmpty else { return }
+        let alreadyExact = (table.selectedRowIndexes == idxSet)
+        table.selectRowIndexes(idxSet, byExtendingSelection: false)
+        if let first = idxSet.first {
+            table.scrollRowToVisible(first)
+            if idxSet.count == 1 {
+                table.marqueeController.noteSingleRowSelection(first)
+            }
+        }
+        if alreadyExact {
+            onSelectionChanged?(selectedEntries, depth)
+        }
+        refreshRowHighlights()
+    }
+
+    func selectAllEntries() {
+        var idxSet = IndexSet()
+        for (row, item) in displayRows.enumerated() {
+            if case .entry = item { idxSet.insert(row) }
+        }
+        table.selectRowIndexes(idxSet, byExtendingSelection: false)
+        refreshRowHighlights()
+    }
+
+    func deselectAllEntries() {
+        let wasEmpty = table.selectedRowIndexes.isEmpty
+        table.deselectAll(nil)
+        table.marqueeController.resetAnchor()
+        refreshRowHighlights()
+        if wasEmpty {
+            onSelectionChanged?([], depth)
+        }
+    }
+
+    func invertSelection() {
+        let current = table.selectedRowIndexes
+        var next = IndexSet()
+        for (row, item) in displayRows.enumerated() {
+            if case .entry = item, !current.contains(row) {
+                next.insert(row)
+            }
+        }
+        table.selectRowIndexes(next, byExtendingSelection: false)
+        refreshRowHighlights()
+    }
+
+    func selectSameType() {
+        let sel = selectedEntries
+        guard !sel.isEmpty else { return }
+        let wantDirs = sel.contains(where: \.isDirectory)
+        let targetExts = Set(sel.filter { !$0.isDirectory }.map(\.fileExtension))
+        var next = IndexSet()
+        for (row, item) in displayRows.enumerated() {
+            guard case .entry(let e) = item else { continue }
+            if (e.isDirectory && wantDirs) || (!e.isDirectory && targetExts.contains(e.fileExtension)) {
+                next.insert(row)
+            }
+        }
+        table.selectRowIndexes(next, byExtendingSelection: false)
+        refreshRowHighlights()
+    }
+
+    func simulateClickSelection(row: Int, modifiers: NSEvent.ModifierFlags) {
+        table.marqueeController.applyClickSelection(in: table, row: row, modifiers: modifiers)
+    }
+
+    func simulateMarqueeSelection(from startPoint: NSPoint, to currentPoint: NSPoint, modifiers: NSEvent.ModifierFlags = []) {
+        table.marqueeController.applyMarqueeSelection(
+            in: table,
+            from: startPoint,
+            to: currentPoint,
+            baseSelection: table.selectedRowIndexes,
+            modifiers: modifiers
+        )
     }
 
     func refreshRowHighlights() {
@@ -921,7 +1123,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 rv.needsDisplay = true
             }
             if let cell = table.view(atColumn: 0, row: r, makeIfNecessary: false) as? MillerCellView {
-                cell.configure(entry: entry, selected: selected, isActiveColumn: isActiveColumn, isDropTarget: dropHighlightRow == r)
+                let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
+                cell.configure(entry: entry, selected: selected, isActiveColumn: isActiveColumn, isDropTarget: dropHighlightRow == r, isCut: isCut)
             }
         }
         if dropHighlightColumn {
@@ -942,6 +1145,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
         case 124 where flags.isEmpty: // Right arrow
             onStepRight?(depth)
@@ -953,13 +1157,43 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             onQuickLook?()
             return true
         case 36 where flags.isEmpty: // Return
-            if selectedEntry != nil {
+            let selCount = selectedEntries.count
+            if selCount > 1 {
+                onRequestBatchRename?()
+                return true
+            } else if selCount == 1 {
                 onRenameRequested?()
                 return true
             }
+        case 53 where flags.isEmpty: // Esc
+            if AppState.shared.clipboardService.cancelCut() {
+                onCancelOrClearSelection?()
+                return true
+            }
+            if !selectedEntries.isEmpty {
+                deselectAllEntries()
+                onCancelOrClearSelection?()
+                return true
+            }
+        case 115 where flags.isEmpty: // Home
+            if let firstRow = displayRows.firstIndex(where: { if case .entry = $0 { return true }; return false }) {
+                table.selectRowIndexes(IndexSet(integer: firstRow), byExtendingSelection: false)
+                table.scrollRowToVisible(firstRow)
+                refreshRowHighlights()
+                return true
+            }
+        case 119 where flags.isEmpty: // End
+            if let lastRow = displayRows.lastIndex(where: { if case .entry = $0 { return true }; return false }) {
+                table.selectRowIndexes(IndexSet(integer: lastRow), byExtendingSelection: false)
+                table.scrollRowToVisible(lastRow)
+                refreshRowHighlights()
+                return true
+            }
         case 125 where flags.contains(.command): // Cmd+Down
-            if let entry = selectedEntry {
-                onDoubleClick?(entry)
+            let sel = selectedEntries
+            if !sel.isEmpty {
+                if let handler = onOpenSelectedEntries { handler(sel) }
+                else if let first = sel.first { onDoubleClick?(first) }
                 return true
             }
         case 126 where flags.contains(.command): // Cmd+Up
@@ -972,7 +1206,28 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             onRequestQuickFilter?()
             return true
         default:
-            break
+            if flags == .command && charsLower == "o" {
+                let sel = selectedEntries
+                if !sel.isEmpty {
+                    if let handler = onOpenSelectedEntries { handler(sel) }
+                    else if let first = sel.first { onDoubleClick?(first) }
+                    return true
+                }
+            }
+        }
+        let rowToEntry: [(rowIndex: Int, entry: FileEntry)] = displayRows.enumerated().compactMap { idx, item in
+            guard case .entry(let e) = item else { return nil }
+            return (idx, e)
+        }
+        let curIdx = table.selectedRow >= 0
+            ? rowToEntry.firstIndex(where: { $0.rowIndex == table.selectedRow })
+            : nil
+        if let matched = typeAheadMatcher.feed(event: event, entries: rowToEntry.map(\.entry), currentIndex: curIdx),
+           let rowIdx = rowToEntry[safe: matched]?.rowIndex {
+            table.selectRowIndexes(IndexSet(integer: rowIdx), byExtendingSelection: false)
+            table.scrollRowToVisible(rowIdx)
+            refreshRowHighlights()
+            return true
         }
         return false
     }
@@ -1015,7 +1270,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         guard let entry = entryAtRow(row) else { return nil }
         let cell = Reuse.cell(tableView, MillerCellView.self)
-        cell.configure(entry: entry, selected: tableView.isRowSelected(row), isActiveColumn: isActiveColumn, isDropTarget: dropHighlightRow == row)
+        let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
+        cell.configure(entry: entry, selected: tableView.isRowSelected(row), isActiveColumn: isActiveColumn, isDropTarget: dropHighlightRow == row, isCut: isCut)
         return cell
     }
 
@@ -1023,9 +1279,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         onFocused?(depth)
         refreshRowHighlights()
         guard !isSuppressingSelectCallback else { return }
-        let row = table.selectedRow
-        guard row >= 0, let entry = entryAtRow(row) else { return }
-        onSelect?(entry, depth)
+        onSelectionChanged?(selectedEntries, depth)
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
@@ -1112,7 +1366,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             isSuppressingSelectCallback = false
             refreshRowHighlights()
         }
-        let targets = selectedEntry.map { [$0] } ?? []
+        let targets = selectedEntries
         menu.removeAllItems()
         if let built = onContextMenuRequested?(targets) {
             menu.autoenablesItems = built.autoenablesItems
@@ -1178,7 +1432,7 @@ private final class MillerCellView: NSTableCellView {
         titleLabel.frame = NSRect(x: textX, y: (h - 16) / 2, width: textW, height: 16)
     }
 
-    func configure(entry: FileEntry, selected: Bool, isActiveColumn: Bool, isDropTarget: Bool = false) {
+    func configure(entry: FileEntry, selected: Bool, isActiveColumn: Bool, isDropTarget: Bool = false, isCut: Bool = false) {
         let theme = AppState.shared.resolvedTheme
         if isDropTarget {
             pillBg.backgroundColor = theme.accent.withAlphaComponent(0.14)
@@ -1208,7 +1462,14 @@ private final class MillerCellView: NSTableCellView {
         }
         chevronView.isHidden = !entry.isDirectory
         chevronView.contentTintColor = selected ? theme.accent : theme.inkTertiary
+        alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
         needsLayout = true
+    }
+
+    func isPointInBlankArea(_ pointInCell: NSPoint) -> Bool {
+        let fitW = ceil(titleLabel.sizeThatFits(NSSize(width: 10_000, height: 24)).width)
+        let contentMaxX = min(titleLabel.frame.maxX, titleLabel.frame.minX + min(titleLabel.frame.width, fitW) + 8)
+        return pointInCell.x < icon.frame.minX || pointInCell.x > contentMaxX
     }
 }
 

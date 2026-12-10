@@ -89,14 +89,22 @@ public final class TabBarView: NSView {
             hoveredKey = nextKey
             needsDisplay = true
             if nextKey == "plus" {
-                GotooTooltipController.shared.schedule(text: "新建标签页", for: self, anchorRect: plusRect)
+                GotooTooltipController.shared.schedule(
+                    text: GotooTooltipController.tooltipText("新建标签页", action: .newTab),
+                    for: self,
+                    anchorRect: plusRect
+                )
             } else if nextKey.hasPrefix("close-"),
                       let idx = Int(nextKey.dropFirst("close-".count)),
                       let item = tabRects[safe: idx],
                       let tab = tabs[safe: idx],
                       !tab.isPinned && tabs.count > 1 {
                 let closeRect = NSRect(x: item.rect.maxX - 20, y: item.rect.midY - 8, width: 16, height: 16)
-                GotooTooltipController.shared.schedule(text: "关闭标签页", for: self, anchorRect: closeRect)
+                GotooTooltipController.shared.schedule(
+                    text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
+                    for: self,
+                    anchorRect: closeRect
+                )
             } else {
                 GotooTooltipController.shared.hide(for: self)
             }
@@ -176,9 +184,18 @@ public final class TabBarView: NSView {
             // 多窗格小指示器或固定图钉
             var textStartX = rect.minX + 10
             if tab.isPinned {
-                let pinAttrs: [NSAttributedString.Key: Any] = [.font: DesignTokens.fontMicro(9), .foregroundColor: theme.accent]
-                ("●" as NSString).draw(at: NSPoint(x: textStartX, y: rect.midY - 6), withAttributes: pinAttrs)
-                textStartX += 11
+                let pinRect = NSRect(x: textStartX - 1, y: rect.midY - 6, width: 11, height: 12)
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    "pin.fill",
+                    pointSize: 8.5,
+                    weight: .semibold,
+                    tint: theme.accent,
+                    in: pinRect,
+                    accessibilityDescription: "已固定",
+                    backingScale: window?.backingScaleFactor ?? 2.0,
+                    isFlipped: false
+                )
+                textStartX += 13
             } else if tab.layout != .single {
                 if let styled = GotooSymbolMetrics.configuredImage(tab.layout.symbol, pointSize: 10, weight: .medium) {
                     let tint = isActive ? theme.accent : theme.inkTertiary
@@ -214,8 +231,16 @@ public final class TabBarView: NSView {
                     theme.controlPressed.setFill()
                     NSBezierPath(roundedRect: closeRect, xRadius: 4, yRadius: 4).fill()
                 }
-                let xAttrs: [NSAttributedString.Key: Any] = [.font: DesignTokens.fontMicro(10), .foregroundColor: theme.inkSecondary]
-                ("✕" as NSString).draw(at: NSPoint(x: closeRect.midX - 4, y: closeRect.midY - 6), withAttributes: xAttrs)
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    "xmark",
+                    pointSize: 9,
+                    weight: .semibold,
+                    tint: theme.inkSecondary,
+                    in: closeRect,
+                    accessibilityDescription: "关闭标签",
+                    backingScale: window?.backingScaleFactor ?? 2.0,
+                    isFlipped: false
+                )
             }
         }
 
@@ -225,8 +250,16 @@ public final class TabBarView: NSView {
             theme.controlHover.setFill()
             NSBezierPath(roundedRect: plusRect, xRadius: 5, yRadius: 5).fill()
         }
-        let plusAttrs: [NSAttributedString.Key: Any] = [.font: DesignTokens.fontMedium(13.5), .foregroundColor: theme.inkSecondary]
-        ("+" as NSString).draw(at: NSPoint(x: plusRect.midX - 4.5, y: plusRect.midY - 8.5), withAttributes: plusAttrs)
+        GotooSymbolMetrics.drawCenteredSymbol(
+            "plus",
+            pointSize: 12,
+            weight: .medium,
+            tint: theme.inkSecondary,
+            in: plusRect,
+            accessibilityDescription: "新建标签",
+            backingScale: window?.backingScaleFactor ?? 2.0,
+            isFlipped: false
+        )
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -325,13 +358,13 @@ public final class TabBarView: NSView {
         }
 
         let menu = NSMenu()
-        menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil))
+        menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil, actionID: .newTab))
         if let tab = targetTab {
             menu.addItem(.separator())
             menu.addItem(makeItem("复制标签页", #selector(actDuplicate(_:)), targetID: tab.id))
             menu.addItem(makeItem(tab.isPinned ? "取消固定标签页" : "固定标签页", #selector(actPin(_:)), targetID: tab.id))
             menu.addItem(.separator())
-            menu.addItem(makeItem("关闭标签页", #selector(actClose(_:)), targetID: tab.id))
+            menu.addItem(makeItem("关闭标签页", #selector(actClose(_:)), targetID: tab.id, actionID: .closeTab))
             menu.addItem(makeItem("关闭其他标签页", #selector(actCloseOthers(_:)), targetID: tab.id))
             menu.addItem(makeItem("关闭右侧标签页", #selector(actCloseRight(_:)), targetID: tab.id))
         }
@@ -353,10 +386,13 @@ public final class TabBarView: NSView {
         return menu
     }
 
-    private func makeItem(_ title: String, _ sel: Selector, targetID: UUID?) -> NSMenuItem {
+    private func makeItem(_ title: String, _ sel: Selector, targetID: UUID?, actionID: ShortcutActionID? = nil) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
         item.target = self
         item.representedObject = targetID
+        if let actionID {
+            item.applyShortcut(actionID)
+        }
         return item
     }
 

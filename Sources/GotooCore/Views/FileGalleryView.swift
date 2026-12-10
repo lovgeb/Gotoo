@@ -5,28 +5,44 @@ import AppKit
 public final class FileGalleryView: NSView {
 
     public var onOpen: ((FileEntry) -> Void)?
+    public var onOpenSelectedEntries: (([FileEntry]) -> Void)?
     public var onSelectionChanged: (([FileEntry]) -> Void)?
     public var onQuickLook: (() -> Void)?
     public var onGoUp: (() -> Void)?
     public var onDeleteRequested: (() -> Void)?
+    public var onRenameRequested: (() -> Void)?
+    public var onRequestBatchRename: (() -> Void)?
+    public var onCancelOrClearSelection: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
 
     public var currentDirectory: URL?
+    public var cutPaths: Set<String> = [] {
+        didSet {
+            if cutPaths != oldValue {
+                refreshVisibleSelections()
+            }
+        }
+    }
+    private let typeAheadMatcher = TypeAheadMatcher()
 
     private let heroContainer = BackgroundView(frame: .zero)
     private let heroImageView = NSImageView()
+    private let heroCodeScroll = GotooScrollView(frame: .zero)
+    private let heroCodeDocView = FlippedGalleryCodeDocView(frame: .zero)
+    private let heroCodeLabel = NSTextField(wrappingLabelWithString: "")
     private let heroTitleLabel = NSTextField(labelWithString: "画廊视图")
     private let heroMetaLabel = NSTextField(labelWithString: "")
 
-    private let stripScroll = NSScrollView(frame: .zero)
+    private let stripScroll = GotooScrollView(frame: .zero)
     private let stripCollection = GalleryFilmstripCollectionView(frame: .zero)
 
     private var entries: [FileEntry] = []
     private var hasLoadedOnce: Bool = false
     private var activeIndex: Int?
+    private var textPreviewToken = UUID()
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightHero: Bool = false
 
@@ -48,13 +64,24 @@ public final class FileGalleryView: NSView {
         heroContainer.cornerRadius = DesignTokens.radiusPanel
         heroContainer.borderWidth = 0.5
         heroImageView.imageScaling = .scaleProportionallyUpOrDown
+        heroCodeLabel.isEditable = false
+        heroCodeLabel.isSelectable = true
+        heroCodeLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        heroCodeLabel.lineBreakMode = .byWordWrapping
+        heroCodeDocView.addSubview(heroCodeLabel)
+        heroCodeScroll.documentView = heroCodeDocView
+        heroCodeScroll.hasVerticalScroller = true
+        heroCodeScroll.drawsBackground = false
+        heroCodeScroll.borderType = .noBorder
+        heroCodeScroll.isHidden = true
+
         heroTitleLabel.font = DesignTokens.fontTitle(15)
         heroTitleLabel.alignment = .center
         heroTitleLabel.lineBreakMode = .byTruncatingMiddle
         heroMetaLabel.font = DesignTokens.fontMonoDigits(11.5)
         heroMetaLabel.alignment = .center
 
-        for v: NSView in [heroImageView, heroTitleLabel, heroMetaLabel] {
+        for v: NSView in [heroImageView, heroCodeScroll, heroTitleLabel, heroMetaLabel] {
             heroContainer.addSubview(v)
         }
 
@@ -69,8 +96,8 @@ public final class FileGalleryView: NSView {
         stripCollection.dataSource = self
         stripCollection.delegate = self
         stripCollection.isSelectable = true
-        stripCollection.allowsEmptySelection = false
-        stripCollection.allowsMultipleSelection = false
+        stripCollection.allowsEmptySelection = true
+        stripCollection.allowsMultipleSelection = true
         stripCollection.backgroundColors = [.clear]
         stripCollection.register(GalleryStripItem.self, forItemWithIdentifier: NSUserInterfaceItemIdentifier("GalleryStripItem"))
         stripCollection.registerForDraggedTypes([.fileURL])
@@ -81,17 +108,70 @@ public final class FileGalleryView: NSView {
             guard let self, let entry = self.entries[safe: ip.item] else { return }
             self.onOpen?(entry)
         }
-        stripCollection.onStep = { [weak self] delta in
-            self?.stepSelection(delta: delta)
+        stripCollection.onStep = { [weak self] delta, extending in
+            self?.stepSelection(delta: delta, extending: extending)
         }
         stripCollection.onQuickLook = { [weak self] in self?.onQuickLook?() }
         stripCollection.onOpenSelected = { [weak self] in
-            if let first = self?.selectedEntries.first { self?.onOpen?(first) }
+            guard let self else { return }
+            let sel = self.selectedEntries
+            guard !sel.isEmpty else { return }
+            if let handler = self.onOpenSelectedEntries {
+                handler(sel)
+            } else if let first = sel.first {
+                self.onOpen?(first)
+            }
+        }
+        stripCollection.onRenameSelected = { [weak self] in
+            guard let self else { return }
+            let sel = self.selectedEntries
+            if sel.count > 1 {
+                self.onRequestBatchRename?()
+            } else if sel.count == 1 {
+                self.onRenameRequested?()
+            }
+        }
+        stripCollection.onEscapePressed = { [weak self] in
+            guard let self else { return }
+            if AppState.shared.clipboardService.cancelCut() {
+                self.onCancelOrClearSelection?()
+            } else if !self.selectedEntries.isEmpty {
+                self.deselectAllEntries()
+                self.onCancelOrClearSelection?()
+            }
+        }
+        stripCollection.onJumpBoundary = { [weak self] toEnd in
+            guard let self, !self.entries.isEmpty else { return }
+            let targetIdx = toEnd ? (self.entries.count - 1) : 0
+            let ip = IndexPath(item: targetIdx, section: 0)
+            self.stripCollection.selectionIndexPaths = [ip]
+            self.stripCollection.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
+            self.updateHero(index: targetIdx)
+            self.refreshVisibleSelections()
+            self.onSelectionChanged?(self.selectedEntries)
+        }
+        stripCollection.onTypeAhead = { [weak self] event in
+            guard let self else { return false }
+            guard let idx = self.typeAheadMatcher.feed(event: event, entries: self.entries, currentIndex: self.activeIndex) else {
+                return false
+            }
+            let ip = IndexPath(item: idx, section: 0)
+            self.stripCollection.selectionIndexPaths = [ip]
+            self.stripCollection.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
+            self.updateHero(index: idx)
+            self.refreshVisibleSelections()
+            self.onSelectionChanged?(self.selectedEntries)
+            return true
         }
         stripCollection.onGoUp = { [weak self] in self?.onGoUp?() }
         stripCollection.onDeleteRequested = { [weak self] in self?.onDeleteRequested?() }
         stripCollection.onRequestQuickFilter = { [weak self] in self?.onRequestQuickFilter?() }
         stripCollection.onFocused = { [weak self] in self?.onFocused?() }
+        stripCollection.onSelectionDidChangeAfterMouse = { [weak self] in
+            guard let self else { return }
+            self.refreshVisibleSelections()
+            self.onSelectionChanged?(self.selectedEntries)
+        }
         stripCollection.onDropEnded = { [weak self] in self?.clearDropHighlights() }
         stripCollection.onEmptyDropValidate = { [weak self] info in
             self?.validateContainerDrop(info) ?? []
@@ -127,7 +207,10 @@ public final class FileGalleryView: NSView {
         let hh = heroContainer.bounds.height
         heroMetaLabel.frame = NSRect(x: 16, y: 12, width: hw - 32, height: 16)
         heroTitleLabel.frame = NSRect(x: 16, y: 30, width: hw - 32, height: 20)
-        heroImageView.frame = NSRect(x: 20, y: 58, width: max(40, hw - 40), height: max(40, hh - 74))
+        let heroContentFrame = NSRect(x: 20, y: 58, width: max(40, hw - 40), height: max(40, hh - 74))
+        heroImageView.frame = heroContentFrame
+        heroCodeScroll.frame = heroContentFrame
+        syncHeroCodeDocumentSize()
 
         if let flow = stripCollection.collectionViewLayout as? NSCollectionViewFlowLayout {
             let contentW = max(stripScroll.contentSize.width, flow.collectionViewContentSize.width)
@@ -139,6 +222,16 @@ public final class FileGalleryView: NSView {
         }
     }
 
+    private func syncHeroCodeDocumentSize() {
+        let w = max(160, heroCodeScroll.contentSize.width > 20 ? heroCodeScroll.contentSize.width : heroCodeScroll.bounds.width)
+        heroCodeLabel.preferredMaxLayoutWidth = max(120, w - 20)
+        heroCodeLabel.sizeToFit()
+        let fitting = heroCodeLabel.fittingSize
+        let docH = max(heroCodeScroll.contentSize.height, fitting.height + 16)
+        heroCodeDocView.frame = NSRect(x: 0, y: 0, width: w, height: docH)
+        heroCodeLabel.frame = NSRect(x: 10, y: 8, width: max(120, w - 20), height: fitting.height)
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor
@@ -146,6 +239,9 @@ public final class FileGalleryView: NSView {
         heroContainer.borderColor = theme.hairline
         heroTitleLabel.textColor = theme.inkPrimary
         heroMetaLabel.textColor = theme.inkSecondary
+        heroCodeLabel.textColor = theme.inkPrimary
+        heroCodeScroll.applyThemeToScrollers()
+        stripScroll.applyThemeToScrollers()
         stripCollection.reloadData()
     }
 
@@ -170,6 +266,9 @@ public final class FileGalleryView: NSView {
             onSelectionChanged?(selectedEntries)
         } else {
             activeIndex = nil
+            textPreviewToken = UUID()
+            heroCodeScroll.isHidden = true
+            heroImageView.isHidden = false
             heroImageView.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
             heroTitleLabel.stringValue = "空目录"
             heroMetaLabel.stringValue = ""
@@ -178,23 +277,81 @@ public final class FileGalleryView: NSView {
     }
 
     public func selectURLs(_ urls: Set<URL>) {
-        guard let first = urls.first,
-              let idx = entries.firstIndex(where: { $0.url.standardizedFileURL.path == first.standardizedFileURL.path }) else {
-            return
+        let keys = Set(urls.map { $0.isFileURL ? $0.standardizedFileURL.path : $0.absoluteString })
+        var paths = Set<IndexPath>()
+        for (idx, entry) in entries.enumerated() {
+            let key = entry.url.isFileURL ? entry.url.standardizedFileURL.path : entry.url.absoluteString
+            if keys.contains(key) {
+                paths.insert(IndexPath(item: idx, section: 0))
+            }
         }
-        let ip = IndexPath(item: idx, section: 0)
-        stripCollection.selectionIndexPaths = [ip]
-        stripCollection.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
-        updateHero(index: idx)
+        guard !paths.isEmpty else { return }
+        stripCollection.selectionIndexPaths = paths
+        if let first = paths.sorted().first {
+            stripCollection.scrollToItems(at: [first], scrollPosition: .centeredHorizontally)
+            updateHero(index: first.item)
+        }
         refreshVisibleSelections()
+        onSelectionChanged?(selectedEntries)
     }
 
-    private func stepSelection(delta: Int) {
+    public func selectAllEntries() {
+        stripCollection.selectAll(nil)
+        refreshVisibleSelections()
+        onSelectionChanged?(selectedEntries)
+    }
+
+    public func deselectAllEntries() {
+        stripCollection.deselectAll(nil)
+        refreshVisibleSelections()
+        onSelectionChanged?(selectedEntries)
+    }
+
+    public func invertSelection() {
+        let cur = stripCollection.selectionIndexPaths
+        var next = Set<IndexPath>()
+        for i in 0..<entries.count {
+            let ip = IndexPath(item: i, section: 0)
+            if !cur.contains(ip) {
+                next.insert(ip)
+            }
+        }
+        stripCollection.selectionIndexPaths = next
+        if let first = next.sorted().first {
+            updateHero(index: first.item)
+        }
+        refreshVisibleSelections()
+        onSelectionChanged?(selectedEntries)
+    }
+
+    public func selectSameType() {
+        let sel = selectedEntries
+        guard !sel.isEmpty else { return }
+        let wantDirs = sel.contains(where: \.isDirectory)
+        let targetExts = Set(sel.filter { !$0.isDirectory }.map(\.fileExtension))
+        var next = Set<IndexPath>()
+        for (i, e) in entries.enumerated() {
+            if (e.isDirectory && wantDirs) || (!e.isDirectory && targetExts.contains(e.fileExtension)) {
+                next.insert(IndexPath(item: i, section: 0))
+            }
+        }
+        stripCollection.selectionIndexPaths = next
+        refreshVisibleSelections()
+        onSelectionChanged?(selectedEntries)
+    }
+
+    private func stepSelection(delta: Int, extending: Bool = false) {
         guard !entries.isEmpty else { return }
         let current = activeIndex ?? 0
         let next = max(0, min(entries.count - 1, current + delta))
         let ip = IndexPath(item: next, section: 0)
-        stripCollection.selectionIndexPaths = [ip]
+        if extending {
+            var paths = stripCollection.selectionIndexPaths
+            paths.insert(ip)
+            stripCollection.selectionIndexPaths = paths
+        } else {
+            stripCollection.selectionIndexPaths = [ip]
+        }
         stripCollection.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
         updateHero(index: next)
         refreshVisibleSelections()
@@ -205,6 +362,7 @@ public final class FileGalleryView: NSView {
         let sel = stripCollection.selectionIndexPaths
         for ip in stripCollection.indexPathsForVisibleItems() {
             if let cell = stripCollection.item(at: ip) as? GalleryStripItem, let e = entries[safe: ip.item] {
+                cell.setCutState(cutPaths.contains(e.url.standardizedFileURL.path), entry: e)
                 cell.updateSelected(sel.contains(ip), entry: e)
             }
         }
@@ -297,10 +455,28 @@ public final class FileGalleryView: NSView {
         heroTitleLabel.stringValue = entry.name
         heroMetaLabel.stringValue = "\(entry.localizedKind) · \(entry.formattedSize) · \(entry.formattedDate)"
         let targetID = entry.id
+        let previewToken = UUID()
+        textPreviewToken = previewToken
+        heroCodeScroll.isHidden = true
+        heroImageView.isHidden = false
         heroImageView.image = ThumbnailService.shared.immediateIcon(for: entry, size: 128)
         ThumbnailService.shared.thumbnail(for: entry, size: 320) { [weak self] img in
             guard let self, let idx = self.activeIndex, self.entries[safe: idx]?.id == targetID else { return }
             self.heroImageView.image = img
+        }
+        if !entry.isDirectory && !entry.isRemote && FileService.isLikelyTextPreview(for: entry.url) {
+            let fileURL = entry.url
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let snippet = FileService.readTextSnippet(for: fileURL, maxBytes: 16 * 1024, maxLines: 120)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.textPreviewToken == previewToken, let snippet else { return }
+                    self.heroCodeLabel.stringValue = snippet.text
+                    self.heroCodeLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
+                    self.heroCodeScroll.isHidden = false
+                    self.heroImageView.isHidden = true
+                    self.syncHeroCodeDocumentSize()
+                }
+            }
         }
     }
 }
@@ -329,20 +505,25 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         let item = collectionView.makeItem(withIdentifier: NSUserInterfaceItemIdentifier("GalleryStripItem"), for: indexPath)
         guard let stripItem = item as? GalleryStripItem, let entry = entries[safe: indexPath.item] else { return item }
         let selected = collectionView.selectionIndexPaths.contains(indexPath)
-        stripItem.configure(entry: entry, selected: selected)
+        let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
+        stripItem.configure(entry: entry, selected: selected, isCut: isCut)
         stripItem.setDropTarget(dropHighlightIndexPath == indexPath, selected: selected, entry: entry)
         return stripItem
     }
 
     public func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
-        if let first = indexPaths.first {
+        if let first = indexPaths.sorted().first {
             updateHero(index: first.item)
         }
-        for ip in collectionView.indexPathsForVisibleItems() {
-            if let cell = collectionView.item(at: ip) as? GalleryStripItem, let e = entries[safe: ip.item] {
-                cell.updateSelected(collectionView.selectionIndexPaths.contains(ip), entry: e)
-            }
+        refreshVisibleSelections()
+        onSelectionChanged?(selectedEntries)
+    }
+
+    public func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        if let first = collectionView.selectionIndexPaths.sorted().first {
+            updateHero(index: first.item)
         }
+        refreshVisibleSelections()
         onSelectionChanged?(selectedEntries)
     }
 
@@ -421,13 +602,18 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
 
 private final class GalleryFilmstripCollectionView: NSCollectionView {
     var onDoubleClickItem: ((IndexPath) -> Void)?
-    var onStep: ((Int) -> Void)?
+    var onStep: ((Int, Bool) -> Void)?
     var onQuickLook: (() -> Void)?
     var onOpenSelected: (() -> Void)?
+    var onRenameSelected: (() -> Void)?
+    var onEscapePressed: (() -> Void)?
+    var onJumpBoundary: ((Bool) -> Void)?
+    var onTypeAhead: ((NSEvent) -> Bool)?
     var onGoUp: (() -> Void)?
     var onDeleteRequested: (() -> Void)?
     var onRequestQuickFilter: (() -> Void)?
     var onFocused: (() -> Void)?
+    var onSelectionDidChangeAfterMouse: (() -> Void)?
     var onDropEnded: (() -> Void)?
     var onEmptyDropValidate: ((NSDraggingInfo) -> NSDragOperation)?
     var onEmptyDropPerform: ((NSDraggingInfo) -> Bool)?
@@ -470,24 +656,61 @@ private final class GalleryFilmstripCollectionView: NSCollectionView {
 
     override func mouseDown(with event: NSEvent) {
         onFocused?()
+        let before = selectionIndexPaths
         super.mouseDown(with: event)
+        if selectionIndexPaths != before {
+            onSelectionDidChangeAfterMouse?()
+        }
         if event.clickCount == 2 {
             let pt = convert(event.locationInWindow, from: nil)
             if let ip = indexPathForItem(at: pt) { onDoubleClickItem?(ip) }
         }
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onFocused?()
+        let pt = convert(event.locationInWindow, from: nil)
+        if let ip = indexPathForItem(at: pt) {
+            if !selectionIndexPaths.contains(ip) {
+                selectionIndexPaths = [ip]
+                delegate?.collectionView?(self, didSelectItemsAt: [ip])
+            }
+        } else {
+            let prev = selectionIndexPaths
+            deselectAll(nil)
+            if !prev.isEmpty {
+                delegate?.collectionView?(self, didDeselectItemsAt: prev)
+            }
+        }
+        return super.menu(for: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 123 where flags.isEmpty: onStep?(-1)
-        case 124 where flags.isEmpty: onStep?(1)
+        case 123 where flags.isEmpty: onStep?(-1, false)
+        case 124 where flags.isEmpty: onStep?(1, false)
+        case 123 where flags == .shift: onStep?(-1, true)
+        case 124 where flags == .shift: onStep?(1, true)
         case 49 where flags.isEmpty: onQuickLook?()
-        case 36 where flags.isEmpty, 125 where flags.contains(.command): onOpenSelected?()
+        case 36 where flags.isEmpty: onRenameSelected?()
+        case 53 where flags.isEmpty: onEscapePressed?()
+        case 115 where flags.isEmpty: onJumpBoundary?(false)
+        case 119 where flags.isEmpty: onJumpBoundary?(true)
+        case 125 where flags.contains(.command): onOpenSelected?()
         case 126 where flags.contains(.command): onGoUp?()
         case 51 where flags.contains(.command): onDeleteRequested?()
         case 44 where flags.isEmpty: onRequestQuickFilter?()
-        default: super.keyDown(with: event)
+        default:
+            if flags == .command && charsLower == "o" {
+                onOpenSelected?()
+                return
+            }
+            if onTypeAhead?(event) == true {
+                return
+            }
+            super.keyDown(with: event)
         }
     }
 }
@@ -498,6 +721,15 @@ public final class GalleryStripItem: NSCollectionViewItem {
     private let thumb = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private var currentEntryID = ""
+    private var isDropHighlighted = false
+
+    public override var isSelected: Bool {
+        didSet {
+            if isSelected != oldValue {
+                applySelectionAppearance()
+            }
+        }
+    }
 
     public override func loadView() {
         view = card
@@ -522,7 +754,7 @@ public final class GalleryStripItem: NSCollectionViewItem {
         ])
     }
 
-    public func configure(entry: FileEntry, selected: Bool) {
+    public func configure(entry: FileEntry, selected: Bool, isCut: Bool = false) {
         currentEntryID = entry.id
         let targetID = entry.id
         thumb.image = ThumbnailService.shared.immediateIcon(for: entry, size: 48)
@@ -532,24 +764,45 @@ public final class GalleryStripItem: NSCollectionViewItem {
         }
         nameLabel.stringValue = entry.name
         nameLabel.textColor = AppState.shared.resolvedTheme.inkPrimary
+        setCutState(isCut, entry: entry)
         updateSelected(selected, entry: entry)
     }
 
-    public func updateSelected(_ selected: Bool, entry: FileEntry) {
-        let theme = AppState.shared.resolvedTheme
-        card.backgroundColor = selected ? theme.rowSelected : .clear
-        card.borderWidth = selected ? 1.5 : 0
-        card.borderColor = selected ? theme.accent : .clear
+    public func setCutState(_ isCut: Bool, entry: FileEntry) {
+        view.alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
     }
 
-    public func setDropTarget(_ highlighted: Bool, selected: Bool, entry: FileEntry) {
-        if highlighted {
-            let theme = AppState.shared.resolvedTheme
+    private func applySelectionAppearance() {
+        let theme = AppState.shared.resolvedTheme
+        if isDropHighlighted {
             card.backgroundColor = theme.accent.withAlphaComponent(0.14)
             card.borderWidth = 1.8
             card.borderColor = theme.accent
         } else {
-            updateSelected(selected, entry: entry)
+            card.backgroundColor = isSelected ? theme.rowSelected : .clear
+            card.borderWidth = isSelected ? 1.5 : 0
+            card.borderColor = isSelected ? theme.accent : .clear
         }
     }
+
+    public func updateSelected(_ selected: Bool, entry: FileEntry) {
+        if isSelected != selected {
+            isSelected = selected
+        } else {
+            applySelectionAppearance()
+        }
+    }
+
+    public func setDropTarget(_ highlighted: Bool, selected: Bool, entry: FileEntry) {
+        isDropHighlighted = highlighted
+        if isSelected != selected {
+            isSelected = selected
+        } else {
+            applySelectionAppearance()
+        }
+    }
+}
+
+private final class FlippedGalleryCodeDocView: NSView {
+    override var isFlipped: Bool { true }
 }

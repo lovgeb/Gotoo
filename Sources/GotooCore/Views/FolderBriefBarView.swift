@@ -13,7 +13,7 @@ public final class FolderBriefBarView: NSView {
     private let summaryLabel = NSTextField(labelWithString: "")
     private let organizeBtn = GotooPillButton(title: "AI 整理", style: .neutral)
     private let dedupeBtn = GotooPillButton(title: "去重", style: .neutral)
-    private let closeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "收起目录简报")
+    private let closeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "收起")
     private let bottomHairline = HairlineView(frame: .zero)
 
     public override init(frame frameRect: NSRect) {
@@ -54,16 +54,18 @@ public final class FolderBriefBarView: NSView {
         super.layout()
         let h = bounds.height
         let w = bounds.width
+        let left = DesignTokens.listPillInset + DesignTokens.listInnerPadding
         bottomHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
-        iconView.frame = NSRect(x: 14, y: (h - 13) / 2, width: 13, height: 13)
+        iconView.frame = NSRect(x: left, y: (h - 13) / 2, width: 13, height: 13)
         closeBtn.frame = NSRect(x: w - 28, y: (h - 18) / 2, width: 18, height: 18)
+        let labelX = left + 13 + 6
         if dedupeBtn.isHidden {
             organizeBtn.frame = NSRect(x: w - 90, y: (h - 18) / 2, width: 56, height: 18)
-            summaryLabel.frame = NSRect(x: 32, y: (h - 15) / 2, width: max(40, organizeBtn.frame.minX - 40), height: 15)
+            summaryLabel.frame = NSRect(x: labelX, y: (h - 15) / 2, width: max(40, organizeBtn.frame.minX - labelX - 8), height: 15)
         } else {
             dedupeBtn.frame = NSRect(x: w - 76, y: (h - 18) / 2, width: 42, height: 18)
             organizeBtn.frame = NSRect(x: dedupeBtn.frame.minX - 62, y: (h - 18) / 2, width: 56, height: 18)
-            summaryLabel.frame = NSRect(x: 32, y: (h - 15) / 2, width: max(40, organizeBtn.frame.minX - 40), height: 15)
+            summaryLabel.frame = NSRect(x: labelX, y: (h - 15) / 2, width: max(40, organizeBtn.frame.minX - labelX - 8), height: 15)
         }
     }
 

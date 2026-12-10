@@ -18,7 +18,7 @@ public final class FileHashWindowController: NSWindowController {
     public init(url: URL) {
         self.fileURL = url
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 628, height: 356),
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 386),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -72,7 +72,7 @@ public final class FileHashWindowController: NSWindowController {
             let tf = GotooCapsuleTextField(frame: NSRect(x: 90, y: y, width: W - 182, height: 25))
             tf.isEditable = false
             tf.isTextSelectable = true
-            tf.font = DesignTokens.fontMonoDigits(11)
+            tf.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
             tf.lineBreakMode = .byTruncatingMiddle
             content.addSubview(tf)
             valueFields.append((algo, tf))
@@ -84,26 +84,30 @@ public final class FileHashWindowController: NSWindowController {
             copyBtn.action = #selector(copyHash(_:))
             copyBtn.frame = NSRect(x: W - 84, y: y, width: 56, height: 25)
             content.addSubview(copyBtn)
-            y -= 35
+            y -= 34
         }
+
+        let cmpDivider = HairlineView(frame: NSRect(x: 28, y: 104, width: W - 56, height: 0.5))
+        cmpDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(cmpDivider)
 
         let cmpLbl = NSTextField(labelWithString: "校验比对")
         cmpLbl.font = DesignTokens.fontSmall(11.5)
         cmpLbl.textColor = theme.inkSecondary
         cmpLbl.alignment = .right
-        cmpLbl.frame = NSRect(x: 20, y: 31, width: 64, height: 16)
+        cmpLbl.frame = NSRect(x: 20, y: 70, width: 64, height: 16)
         content.addSubview(cmpLbl)
 
         compareField.placeholderString = "粘贴期望的 MD5 / SHA / CRC32 进行自动比对"
-        compareField.font = DesignTokens.fontMonoDigits(11)
+        compareField.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
         compareField.lineBreakMode = .byTruncatingMiddle
-        compareField.frame = NSRect(x: 90, y: 27, width: W - 246, height: 25)
+        compareField.frame = NSRect(x: 90, y: 66, width: W - 182, height: 25)
         compareField.onTextChanged = { [weak self] _ in
             self?.evaluateComparison()
         }
         content.addSubview(compareField)
 
-        matchBadge.frame = NSRect(x: W - 148, y: 29, width: 120, height: 20)
+        matchBadge.frame = NSRect(x: 90, y: 34, width: 156, height: 18)
         content.addSubview(matchBadge)
     }
 
@@ -123,7 +127,7 @@ public final class FileHashWindowController: NSWindowController {
                 switch res {
                 case .success(let h):
                     self.result = h
-                    let sz = ByteCountFormatter.string(fromByteCount: h.byteCount, countStyle: .file)
+                    let sz = h.byteCount < 1000 ? "\(h.byteCount) B" : ByteCountFormatter.string(fromByteCount: h.byteCount, countStyle: .file)
                     self.statusLabel.stringValue = "大小：\(sz) · 6 项算法已完成"
                     let map = [h.md5, h.sha1, h.sha256, h.sha384, h.sha512, h.crc32]
                     for (i, pair) in self.valueFields.enumerated() {
@@ -449,7 +453,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
     public init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 492, height: 452),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 468),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -480,7 +484,23 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
         let W = content.bounds.width
-        formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: content.bounds.height - 70)
+        let H = content.bounds.height
+
+        let headerTitle = NSTextField(labelWithString: "连接远程服务器")
+        headerTitle.font = DesignTokens.fontTitle(15)
+        headerTitle.textColor = theme.inkPrimary
+        headerTitle.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
+        headerTitle.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(headerTitle)
+
+        let headerSub = NSTextField(labelWithString: "支持 WebDAV / SFTP / SMB / FTP，密码与密钥仅存系统钥匙串")
+        headerSub.font = DesignTokens.fontSmall(11)
+        headerSub.textColor = theme.inkTertiary
+        headerSub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 15)
+        headerSub.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(headerSub)
+
+        formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: H - 112)
         formCard.autoresizingMask = [.width, .height]
         content.addSubview(formCard)
 
@@ -503,21 +523,29 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         sshFixPermBtn.action = #selector(fixSSHPermissions)
         sshFixPermBtn.isHidden = true
 
+        nameField.placeholderString = "例如：生产服务器"
         hostField.placeholderString = "files.example.com"
         portField.stringValue = "443"
+        userField.placeholderString = "例如：root 或 ubuntu"
+        passField.placeholderString = "可选（使用 SSH 私钥时留空）"
         pathField.stringValue = "/"
+        pathField.placeholderString = "例如：/ 或 /srv/data"
 
-        let rows: [(String, NSView, CGFloat)] = [
-            ("已存配置", savedPopUp, 390),
-            ("连接名称", nameField, 355),
-            ("协议", kindPopUp, 320),
-            ("主机地址", hostField, 285),
-            ("端口", portField, 250),
-            ("用户名", userField, 215),
-            ("密码", passField, 180),
-            ("根路径", pathField, 145),
+        let savedDivider = HairlineView(frame: NSRect(x: 28, y: 348, width: W - 56, height: 0.5))
+        savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        savedDivider.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(savedDivider)
+
+        let rows: [(String, NSView, CGFloat, CGFloat)] = [
+            ("已存配置", savedPopUp, 364, W - 208),
+            ("连接名称", nameField, 312, W - 138),
+            ("协议", kindPopUp, 276, 178),
+            ("主机地址", hostField, 240, W - 246),
+            ("用户名", userField, 204, W - 138),
+            ("密码", passField, 168, W - 138),
+            ("根路径", pathField, 132, W - 138),
         ]
-        for (title, control, y) in rows {
+        for (title, control, y, w) in rows {
             let l = NSTextField(labelWithString: title)
             l.font = DesignTokens.fontSmall(11.5)
             l.textColor = theme.inkSecondary
@@ -526,40 +554,44 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             l.autoresizingMask = [.minYMargin]
             content.addSubview(l)
 
-            let w: CGFloat
-            if control === portField {
-                w = 90
-            } else if control === savedPopUp {
-                w = W - 204
-            } else {
-                w = W - 138
-            }
             control.frame = NSRect(x: 108, y: y, width: w, height: 26)
             control.autoresizingMask = [.minYMargin]
             content.addSubview(control)
         }
 
-        deleteServerBtn.frame = NSRect(x: W - 90, y: 391, width: 60, height: 24)
+        let portLbl = NSTextField(labelWithString: "端口")
+        portLbl.font = DesignTokens.fontSmall(11.5)
+        portLbl.textColor = theme.inkSecondary
+        portLbl.alignment = .right
+        portLbl.frame = NSRect(x: W - 132, y: 244, width: 32, height: 16)
+        portLbl.autoresizingMask = [.minYMargin]
+        content.addSubview(portLbl)
+
+        portField.frame = NSRect(x: W - 94, y: 240, width: 64, height: 26)
+        portField.autoresizingMask = [.minYMargin]
+        content.addSubview(portField)
+
+        deleteServerBtn.frame = NSRect(x: W - 92, y: 365, width: 62, height: 24)
         deleteServerBtn.autoresizingMask = [.minYMargin]
         content.addSubview(deleteServerBtn)
 
-        tlsCheck.frame = NSRect(x: 212, y: 253, width: 160, height: 20)
+        tlsCheck.frame = NSRect(x: 298, y: 279, width: 168, height: 20)
         tlsCheck.autoresizingMask = [.minYMargin]
         content.addSubview(tlsCheck)
 
         sshKeyLabel.font = DesignTokens.fontSmall(11.5)
         sshKeyLabel.textColor = theme.inkSecondary
         sshKeyLabel.alignment = .right
-        sshKeyLabel.frame = NSRect(x: 24, y: 112, width: 76, height: 16)
+        sshKeyLabel.frame = NSRect(x: 24, y: 100, width: 76, height: 16)
         sshKeyLabel.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyLabel)
-        sshKeyPopUp.frame = NSRect(x: 108, y: 108, width: W - 138, height: 26)
+        sshKeyPopUp.frame = NSRect(x: 108, y: 96, width: W - 138, height: 26)
         sshKeyPopUp.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyPopUp)
 
-        sshPermLabel.frame = NSRect(x: 110, y: 80, width: W - 234, height: 15)
+        sshPermLabel.frame = NSRect(x: 110, y: 70, width: W - 234, height: 15)
         sshPermLabel.autoresizingMask = [.minYMargin]
-        sshFixPermBtn.frame = NSRect(x: W - 118, y: 77, width: 88, height: 21)
+        sshFixPermBtn.frame = NSRect(x: W - 118, y: 67, width: 88, height: 21)
         sshFixPermBtn.autoresizingMask = [.minYMargin]
         content.addSubview(sshPermLabel)
         content.addSubview(sshFixPermBtn)

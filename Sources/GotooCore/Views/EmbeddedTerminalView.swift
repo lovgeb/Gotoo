@@ -818,9 +818,11 @@ public final class EmbeddedTerminalPanelView: NSView {
     public var onOpenInExternalTerminal: ((URL) -> Void)?
     public var onFontSizeChanged: ((CGFloat) -> Void)?
 
-    private let shadowHost = NSView(frame: .zero)
-    private let cardContainer = NSView(frame: .zero)
-    private let innerRimLayer = CALayer()
+    private let shadowHost = ShadowCardHostView(frame: .zero)
+    private let cardContainer = InnerRimCardView(frame: .zero)
+
+    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
+    public var cardContainerBounds: NSRect { cardContainer.bounds }
 
     private let headerBar = NSView(frame: .zero)
     private let headerHairline = HairlineView(frame: .zero)
@@ -828,10 +830,10 @@ public final class EmbeddedTerminalPanelView: NSView {
     private let folderLabel = NSTextField(labelWithString: "内置终端")
     private let shellBadge = GotooPillButton(title: "zsh", style: .neutral, tooltip: "当前 Shell")
 
-    private let syncDirBtn = IconToolButton(symbol: "arrow.turn.down.right", tooltip: "同步切换到当前文件夹")
+    private let syncDirBtn = IconToolButton(symbol: "arrow.turn.down.right", tooltip: "同步目录")
     private let clearBtn = IconToolButton(symbol: "eraser", tooltip: "清屏 (⌘K)")
-    private let restartBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重启终端会话")
-    private let externalBtn = IconToolButton(symbol: "arrow.up.forward.app", tooltip: "在外部终端中打开当前目录")
+    private let restartBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重启终端")
+    private let externalBtn = IconToolButton(symbol: "arrow.up.forward.app", tooltip: "外部终端打开")
 
     public let canvasView = TerminalCanvasView(frame: .zero)
 
@@ -855,21 +857,13 @@ public final class EmbeddedTerminalPanelView: NSView {
         wantsLayer = true
         clipsToBounds = false
 
-        shadowHost.wantsLayer = true
-        shadowHost.layer?.masksToBounds = false
-        shadowHost.layer?.cornerRadius = DesignTokens.paneCornerRadius
+        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
         shadowHost.translatesAutoresizingMaskIntoConstraints = false
         addSubview(shadowHost)
 
-        cardContainer.wantsLayer = true
-        cardContainer.layer?.cornerRadius = DesignTokens.paneCornerRadius
-        cardContainer.layer?.masksToBounds = true
+        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
         cardContainer.translatesAutoresizingMaskIntoConstraints = false
         shadowHost.addSubview(cardContainer)
-
-        innerRimLayer.cornerRadius = max(0, DesignTokens.paneCornerRadius - 0.75)
-        innerRimLayer.borderWidth = 0.75
-        cardContainer.layer?.addSublayer(innerRimLayer)
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         headerHairline.translatesAutoresizingMaskIntoConstraints = false
@@ -881,7 +875,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         folderLabel.lineBreakMode = .byTruncatingMiddle
         folderLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        shellBadge.font = DesignTokens.fontMicro(9.5)
+        shellBadge.font = DesignTokens.fontMicro(10)
         shellBadge.cornerRadius = 6
         shellBadge.horizontalPadding = 6
         shellBadge.verticalPadding = 1.5
@@ -1036,13 +1030,6 @@ public final class EmbeddedTerminalPanelView: NSView {
         applyTheme()
     }
 
-    public override func layout() {
-        super.layout()
-        let r = DesignTokens.paneCornerRadius
-        innerRimLayer.frame = cardContainer.bounds.insetBy(dx: 0.75, dy: 0.75)
-        shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
-    }
-
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -1054,7 +1041,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
         cardContainer.layer?.borderWidth = 0.75
         cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
-        innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
 
         headerHairline.lineColor = theme.hairline
         folderLabel.textColor = theme.inkPrimary
@@ -1235,7 +1222,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         }
         syncDirBtn.isToggledOn = needsSync
         syncDirBtn.toolTip = needsSync
-            ? "点击同步切换到当前目录：\(targetActiveDirectory?.lastPathComponent ?? "")"
-            : "当前终端已位于活动目录"
+            ? "同步到 \(targetActiveDirectory?.lastPathComponent ?? "")"
+            : "已同步目录"
     }
 }

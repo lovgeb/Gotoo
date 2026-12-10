@@ -6,40 +6,82 @@ import Foundation
 @MainActor
 public final class FileInfoWindowController: NSWindowController {
 
-    private var entry: FileEntry
+    private var entries: [FileEntry]
+    private var entry: FileEntry {
+        get { entries[0] }
+        set {
+            if entries.isEmpty { entries = [newValue] }
+            else { entries[0] = newValue }
+        }
+    }
+    public var entryCount: Int { entries.count }
+    public var isMultiSelectionMode: Bool { entries.count > 1 }
+    public var isLockedChecked: Bool { lockedCheck.isChecked }
+    public var displayedSizeText: String { sizeValLabel.stringValue }
+
     public var onRenamed: ((FileEntry, String) -> Void)?
     public var onMetadataChanged: (() -> Void)?
     public var onCalculateHash: ((FileEntry) -> Void)?
 
     private let iconView = NSImageView()
     private let nameField = GotooCapsuleTextField(frame: .zero)
+    private let multiTitleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
 
     private let infoCard = GotooCardView(frame: .zero)
     private let metaCard = GotooCardView(frame: .zero)
     private let sizeValLabel = NSTextField(labelWithString: "—")
     private let dimsValLabel = NSTextField(labelWithString: "—")
+    private let origValLabel = NSTextField(labelWithString: "")
     private let pathValLabel = NSTextField(labelWithString: "")
     private let datesValLabel = NSTextField(labelWithString: "")
 
     private let commentField = GotooCapsuleTextField(frame: .zero)
+    private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
+    private let lockedCheck = GotooCheckBox(title: "已锁定 (防止修改与删除)", isChecked: false)
     private var permChecks: [[GotooPillButton]] = []
     private let permCodeLabel = NSTextField(labelWithString: "")
     private let statusHintLabel = NSTextField(labelWithString: "")
+    private var resolvedOriginalURL: URL?
 
-    public init(entry: FileEntry) {
-        self.entry = entry
+    public convenience init(entry: FileEntry) {
+        self.init(entries: [entry])
+    }
+
+    public init(entries: [FileEntry]) {
+        let safeEntries = entries.isEmpty
+            ? [FileService.makeEntry(for: FileManager.default.homeDirectoryForCurrentUser)]
+            : entries
+        self.entries = safeEntries
+        let isMulti = safeEntries.count > 1
+        let primary = safeEntries[0]
+        let origURL = (!isMulti && !primary.isRemote) ? FileService.resolveOriginalURL(for: primary.url) : nil
+        self.resolvedOriginalURL = origURL
+
+        let initialH: CGFloat
+        if isMulti {
+            initialH = 382
+        } else {
+            let extraImage: CGFloat = primary.isImage ? 28 : 0
+            let extraOrig: CGFloat = origURL != nil ? 28 : 0
+            initialH = 524 + extraImage + extraOrig
+        }
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 472, height: 574),
+            contentRect: NSRect(x: 0, y: 0, width: 472, height: initialH),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        win.title = "\(entry.name) 简介"
+        win.title = isMulti ? "多项简介（\(safeEntries.count) 个项目）" : "\(primary.name) 简介"
         win.isReleasedWhenClosed = false
         super.init(window: win)
-        buildUI()
-        loadDetailsAsync()
+        if isMulti {
+            buildMultiUI()
+            loadMultiDetailsAsync()
+        } else {
+            buildUI()
+            loadDetailsAsync()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -74,17 +116,19 @@ public final class FileInfoWindowController: NSWindowController {
         subtitleLabel.frame = NSRect(x: 78, y: y + 2, width: W - 98, height: 16)
         content.addSubview(subtitleLabel)
 
-        // 基本信息卡片
-        y -= 148
-        infoCard.frame = NSRect(x: 16, y: y, width: W - 32, height: 134)
+        // 基本信息卡片（统一左对齐键列，非图片文件自动隐藏「尺寸」行；替身/符号链接显示「原身」行）
+        let extraRows = (entry.isImage ? 1 : 0) + (resolvedOriginalURL != nil ? 1 : 0)
+        let infoCardH: CGFloat = 102 + CGFloat(extraRows) * 28
+        y -= (infoCardH + 14)
+        infoCard.frame = NSRect(x: 16, y: y, width: W - 32, height: infoCardH)
         content.addSubview(infoCard)
 
-        func addCardRow(_ key: String, _ valLabel: NSTextField, rowY: CGFloat, text: String, trailingInset: CGFloat = 12) {
+        func addCardRow(_ key: String, _ valLabel: NSTextField, rowY: CGFloat, text: String, trailingInset: CGFloat = 14) {
             let kl = NSTextField(labelWithString: key)
             kl.font = DesignTokens.fontSmall(11.5)
             kl.textColor = theme.inkTertiary
-            kl.alignment = .right
-            kl.frame = NSRect(x: 10, y: rowY, width: 58, height: 16)
+            kl.alignment = .left
+            kl.frame = NSRect(x: 12, y: rowY, width: 46, height: 16)
             infoCard.contentContainer.addSubview(kl)
 
             valLabel.stringValue = text
@@ -92,15 +136,32 @@ public final class FileInfoWindowController: NSWindowController {
             valLabel.textColor = theme.inkPrimary
             valLabel.lineBreakMode = .byTruncatingMiddle
             valLabel.isSelectable = true
-            valLabel.frame = NSRect(x: 76, y: rowY, width: infoCard.bounds.width - 76 - trailingInset, height: 16)
+            valLabel.frame = NSRect(x: 64, y: rowY, width: infoCard.bounds.width - 64 - trailingInset, height: 16)
             infoCard.contentContainer.addSubview(valLabel)
         }
 
-        let sizeText = entry.isDirectory ? "正在计算目录大小…" : "\(entry.formattedSize) (\(entry.fileSize ?? 0) 字节)"
-        addCardRow("大小", sizeValLabel, rowY: 102, text: sizeText)
-        addCardRow("尺寸", dimsValLabel, rowY: 75, text: "—")
-        addCardRow("日期", datesValLabel, rowY: 48, text: "创建 \(entry.formattedCreatedDate)  ·  修改 \(entry.formattedDate)")
-        addCardRow("位置", pathValLabel, rowY: 20, text: entry.url.path, trailingInset: 72)
+        let sizeText: String
+        if entry.isDirectory {
+            sizeText = "正在计算目录大小…"
+        } else if (entry.fileSize ?? 0) < 1000 {
+            sizeText = entry.formattedSize
+        } else {
+            sizeText = "\(entry.formattedSize) (\(entry.fileSize ?? 0) 字节)"
+        }
+        var rowY: CGFloat = infoCardH - 30
+        addCardRow("大小", sizeValLabel, rowY: rowY, text: sizeText)
+        rowY -= 27
+        if entry.isImage {
+            addCardRow("尺寸", dimsValLabel, rowY: rowY, text: "—")
+            rowY -= 27
+        }
+        addCardRow("日期", datesValLabel, rowY: rowY, text: "创建 \(entry.formattedCreatedDate)  ·  修改 \(entry.formattedDate)")
+        rowY -= 28
+        if let origURL = resolvedOriginalURL {
+            addCardRow("原身", origValLabel, rowY: rowY, text: origURL.path)
+            rowY -= 28
+        }
+        addCardRow("位置", pathValLabel, rowY: rowY, text: entry.url.path, trailingInset: 72)
 
         let copyPathBtn = GotooPillButton(title: "复制", symbol: "doc.on.doc", style: .ghost)
         copyPathBtn.controlSize = .mini
@@ -109,11 +170,11 @@ public final class FileInfoWindowController: NSWindowController {
         copyPathBtn.verticalPadding = 2
         copyPathBtn.target = self
         copyPathBtn.action = #selector(copyPath)
-        copyPathBtn.frame = NSRect(x: infoCard.bounds.width - 66, y: 18, width: 56, height: 20)
+        copyPathBtn.frame = NSRect(x: infoCard.bounds.width - 66, y: rowY - 2, width: 54, height: 20)
         infoCard.contentContainer.addSubview(copyPathBtn)
 
-        // 下半部元数据卡片（标签 + 访达备注 + POSIX 权限）
-        let metaCardBottom: CGFloat = 56
+        // 下半部元数据卡片（标签 + 访达备注 + POSIX 权限，紧凑贴合内边距）
+        let metaCardBottom: CGFloat = 54
         let metaCardTop = y - 12
         metaCard.frame = NSRect(x: 16, y: metaCardBottom, width: W - 32, height: metaCardTop - metaCardBottom)
         content.addSubview(metaCard)
@@ -137,15 +198,19 @@ public final class FileInfoWindowController: NSWindowController {
             content.addSubview(dot)
             tx += 24
         }
-        let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
         clearTagBtn.controlSize = .small
+        clearTagBtn.isEnabled = !entry.tagNames.isEmpty && !entry.isRemote
         clearTagBtn.target = self
         clearTagBtn.action = #selector(clearTag)
         clearTagBtn.frame = NSRect(x: W - 104, y: y, width: 76, height: 24)
         content.addSubview(clearTagBtn)
 
+        let div1 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
+        div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        content.addSubview(div1)
+
         // Finder 备注区
-        y -= 70
+        y -= 64
         let cmtTitle = NSTextField(labelWithString: "访达备注 (Finder Comment)")
         cmtTitle.font = DesignTokens.fontSmall(11.5)
         cmtTitle.textColor = theme.inkSecondary
@@ -171,19 +236,23 @@ public final class FileInfoWindowController: NSWindowController {
         saveCommentBtn.frame = NSRect(x: W - 104, y: y + 3, width: 76, height: 24)
         content.addSubview(saveCommentBtn)
 
+        let div2 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
+        div2.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        content.addSubview(div2)
+
         // POSIX 权限矩阵区
         y -= 124
         let permTitle = NSTextField(labelWithString: "POSIX 权限")
         permTitle.font = DesignTokens.fontSmall(11.5)
         permTitle.textColor = theme.inkSecondary
-        permTitle.frame = NSRect(x: 28, y: y + 92, width: 90, height: 16)
+        permTitle.frame = NSRect(x: 28, y: y + 92, width: 70, height: 16)
         content.addSubview(permTitle)
 
         let currentMode = FileService.readPOSIXPermissions(for: entry.url) ?? 0o644
         permCodeLabel.stringValue = FileService.formatPOSIXPermissions(currentMode)
         permCodeLabel.font = DesignTokens.fontMonoDigits(11.5)
         permCodeLabel.textColor = theme.accent
-        permCodeLabel.frame = NSRect(x: 120, y: y + 92, width: 180, height: 16)
+        permCodeLabel.frame = NSRect(x: 104, y: y + 92, width: 180, height: 16)
         content.addSubview(permCodeLabel)
 
         let applyPermBtn = GotooPillButton(title: "应用权限", style: .neutral)
@@ -222,6 +291,18 @@ public final class FileInfoWindowController: NSWindowController {
             permChecks.append(rowChecks)
         }
 
+        let div3 = HairlineView(frame: NSRect(x: 28, y: y - 4, width: W - 56, height: 0.5))
+        div3.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        content.addSubview(div3)
+
+        lockedCheck.isChecked = !entry.isRemote && FileService.isLocked(at: entry.url)
+        lockedCheck.isEnabled = !entry.isRemote
+        lockedCheck.onToggle = { [weak self] checked in
+            self?.applyLockState(checked)
+        }
+        lockedCheck.frame = NSRect(x: 28, y: y - 34, width: W - 56, height: 22)
+        content.addSubview(lockedCheck)
+
         // 底部操作条
         statusHintLabel.font = DesignTokens.fontSmall(11)
         statusHintLabel.textColor = theme.inkSecondary
@@ -242,6 +323,162 @@ public final class FileInfoWindowController: NSWindowController {
         closeBtn.frame = NSRect(x: W - 96, y: 14, width: 80, height: 28)
         content.addSubview(closeBtn)
         win.initialFirstResponder = closeBtn
+    }
+
+    private func buildMultiUI() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        let W = content.bounds.width
+        var y = content.bounds.height - 68
+
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        let stackImg = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "多项简介")
+            ?? NSWorkspace.shared.icon(for: .folder)
+        stackImg.isTemplate = true
+        iconView.image = stackImg
+        iconView.contentTintColor = theme.accent
+        iconView.frame = NSRect(x: 20, y: y, width: 48, height: 48)
+        content.addSubview(iconView)
+
+        multiTitleLabel.stringValue = "已选 \(entries.count) 个项目"
+        multiTitleLabel.font = DesignTokens.fontTitle(15)
+        multiTitleLabel.textColor = theme.inkPrimary
+        multiTitleLabel.frame = NSRect(x: 78, y: y + 23, width: W - 98, height: 22)
+        content.addSubview(multiTitleLabel)
+
+        let dirCount = entries.filter { $0.isDirectory && !$0.isPackage }.count
+        let fileCount = entries.count - dirCount
+        subtitleLabel.stringValue = "\(dirCount) 个文件夹 · \(fileCount) 个文件"
+        subtitleLabel.font = DesignTokens.fontSmall(11.5)
+        subtitleLabel.textColor = theme.inkSecondary
+        subtitleLabel.frame = NSRect(x: 78, y: y + 3, width: W - 98, height: 16)
+        content.addSubview(subtitleLabel)
+
+        let infoCardH: CGFloat = 104
+        y -= (infoCardH + 14)
+        infoCard.frame = NSRect(x: 16, y: y, width: W - 32, height: infoCardH)
+        content.addSubview(infoCard)
+
+        func addMultiRow(_ key: String, _ valLabel: NSTextField, rowY: CGFloat, text: String, trailingInset: CGFloat = 14) {
+            let kl = NSTextField(labelWithString: key)
+            kl.font = DesignTokens.fontSmall(11.5)
+            kl.textColor = theme.inkTertiary
+            kl.frame = NSRect(x: 12, y: rowY, width: 48, height: 16)
+            infoCard.contentContainer.addSubview(kl)
+
+            valLabel.stringValue = text
+            valLabel.font = DesignTokens.fontMonoDigits(11.5)
+            valLabel.textColor = theme.inkPrimary
+            valLabel.lineBreakMode = .byTruncatingMiddle
+            valLabel.isSelectable = true
+            valLabel.frame = NSRect(x: 66, y: rowY, width: infoCard.bounds.width - 66 - trailingInset, height: 16)
+            infoCard.contentContainer.addSubview(valLabel)
+        }
+
+        let hasDir = entries.contains { $0.isDirectory && !$0.isRemote }
+        let immediateFileBytes = entries.compactMap { (!$0.isDirectory) ? $0.fileSize : nil }.reduce(0, +)
+        let initialSizeText = hasDir
+            ? "正在统计总大小…"
+            : "\(ByteCountFormatter.string(fromByteCount: immediateFileBytes, countStyle: .file)) (\(immediateFileBytes) 字节)"
+        var rowY = infoCardH - 30
+        addMultiRow("总大小", sizeValLabel, rowY: rowY, text: initialSizeText)
+
+        rowY -= 28
+        let parents = Set(entries.map { $0.url.deletingLastPathComponent().standardizedFileURL.path })
+        let parentDisplay = parents.count == 1 ? (parents.first ?? "—") : "多个位置 (\(parents.count) 个目录)"
+        addMultiRow("位置", pathValLabel, rowY: rowY, text: parentDisplay, trailingInset: 86)
+
+        let copyAllBtn = GotooPillButton(title: "复制路径", symbol: "doc.on.doc", style: .ghost)
+        copyAllBtn.controlSize = .mini
+        copyAllBtn.font = DesignTokens.fontMicro(10)
+        copyAllBtn.horizontalPadding = 7
+        copyAllBtn.verticalPadding = 2
+        copyAllBtn.target = self
+        copyAllBtn.action = #selector(copyAllPaths)
+        copyAllBtn.frame = NSRect(x: infoCard.bounds.width - 82, y: rowY - 2, width: 70, height: 20)
+        infoCard.contentContainer.addSubview(copyAllBtn)
+
+        rowY -= 28
+        let kindSet = Set(entries.map(\.localizedKind))
+        let kindSummary = kindSet.count == 1 ? (kindSet.first ?? "项目") : "\(kindSet.count) 种类型"
+        addMultiRow("种类", dimsValLabel, rowY: rowY, text: kindSummary)
+
+        let metaCardH: CGFloat = 94
+        y -= (metaCardH + 14)
+        metaCard.frame = NSRect(x: 16, y: y, width: W - 32, height: metaCardH)
+        content.addSubview(metaCard)
+
+        let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+        let tagRowY = y + metaCardH - 36
+        let tagTitle = NSTextField(labelWithString: "批量标签")
+        tagTitle.font = DesignTokens.fontSmall(12)
+        tagTitle.textColor = theme.inkSecondary
+        tagTitle.frame = NSRect(x: 28, y: tagRowY + 4, width: 58, height: 16)
+        content.addSubview(tagTitle)
+
+        var tx: CGFloat = 90
+        for pair in FileService.standardTagPalette {
+            let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
+            dot.isBordered = false
+            dot.toolTip = "批量标记为「\(pair.name)」"
+            dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
+            dot.image = circleImage(color: pair.color, size: 15)
+            dot.isEnabled = !localEntries.isEmpty
+            dot.frame = NSRect(x: tx, y: tagRowY + 3, width: 18, height: 18)
+            content.addSubview(dot)
+            tx += 24
+        }
+        clearTagBtn.controlSize = .small
+        clearTagBtn.isEnabled = !localEntries.isEmpty
+        clearTagBtn.target = self
+        clearTagBtn.action = #selector(clearTag)
+        clearTagBtn.frame = NSRect(x: W - 104, y: tagRowY, width: 76, height: 24)
+        content.addSubview(clearTagBtn)
+
+        let div1 = HairlineView(frame: NSRect(x: 28, y: tagRowY - 8, width: W - 56, height: 0.5))
+        div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        content.addSubview(div1)
+
+        let allLocked = !localEntries.isEmpty && localEntries.allSatisfy { FileService.isLocked(at: $0.url) }
+        lockedCheck.isChecked = allLocked
+        lockedCheck.isEnabled = !localEntries.isEmpty
+        lockedCheck.onToggle = { [weak self] checked in
+            self?.applyLockState(checked)
+        }
+        lockedCheck.frame = NSRect(x: 28, y: y + 14, width: W - 56, height: 22)
+        content.addSubview(lockedCheck)
+
+        statusHintLabel.font = DesignTokens.fontSmall(11)
+        statusHintLabel.textColor = theme.inkSecondary
+        statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 126, height: 16)
+        content.addSubview(statusHintLabel)
+
+        let closeBtn = GotooPillButton(title: "关闭", style: .accent)
+        closeBtn.target = self
+        closeBtn.action = #selector(closeWin)
+        closeBtn.keyEquivalent = "\r"
+        closeBtn.frame = NSRect(x: W - 96, y: 14, width: 80, height: 28)
+        content.addSubview(closeBtn)
+        win.initialFirstResponder = closeBtn
+    }
+
+    private func loadMultiDetailsAsync() {
+        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let count = entries.count
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let total = FileService.totalByteSize(of: localURLs)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let str = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                self.sizeValLabel.stringValue = "\(str) (\(total) 字节 · 共 \(count) 项)"
+            }
+        }
     }
 
     private func loadDetailsAsync() {
@@ -309,26 +546,73 @@ public final class FileInfoWindowController: NSWindowController {
         }
     }
 
-    @objc private func applyTag(_ sender: NSButton) {
-        guard let name = sender.identifier?.rawValue else { return }
-        var tags = entry.tagNames
-        if let idx = tags.firstIndex(of: name) {
-            tags.remove(at: idx)
-        } else {
-            tags.append(name)
-        }
-        if case .success = FileService.setFinderTags(tags, for: [entry.url]) {
-            self.entry = FileService.makeEntry(for: entry.url)
-            statusHintLabel.stringValue = tags.contains(name) ? "已添加标签「\(name)」" : "已移除标签「\(name)」"
+    private func applyLockState(_ locked: Bool) {
+        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        guard !localURLs.isEmpty else { return }
+        switch FileService.setLocked(locked, for: localURLs) {
+        case .success:
+            statusHintLabel.stringValue = locked
+                ? (entries.count > 1 ? "已锁定全部 \(localURLs.count) 个项目" : "已锁定文件")
+                : (entries.count > 1 ? "已解锁全部 \(localURLs.count) 个项目" : "已解除锁定")
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
+        case .failure(let err):
+            statusHintLabel.stringValue = err.message
+            statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
         }
     }
 
+    @objc private func applyTag(_ sender: NSButton) {
+        guard let name = sender.identifier?.rawValue else { return }
+        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        guard !localURLs.isEmpty else { return }
+        if entries.count == 1 {
+            var tags = entry.tagNames
+            if let idx = tags.firstIndex(of: name) {
+                tags.remove(at: idx)
+            } else {
+                tags.append(name)
+            }
+            if case .success = FileService.setFinderTags(tags, for: [entry.url]) {
+                self.entry = FileService.makeEntry(for: entry.url)
+                clearTagBtn.isEnabled = !self.entry.tagNames.isEmpty && !self.entry.isRemote
+                statusHintLabel.stringValue = tags.contains(name) ? "已添加标签「\(name)」" : "已移除标签「\(name)」"
+                statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                onMetadataChanged?()
+            }
+        } else {
+            let failures = applyBatchTag(name, to: entries)
+            if failures == 0 {
+                statusHintLabel.stringValue = "已为 \(localURLs.count) 项添加标签「\(name)」"
+                statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+                onMetadataChanged?()
+            }
+        }
+    }
+
+    private func applyBatchTag(_ name: String, to targets: [FileEntry]) -> Int {
+        var failCount = 0
+        for item in targets where !item.isRemote && item.url.isFileURL {
+            var tags = item.tagNames
+            if !tags.contains(name) {
+                tags.append(name)
+            }
+            if case .failure = FileService.setFinderTags(tags, for: [item.url]) {
+                failCount += 1
+            }
+        }
+        return failCount
+    }
+
     @objc private func clearTag() {
-        if case .success = FileService.setFinderTags([], for: [entry.url]) {
-            self.entry = FileService.makeEntry(for: entry.url)
-            statusHintLabel.stringValue = "已清除标签"
+        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        guard !localURLs.isEmpty else { return }
+        if case .success = FileService.setFinderTags([], for: localURLs) {
+            if entries.count == 1 {
+                self.entry = FileService.makeEntry(for: entry.url)
+                clearTagBtn.isEnabled = false
+            }
+            statusHintLabel.stringValue = entries.count > 1 ? "已清除 \(localURLs.count) 项标签" : "已清除标签"
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
         }
@@ -338,6 +622,14 @@ public final class FileInfoWindowController: NSWindowController {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(entry.url.path, forType: .string)
         statusHintLabel.stringValue = "已复制 POSIX 路径"
+        statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+    }
+
+    @objc private func copyAllPaths() {
+        let joined = entries.map(\.url.path).joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(joined, forType: .string)
+        statusHintLabel.stringValue = "已复制 \(entries.count) 条路径"
         statusHintLabel.textColor = AppState.shared.resolvedTheme.success
     }
 
@@ -520,9 +812,12 @@ public final class ConvertImageWindowController: NSWindowController {
     private let formCard = GotooCardView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
     private let formatPopUp = GotooPopUpButton(frame: .zero)
+    private let qualityTitleLabel = NSTextField(labelWithString: "压缩质量")
     private let qualitySlider = NSSlider(value: 88, minValue: 10, maxValue: 100, target: nil, action: nil)
     private let qualityValueLabel = NSTextField(labelWithString: "88%")
+    private let qualityHintLabel = NSTextField(labelWithString: "无损格式")
     private let resizeSwitch = GotooToggleSwitch(isOn: false)
+    private let maxDimLbl = NSTextField(labelWithString: "最大边长 (px)")
     private let maxDimField = GotooCapsuleTextField(frame: .zero)
     private let progressText = NSTextField(labelWithString: "")
     private let convertBtn = GotooPillButton(title: "开始转换", style: .accent)
@@ -567,56 +862,65 @@ public final class ConvertImageWindowController: NSWindowController {
         formCard.frame = NSRect(x: 16, y: 58, width: W - 32, height: 190)
         content.addSubview(formCard)
 
-        func addLabel(_ title: String, y: CGFloat) {
-            let l = NSTextField(labelWithString: title)
-            l.font = DesignTokens.fontSmall(11.5)
-            l.textColor = theme.inkSecondary
-            l.alignment = .right
-            l.frame = NSRect(x: 24, y: y + 3, width: 82, height: 16)
-            content.addSubview(l)
+        func addLabel(_ label: NSTextField, y: CGFloat) {
+            label.font = DesignTokens.fontSmall(11.5)
+            label.textColor = theme.inkSecondary
+            label.alignment = .left
+            label.frame = NSRect(x: 28, y: y + 3, width: 72, height: 16)
+            content.addSubview(label)
         }
 
-        addLabel("输出格式", y: 210)
+        let fmtLbl = NSTextField(labelWithString: "输出格式")
+        addLabel(fmtLbl, y: 210)
         formatPopUp.setItems(ImageOutputFormat.allCases.map(\.rawValue), selectedIndex: 0)
         formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
-        formatPopUp.frame = NSRect(x: 116, y: 205, width: 204, height: 26)
+        formatPopUp.frame = NSRect(x: 108, y: 205, width: W - 136, height: 26)
         content.addSubview(formatPopUp)
 
-        addLabel("压缩质量", y: 170)
+        addLabel(qualityTitleLabel, y: 170)
+        qualitySlider.trackFillColor = theme.accent
         qualitySlider.target = self
         qualitySlider.action = #selector(sliderChanged)
-        qualitySlider.frame = NSRect(x: 116, y: 168, width: 240, height: 20)
+        qualitySlider.frame = NSRect(x: 108, y: 168, width: W - 196, height: 20)
         content.addSubview(qualitySlider)
 
         qualityValueLabel.font = DesignTokens.fontMonoDigits(11.5)
+        qualityValueLabel.alignment = .right
         qualityValueLabel.textColor = theme.inkPrimary
-        qualityValueLabel.frame = NSRect(x: 364, y: 170, width: 50, height: 16)
+        qualityValueLabel.frame = NSRect(x: W - 82, y: 170, width: 54, height: 16)
         content.addSubview(qualityValueLabel)
 
-        addLabel("限制尺寸", y: 131)
-        resizeSwitch.frame = NSRect(x: 116, y: 131, width: 34, height: 19)
+        qualityHintLabel.font = DesignTokens.fontSmall(10.5)
+        qualityHintLabel.alignment = .right
+        qualityHintLabel.textColor = theme.inkTertiary
+        qualityHintLabel.frame = NSRect(x: W - 110, y: 170, width: 82, height: 16)
+        content.addSubview(qualityHintLabel)
+
+        let resizeLbl = NSTextField(labelWithString: "限制尺寸")
+        addLabel(resizeLbl, y: 131)
+        resizeSwitch.frame = NSRect(x: 108, y: 131, width: 34, height: 19)
         resizeSwitch.onToggle = { [weak self] on in
             self?.maxDimField.isEnabled = on
+            self?.maxDimLbl.textColor = on ? AppState.shared.resolvedTheme.inkPrimary : AppState.shared.resolvedTheme.inkTertiary
         }
         content.addSubview(resizeSwitch)
 
-        let maxDimLbl = NSTextField(labelWithString: "最大边长 (px)")
         maxDimLbl.font = DesignTokens.fontSmall(11.5)
-        maxDimLbl.textColor = theme.inkPrimary
-        maxDimLbl.frame = NSRect(x: 158, y: 132, width: 92, height: 16)
+        maxDimLbl.textColor = theme.inkTertiary
+        maxDimLbl.frame = NSRect(x: 152, y: 132, width: 92, height: 16)
         content.addSubview(maxDimLbl)
 
         maxDimField.stringValue = "1920"
         maxDimField.font = DesignTokens.fontMonoDigits(12)
         maxDimField.isEnabled = false
-        maxDimField.frame = NSRect(x: 256, y: 128, width: 88, height: 25)
+        maxDimField.frame = NSRect(x: W - 116, y: 128, width: 88, height: 25)
         maxDimField.onSubmit = { [weak self] _ in self?.startConvert() }
         content.addSubview(maxDimField)
 
-        let note = NSTextField(wrappingLabelWithString: "转换后的文件将保存在原目录并自动避免重名覆盖，使用系统 ImageIO 硬件加速管线完成。")
+        let note = NSTextField(wrappingLabelWithString: "转换后的文件将保存在原目录并自动避免重名覆盖。")
         note.font = DesignTokens.fontSmall(11)
         note.textColor = theme.inkTertiary
-        note.frame = NSRect(x: 28, y: 74, width: W - 56, height: 34)
+        note.frame = NSRect(x: 28, y: 74, width: W - 56, height: 32)
         content.addSubview(note)
 
         progressText.font = DesignTokens.fontSmall(11.5)
@@ -640,10 +944,14 @@ public final class ConvertImageWindowController: NSWindowController {
     }
 
     @objc private func formatChanged() {
+        let theme = AppState.shared.resolvedTheme
         let fmt = selectedFormat
         let enabled = fmt.supportsQuality
         qualitySlider.isEnabled = enabled
-        qualityValueLabel.alphaValue = enabled ? 1.0 : 0.45
+        qualitySlider.trackFillColor = enabled ? theme.accent : theme.hairline
+        qualityTitleLabel.textColor = enabled ? theme.inkSecondary : theme.inkTertiary
+        qualityValueLabel.isHidden = !enabled
+        qualityHintLabel.isHidden = enabled
     }
 
     @objc private func sliderChanged() {
