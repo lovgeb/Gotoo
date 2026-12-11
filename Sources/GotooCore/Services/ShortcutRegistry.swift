@@ -78,6 +78,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case openTerminal
     case calcHash
     case folderSync
+    case ejectAllAppDiskImages
     case aiOrganize
     case aiDedupe
     case aiAutoInbox
@@ -289,6 +290,7 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .openTerminal, title: "在当前目录打开终端", category: "工具", defaultBinding: KeyBinding(key: "`", modifiers: [.control])),
         ShortcutDescriptor(action: .calcHash, title: "计算文件哈希值", category: "工具", defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .folderSync, title: "文件夹同步工作室…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option, .shift])),
+        ShortcutDescriptor(action: .ejectAllAppDiskImages, title: "推出临时磁盘", category: "工具", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .shift])),
 
         // GotooAI
         ShortcutDescriptor(action: .aiOrganize, title: "AI 整理当前目录", category: "AI 引擎", defaultBinding: KeyBinding(key: "o", modifiers: [.command, .option])),

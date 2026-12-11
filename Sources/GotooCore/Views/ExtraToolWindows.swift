@@ -192,9 +192,10 @@ public final class FileInfoWindowController: NSWindowController {
             let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
             dot.isBordered = false
             dot.toolTip = "标记为「\(pair.name)」"
+            dot.setAccessibilityLabel("标记为「\(pair.name)」")
             dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
             dot.image = circleImage(color: pair.color, size: 15)
-            dot.frame = NSRect(x: tx, y: y + 3, width: 18, height: 18)
+            dot.frame = NSRect(x: tx, y: y + 2, width: 20, height: 20)
             content.addSubview(dot)
             tx += 24
         }
@@ -427,10 +428,11 @@ public final class FileInfoWindowController: NSWindowController {
             let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
             dot.isBordered = false
             dot.toolTip = "批量标记为「\(pair.name)」"
+            dot.setAccessibilityLabel("批量标记为「\(pair.name)」")
             dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
             dot.image = circleImage(color: pair.color, size: 15)
             dot.isEnabled = !localEntries.isEmpty
-            dot.frame = NSRect(x: tx, y: tagRowY + 3, width: 18, height: 18)
+            dot.frame = NSRect(x: tx, y: tagRowY + 2, width: 20, height: 20)
             content.addSubview(dot)
             tx += 24
         }

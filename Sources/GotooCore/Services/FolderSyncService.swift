@@ -59,8 +59,17 @@ public struct FolderSyncItem: Identifiable, Hashable, Sendable {
 public struct FolderSyncExecutionResult: Sendable {
     public let succeeded: Int
     public let failed: Int
+    public let cancelled: Bool
     public let errors: [String]
     public let transactionID: UUID?
+
+    public init(succeeded: Int, failed: Int, cancelled: Bool = false, errors: [String], transactionID: UUID?) {
+        self.succeeded = succeeded
+        self.failed = failed
+        self.cancelled = cancelled
+        self.errors = errors
+        self.transactionID = transactionID
+    }
 }
 
 public enum FolderSyncService {
@@ -73,16 +82,21 @@ public enum FolderSyncService {
     public static func scan(
         leftRoot: URL,
         rightRoot: URL,
-        options: FolderSyncOptions
+        options: FolderSyncOptions,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> [FolderSyncItem] {
-        let leftFiles = collectSnapshots(under: leftRoot, options: options)
-        let rightFiles = collectSnapshots(under: rightRoot, options: options)
+        if isCancelled() { return [] }
+        let leftFiles = collectSnapshots(under: leftRoot, options: options, isCancelled: isCancelled)
+        if isCancelled() { return [] }
+        let rightFiles = collectSnapshots(under: rightRoot, options: options, isCancelled: isCancelled)
+        if isCancelled() { return [] }
         let allPaths = Set(leftFiles.keys).union(rightFiles.keys).sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
 
         var items: [FolderSyncItem] = []
         for rel in allPaths {
+            if isCancelled() { return [] }
             let lSnap = leftFiles[rel]
             let rSnap = rightFiles[rel]
 
@@ -178,7 +192,8 @@ public enum FolderSyncService {
         items: [FolderSyncItem],
         leftRoot: URL,
         rightRoot: URL,
-        journal: TransactionJournal? = nil
+        journal: TransactionJournal? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> FolderSyncExecutionResult {
         let fm = FileManager.default
         let active = items.filter { $0.isIncluded && $0.action != .skip }
@@ -186,9 +201,14 @@ public enum FolderSyncService {
         var ops: [TransactionOpRecord] = []
         var succeeded = 0
         var failed = 0
+        var wasCancelled = false
         var errors: [String] = []
 
         for item in active {
+            if isCancelled() {
+                wasCancelled = true
+                break
+            }
             let leftURL = leftRoot.appendingPathComponent(item.relativePath)
             let rightURL = rightRoot.appendingPathComponent(item.relativePath)
 
@@ -200,7 +220,8 @@ public enum FolderSyncService {
                     relativePath: item.relativePath,
                     txID: txID,
                     ops: &ops,
-                    fm: fm
+                    fm: fm,
+                    isCancelled: isCancelled
                 ) {
                 case .success:
                     succeeded += 1
@@ -216,7 +237,8 @@ public enum FolderSyncService {
                     relativePath: item.relativePath,
                     txID: txID,
                     ops: &ops,
-                    fm: fm
+                    fm: fm,
+                    isCancelled: isCancelled
                 ) {
                 case .success:
                     succeeded += 1
@@ -282,7 +304,7 @@ public enum FolderSyncService {
             }
         }
 
-        return FolderSyncExecutionResult(succeeded: succeeded, failed: failed, errors: errors, transactionID: recordedID)
+        return FolderSyncExecutionResult(succeeded: succeeded, failed: failed, cancelled: wasCancelled, errors: errors, transactionID: recordedID)
     }
 
     private static func copyWithOverwriteSafety(
@@ -291,7 +313,8 @@ public enum FolderSyncService {
         relativePath: String,
         txID: UUID,
         ops: inout [TransactionOpRecord],
-        fm: FileManager
+        fm: FileManager,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
         if FileService.isSameFile(sourceURL, targetURL) {
             return .success(())
@@ -304,7 +327,7 @@ public enum FolderSyncService {
         }
 
         let stagingURL = targetParent.appendingPathComponent(".gotoo-sync-stage-\(UUID().uuidString)")
-        switch FileService.copyFileStreaming(from: sourceURL, to: stagingURL, isCancelled: { false }, onChunk: { _ in }) {
+        switch FileService.copyFileStreaming(from: sourceURL, to: stagingURL, isCancelled: isCancelled, onChunk: { _ in }) {
         case .success:
             break
         case .failure(let err):
@@ -347,7 +370,11 @@ public enum FolderSyncService {
         return .success(())
     }
 
-    private static func collectSnapshots(under root: URL, options: FolderSyncOptions) -> [String: FileSnapshot] {
+    private static func collectSnapshots(
+        under root: URL,
+        options: FolderSyncOptions,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) -> [String: FileSnapshot] {
         let fm = FileManager.default
         let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL
         var isDir: ObjCBool = false
@@ -371,6 +398,7 @@ public enum FolderSyncService {
 
         var map: [String: FileSnapshot] = [:]
         while let url = enumerator.nextObject() as? URL {
+            if isCancelled() { return [:] }
             let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
             if rv?.isSymbolicLink == true { continue }
             if rv?.isDirectory == true { continue }

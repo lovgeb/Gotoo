@@ -15,6 +15,7 @@ public final class TerminalPTYSession: @unchecked Sendable {
     private var readSource: DispatchSourceRead?
     private var _isRunning = false
     private let readQueue = DispatchQueue(label: "com.gotoo.terminal.pty", qos: .userInteractive)
+    private let writeQueue = DispatchQueue(label: "com.gotoo.terminal.pty.write", qos: .userInteractive)
 
     public init() {}
 
@@ -148,25 +149,28 @@ public final class TerminalPTYSession: @unchecked Sendable {
 
     public func write(_ data: Data) {
         guard !data.isEmpty else { return }
-        let fd = lock.withLock { _isRunning ? masterFD : -1 }
-        guard fd >= 0 else { return }
+        writeQueue.async { [weak self] in
+            guard let self else { return }
+            let fd = self.lock.withLock { self._isRunning ? self.masterFD : -1 }
+            guard fd >= 0 else { return }
 
-        data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return }
-            var offset = 0
-            var retries = 0
-            while offset < rawBuffer.count {
-                let remaining = rawBuffer.count - offset
-                let n = Darwin.write(fd, base.advanced(by: offset), remaining)
-                if n > 0 {
-                    offset += n
-                    retries = 0
-                } else if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-                    retries += 1
-                    if retries > 64 { break }
-                    usleep(500)
-                } else {
-                    break
+            data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var offset = 0
+                var retries = 0
+                while offset < rawBuffer.count {
+                    let remaining = rawBuffer.count - offset
+                    let n = Darwin.write(fd, base.advanced(by: offset), remaining)
+                    if n > 0 {
+                        offset += n
+                        retries = 0
+                    } else if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                        retries += 1
+                        if retries > 64 { break }
+                        usleep(500)
+                    } else {
+                        break
+                    }
                 }
             }
         }
@@ -204,13 +208,15 @@ public final class TerminalPTYSession: @unchecked Sendable {
             let pid = snapshot.pid
             DispatchQueue.global(qos: .utility).async {
                 var status: Int32 = 0
-                let r = waitpid(pid, &status, WNOHANG)
-                if r == 0 {
+                if waitpid(pid, &status, WNOHANG) == 0 {
                     usleep(120_000)
                     if waitpid(pid, &status, WNOHANG) == 0 {
                         _ = kill(-pid, SIGTERM)
-                        usleep(60_000)
-                        _ = waitpid(pid, &status, WNOHANG)
+                        usleep(80_000)
+                        if waitpid(pid, &status, WNOHANG) == 0 {
+                            _ = kill(-pid, SIGKILL)
+                            _ = waitpid(pid, &status, 0)
+                        }
                     }
                 }
             }
@@ -270,20 +276,26 @@ public final class TerminalPTYSession: @unchecked Sendable {
         guard snapshot.shouldNotify else { return }
         snapshot.source?.cancel()
 
-        var exitCode: Int32 = 0
-        if snapshot.pid > 0 {
-            var status: Int32 = 0
-            if waitpid(snapshot.pid, &status, WNOHANG) == 0 {
-                usleep(20_000)
-                _ = waitpid(snapshot.pid, &status, WNOHANG)
+        let exitCallback = onExit
+        let pid = snapshot.pid
+        if pid > 0 {
+            DispatchQueue.global(qos: .utility).async {
+                var status: Int32 = 0
+                if waitpid(pid, &status, WNOHANG) == 0 {
+                    usleep(20_000)
+                    _ = waitpid(pid, &status, WNOHANG)
+                }
+                let exitCode: Int32
+                if (status & 0x7f) == 0 {
+                    exitCode = (status >> 8) & 0xff
+                } else {
+                    exitCode = 128 + (status & 0x7f)
+                }
+                exitCallback?(exitCode)
             }
-            if (status & 0x7f) == 0 {
-                exitCode = (status >> 8) & 0xff
-            } else {
-                exitCode = 128 + (status & 0x7f)
-            }
+        } else {
+            exitCallback?(0)
         }
-        onExit?(exitCode)
     }
 }
 
@@ -395,7 +407,11 @@ public final class TerminalScreenBuffer {
     public var onTitleChanged: ((String) -> Void)?
     public var onDirectoryChanged: ((URL) -> Void)?
 
-    public private(set) var scrollback: [[TerminalCell]] = []
+    private var scrollbackStorage: [[TerminalCell]] = []
+    private var scrollbackHead: Int = 0
+    public var scrollback: [[TerminalCell]] {
+        scrollbackHead == 0 ? scrollbackStorage : Array(scrollbackStorage[scrollbackHead...])
+    }
     public private(set) var grid: [[TerminalCell]]
     private var altGrid: [[TerminalCell]]
 
@@ -438,7 +454,8 @@ public final class TerminalScreenBuffer {
     }
 
     public var totalLineCount: Int {
-        usingAlternateScreen ? rows : (scrollback.count + rows)
+        let sbCount = scrollbackStorage.count - scrollbackHead
+        return usingAlternateScreen ? rows : (sbCount + rows)
     }
 
     public func rowCells(atCombinedIndex index: Int) -> [TerminalCell] {
@@ -446,17 +463,19 @@ public final class TerminalScreenBuffer {
             guard index >= 0, index < grid.count else { return [] }
             return grid[index]
         }
-        if index < scrollback.count {
-            return index >= 0 ? scrollback[index] : []
+        let sbCount = scrollbackStorage.count - scrollbackHead
+        if index < sbCount {
+            return index >= 0 ? scrollbackStorage[scrollbackHead + index] : []
         }
-        let gridIdx = index - scrollback.count
+        let gridIdx = index - sbCount
         guard gridIdx >= 0, gridIdx < grid.count else { return [] }
         return grid[gridIdx]
     }
 
     public func clearScreenAndScrollback() {
         if !usingAlternateScreen {
-            scrollback.removeAll(keepingCapacity: false)
+            scrollbackStorage.removeAll(keepingCapacity: false)
+            scrollbackHead = 0
         }
         grid = Self.makeGrid(cols: cols, rows: rows)
         cursorRow = 0
@@ -1134,10 +1153,15 @@ public final class TerminalScreenBuffer {
 
         if pushScrollback {
             for r in t..<(t + count) {
-                scrollback.append(grid[r])
+                scrollbackStorage.append(grid[r])
             }
-            if scrollback.count > maxScrollback + 200 {
-                scrollback.removeFirst(scrollback.count - maxScrollback)
+            let sbCount = scrollbackStorage.count - scrollbackHead
+            if sbCount > maxScrollback {
+                scrollbackHead += (sbCount - maxScrollback)
+                if scrollbackHead >= 512 && scrollbackHead * 2 >= scrollbackStorage.count {
+                    scrollbackStorage.removeFirst(scrollbackHead)
+                    scrollbackHead = 0
+                }
             }
         }
 
@@ -1193,7 +1217,8 @@ public final class TerminalScreenBuffer {
         case 3:
             grid = Self.makeGrid(cols: cols, rows: rows, template: blankCellWithCurrentBG())
             if !usingAlternateScreen {
-                scrollback.removeAll(keepingCapacity: false)
+                scrollbackStorage.removeAll(keepingCapacity: false)
+                scrollbackHead = 0
             }
         default:
             break

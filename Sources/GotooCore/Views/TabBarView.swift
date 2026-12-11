@@ -25,6 +25,13 @@ public final class TabBarView: NSView {
     private var hoveredKey: String = ""
     private var dragStartIndex: Int?
     private var dropTargetTabID: UUID?
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        needsDisplay = true
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -130,8 +137,8 @@ public final class TabBarView: NSView {
     private func hoverStateKey(at pt: NSPoint) -> String {
         if plusRect.contains(pt) { return "plus" }
         for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) {
-            let closeRect = NSRect(x: item.rect.maxX - 20, y: item.rect.midY - 8, width: 16, height: 16)
-            return closeRect.contains(pt) ? "close-\(idx)" : "tab-\(idx)"
+            let closeHitRect = NSRect(x: item.rect.maxX - 22, y: item.rect.midY - 10, width: 20, height: 20)
+            return closeHitRect.contains(pt) ? "close-\(idx)" : "tab-\(idx)"
         }
         return ""
     }
@@ -181,10 +188,37 @@ public final class TabBarView: NSView {
                 pill.fill()
             }
 
-            // 多窗格小指示器或固定图钉
-            var textStartX = rect.minX + 10
+            let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+
+            // 预留多窗格小指示器或固定图钉宽度，先绘制标题以取得光学中线后再统一对齐图标
+            let iconLeadingX = rect.minX + 10
+            var textStartX = iconLeadingX
+            var layoutIconW: CGFloat = 0
             if tab.isPinned {
-                let pinRect = NSRect(x: textStartX - 1, y: rect.midY - 6, width: 11, height: 12)
+                textStartX += 13
+            } else if tab.layout != .single,
+                      let styled = GotooSymbolMetrics.configuredImage(tab.layout.symbol, pointSize: 10, weight: .medium) {
+                layoutIconW = max(10, GotooSymbolMetrics.inkBounds(for: tab.layout.symbol, pointSize: 10, weight: .medium, image: styled).width)
+                textStartX += layoutIconW + 5
+            }
+
+            let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
+            let textEndX = showClose ? (rect.maxX - 22) : (rect.maxX - 8)
+            let typeScale = DesignTokens.typography(for: typographyTier)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
+                .foregroundColor: isActive ? theme.inkPrimary : theme.inkSecondary,
+            ]
+            let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+                tab.displayTitle,
+                attributes: attrs,
+                in: NSRect(x: textStartX, y: rect.minY, width: max(16, textEndX - textStartX), height: rect.height),
+                isFlipped: false,
+                backingScale: scale
+            )
+
+            if tab.isPinned {
+                let pinRect = NSRect(x: iconLeadingX - 1, y: textMidY - 6, width: 11, height: 12)
                 GotooSymbolMetrics.drawCenteredSymbol(
                     "pin.fill",
                     pointSize: 8.5,
@@ -192,40 +226,25 @@ public final class TabBarView: NSView {
                     tint: theme.accent,
                     in: pinRect,
                     accessibilityDescription: "已固定",
-                    backingScale: window?.backingScaleFactor ?? 2.0,
+                    backingScale: scale,
                     isFlipped: false
                 )
-                textStartX += 13
-            } else if tab.layout != .single {
-                if let styled = GotooSymbolMetrics.configuredImage(tab.layout.symbol, pointSize: 10, weight: .medium) {
-                    let tint = isActive ? theme.accent : theme.inkTertiary
-                    let imgSz = styled.size
-                    let tinted = NSImage(size: imgSz, flipped: false) { r in
-                        tint.set()
-                        r.fill()
-                        styled.draw(in: r, from: .zero, operation: .destinationIn, fraction: 1)
-                        return true
-                    }
-                    tinted.draw(in: NSRect(x: textStartX, y: rect.midY - imgSz.height / 2, width: imgSz.width, height: imgSz.height))
-                    textStartX += imgSz.width + 5
-                }
+            } else if tab.layout != .single, layoutIconW > 0 {
+                let layoutRect = NSRect(x: iconLeadingX, y: textMidY - rect.height / 2, width: layoutIconW, height: rect.height)
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    tab.layout.symbol,
+                    pointSize: 10,
+                    weight: .medium,
+                    tint: isActive ? theme.accent : theme.inkTertiary,
+                    in: layoutRect,
+                    accessibilityDescription: tab.layout.rawValue,
+                    backingScale: scale,
+                    isFlipped: false
+                )
             }
 
-            let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
-            let textEndX = showClose ? (rect.maxX - 22) : (rect.maxX - 8)
-            let titleRect = NSRect(x: textStartX, y: rect.midY - 7.5, width: max(16, textEndX - textStartX), height: 15)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: isActive ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5),
-                .foregroundColor: isActive ? theme.inkPrimary : theme.inkSecondary,
-            ]
-            (tab.displayTitle as NSString).draw(
-                with: titleRect,
-                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                attributes: attrs
-            )
-
             if showClose {
-                let closeRect = NSRect(x: rect.maxX - 20, y: rect.midY - 8, width: 16, height: 16)
+                let closeRect = NSRect(x: rect.maxX - 20, y: textMidY - 8, width: 16, height: 16)
                 let closeHover = hoverPoint.map { closeRect.contains($0) } ?? false
                 if closeHover {
                     theme.controlPressed.setFill()
@@ -238,7 +257,7 @@ public final class TabBarView: NSView {
                     tint: theme.inkSecondary,
                     in: closeRect,
                     accessibilityDescription: "关闭标签",
-                    backingScale: window?.backingScaleFactor ?? 2.0,
+                    backingScale: scale,
                     isFlipped: false
                 )
             }
@@ -271,7 +290,7 @@ public final class TabBarView: NSView {
         }
         for (index, item) in tabRects.enumerated() where item.rect.contains(pt) {
             guard let tab = tabs[safe: index] else { return }
-            let closeRect = NSRect(x: item.rect.maxX - 22, y: item.rect.minY, width: 22, height: item.rect.height)
+            let closeRect = NSRect(x: item.rect.maxX - 22, y: item.rect.midY - 10, width: 20, height: 20)
             if closeRect.contains(pt) && !tab.isPinned && tabs.count > 1 {
                 onCloseTab?(tab.id)
                 return

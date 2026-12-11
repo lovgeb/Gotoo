@@ -36,6 +36,7 @@ public final class PaneView: NSView {
     public var onStashEntries: (([FileEntry]) -> Void)?
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
+    public var onNavigateToSidebar: ((UUID) -> Bool)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -108,6 +109,10 @@ public final class PaneView: NSView {
         browserView.onRequestSpatialRelations = { [weak self] entry, dir in
             guard let self else { return }
             self.onRequestSpatialRelations?(self.paneID, entry, dir)
+        }
+        browserView.onNavigateToSidebar = { [weak self] in
+            guard let self else { return false }
+            return self.onNavigateToSidebar?(self.paneID) ?? false
         }
 
         watcher.onChange = { [weak self] in
@@ -306,6 +311,11 @@ public final class PaneView: NSView {
         applyLocationRingAppearance()
     }
 
+    public func setTypographyTier(_ tier: TypographyTier) {
+        header.setTypographyTier(tier)
+        browserView.setTypographyTier(tier)
+    }
+
     public func refreshWindowFocusState() {
         browserView.refreshWindowFocusState()
     }
@@ -344,8 +354,8 @@ public final class PaneHeaderBar: NSView {
     private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "窗格后退 (⌘[)")
     private let fwdBtn = IconToolButton(symbol: "chevron.right", tooltip: "窗格前进 (⌘])")
     private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级 (⌘↑)")
-    private let pathLabel = NSTextField(labelWithString: "")
-    private let syncBadge = NSTextField(labelWithString: "同步")
+    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel("", lineBreakMode: .byTruncatingHead)
+    private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
     private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
@@ -383,6 +393,13 @@ public final class PaneHeaderBar: NSView {
             btn.needsDisplay = true
         }
         needsDisplay = true
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        let scale = DesignTokens.typography(for: tier)
+        pathLabel.font = scale.metaFont
+        syncBadge.font = scale.microFont
+        needsLayout = true
     }
 
     public func updateLocationAppearance(colorHex: String?, isExternalOrRemote: Bool) {
@@ -461,11 +478,11 @@ public final class PaneHeaderBar: NSView {
             }
             if syncOn {
                 rx -= 30
-                syncBadge.frame = NSRect(x: rx, y: (h - 14) / 2, width: 26, height: 14)
+                syncBadge.frame = NSRect(x: rx, y: 0, width: 26, height: h)
             }
         }
         let dotOffset: CGFloat = isExternalOrRemoteLocation ? 12 : 0
-        pathLabel.frame = NSRect(x: x + 4 + dotOffset, y: (h - 14) / 2, width: max(40, rx - x - 8 - dotOffset), height: 14)
+        pathLabel.frame = NSRect(x: x + 4 + dotOffset, y: 0, width: max(40, rx - x - 8 - dotOffset), height: h)
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -492,7 +509,7 @@ public final class PaneHeaderBar: NSView {
     }
 }
 
-/// 统一工作区多窗格容器（使用 GotooCanvasSplitView 实现 1 / 垂直2 / 水平2 / 三分屏（上一下二 / 上二下一） / 四分屏 可拖拽圆角卡片布局 + 最大化）。
+/// 统一工作区多窗格容器（使用 GotooCanvasSplitView 实现 1 / 垂直2 / 水平2 / 三分屏（左一右二 / 左二右一 / 上一下二 / 上二下一） / 四分屏 可拖拽圆角卡片布局 + 最大化）。
 @MainActor
 public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
 
@@ -501,12 +518,20 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     public private(set) var maximizedPaneID: UUID?
 
     private var rootSplit: NSSplitView?
-    private var topSplit: NSSplitView?
-    private var bottomSplit: NSSplitView?
+    private var secondarySplits: [NSSplitView] = []
     private var layoutSignature: String = ""
     private var needsInitialDividerBalance = false
     private var hasSidebar = true
     private var hasPreview = true
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        for pv in paneViews.values {
+            pv.setTypographyTier(tier)
+        }
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -520,7 +545,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         let leftPad: CGFloat = hasSidebar ? 4 : DesignTokens.windowEdgeMargin
         let rightPad: CGFloat = hasPreview ? 0 : DesignTokens.windowEdgeMargin
         let topPad: CGFloat = 2
-        let bottomPad: CGFloat = 8
+        let bottomPad: CGFloat = 2
         return NSRect(
             x: leftPad,
             y: bottomPad,
@@ -549,22 +574,23 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             let pos = floor((total - rootSplit.dividerThickness) / 2)
             rootSplit.setPosition(pos, ofDividerAt: 0)
         }
-        if let topSplit {
-            topSplit.adjustSubviews()
-            topSplit.setPosition(floor((gridFrame.width - topSplit.dividerThickness) / 2), ofDividerAt: 0)
-        }
-        if let bottomSplit {
-            bottomSplit.adjustSubviews()
-            bottomSplit.setPosition(floor((gridFrame.width - bottomSplit.dividerThickness) / 2), ofDividerAt: 0)
+        for subSplit in secondarySplits {
+            subSplit.adjustSubviews()
+            let total = subSplit.isVertical ? gridFrame.width : gridFrame.height
+            subSplit.setPosition(floor((total - subSplit.dividerThickness) / 2), ofDividerAt: 0)
         }
     }
 
     public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        proposedMinimumPosition + 160
+        let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
+        guard total >= 320 else { return proposedMinimumPosition }
+        return min(proposedMinimumPosition + 160, max(proposedMinimumPosition, total - 160))
     }
 
     public func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        max(160, proposedMaximumPosition - 160)
+        let total = splitView.isVertical ? splitView.bounds.width : splitView.bounds.height
+        guard total >= 320 else { return proposedMaximumPosition }
+        return max(min(proposedMaximumPosition, 160), proposedMaximumPosition - 160)
     }
 
     public func toggleMaximize(paneID: UUID) {
@@ -657,8 +683,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
         subviews.forEach { $0.removeFromSuperview() }
         rootSplit = nil
-        topSplit = nil
-        bottomSplit = nil
+        secondarySplits.removeAll()
 
         let gridFrame = contentInsetFrame
         if let maxID = maximizedPaneID, let maxView = paneViews[maxID] {
@@ -692,7 +717,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             rootSplit = split
             needsInitialDividerBalance = true
             split.adjustSubviews()
-            split.setPosition(floor(w / 2), ofDividerAt: 0)
+            split.setPosition(floor((w - split.dividerThickness) / 2), ofDividerAt: 0)
 
         case .horizontal:
             guard orderedViews.count >= 2 else { return }
@@ -709,7 +734,67 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             rootSplit = split
             needsInitialDividerBalance = true
             split.adjustSubviews()
-            split.setPosition(floor(h / 2), ofDividerAt: 0)
+            split.setPosition(floor((h - split.dividerThickness) / 2), ofDividerAt: 0)
+
+        case .leftOneRightTwo:
+            guard orderedViews.count >= 3 else { return }
+            let w = max(320, gridFrame.width)
+            let h = max(200, gridFrame.height)
+            let halfW = floor(w / 2)
+            let halfH = floor(h / 2)
+            orderedViews[0].frame = NSRect(x: 0, y: 0, width: halfW, height: h)
+            orderedViews[1].frame = NSRect(x: 0, y: 0, width: ceil(w / 2), height: halfH)
+            orderedViews[2].frame = NSRect(x: 0, y: halfH + 1, width: ceil(w / 2), height: ceil(h / 2))
+
+            let right = makeSplitView(vertical: false)
+            right.frame = NSRect(x: halfW + 1, y: 0, width: ceil(w / 2), height: h)
+            right.addArrangedSubview(orderedViews[1])
+            right.addArrangedSubview(orderedViews[2])
+
+            let outer = makeSplitView(vertical: true)
+            outer.addArrangedSubview(orderedViews[0])
+            outer.addArrangedSubview(right)
+            outer.frame = gridFrame
+            outer.autoresizingMask = [.width, .height]
+            addSubview(outer)
+
+            rootSplit = outer
+            secondarySplits = [right]
+            needsInitialDividerBalance = true
+            outer.adjustSubviews()
+            outer.setPosition(floor((w - outer.dividerThickness) / 2), ofDividerAt: 0)
+            right.adjustSubviews()
+            right.setPosition(floor((h - right.dividerThickness) / 2), ofDividerAt: 0)
+
+        case .leftTwoRightOne:
+            guard orderedViews.count >= 3 else { return }
+            let w = max(320, gridFrame.width)
+            let h = max(200, gridFrame.height)
+            let halfW = floor(w / 2)
+            let halfH = floor(h / 2)
+            orderedViews[0].frame = NSRect(x: 0, y: 0, width: halfW, height: halfH)
+            orderedViews[1].frame = NSRect(x: 0, y: halfH + 1, width: halfW, height: ceil(h / 2))
+            orderedViews[2].frame = NSRect(x: halfW + 1, y: 0, width: ceil(w / 2), height: h)
+
+            let left = makeSplitView(vertical: false)
+            left.frame = NSRect(x: 0, y: 0, width: halfW, height: h)
+            left.addArrangedSubview(orderedViews[0])
+            left.addArrangedSubview(orderedViews[1])
+
+            let outer = makeSplitView(vertical: true)
+            outer.addArrangedSubview(left)
+            outer.addArrangedSubview(orderedViews[2])
+            outer.frame = gridFrame
+            outer.autoresizingMask = [.width, .height]
+            addSubview(outer)
+
+            rootSplit = outer
+            secondarySplits = [left]
+            needsInitialDividerBalance = true
+            outer.adjustSubviews()
+            outer.setPosition(floor((w - outer.dividerThickness) / 2), ofDividerAt: 0)
+            left.adjustSubviews()
+            left.setPosition(floor((h - left.dividerThickness) / 2), ofDividerAt: 0)
 
         case .topOneBottomTwo:
             guard orderedViews.count >= 3 else { return }
@@ -734,8 +819,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             addSubview(outer)
 
             rootSplit = outer
-            topSplit = nil
-            bottomSplit = bottom
+            secondarySplits = [bottom]
             needsInitialDividerBalance = true
             outer.adjustSubviews()
             outer.setPosition(floor((h - outer.dividerThickness) / 2), ofDividerAt: 0)
@@ -765,8 +849,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             addSubview(outer)
 
             rootSplit = outer
-            topSplit = top
-            bottomSplit = nil
+            secondarySplits = [top]
             needsInitialDividerBalance = true
             outer.adjustSubviews()
             outer.setPosition(floor((h - outer.dividerThickness) / 2), ofDividerAt: 0)
@@ -800,15 +883,14 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             addSubview(outer)
 
             rootSplit = outer
-            topSplit = top
-            bottomSplit = bottom
+            secondarySplits = [top, bottom]
             needsInitialDividerBalance = true
             outer.adjustSubviews()
-            outer.setPosition(halfH, ofDividerAt: 0)
+            outer.setPosition(floor((h - outer.dividerThickness) / 2), ofDividerAt: 0)
             top.adjustSubviews()
-            top.setPosition(halfW, ofDividerAt: 0)
+            top.setPosition(floor((w - top.dividerThickness) / 2), ofDividerAt: 0)
             bottom.adjustSubviews()
-            bottom.setPosition(halfW, ofDividerAt: 0)
+            bottom.setPosition(floor((w - bottom.dividerThickness) / 2), ofDividerAt: 0)
         }
     }
 
@@ -850,6 +932,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onStashEntries = { [weak self] ents in self?.paneActionProxy?.onStashEntries?(ents) }
         pv.onMaterializeCluster = { [weak self] pid, cl, dir in self?.paneActionProxy?.onMaterializeCluster?(pid, cl, dir) }
         pv.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.paneActionProxy?.onRequestSpatialRelations?(pid, entry, dir) }
+        pv.onNavigateToSidebar = { [weak self] pid in self?.paneActionProxy?.onNavigateToSidebar?(pid) ?? false }
+        pv.setTypographyTier(typographyTier)
         return pv
     }
 }
@@ -884,6 +968,7 @@ public final class PaneViewActionProxy {
     public var onStashEntries: (([FileEntry]) -> Void)?
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
+    public var onNavigateToSidebar: ((UUID) -> Bool)?
 
     public init() {}
 }

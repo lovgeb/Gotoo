@@ -3,7 +3,17 @@ import GotooAI
 
 /// 文件夹同步工作室窗口（单向镜像更新 / 双向合并同步，预览差异并支持逐行勾选与操作覆写）。
 @MainActor
-public final class FolderSyncWindowController: NSWindowController {
+public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate {
+
+    private final class CancelToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        func cancel() { lock.withLock { cancelled = true } }
+    }
+
+    private var activeScanToken: CancelToken?
+    private var activeExecuteToken: CancelToken?
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
 
@@ -52,6 +62,7 @@ public final class FolderSyncWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 420)
         super.init(window: window)
+        window.delegate = self
         buildUI()
         rescan()
     }
@@ -66,6 +77,10 @@ public final class FolderSyncWindowController: NSWindowController {
     }
 
     public func rescan() {
+        activeScanToken?.cancel()
+        let token = CancelToken()
+        activeScanToken = token
+
         updatePathLabels()
         let rawPatterns = excludeField.stringValue
             .split(separator: ",")
@@ -78,9 +93,30 @@ public final class FolderSyncWindowController: NSWindowController {
             deleteExtraneous: (mode == .twoWay) ? false : deleteExtraneous,
             excludePatterns: excludePatterns
         )
-        items = FolderSyncService.scan(leftRoot: leftURL, rightRoot: rightURL, options: options)
-        tableView.reloadData()
-        updateSummary()
+        let left = leftURL
+        let right = rightURL
+        summaryLabel.stringValue = "正在扫描目录差异…"
+        executeBtn.isEnabled = false
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let scanned = FolderSyncService.scan(
+                leftRoot: left,
+                rightRoot: right,
+                options: options,
+                isCancelled: { token.isCancelled }
+            )
+            DispatchQueue.main.async {
+                guard let self, !token.isCancelled else { return }
+                self.items = scanned
+                self.tableView.reloadData()
+                self.updateSummary()
+            }
+        }
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        activeScanToken?.cancel()
+        activeExecuteToken?.cancel()
     }
 
     private func buildUI() {
@@ -356,6 +392,10 @@ public final class FolderSyncWindowController: NSWindowController {
     }
 
     @objc private func executeClicked() {
+        activeExecuteToken?.cancel()
+        let token = CancelToken()
+        activeExecuteToken = token
+
         let snapshotItems = items
         let l = leftURL
         let r = rightURL
@@ -363,9 +403,20 @@ public final class FolderSyncWindowController: NSWindowController {
         executeBtn.isEnabled = false
         summaryLabel.stringValue = "正在同步文件…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = FolderSyncService.execute(items: snapshotItems, leftRoot: l, rightRoot: r, journal: journal)
+            let result = FolderSyncService.execute(
+                items: snapshotItems,
+                leftRoot: l,
+                rightRoot: r,
+                journal: journal,
+                isCancelled: { token.isCancelled }
+            )
             DispatchQueue.main.async {
                 guard let self else { return }
+                if result.cancelled {
+                    self.summaryLabel.stringValue = "同步已取消（已完成 \(result.succeeded) 项）"
+                    self.executeBtn.isEnabled = true
+                    return
+                }
                 self.onSyncCompleted?(result)
                 self.rescan()
                 if result.failed == 0 {

@@ -26,6 +26,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var db: OpaquePointer?
     private var transactionDepth: Int = 0
     private var savepointCounter: Int = 0
+    private let maxCachedStatements = 64
+    private var statementCache: [String: OpaquePointer] = [:]
 
     public static var defaultDatabaseURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -54,11 +56,17 @@ public final class SQLiteDatabase: @unchecked Sendable {
         try executeUnchecked("PRAGMA journal_mode = WAL;")
         try executeUnchecked("PRAGMA synchronous = NORMAL;")
         try executeUnchecked("PRAGMA foreign_keys = ON;")
+        try executeUnchecked("PRAGMA temp_store = MEMORY;")
+        try executeUnchecked("PRAGMA cache_size = -8192;")
         try migrateSchema()
     }
 
     deinit {
         withLock {
+            for stmt in statementCache.values {
+                sqlite3_finalize(stmt)
+            }
+            statementCache.removeAll()
             if let db {
                 sqlite3_close_v2(db)
                 self.db = nil
@@ -225,18 +233,38 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     @discardableResult
+    private func checkoutStatement(sql: String, db: OpaquePointer) throws -> OpaquePointer? {
+        if let cached = statementCache.removeValue(forKey: sql) {
+            return cached
+        }
+        var stmt: OpaquePointer?
+        let rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard rc == SQLITE_OK else {
+            throw SQLiteError(code: rc, message: String(cString: sqlite3_errmsg(db)))
+        }
+        return stmt
+    }
+
+    private func checkinStatement(sql: String, stmt: OpaquePointer) {
+        sqlite3_reset(stmt)
+        sqlite3_clear_bindings(stmt)
+        if statementCache.count < maxCachedStatements,
+           statementCache[sql] == nil,
+           !sql.contains(" IN (") {
+            statementCache[sql] = stmt
+        } else {
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    @discardableResult
     public func execute(_ sql: String, bindings: [BindValue] = []) throws -> Int64 {
         try withLock {
             guard let db else { throw SQLiteError(code: SQLITE_MISUSE, message: "数据库已关闭") }
-            var stmt: OpaquePointer?
-            let rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
-            guard rc == SQLITE_OK else {
-                throw SQLiteError(code: rc, message: String(cString: sqlite3_errmsg(db)))
-            }
-            guard let s = stmt else {
+            guard let s = try checkoutStatement(sql: sql, db: db) else {
                 return 0
             }
-            defer { sqlite3_finalize(s) }
+            defer { checkinStatement(sql: sql, stmt: s) }
             try bindAll(bindings, to: s, db: db)
             while true {
                 let step = sqlite3_step(s)
@@ -259,15 +287,10 @@ public final class SQLiteDatabase: @unchecked Sendable {
     ) throws -> [T] {
         try withLock {
             guard let db else { throw SQLiteError(code: SQLITE_MISUSE, message: "数据库已关闭") }
-            var stmt: OpaquePointer?
-            let rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
-            guard rc == SQLITE_OK else {
-                throw SQLiteError(code: rc, message: String(cString: sqlite3_errmsg(db)))
-            }
-            guard let s = stmt else {
+            guard let s = try checkoutStatement(sql: sql, db: db) else {
                 return []
             }
-            defer { sqlite3_finalize(s) }
+            defer { checkinStatement(sql: sql, stmt: s) }
             try bindAll(bindings, to: s, db: db)
 
             var results: [T] = []

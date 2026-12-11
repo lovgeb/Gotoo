@@ -296,8 +296,8 @@ public enum DebugCapture {
                 controller.showDedupeStudio(directory: ctx.targetRoot, precomputedGroups: demoGroups)
             }),
             (0.25, {
-                captureWindow(controller.currentDedupeWindow?.window, to: "\(prefix)-17-dedupe-studio.png")
-                controller.currentDedupeWindow?.close()
+                captureWindow(controller.currentDedupeWindow?.window ?? controller.window, to: "\(prefix)-17-dedupe-studio.png")
+                controller.hideBottomAIPanel()
                 ctx.report.append("17-dedupe-studio: ok")
 
                 // 18. 自然语言智能收件箱与监控规则窗

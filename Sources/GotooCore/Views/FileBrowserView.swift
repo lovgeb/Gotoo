@@ -25,6 +25,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onStashEntries: (([FileEntry]) -> Void)?
     public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((FileEntry, URL) -> Void)?
+    public var onNavigateToSidebar: (() -> Bool)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -58,6 +59,22 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var briefDismissedForDir = false
     private var isActivePane = true
     private var isMultiPane = false
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let scale = DesignTokens.typography(for: tier)
+        quickFilterField.font = scale.controlFont
+        quickFilterCount.font = scale.listMetaFont
+        applyQuickFilterTheme()
+        listView.setTypographyTier(tier)
+        columnsView.setTypographyTier(tier)
+        iconsView.setTypographyTier(tier)
+        galleryView.setTypographyTier(tier)
+        folderBriefBar.setTypographyTier(tier)
+        needsLayout = true
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -89,6 +106,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterField.placeholderString = "快速筛选当前目录 (Esc 清除)…"
         quickFilterField.delegate = self
 
+        let countCell = OpticallyCenteredTextFieldCell(textCell: "")
+        countCell.alignment = .right
+        quickFilterCount.cell = countCell
         quickFilterCount.font = DesignTokens.fontMonoDigits(10.5)
         quickFilterCount.alignment = .right
 
@@ -136,6 +156,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         listView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         listView.onFocused = { [weak self] in self?.onFocused?() }
         listView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
+        listView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
         iconsView.onOpen = { [weak self] e in self?.onOpen?(e) }
         iconsView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -151,6 +172,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         iconsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         iconsView.onFocused = { [weak self] in self?.onFocused?() }
+        iconsView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
         galleryView.onOpen = { [weak self] e in self?.onOpen?(e) }
         galleryView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -165,6 +187,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         galleryView.onFocused = { [weak self] in self?.onFocused?() }
         galleryView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+        galleryView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
         columnsView.onOpen = { [weak self] e in self?.onOpen?(e) }
         columnsView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -186,6 +209,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         columnsView.onFocused = { [weak self] in self?.onFocused?() }
         columnsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
+        columnsView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
         spatialView.onOpen = { [weak self] e in self?.onOpen?(e) }
         spatialView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
@@ -195,6 +219,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.onStashEntries = { [weak self] ents in self?.onStashEntries?(ents) }
         spatialView.onMaterializeCluster = { [weak self] cl, dir in self?.onMaterializeCluster?(cl, dir) }
         spatialView.onRequestRelations = { [weak self] entry, dir in self?.onRequestSpatialRelations?(entry, dir) }
+        spatialView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
 
         showMode(.list)
     }
@@ -234,7 +259,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             let showCount = bounds.width >= 180
             quickFilterCount.isHidden = !showCount
             if showCount {
-                quickFilterCount.frame = NSRect(x: bounds.width - 98, y: 7, width: 66, height: 15)
+                quickFilterCount.frame = NSRect(x: bounds.width - 98, y: 0, width: 66, height: barH)
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(60, bounds.width - 136), height: barH)
             } else {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, bounds.width - 64), height: barH)
@@ -317,7 +342,23 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         case .gallery:
             galleryView.setEntries(displayed)
         case .columns:
-            columnsView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement)
+            let contextKey: String?
+            if let pane = lastPane {
+                let baseKey = pane.currentURL.isFileURL
+                    ? pane.currentURL.standardizedFileURL.path
+                    : pane.currentURL.absoluteString
+                contextKey = pane.isSearching ? "search:\(pane.searchQuery)|\(baseKey)" : baseKey
+            } else {
+                contextKey = nil
+            }
+            columnsView.setEntries(
+                displayed,
+                sortKey: sortKey,
+                ascending: asc,
+                groupBy: groupBy,
+                folderPlacement: placement,
+                contextKey: contextKey
+            )
         case .spatial:
             let dir = lastPane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
             spatialView.setEntries(displayed, directory: dir)
@@ -452,13 +493,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
 
-    public func focusContentView() {
+    public func focusContentView(selectFirstIfEmpty: Bool = false) {
         switch currentMode {
-        case .list: listView.focusTable()
-        case .icons: iconsView.focusCollection()
-        case .gallery: galleryView.focusStrip()
-        case .columns: columnsView.focusActiveColumn()
-        case .spatial: spatialView.focusCanvas()
+        case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
+        case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)
+        case .gallery: galleryView.focusStrip(selectFirstIfEmpty: selectFirstIfEmpty)
+        case .columns: columnsView.focusActiveColumn(selectFirstIfEmpty: selectFirstIfEmpty)
+        case .spatial: spatialView.focusCanvas(selectFirstIfEmpty: selectFirstIfEmpty)
         }
     }
 
@@ -500,7 +541,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterField.placeholderAttributedString = NSAttributedString(
             string: "快速筛选当前目录 (Esc 清除)…",
             attributes: [
-                .font: DesignTokens.fontSmall(12),
+                .font: DesignTokens.typography(for: typographyTier).controlFont,
                 .foregroundColor: theme.inkTertiary,
             ]
         )

@@ -1,0 +1,2206 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooAI
+@testable import GotooCore
+
+@Suite("Comprehensive Optimization Regressions", .serialized)
+struct ComprehensiveOptimizationTests {
+
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-opt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test("ArchiveBrowseService.validateSafeExtraction rejects Zip-Slip traversal and escaping symlinks")
+    func archiveExtractionRejectsTraversalAndEscapingSymlinks() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("extract-dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        // Create a tar archive containing a symlink pointing outside destination
+        let stage = dir.appendingPathComponent("stage", isDirectory: true)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        let escapeLink = stage.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(atPath: escapeLink.path, withDestinationPath: "../../etc/passwd")
+
+        let evilTar = dir.appendingPathComponent("evil.tar")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        proc.currentDirectoryURL = stage
+        proc.arguments = ["-cf", evilTar.path, "escape"]
+        try proc.run()
+        proc.waitUntilExit()
+        #expect(proc.terminationStatus == 0)
+
+        let validation = ArchiveBrowseService.validateSafeExtraction(of: evilTar, to: dest)
+        if case .success = validation {
+            Issue.record("Expected validateSafeExtraction to reject escaping symlink")
+        }
+
+        let entry = FileService.makeEntry(for: evilTar)
+        let extractRes = FileService.extract(entry, to: dest)
+        if case .success = extractRes {
+            Issue.record("Expected FileService.extract to reject escaping symlink archive")
+        }
+    }
+
+    @Test("SearchService.searchDirectory prevents symlink loops and matches ext filters")
+    func searchDirectorySymlinkLoopAndExtFilter() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sub = dir.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let file = sub.appendingPathComponent("report.SWIFT")
+        try Data("struct A {}".utf8).write(to: file)
+
+        // Create symlink loop: sub/loop -> dir
+        let loopLink = sub.appendingPathComponent("loop")
+        try FileManager.default.createSymbolicLink(at: loopLink, withDestinationURL: dir)
+
+        let query = SearchQuery(rawQuery: "ext:swift")
+        let hits = SearchService.searchDirectory(
+            at: dir, query: query, showHidden: false, maxDepth: 8, limit: 100
+        ) { false }
+        #expect(hits.count == 1)
+        #expect(hits.first?.name == "report.SWIFT")
+    }
+
+    @Test("FileService.hasTrashItems detects non-empty trash in O(1) while ignoring .DS_Store")
+    func hasTrashItemsIgnoresDSStore() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        #expect(FileService.hasTrashItems(in: dir) == false)
+        try Data([0x00]).write(to: dir.appendingPathComponent(".DS_Store"))
+        #expect(FileService.hasTrashItems(in: dir) == false)
+
+        try Data("trash".utf8).write(to: dir.appendingPathComponent("item.txt"))
+        #expect(FileService.hasTrashItems(in: dir) == true)
+    }
+
+    @MainActor
+    @Test("TerminalScreenBuffer ring-buffer scrollback evicts oldest lines while preserving latest")
+    func terminalScreenBufferRingBufferScrollback() {
+        let buf = TerminalScreenBuffer(cols: 20, rows: 4)
+        for lineIdx in 0..<2500 {
+            buf.feed("line-\(lineIdx)\r\n")
+        }
+        #expect(buf.scrollback.count == 2000)
+        let oldest = String(buf.rowCells(atCombinedIndex: 0).map(\.character))
+            .trimmingCharacters(in: .whitespaces)
+        #expect(oldest.hasPrefix("line-"))
+        #expect(oldest != "line-0")
+    }
+    @Test("VectorMath.l2Normalize and decodeFloat32 preserve accuracy with uninitialized buffers")
+    func vectorMathAccuracyAndEdgeCases() {
+        let raw: [Float] = [3.0, 4.0, 0.0]
+        let norm = VectorMath.l2Normalize(raw)
+        #expect(abs(norm[0] - 0.6) < 1e-5)
+        #expect(abs(norm[1] - 0.8) < 1e-5)
+        #expect(abs(norm[2] - 0.0) < 1e-5)
+
+        let encoded = VectorMath.encodeFloat32(norm)
+        let decoded = VectorMath.decodeFloat32(encoded)
+        #expect(decoded.count == 3)
+        #expect(abs(decoded[0] - 0.6) < 1e-5)
+        #expect(VectorMath.dotProductNormalized(norm, decoded) > 0.9999)
+    }
+
+    @Test("DedupeAnalyzer partial-hash pre-filter separates different-content same-size large files")
+    func dedupeAnalyzerPartialHashSeparatesLargeFiles() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let size = 32 * 1024
+        let dataA = Data(repeating: 0x41, count: size)
+        var dataB = Data(repeating: 0x41, count: size)
+        dataB[size - 1] = 0x42
+
+        let fileA = dir.appendingPathComponent("a.bin")
+        let fileB = dir.appendingPathComponent("b.bin")
+        let fileCopy = dir.appendingPathComponent("a-copy.bin")
+        try dataA.write(to: fileA)
+        try dataB.write(to: fileB)
+        try dataA.write(to: fileCopy)
+        let groups = DedupeAnalyzer.analyze(directory: dir, recursive: false)
+        #expect(groups.count == 1)
+        #expect(groups.first?.items.count == 2)
+    }
+
+    @MainActor
+    @Test("Dynamic ShortcutRegistry bindings propagate to PreviewPanelView, StashShelfView, and FolderBriefBarView")
+    func dynamicShortcutTooltipsPropagateToPanels() {
+        let state = AppState.shared
+        let orig = state.settings.customShortcuts
+        defer {
+            state.updateSettings { $0.customShortcuts = orig }
+        }
+
+        state.setShortcut(KeyBinding(key: "y", modifiers: [.command, .shift]), for: .calcHash)
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 280, height: 500))
+        preview.refreshShortcutTooltips()
+        func allPillButtons(in root: NSView) -> [GotooPillButton] {
+            var out: [GotooPillButton] = []
+            if let btn = root as? GotooPillButton { out.append(btn) }
+            for sub in root.subviews { out.append(contentsOf: allPillButtons(in: sub)) }
+            return out
+        }
+
+        let previewBtns = allPillButtons(in: preview)
+        #expect(previewBtns.contains { ($0.toolTip ?? "").contains("⇧⌘Y") })
+
+        let brief = FolderBriefBarView(frame: NSRect(x: 0, y: 0, width: 500, height: 28))
+        brief.refreshShortcutTooltips()
+        let briefBtns = brief.subviews.compactMap { $0 as? GotooPillButton }
+        #expect(briefBtns.allSatisfy { $0.toolTip?.isEmpty == false })
+    }
+    @MainActor
+    @Test("PaneState.selectedEntries resolves Miller Columns depth > 0 selection and moveToTrash(entries:) deletes target")
+    func millerColumnsSelectionAndMoveToTrash() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sub = dir.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let deepFile = sub.appendingPathComponent("deep.txt")
+        try Data("deep".utf8).write(to: deepFile)
+
+        let rootEntry = FileService.makeEntry(for: sub)
+        let deepEntry = FileService.makeEntry(for: deepFile)
+
+        var pane = PaneState(currentURL: dir, viewMode: .columns)
+        pane.entries = [rootEntry]
+        pane.selection = [deepFile]
+        pane.resolvedSelectedEntries = [deepEntry]
+        #expect(pane.selectedEntries.map(\.url) == [deepFile])
+
+        let state = AppState.shared
+        let origConfirm = state.settings.confirmDelete
+        state.updateSettings { $0.confirmDelete = false }
+        defer { state.updateSettings { $0.confirmDelete = origConfirm } }
+
+        let wc = MainWindowController()
+        wc.previewPanel.disableLiveQuickLookView = true
+        defer {
+            wc.terminalPanel.terminateSession()
+            wc.window?.orderOut(nil)
+        }
+        wc.moveToTrash(entries: [deepEntry])
+        #expect(!FileManager.default.fileExists(atPath: deepFile.path))
+    }
+
+    @MainActor
+    @Test("StatusBarView adapts AI cluster across 580pt/800pt/1000pt and MainWindowController embeds BottomAIPanelView without extra windows")
+    func statusBarBreakpointsAndEmbeddedBottomAIPanel() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origPending = state.cachedPendingInboxCount
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.cachedPendingInboxCount = origPending
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        // 1. StatusBarView keeps all 5 bottom buttons icon-only across 580pt/800pt/1000pt with live shortcut/pending tooltips
+        state.setShortcut(KeyBinding(key: "j", modifiers: [.command, .option]), for: .aiAutoInbox)
+        state.cachedPendingInboxCount = 3
+
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
+        bar.update(pane: nil, statusText: "", activeTasks: 0, totalTasks: 0, showHidden: false)
+        bar.layoutSubtreeIfNeeded()
+        let pillBtns = bar.subviews.compactMap { $0 as? GotooPillButton }
+        #expect(pillBtns.count == 5)
+        let inboxBtn = try #require(pillBtns.first { ($0.toolTip ?? "").contains("AI 智能收件箱") })
+        #expect((inboxBtn.toolTip ?? "").contains("3 待审"))
+        #expect((inboxBtn.toolTip ?? "").contains("⌥⌘J"))
+        #expect(pillBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+
+        for width: CGFloat in [800, 1000, 780] {
+            bar.frame = NSRect(x: 0, y: 0, width: width, height: 26)
+            bar.layoutSubtreeIfNeeded()
+            #expect(pillBtns.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+        }
+
+        // 2. MainWindowController embeds all 3 AI tools in bottomAIPanel without spawning extra windows
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        #expect(controller.bottomAIPanelVisible == false)
+        #expect(controller.bottomAIPanel.isHidden == true)
+        let baseBodyH = controller.contentSplitView.frame.height
+
+        controller.toggleBottomAIPanel(.inbox)
+        #expect(controller.bottomAIPanelVisible == true)
+        #expect(controller.bottomAIPanel.isHidden == false)
+        #expect(controller.bottomAIPanel.mode == .inbox)
+        #expect(controller.currentAutoInboxWindow?.window == nil)
+        #expect(controller.contentSplitView.frame.height < baseBodyH)
+
+        controller.toggleBottomAIPanel(.timeline)
+        #expect(controller.bottomAIPanelVisible == true)
+        #expect(controller.bottomAIPanel.mode == .timeline)
+        #expect(controller.currentTimelineWindow?.window == nil)
+
+        // Toggling the already-active mode collapses the bottom drawer cleanly
+        controller.toggleBottomAIPanel(.timeline)
+        #expect(controller.bottomAIPanelVisible == false)
+        #expect(controller.bottomAIPanel.isHidden == true)
+        #expect(abs(controller.contentSplitView.frame.height - baseBodyH) < 0.5)
+    }
+
+    @MainActor
+    @Test("BottomAIPanelView uses slim 236pt default, separates resizeBar/headerBar, adapts to narrow widths, and defers persistence until drag end")
+    func bottomAIPanelGeometryDragAndResponsiveLayout() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        // 1. Slim 236pt default height, invisible macOS resize strip without grabber pill, no duplicate top-left mode switcher
+        #expect(BottomAIPanelView.defaultHeight == 236)
+        #expect(BottomAIPanelView.minHeight == 172)
+
+        let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.hasVisibleResizeGrabber == false)
+        #expect(panel.hasModeSwitcherInHeader == false)
+        #expect(panel.resizeBarFrame.height <= 4)
+        #expect(panel.headerBarFrame.height == 30)
+        #expect(panel.bodyContainerFrame.height >= 200)
+        #expect(panel.isCompactHeaderMode == false)
+        #expect(panel.headerBarViewForTesting.subviews.contains(where: { $0 is GotooSegmentedPill }) == false)
+
+        panel.frame = NSRect(x: 0, y: 0, width: 480, height: BottomAIPanelView.defaultHeight)
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.isCompactHeaderMode == true)
+
+        panel.setCollapsePreviewActive(true)
+        #expect(panel.isCollapsePreviewVisible == true)
+        panel.setCollapsePreviewActive(false)
+        #expect(panel.isCollapsePreviewVisible == false)
+
+        // 2. MainWindowController: mid-drag does not write settings; collapse preview & expand/restore & mode persistence
+        state.updateSettings {
+            $0.bottomAIPanelHeight = Double(BottomAIPanelView.defaultHeight)
+            $0.bottomAIPanelMode = .inbox
+        }
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.window?.setContentSize(DesignTokens.defaultWindowSize)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        let initialSettingH = state.settings.bottomAIPanelHeight
+
+        // When AI bottom panel is collapsed, StatusBarView controls are centered between window bottom (0) and PaneView card bottom, and share midY with SidebarView footer
+        if let activePV = controller.workspaceGrid.activePaneView(for: state.activeTab) {
+            let paneCardInWin = activePV.convert(activePV.bounds, to: nil)
+            let sidebarTrig = controller.sidebarView.subviews.compactMap { $0 as? GotooPillButton }.first
+            let sidebarTrigInWin = sidebarTrig.map { controller.sidebarView.convert($0.frame, to: nil) }
+            for btnFrame in [
+                controller.statusBar.visibleAIInboxButtonFrame,
+                controller.statusBar.visibleHiddenButtonFrame,
+                controller.statusBar.visibleTaskButtonFrame,
+            ] {
+                let btnInWin = controller.statusBar.convert(btnFrame, to: nil)
+                let gapBelow = btnInWin.minY
+                let gapAbove = paneCardInWin.minY - btnInWin.maxY
+                #expect(abs(gapBelow - gapAbove) <= 1.0)
+                if let sidebarTrigInWin {
+                    #expect(abs(btnInWin.midY - sidebarTrigInWin.midY) <= 0.5)
+                }
+            }
+        }
+
+        controller.toggleBottomAIPanel(.timeline)
+        #expect(controller.bottomAIPanelVisible == true)
+        #expect(state.settings.bottomAIPanelMode == .timeline)
+
+        // When AI bottom panel is expanded, StatusBarView remains centered beneath BottomAIPanelView card and paneGutter separates pane card from AI card
+        let aiCardInWin = controller.bottomAIPanel.convert(controller.bottomAIPanel.cardContainerFrameInPanel, to: nil)
+        for btnFrame in [
+            controller.statusBar.visibleAIInboxButtonFrame,
+            controller.statusBar.visibleHiddenButtonFrame,
+            controller.statusBar.visibleTaskButtonFrame,
+        ] {
+            let btnInWin = controller.statusBar.convert(btnFrame, to: nil)
+            let gapBelow = btnInWin.minY
+            let gapAbove = aiCardInWin.minY - btnInWin.maxY
+            #expect(abs(gapBelow - gapAbove) <= 1.0)
+        }
+        if let activePV = controller.workspaceGrid.activePaneView(for: state.activeTab) {
+            let paneCardInWin = activePV.convert(activePV.bounds, to: nil)
+            #expect(abs((paneCardInWin.minY - aiCardInWin.maxY) - DesignTokens.paneGutter) <= 1.0)
+        }
+
+        // Mid-drag height change updates live height without mutating UserSettings
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 340, ended: false)
+        #expect(abs(controller.bottomAIPanel.frame.height - 340) < 1.0)
+        #expect(abs(state.settings.bottomAIPanelHeight - initialSettingH) < 0.5)
+
+        // Dragging below threshold shows collapse preview without hiding yet
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 90, ended: false)
+        #expect(controller.bottomAIPanelVisible == true)
+        #expect(controller.bottomAIPanel.isCollapsePreviewVisible == true)
+
+        // Dragging back above threshold and releasing commits a single settings write
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 332, ended: false)
+        #expect(controller.bottomAIPanel.isCollapsePreviewVisible == false)
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 332, ended: true)
+        #expect(abs(state.settings.bottomAIPanelHeight - 332) < 1.0)
+
+        // Expand / restore height toggle
+        controller.toggleBottomAIPanelExpanded()
+        let expandedH = controller.bottomAIPanel.frame.height
+        #expect(expandedH > 332)
+        controller.toggleBottomAIPanelExpanded()
+        #expect(abs(controller.bottomAIPanel.frame.height - 332) < 1.5)
+
+        // Releasing below threshold hides the drawer cleanly
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 80, ended: true)
+        #expect(controller.bottomAIPanelVisible == false)
+
+        // 3. Navigating to a new directory while Dedupe is open updates directory pill hint
+        let dirA = try makeTempDir()
+        let dirB = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        controller.navigate(to: dirA)
+        controller.showDedupeStudio(directory: dirA, precomputedGroups: [])
+        #expect(controller.currentDedupeWindow?.hasPendingDirectoryHint == false)
+        controller.navigate(to: dirB)
+        #expect(controller.currentDedupeWindow?.hasPendingDirectoryHint == true)
+    }
+
+    @MainActor
+    @Test("Embedded AI subpanels mount unified header accessories and run edge-to-edge on narrow bounds")
+    func embeddedAISubpanelsConsolidatedEdgeToEdgeAndNarrowLayout() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("test.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+        let engine = AutoInboxEngine(database: db)
+        let journal = TransactionJournal(database: db)
+
+        let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 520, height: BottomAIPanelView.defaultHeight))
+
+        let inboxCtrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
+        panel.mountContentView(inboxCtrl.rootView, for: .inbox)
+        panel.mountHeaderAccessory(inboxCtrl.embeddedHeaderAccessoryView, for: .inbox)
+        inboxCtrl.rootView.frame = NSRect(x: 0, y: 0, width: 440, height: 198)
+        inboxCtrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 360, height: 26)
+        inboxCtrl.rootView.layoutSubtreeIfNeeded()
+        inboxCtrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+        #expect(inboxCtrl.isEdgeToEdgeEmbedded == true)
+        #expect(inboxCtrl.embeddedHeaderAccessoryView.subviews.allSatisfy { $0.frame.width >= 0 && $0.frame.height >= 0 })
+
+        let dedupeCtrl = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: true)
+        panel.mountContentView(dedupeCtrl.rootView, for: .dedupe)
+        panel.mountHeaderAccessory(dedupeCtrl.embeddedHeaderAccessoryView, for: .dedupe)
+        dedupeCtrl.rootView.frame = NSRect(x: 0, y: 0, width: 440, height: 198)
+        dedupeCtrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 360, height: 26)
+        dedupeCtrl.rootView.layoutSubtreeIfNeeded()
+        dedupeCtrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+        #expect(dedupeCtrl.isEdgeToEdgeEmbedded == true)
+        #expect(dedupeCtrl.embeddedHeaderAccessoryView.subviews.allSatisfy { $0.frame.width >= 0 && $0.frame.height >= 0 })
+
+        let timelineCtrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        panel.mountContentView(timelineCtrl.rootView, for: .timeline)
+        panel.mountHeaderAccessory(timelineCtrl.embeddedHeaderAccessoryView, for: .timeline)
+        timelineCtrl.rootView.frame = NSRect(x: 0, y: 0, width: 440, height: 198)
+        timelineCtrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 360, height: 26)
+        timelineCtrl.rootView.layoutSubtreeIfNeeded()
+        timelineCtrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+        #expect(timelineCtrl.isEdgeToEdgeEmbedded == true)
+        #expect(timelineCtrl.embeddedHeaderAccessoryView.subviews.allSatisfy { $0.frame.width >= 0 && $0.frame.height >= 0 })
+    }
+
+    @MainActor
+    @Test("FileEntry.listContentEquals detects metadata updates and FileColumnsView auto-watches & reloads subcolumns")
+    func metadataDiffRefreshAndMillerSubcolumnWatcher() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let downloads = root.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+
+        let doc = downloads.appendingPathComponent("report.bin")
+        try Data(repeating: 0x11, count: 4).write(to: doc)
+
+        // 1. Same path (id) with updated fileSize must NOT be skipped by FileListView
+        let initialList = FileService.loadEntries(at: downloads)
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 520, height: 240))
+        listView.setEntries(initialList, sortKey: .name, ascending: true)
+        listView.selectURLs([doc])
+        #expect(listView.selectedEntries.first?.fileSize == 4)
+
+        try Data(repeating: 0x22, count: 2048).write(to: doc)
+        let updatedList = FileService.loadEntries(at: downloads)
+        #expect(FileEntry.listContentEquals(initialList, updatedList) == false)
+        listView.setEntries(updatedList, sortKey: .name, ascending: true)
+        #expect(listView.selectedEntries.first?.fileSize == 2048)
+
+        // 2. FileColumnsView auto-watches sub-columns (depth >= 1) and reloadSubcolumns() preserves depth 0 selection
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 680, height: 320))
+        colView.currentDirectory = root
+        let rootEntries = FileService.loadEntries(at: root)
+        colView.setEntries(rootEntries, sortKey: .name, ascending: true)
+        colView.selectURLs([downloads])
+        #expect(colView.columnEntryNames.count == 2)
+        #expect(colView.columnEntryNames[1] == ["report.bin"])
+
+        let externalDownload = downloads.appendingPathComponent("new_download.pdf")
+        try Data("pdf".utf8).write(to: externalDownload)
+
+        var sawExternalAuto = false
+        for _ in 0..<40 {
+            if colView.columnEntryNames[safe: 1]?.contains("new_download.pdf") == true {
+                sawExternalAuto = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(sawExternalAuto == true)
+        #expect(colView.columnSelectionCounts.first == 1)
+
+        // 3. Explicit reloadSubcolumns() immediately picks up another file without collapsing sub-columns
+        let secondDownload = downloads.appendingPathComponent("second_download.zip")
+        try Data("zip".utf8).write(to: secondDownload)
+        colView.reloadSubcolumns()
+        #expect(colView.columnEntryNames[safe: 1]?.contains("second_download.zip") == true)
+        #expect(colView.columnSelectionCounts.first == 1)
+
+        // 4. Updating root column (depth 0) preserves expanded sub-columns for same root directory
+        let siblingFolder = root.appendingPathComponent("Desktop", isDirectory: true)
+        try FileManager.default.createDirectory(at: siblingFolder, withIntermediateDirectories: true)
+        let updatedRootEntries = FileService.loadEntries(at: root)
+        colView.setEntries(updatedRootEntries, sortKey: .name, ascending: true)
+        #expect(colView.columnEntryNames[0].contains("Desktop"))
+        #expect(colView.columnEntryNames.count == 2)
+        #expect(colView.columnSelectionCounts.first == 1)
+    }
+
+    @MainActor
+    @Test("AI bottom bar segmented pills, status bar composite row, and legacy controls align icon+text optically")
+    func aiBottomBarIconTextOpticalAlignment() throws {
+        func renderComposite2x(_ root: NSView) throws -> NSBitmapImageRep {
+            let size = root.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+
+            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
+                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
+                cg.saveGState()
+                let f = view.frame
+                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
+                cg.translateBy(x: f.origin.x, y: topY)
+
+                cg.saveGState()
+                if !view.isFlipped {
+                    cg.translateBy(x: 0, y: f.height)
+                    cg.scaleBy(x: 1, y: -1)
+                }
+                let prevCtx = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+                view.draw(view.bounds)
+                NSGraphicsContext.current = prevCtx
+                cg.restoreGState()
+
+                for sub in view.subviews {
+                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
+                }
+                cg.restoreGState()
+            }
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            // Start in top-down (flipped) root canvas space matching bitmap row 0 = top
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            AppState.shared.resolvedTheme.canvasBackground.setFill()
+            root.bounds.fill()
+
+            cg.saveGState()
+            if !root.isFlipped {
+                cg.translateBy(x: 0, y: size.height)
+                cg.scaleBy(x: 1, y: -1)
+            }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: root.isFlipped)
+            root.draw(root.bounds)
+            cg.restoreGState()
+
+            for sub in root.subviews {
+                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func analyzeRegion(
+            in rep: NSBitmapImageRep,
+            minX: Int,
+            maxX: Int,
+            xInset: Int = 10,
+            yPad: Int? = nil,
+            bgSamplePoint: (Int, Int)? = nil
+        ) throws -> (clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)], midTargetY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let ph = rep.pixelsHigh
+            let bgX = bgSamplePoint?.0 ?? min(rep.pixelsWide - 1, minX + xInset)
+            let bgY = bgSamplePoint?.1 ?? (ph / 2)
+            let bgOff = bgY * bpr + bgX * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xStart = max(0, minX + xInset)
+            let xEnd = min(rep.pixelsWide - 1, maxX - xInset)
+            let resolvedYPad = yPad ?? (ph >= 44 ? 10 : 8)
+            let yStart = resolvedYPad
+            let yEnd = max(yStart, ph - 1 - resolvedYPad)
+
+            var colYs: [[Int]] = Array(repeating: [], count: max(0, xEnd - xStart + 1))
+            for x in xStart...xEnd {
+                var ys: [Int] = []
+                for y in yStart...yEnd {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 90 && data[off + 3] > 60 {
+                        ys.append(y)
+                    }
+                }
+                colYs[x - xStart] = ys
+            }
+
+            var clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)] = []
+            var inCluster = false
+            var startIdx = 0
+            var gap = 0
+            for (idx, ys) in colYs.enumerated() {
+                if !ys.isEmpty {
+                    if !inCluster {
+                        startIdx = idx
+                        inCluster = true
+                    }
+                    gap = 0
+                } else if inCluster {
+                    gap += 1
+                    if gap >= 4 {
+                        let endIdx = idx - gap
+                        let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                        if let loY = allY.min(), let hiY = allY.max() {
+                            clusters.append((xStart + startIdx, xStart + endIdx, loY, hiY))
+                        }
+                        inCluster = false
+                    }
+                }
+            }
+            if inCluster {
+                let endIdx = colYs.count - 1
+                let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                if let loY = allY.min(), let hiY = allY.max() {
+                    clusters.append((xStart + startIdx, xStart + endIdx, loY, hiY))
+                }
+            }
+            return (clusters, Double(ph - 1) / 2.0)
+        }
+
+        func mergeTextClusters(_ clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)]) -> (minX: Int, maxX: Int, minY: Int, maxY: Int)? {
+            guard let first = clusters.first else { return nil }
+            return clusters.dropFirst().reduce(first) { acc, cur in
+                (min(acc.minX, cur.minX), max(acc.maxX, cur.maxX), min(acc.minY, cur.minY), max(acc.maxY, cur.maxY))
+            }
+        }
+
+        func assertPillButtonAligned(_ btn: GotooPillButton) throws {
+            let rep = try renderComposite2x(btn)
+            let analysis = try analyzeRegion(in: rep, minX: 0, maxX: rep.pixelsWide - 1)
+            #expect(analysis.clusters.count >= 2)
+            if let icon = analysis.clusters.first,
+               let text = mergeTextClusters(Array(analysis.clusters.dropFirst())) {
+                let leftMargin = icon.minX
+                let rightMargin = (rep.pixelsWide - 1) - text.maxX
+                #expect(abs(leftMargin - rightMargin) <= 2)
+                let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                let textMidY = Double(text.minY + text.maxY) / 2.0
+                #expect(abs(iconMidY - textMidY) <= 0.5)
+                #expect(abs(textMidY - analysis.midTargetY) <= 1.0)
+            }
+        }
+
+        // 1. BottomAIPanelView modeSegmented (22pt tall, icon + title)
+        let modeSeg = GotooSegmentedPill(frame: .zero)
+        modeSeg.configure(items: BottomAIPanelMode.allCases.map {
+            GotooSegmentedPill.Item(title: $0.shortTitle, symbol: $0.symbolName, tooltip: $0.title)
+        })
+        let segSize = modeSeg.intrinsicContentSize
+        modeSeg.frame = NSRect(x: 0, y: 0, width: segSize.width, height: 22)
+        modeSeg.layoutSubtreeIfNeeded()
+
+        for selected in 0..<BottomAIPanelMode.allCases.count {
+            modeSeg.selectedIndex = selected
+            let rep = try renderComposite2x(modeSeg)
+            let segW = (modeSeg.bounds.width - 4) / CGFloat(BottomAIPanelMode.allCases.count)
+            for idx in 0..<BottomAIPanelMode.allCases.count {
+                let sMinX = Int(round((2 + CGFloat(idx) * segW) * 2))
+                let sMaxX = Int(round((2 + CGFloat(idx + 1) * segW) * 2)) - 1
+                let analysis = try analyzeRegion(in: rep, minX: sMinX, maxX: sMaxX)
+                #expect(analysis.clusters.count == 2)
+                if let icon = analysis.clusters.first, let text = analysis.clusters.last {
+                    let leftMargin = icon.minX - sMinX
+                    let rightMargin = sMaxX - text.maxX
+                    #expect(abs(leftMargin - rightMargin) <= 2)
+                    let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                    let textMidY = Double(text.minY + text.maxY) / 2.0
+                    #expect(abs(iconMidY - textMidY) <= 0.5)
+                    #expect(abs(textMidY - analysis.midTargetY) <= 1.0)
+                }
+            }
+        }
+
+        // 2. AutoInboxRulesWindow tabSeg (22pt tall, text-only segments)
+        let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
+        tabSeg.frame = NSRect(x: 0, y: 0, width: tabSeg.intrinsicContentSize.width, height: 22)
+        tabSeg.layoutSubtreeIfNeeded()
+        let tabRep = try renderComposite2x(tabSeg)
+        let tabSegW = (tabSeg.bounds.width - 4) / 2
+        for idx in 0..<2 {
+            let sMinX = Int(round((2 + CGFloat(idx) * tabSegW) * 2))
+            let sMaxX = Int(round((2 + CGFloat(idx + 1) * tabSegW) * 2)) - 1
+            let analysis = try analyzeRegion(in: tabRep, minX: sMinX, maxX: sMaxX)
+            #expect(analysis.clusters.count == 1)
+            if let text = analysis.clusters.first {
+                let leftMargin = text.minX - sMinX
+                let rightMargin = sMaxX - text.maxX
+                #expect(abs(leftMargin - rightMargin) <= 2)
+                let textMidY = Double(text.minY + text.maxY) / 2.0
+                #expect(abs(textMidY - analysis.midTargetY) <= 1.0)
+            }
+        }
+
+        // 3. Standalone StatusBarView & SidebarView pill buttons (20pt tall, icon + title, <= 0.5px tolerance)
+        for (title, sym) in [
+            ("收件箱", "tray.2.fill"),
+            ("去重", "square.on.square.dashed"),
+            ("时间轴", "clock.arrow.2.circlepath"),
+            ("隐藏: 关", "eye.slash"),
+            ("任务: 0", "checklist"),
+            ("筛选侧栏", "line.3.horizontal.decrease"),
+        ] {
+            let btn = GotooPillButton(title: title, symbol: sym, style: .neutral)
+            btn.font = DesignTokens.fontMicro(10.5)
+            btn.cornerRadius = 5
+            btn.horizontalPadding = 6
+            btn.verticalPadding = 2
+            btn.symbolPointSize = 10
+            btn.isToggledOn = true
+            let w = max(64, ceil(btn.intrinsicContentSize.width))
+            btn.frame = NSRect(x: 0, y: 0, width: w, height: 20)
+            btn.layoutSubtreeIfNeeded()
+            try assertPillButtonAligned(btn)
+        }
+
+        // 4. Composite StatusBarView full-row alignment (1040×26, 2-col & 3-col): all 5 buttons + messageLabel + freeSpaceLabel share optical midline <= 1.0px
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1040, height: 26))
+        bar.setFreeSpaceTextForTesting("可用 245.6 GB")
+        bar.update(pane: nil, statusText: "已切换到工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
+        bar.layoutSubtreeIfNeeded()
+        let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }
+        #expect(barButtons.count == 5)
+        #expect(barButtons.allSatisfy { $0.compactIconOnly == true && $0.title.isEmpty })
+
+        func assertStatusBarRowAligned(_ statusBar: StatusBarView, label: String) throws {
+            let rep = try renderComposite2x(statusBar)
+            var rowCenterYs: [Double] = []
+            for frame in [
+                statusBar.visibleAIInboxButtonFrame,
+                statusBar.visibleAIDedupeButtonFrame,
+                statusBar.visibleAITimelineButtonFrame,
+                statusBar.visibleHiddenButtonFrame,
+                statusBar.visibleTaskButtonFrame,
+            ] {
+                let minX = Int(round(frame.minX * 2))
+                let maxX = Int(round(frame.maxX * 2)) - 1
+                let analysis = try analyzeRegion(
+                    in: rep,
+                    minX: minX,
+                    maxX: maxX,
+                    xInset: 6,
+                    yPad: 10,
+                    bgSamplePoint: (minX + 4, rep.pixelsHigh / 2)
+                )
+                #expect(analysis.clusters.count == 1)
+                if let icon = analysis.clusters.first {
+                    let leftMargin = icon.minX - minX
+                    let rightMargin = maxX - icon.maxX
+                    #expect(abs(leftMargin - rightMargin) <= 2)
+                    rowCenterYs.append(Double(icon.minY + icon.maxY) / 2.0)
+                }
+            }
+            for textFrame in [statusBar.visibleMessageFrame, statusBar.visibleFreeSpaceFrame] {
+                #expect(textFrame.width > 0)
+                let minX = Int(round(textFrame.minX * 2))
+                let maxX = Int(round(textFrame.maxX * 2)) - 1
+                let tAnalysis = try analyzeRegion(
+                    in: rep,
+                    minX: minX,
+                    maxX: maxX,
+                    xInset: 4,
+                    yPad: 10,
+                    bgSamplePoint: (minX + 2, rep.pixelsHigh / 2)
+                )
+                if let box = mergeTextClusters(tAnalysis.clusters) {
+                    rowCenterYs.append(Double(box.minY + box.maxY) / 2.0)
+                } else {
+                    Issue.record("Expected ink clusters in StatusBarView label (\(label))")
+                }
+            }
+            if let loMid = rowCenterYs.min(), let hiMid = rowCenterYs.max() {
+                #expect((hiMid - loMid) <= 1.0)
+            }
+        }
+
+        try assertStatusBarRowAligned(bar, label: "2-col")
+
+        // 4b. Composite StatusBarView 3-column split & live 28pt bottom-strip alignment
+        bar.setColumnSplitMetrics(ColumnBarSplitMetrics(centerMinX: 4, centerMaxX: 720, rightMinX: 724, rightMaxX: 1030))
+        bar.layoutSubtreeIfNeeded()
+        try assertStatusBarRowAligned(bar, label: "3-col")
+
+        bar.frame = NSRect(x: 0, y: 0, width: 1040, height: DesignTokens.statusBarHeight + 2)
+        bar.layoutSubtreeIfNeeded()
+        try assertStatusBarRowAligned(bar, label: "28pt-live")
+
+        // 4c. SidebarView footer filterTriggerBtn shares 28pt optical midline with StatusBarView
+        let sidebarForFooter = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 260))
+        sidebarForFooter.layoutSubtreeIfNeeded()
+        if let footerTrigger = sidebarForFooter.subviews.compactMap({ $0 as? GotooPillButton }).first {
+            let trigFrame = footerTrigger.frame
+            let trigOriginInRep = NSRect(x: 0, y: 0, width: sidebarForFooter.bounds.width, height: DesignTokens.statusBarHeight + 2)
+            let footerContainer = NSView(frame: trigOriginInRep)
+            let trigCopy = GotooPillButton(
+                title: "",
+                symbol: footerTrigger.symbolName,
+                style: .ghost,
+                compactIconOnly: true
+            )
+            trigCopy.font = footerTrigger.font
+            trigCopy.cornerRadius = footerTrigger.cornerRadius
+            trigCopy.horizontalPadding = footerTrigger.horizontalPadding
+            trigCopy.verticalPadding = footerTrigger.verticalPadding
+            trigCopy.symbolPointSize = footerTrigger.symbolPointSize
+            trigCopy.frame = trigFrame
+            footerContainer.addSubview(trigCopy)
+            let sbRep = try renderComposite2x(footerContainer)
+            let sMinX = Int(round(trigFrame.minX * 2))
+            let sMaxX = Int(round(trigFrame.maxX * 2)) - 1
+            let sbAnalysis = try analyzeRegion(
+                in: sbRep,
+                minX: sMinX,
+                maxX: sMaxX,
+                xInset: 6,
+                yPad: 10,
+                bgSamplePoint: (sMinX + 4, sbRep.pixelsHigh / 2)
+            )
+            #expect(sbAnalysis.clusters.count == 1)
+            if let icon = sbAnalysis.clusters.first {
+                let leftMargin = icon.minX - sMinX
+                let rightMargin = sMaxX - icon.maxX
+                #expect(abs(leftMargin - rightMargin) <= 2)
+                let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                #expect(abs(iconMidY - sbAnalysis.midTargetY) <= 1.0)
+            }
+        } else {
+            Issue.record("Expected filterTriggerBtn in SidebarView")
+        }
+
+        // 4d. BottomAIPanelView composite header bar alignment across .inbox / .dedupe / .timeline & collapse preview
+        let aiDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: aiDir) }
+        let aiDB = try SQLiteDatabase(url: aiDir.appendingPathComponent("ai_align.sqlite"))
+        let aiEngine = AutoInboxEngine(database: aiDB)
+        let aiJournal = TransactionJournal(database: aiDB)
+
+        let aiPanel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 920, height: BottomAIPanelView.defaultHeight))
+        let inboxCtrl = AutoInboxRulesWindowController(engine: aiEngine, embedded: true)
+        let dedupeCtrl = DedupeStudioWindowController(directory: aiDir, precomputedGroups: [], embedded: true)
+        let timelineCtrl = TransactionTimelineWindowController(journal: aiJournal, embedded: true)
+
+        aiPanel.mountContentView(inboxCtrl.rootView, for: .inbox)
+        aiPanel.mountHeaderAccessory(inboxCtrl.embeddedHeaderAccessoryView, for: .inbox)
+        aiPanel.mountContentView(dedupeCtrl.rootView, for: .dedupe)
+        aiPanel.mountHeaderAccessory(dedupeCtrl.embeddedHeaderAccessoryView, for: .dedupe)
+        aiPanel.mountContentView(timelineCtrl.rootView, for: .timeline)
+        aiPanel.mountHeaderAccessory(timelineCtrl.embeddedHeaderAccessoryView, for: .timeline)
+
+        func collectOpticalMidY(in headerView: NSView, targetViews: [NSView]) throws -> [Double] {
+            let rep = try renderComposite2x(headerView)
+            var mids: [Double] = []
+            for v in targetViews where !v.isHidden && v.bounds.width > 0 && v.bounds.height > 0 {
+                let frameInHeader = headerView.convert(v.bounds, from: v)
+                let minX = Int(round(frameInHeader.minX * 2))
+                let maxX = Int(round(frameInHeader.maxX * 2)) - 1
+                guard maxX - minX > 8 else { continue }
+                if let seg = v as? GotooSegmentedPill, seg.segmentCount > 0 {
+                    let count = seg.segmentCount
+                    let segW = (frameInHeader.width - 4) / CGFloat(count)
+                    for idx in 0..<count {
+                        let sMinX = Int(round((frameInHeader.minX + 2 + CGFloat(idx) * segW) * 2))
+                        let sMaxX = Int(round((frameInHeader.minX + 2 + CGFloat(idx + 1) * segW) * 2)) - 1
+                        let analysis = try analyzeRegion(
+                            in: rep,
+                            minX: sMinX,
+                            maxX: sMaxX,
+                            xInset: 4,
+                            yPad: 14,
+                            bgSamplePoint: (sMinX + 4, rep.pixelsHigh / 2)
+                        )
+                        if let merged = mergeTextClusters(analysis.clusters) {
+                            mids.append(Double(merged.minY + merged.maxY) / 2.0)
+                        }
+                    }
+                    continue
+                }
+                let bgSample: (Int, Int)
+                if let pill = v as? GotooPillButton, pill.style != .ghost {
+                    bgSample = (minX + 6, 14)
+                } else {
+                    bgSample = (4, 6)
+                }
+                let analysis = try analyzeRegion(
+                    in: rep,
+                    minX: minX,
+                    maxX: maxX,
+                    xInset: 2,
+                    yPad: 12,
+                    bgSamplePoint: bgSample
+                )
+                if let merged = mergeTextClusters(analysis.clusters) {
+                    mids.append(Double(merged.minY + merged.maxY) / 2.0)
+                }
+            }
+            return mids
+        }
+
+        let headerView = aiPanel.headerBarViewForTesting
+        for mode in BottomAIPanelMode.allCases {
+            aiPanel.setMode(mode, notify: false)
+            aiPanel.layoutSubtreeIfNeeded()
+
+            var controls: [NSView] = []
+            controls.append(contentsOf: headerView.subviews.filter {
+                $0 is GotooCenteredSymbolView || $0 is GotooSegmentedPill || $0 is IconToolButton
+            })
+            if let acc = (mode == .inbox ? inboxCtrl.embeddedHeaderAccessoryView : (mode == .dedupe ? dedupeCtrl.embeddedHeaderAccessoryView : timelineCtrl.embeddedHeaderAccessoryView)) as NSView? {
+                func gatherLeafControls(_ root: NSView) {
+                    for sub in root.subviews where !sub.isHidden {
+                        if sub is GotooSegmentedPill || sub is GotooPillButton || sub is IconToolButton || sub is GotooCenteredLabel {
+                            controls.append(sub)
+                        } else {
+                            gatherLeafControls(sub)
+                        }
+                    }
+                }
+                gatherLeafControls(acc)
+            }
+            let mids = try collectOpticalMidY(in: headerView, targetViews: controls)
+            #expect(mids.count >= 3)
+            if let lo = mids.min(), let hi = mids.max() {
+                #expect((hi - lo) <= 1.0)
+            }
+        }
+
+        aiPanel.setCollapsePreviewActive(true)
+        aiPanel.layoutSubtreeIfNeeded()
+        let collapseControls = headerView.subviews.filter {
+            !$0.isHidden && ($0 is GotooCenteredSymbolView || $0 is GotooSegmentedPill || $0 is GotooCenteredLabel || $0 is IconToolButton)
+        }
+        let collapseMids = try collectOpticalMidY(in: headerView, targetViews: collapseControls)
+        #expect(collapseMids.count >= 3)
+        if let lo = collapseMids.min(), let hi = collapseMids.max() {
+            #expect((hi - lo) <= 1.0)
+        }
+        aiPanel.setCollapsePreviewActive(false)
+
+        // 5. Audited legacy controls: GotooPopUpButton & GotooCheckBox
+        let popUp = GotooPopUpButton(frame: NSRect(x: 0, y: 0, width: 140, height: 26))
+        popUp.setItems(["按名称排序", "按修改时间"], selectedIndex: 0)
+        popUp.layoutSubtreeIfNeeded()
+        let popRep = try renderComposite2x(popUp)
+        let popText = try analyzeRegion(in: popRep, minX: 14, maxX: 210, xInset: 2, yPad: 10, bgSamplePoint: (12, popRep.pixelsHigh / 2))
+        let popIcon = try analyzeRegion(in: popRep, minX: 224, maxX: 270, xInset: 2, yPad: 10, bgSamplePoint: (224, popRep.pixelsHigh / 2))
+        if let tBox = mergeTextClusters(popText.clusters), let iBox = popIcon.clusters.first {
+            let tMid = Double(tBox.minY + tBox.maxY) / 2.0
+            let iMid = Double(iBox.minY + iBox.maxY) / 2.0
+            #expect(abs(iMid - tMid) <= 0.5)
+        } else {
+            Issue.record("Expected text and chevron ink clusters in GotooPopUpButton")
+        }
+
+        let checkBox = GotooCheckBox(title: "包含子目录")
+        checkBox.isChecked = true
+        checkBox.frame = NSRect(x: 0, y: 0, width: 140, height: 20)
+        checkBox.layoutSubtreeIfNeeded()
+        let chkRep = try renderComposite2x(checkBox)
+        let chkMark = try analyzeRegion(in: chkRep, minX: 6, maxX: 26, xInset: 0, yPad: 8, bgSamplePoint: (8, 8))
+        let chkText = try analyzeRegion(in: chkRep, minX: 40, maxX: 270, xInset: 2, yPad: 6, bgSamplePoint: (40, chkRep.pixelsHigh / 2))
+        if let mBox = chkMark.clusters.first, let tBox = mergeTextClusters(chkText.clusters) {
+            let mMid = Double(mBox.minY + mBox.maxY) / 2.0
+            let tMid = Double(tBox.minY + tBox.maxY) / 2.0
+            #expect(abs(mMid - tMid) <= 0.5)
+        } else {
+            Issue.record("Expected checkmark and text ink clusters in GotooCheckBox")
+        }
+
+        // 6. StashShelfView action buttons, countdown badge, and composite full-row @2x optical centering
+        for (title, sym, style, pad, w) in [
+            ("自动收入", "tray.and.arrow.down", GotooPillButton.Style.neutral, CGFloat(7), CGFloat(74)),
+            ("智能归类", "wand.and.stars", GotooPillButton.Style.accent, CGFloat(7), CGFloat(78)),
+            ("复制到此处", "doc.on.doc", GotooPillButton.Style.neutral, CGFloat(8), CGFloat(86)),
+            ("移动到此处", "arrow.right.doc.on.clipboard", GotooPillButton.Style.neutral, CGFloat(8), CGFloat(86)),
+            ("打包", "archivebox", GotooPillButton.Style.neutral, CGFloat(8), CGFloat(54)),
+        ] {
+            let stashBtn = GotooPillButton(title: title, symbol: sym, style: style)
+            stashBtn.font = DesignTokens.fontMedium(11)
+            stashBtn.cornerRadius = 6
+            stashBtn.horizontalPadding = pad
+            stashBtn.verticalPadding = 3
+            stashBtn.symbolPointSize = 10.5
+            stashBtn.frame = NSRect(x: 0, y: 0, width: w, height: 24)
+            stashBtn.layoutSubtreeIfNeeded()
+            try assertPillButtonAligned(stashBtn)
+        }
+
+        let shelfForCountdown = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
+        shelfForCountdown.startAutoHideCountdown(seconds: 5.0)
+        shelfForCountdown.layoutSubtreeIfNeeded()
+        let badgeView = shelfForCountdown.countdownBadgeViewForTesting
+        badgeView.layoutSubtreeIfNeeded()
+        let badgeRep = try renderComposite2x(badgeView)
+        let badgeFull = try analyzeRegion(in: badgeRep, minX: 6, maxX: badgeRep.pixelsWide - 7, xInset: 2, yPad: 6, bgSamplePoint: (badgeRep.pixelsWide / 2, 8))
+        if let ringBox = badgeFull.clusters.first,
+           let secBox = mergeTextClusters(Array(badgeFull.clusters.dropFirst())) {
+            let leftMargin = ringBox.minX
+            let rightMargin = (badgeRep.pixelsWide - 1) - secBox.maxX
+            #expect(abs(leftMargin - rightMargin) <= 2)
+            let ringMidY = Double(ringBox.minY + ringBox.maxY) / 2.0
+            let secMidY = Double(secBox.minY + secBox.maxY) / 2.0
+            #expect(abs(ringMidY - secMidY) <= 0.5)
+        } else {
+            Issue.record("Expected countdown ring and seconds text ink clusters in StashCountdownBadgeView")
+        }
+
+        // Composite StashShelfView full-row alignment (920×56, empty state): labels & buttons share midline <= 1.0px
+        let shelfComposite = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
+        shelfComposite.layoutSubtreeIfNeeded()
+        let shelfRep = try renderComposite2x(shelfComposite)
+        if let card = shelfComposite.subviews.first {
+            let rowTargets = card.subviews.filter {
+                !$0.isHidden && ($0 is GotooCenteredLabel || $0 is GotooPillButton)
+            }
+            var shelfMids: [Double] = []
+            for v in rowTargets {
+                let f = shelfComposite.convert(v.bounds, from: v)
+                let minX = Int(round(f.minX * 2))
+                let maxX = Int(round(f.maxX * 2)) - 1
+                let analysis = try analyzeRegion(
+                    in: shelfRep,
+                    minX: minX,
+                    maxX: maxX,
+                    xInset: 6,
+                    yPad: 36,
+                    bgSamplePoint: (minX + 6, shelfRep.pixelsHigh / 2)
+                )
+                if let merged = mergeTextClusters(analysis.clusters) {
+                    shelfMids.append(Double(merged.minY + merged.maxY) / 2.0)
+                }
+            }
+            #expect(shelfMids.count >= 6)
+            if let lo = shelfMids.min(), let hi = shelfMids.max() {
+                #expect((hi - lo) <= 1.0)
+            }
+        }
+    }
+
+    @MainActor
+    @Test("PreviewPanelView progressively discloses key metadata without overlap as bottom AI panel rises")
+    func previewPanelVerticalAdaptiveDisclosureWithoutOverlap() throws {
+        func assertNoOverlap(_ preview: PreviewPanelView) {
+            let cardBounds = preview.cardContainerBounds
+            let containerLimit = cardBounds.insetBy(dx: -0.5, dy: -0.5)
+
+            let sections = preview.visibleSectionFramesInCard
+            for i in 0..<sections.count {
+                #expect(containerLimit.contains(sections[i]))
+                for j in (i + 1)..<sections.count {
+                    #expect(sections[i].intersects(sections[j]) == false)
+                }
+            }
+
+            let rows = preview.visibleMetaRowFramesInCard
+            for i in 0..<rows.count {
+                #expect(rows[i].height >= 13.5)
+                for j in (i + 1)..<rows.count {
+                    #expect(rows[i].intersects(rows[j]) == false)
+                }
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sampleURL = dir.appendingPathComponent("report.pdf")
+        try Data("pdf".utf8).write(to: sampleURL)
+
+        let cloudTaggedEntry = FileEntry(
+            url: sampleURL,
+            name: "report.pdf",
+            isDirectory: false,
+            fileSize: 2048,
+            modificationDate: Date(),
+            creationDate: Date(),
+            localizedKind: "PDF 文档",
+            tagNames: ["重要"],
+            cloudSyncState: .materialized,
+            sizeOnDisk: 4096
+        )
+
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 260, height: 560))
+        preview.disableLiveQuickLookView = true
+
+        let heights: [CGFloat] = [560, 420, 320, 260, 220, 180, 150]
+
+        // Empty state sweep across widths (standard + compact)
+        preview.setEntries([])
+        for width: CGFloat in [260, 200] {
+            for h in heights {
+                preview.frame = NSRect(x: 0, y: 0, width: width, height: h)
+                preview.layoutSubtreeIfNeeded()
+                assertNoOverlap(preview)
+            }
+        }
+
+        // Selected tagged cloud file sweep
+        preview.setEntries([cloudTaggedEntry])
+        preview.frame = NSRect(x: 0, y: 0, width: 260, height: 560)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isHeaderVisible == true)
+        #expect(preview.isPreviewSectionVisible == true)
+        #expect(preview.isMetaCardVisible == true)
+        #expect(preview.isTagBarVisible == true)
+        #expect(preview.isActionBarVisible == true)
+        let tallMetaCount = preview.visibleMetaRowCount
+        #expect(tallMetaCount >= 8)
+        assertNoOverlap(preview)
+
+        for width: CGFloat in [260, 200] {
+            for h in heights {
+                preview.frame = NSRect(x: 0, y: 0, width: width, height: h)
+                preview.layoutSubtreeIfNeeded()
+                assertNoOverlap(preview)
+            }
+        }
+
+        // Tight height (180pt, simulating raised AI bottom bar): hides preview & tagBar, keeps header + key meta + actionBar
+        preview.frame = NSRect(x: 0, y: 0, width: 260, height: 180)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isHeaderVisible == true)
+        #expect(preview.isActionBarVisible == true)
+        #expect(preview.isPreviewSectionVisible == false)
+        #expect(preview.isTagBarVisible == false)
+        #expect(preview.visibleMetaRowCount >= 2)
+        assertNoOverlap(preview)
+
+        // Restoring tall height recovers full sections and data-visible rows
+        preview.frame = NSRect(x: 0, y: 0, width: 260, height: 560)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.isPreviewSectionVisible == true)
+        #expect(preview.isTagBarVisible == true)
+        #expect(preview.visibleMetaRowCount == tallMetaCount)
+        assertNoOverlap(preview)
+
+        // Live integration with MainWindowController + rising BottomAIPanelView
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.window?.setContentSize(NSSize(width: 1120, height: 680))
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.previewPanel.setEntries([cloudTaggedEntry])
+        controller.previewPanel.layoutSubtreeIfNeeded()
+
+        controller.toggleBottomAIPanel(.inbox)
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 420, ended: false)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        assertNoOverlap(controller.previewPanel)
+    }
+
+    @MainActor
+    @Test("FileBrowserView and FileColumnsView clear stale subcolumns on folder switch, tag search, mode toggle, filter, and re-navigation")
+    func columnsViewClearsStaleSubcolumnsAcrossNavigation() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let folderA = root.appendingPathComponent("FolderA", isDirectory: true)
+        let subA = folderA.appendingPathComponent("SubA", isDirectory: true)
+        let childA = subA.appendingPathComponent("a_child.txt")
+        let folderB = root.appendingPathComponent("FolderB", isDirectory: true)
+        let subB = folderB.appendingPathComponent("SubB", isDirectory: true)
+        let fileB = folderB.appendingPathComponent("b_file.txt")
+        try FileManager.default.createDirectory(at: subA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: subB, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: childA)
+        try Data("b".utf8).write(to: fileB)
+
+        let entriesA = FileService.loadEntries(at: folderA)
+        let entriesB = FileService.loadEntries(at: folderB)
+
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 760, height: 360))
+        var paneA = PaneState(currentURL: folderA, viewMode: .columns)
+        paneA.entries = entriesA
+        browser.update(pane: paneA)
+        browser.selectURLs([subA])
+
+        #expect(browser.columnsView.columnEntryNames.count == 2)
+        #expect(browser.columnsView.columnEntryNames[1] == ["a_child.txt"])
+
+        // 1. Switching from FolderA (with SubA expanded) to FolderB via FileBrowserView.update(pane:)
+        var paneB = PaneState(currentURL: folderB, viewMode: .columns)
+        paneB.entries = entriesB
+        browser.update(pane: paneB)
+
+        #expect(browser.columnsView.columnEntryNames.count == 1)
+        #expect(Set(browser.columnsView.columnEntryNames[0]) == Set(["SubB", "b_file.txt"]))
+        #expect(!browser.columnsView.columnEntryNames.joined().contains("a_child.txt"))
+        #expect(browser.columnsView.selectedEntries.isEmpty)
+        #expect(browser.columnsView.activeColumnDepth == 0)
+
+        // 2. Switching from FolderA (with SubA expanded) to Tag search (same currentURL, isSearching == true)
+        browser.update(pane: paneA)
+        browser.selectURLs([subA])
+        #expect(browser.columnsView.columnEntryNames.count == 2)
+
+        var tagPane = paneA
+        tagPane.isSearching = true
+        tagPane.searchQuery = "tag:Red"
+        tagPane.entries = [FileService.makeEntry(for: fileB)]
+        browser.update(pane: tagPane)
+
+        #expect(browser.columnsView.columnEntryNames.count == 1)
+        #expect(browser.columnsView.columnEntryNames[0] == ["b_file.txt"])
+
+        // 3. Switching folders while in .list view, then returning to .columns
+        browser.update(pane: paneA)
+        browser.selectURLs([subA])
+        #expect(browser.columnsView.columnEntryNames.count == 2)
+
+        var paneAList = paneA
+        paneAList.viewMode = .list
+        browser.update(pane: paneAList)
+
+        var paneBList = paneB
+        paneBList.viewMode = .list
+        browser.update(pane: paneBList)
+
+        var paneBColumns = paneB
+        paneBColumns.viewMode = .columns
+        browser.update(pane: paneBColumns)
+        #expect(browser.columnsView.columnEntryNames.count == 1)
+        #expect(Set(browser.columnsView.columnEntryNames[0]) == Set(["SubB", "b_file.txt"]))
+
+        // 4. Re-navigating to the same folder resets expanded subcolumns
+        browser.update(pane: paneA)
+        browser.selectURLs([subA])
+        #expect(browser.columnsView.columnEntryNames.count == 2)
+        browser.columnsView.resetNavigationState()
+        browser.update(pane: paneA)
+        #expect(browser.columnsView.columnEntryNames.count == 1)
+        #expect(browser.columnsView.selectedEntries.isEmpty)
+
+        // 5. Filtering out the expanded subfolder prunes the orphaned subcolumn
+        let siblingA = folderA.appendingPathComponent("alpha.txt")
+        try Data("alpha".utf8).write(to: siblingA)
+        let refreshedEntriesA = FileService.loadEntries(at: folderA)
+        paneA.entries = refreshedEntriesA
+        browser.update(pane: paneA)
+        browser.selectURLs([subA])
+        #expect(browser.columnsView.columnEntryNames.count == 2)
+
+        // 6. Same-root refresh preserving SubA when a sibling is added
+        let siblingA2 = folderA.appendingPathComponent("beta.txt")
+        try Data("beta".utf8).write(to: siblingA2)
+        paneA.entries = FileService.loadEntries(at: folderA)
+        browser.update(pane: paneA)
+        #expect(browser.columnsView.columnEntryNames.count == 2)
+        #expect(browser.columnsView.columnEntryNames[0].contains("beta.txt"))
+
+        // Now filter column 0 entries to exclude SubA (same root key) -> orphaned SubA column must be pruned
+        browser.columnsView.setEntries(
+            paneA.entries.filter { $0.name != "SubA" },
+            sortKey: .name,
+            ascending: true,
+            groupBy: .none,
+            folderPlacement: AppState.shared.settings.folderPlacement,
+            contextKey: folderA.standardizedFileURL.path
+        )
+        #expect(browser.columnsView.columnEntryNames.count == 1)
+        #expect(!browser.columnsView.columnEntryNames[0].contains("SubA"))
+
+        // 7. Integration with MainWindowController.navigate(to:) in column view
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.setViewMode(.columns)
+        controller.navigate(to: folderA)
+
+        let activePaneID = try #require(state.activePane?.id)
+        let paneView = try #require(controller.workspaceGrid.paneView(for: activePaneID))
+        paneView.browserView.selectURLs([subA])
+        #expect(paneView.browserView.columnsView.columnEntryNames.count == 2)
+
+        controller.navigate(to: folderB)
+        #expect(paneView.browserView.columnsView.columnEntryNames.count == 1)
+        #expect(Set(paneView.browserView.columnsView.columnEntryNames[0]) == Set(["SubB", "b_file.txt"]))
+
+        // Re-navigating to folderB after expanding SubB collapses back to 1 column
+        paneView.browserView.selectURLs([subB])
+        #expect(paneView.browserView.columnsView.columnEntryNames.count == 2)
+        controller.navigate(to: folderB)
+        #expect(paneView.browserView.columnsView.columnEntryNames.count == 1)
+        #expect(paneView.browserView.columnsView.selectedEntries.isEmpty)
+    }
+
+    @MainActor
+    @Test("TypographyScale defines monotonic 14/16-inch quarter-screen readability floors and DensityMode helpers")
+    func typographyScaleMonotonicFloorsAndDensityHelpers() {
+        let std = DesignTokens.typography(for: .standard)
+        let cmp = DesignTokens.typography(for: .compact)
+        let tgt = DesignTokens.typography(for: .tight)
+
+        #expect(DesignTokens.compactWindowWidthThreshold == 960)
+        #expect(DesignTokens.compactWindowHeightThreshold == 580)
+
+        #expect(std.heroTitleSize >= cmp.heroTitleSize && cmp.heroTitleSize >= tgt.heroTitleSize)
+        #expect(std.panelTitleSize > cmp.panelTitleSize && cmp.panelTitleSize > tgt.panelTitleSize)
+        #expect(std.bodySize > cmp.bodySize && cmp.bodySize > tgt.bodySize)
+        #expect(std.sidebarItemSize >= cmp.sidebarItemSize && cmp.sidebarItemSize >= tgt.sidebarItemSize)
+        #expect(std.controlSize >= cmp.controlSize && cmp.controlSize >= tgt.controlSize)
+        #expect(std.chromeTabSize >= cmp.chromeTabSize && cmp.chromeTabSize >= tgt.chromeTabSize)
+        #expect(std.listMetaSize >= cmp.listMetaSize && cmp.listMetaSize >= tgt.listMetaSize)
+        #expect(std.metaSize > cmp.metaSize && cmp.metaSize > tgt.metaSize)
+        #expect(std.sectionSize >= cmp.sectionSize && cmp.sectionSize >= tgt.sectionSize)
+        #expect(std.groupHeaderSize >= cmp.groupHeaderSize && cmp.groupHeaderSize >= tgt.groupHeaderSize)
+        #expect(std.codeSize > cmp.codeSize && cmp.codeSize > tgt.codeSize)
+        #expect(std.microSize >= cmp.microSize && cmp.microSize >= tgt.microSize)
+
+        #expect(std.inspectorHeaderIconSize > cmp.inspectorHeaderIconSize && cmp.inspectorHeaderIconSize > tgt.inspectorHeaderIconSize)
+        #expect(std.inspectorMetaKeyWidth > cmp.inspectorMetaKeyWidth && cmp.inspectorMetaKeyWidth > tgt.inspectorMetaKeyWidth)
+        #expect(std.inspectorActionBarHeight >= cmp.inspectorActionBarHeight && cmp.inspectorActionBarHeight >= tgt.inspectorActionBarHeight)
+
+        // Retina 254 PPI readability floors for CJK + Latin
+        for scale in [std, cmp, tgt] {
+            #expect(scale.panelTitleSize >= 12.0)
+            #expect(scale.bodySize >= 11.5)
+            #expect(scale.metaSize >= 10.0)
+            #expect(scale.codeSize >= 9.5)
+            #expect(scale.microSize >= 9.5)
+        }
+
+        // DensityMode adaptive helpers preserve ordering and readability floor
+        #expect(DensityMode.compact.effectiveListFontSize(for: .compact) >= 11.5)
+        #expect(DensityMode.compact.effectiveListFontSize(for: .compact) < DensityMode.comfortable.effectiveListFontSize(for: .compact))
+        #expect(DensityMode.comfortable.effectiveListFontSize(for: .compact) < DensityMode.spacious.effectiveListFontSize(for: .compact))
+        #expect(DensityMode.comfortable.effectiveListRowHeight(for: .compact) < DensityMode.comfortable.listRowHeight)
+        #expect(DensityMode.comfortable.effectiveSidebarRowHeight(for: .compact) < DensityMode.comfortable.sidebarRowHeight)
+        #expect(DensityMode.comfortable.effectiveIconSize(for: .compact) < DensityMode.comfortable.iconSize)
+    }
+
+    @MainActor
+    @Test("PreviewPanelView and MainWindowController adapt title and typography on bottom AI popup and 14/16-inch quarter screens")
+    func previewPanelAndQuarterScreenAdaptiveTypography() throws {
+        func assertNoOverlap(_ preview: PreviewPanelView) {
+            let cardBounds = preview.cardContainerBounds
+            let containerLimit = cardBounds.insetBy(dx: -0.5, dy: -0.5)
+            let sections = preview.visibleSectionFramesInCard
+            for i in 0..<sections.count {
+                #expect(containerLimit.contains(sections[i]))
+                for j in (i + 1)..<sections.count {
+                    #expect(sections[i].intersects(sections[j]) == false)
+                }
+            }
+            let rows = preview.visibleMetaRowFramesInCard
+            for i in 0..<rows.count {
+                #expect(rows[i].height >= 13.5)
+                for j in (i + 1)..<rows.count {
+                    #expect(rows[i].intersects(rows[j]) == false)
+                }
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sampleURL = dir.appendingPathComponent("武汉市第一季度前瞻报告.html")
+        try Data("<!DOCTYPE html><html><body>preview</body></html>".utf8).write(to: sampleURL)
+
+        let entry = FileEntry(
+            url: sampleURL,
+            name: "武汉市第一季度前瞻报告.html",
+            isDirectory: false,
+            fileSize: 53 * 1024,
+            modificationDate: Date(),
+            creationDate: Date(),
+            localizedKind: "HTML text"
+        )
+
+        // 1. Standalone PreviewPanelView sweeps (.standard -> .compact -> .tight)
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 260, height: 560))
+        preview.disableLiveQuickLookView = true
+        preview.setEntries([entry])
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.activeTypographyTier == .standard)
+        #expect(preview.titleFontSize == 14.0)
+        #expect(preview.subtitleFontSize == 11.0)
+        #expect(preview.codeFontSize == 10.5)
+        #expect(preview.metaFontSize == 11.0)
+        #expect(preview.headerIconDimension == 28)
+        assertNoOverlap(preview)
+
+        preview.frame = NSRect(x: 0, y: 0, width: 210, height: 440)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.activeTypographyTier == .compact)
+        #expect(preview.titleFontSize == 12.5)
+        #expect(preview.subtitleFontSize == 10.5)
+        #expect(preview.codeFontSize == 10.0)
+        #expect(preview.metaFontSize == 10.5)
+        #expect(preview.headerIconDimension == 24)
+        assertNoOverlap(preview)
+
+        for size in [NSSize(width: 210, height: 260), NSSize(width: 260, height: 240)] {
+            preview.frame = NSRect(origin: .zero, size: size)
+            preview.layoutSubtreeIfNeeded()
+            #expect(preview.activeTypographyTier == .tight)
+            #expect(preview.titleFontSize == 12.0)
+            #expect(preview.subtitleFontSize == 10.0)
+            #expect(preview.codeFontSize == 9.5)
+            #expect(preview.metaFontSize == 10.0)
+            #expect(preview.headerIconDimension == 22)
+            assertNoOverlap(preview)
+        }
+
+        // 2. Live MainWindowController integration
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.window?.setContentSize(NSSize(width: 1240, height: 780))
+        controller.window?.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        controller.previewPanel.setEntries([entry])
+        controller.previewPanel.layoutSubtreeIfNeeded()
+
+        #expect(controller.currentTypographyTier == .standard)
+        #expect(controller.previewPanel.activeTypographyTier == .standard)
+        #expect(controller.previewPanel.titleFontSize == 14.0)
+
+        // Bottom AI panel pops up -> inspector adapts immediately without waiting for extreme squeeze
+        controller.toggleBottomAIPanel(.inbox)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.bottomAIPanelVisible == true)
+        #expect(controller.previewPanel.activeTypographyTier == .compact)
+        #expect(controller.previewPanel.titleFontSize == 12.5)
+        assertNoOverlap(controller.previewPanel)
+
+        // Raising bottom AI panel high -> inspector adapts further to .tight
+        controller.simulateBottomAIPanelResizeForTesting(proposedHeight: 420, ended: false)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.previewPanel.activeTypographyTier == .tight)
+        #expect(controller.previewPanel.titleFontSize == 12.0)
+        assertNoOverlap(controller.previewPanel)
+
+        // Collapsing bottom AI panel -> restores .standard
+        controller.toggleBottomAIPanel(.inbox)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        #expect(controller.bottomAIPanelVisible == false)
+        #expect(controller.previewPanel.activeTypographyTier == .standard)
+        #expect(controller.previewPanel.titleFontSize == 14.0)
+
+        // 3. MBP 14" 1/4 (756x472) & MBP 16" 1/4 (864x540)
+        for quarterSize in [NSSize(width: 756, height: 472), NSSize(width: 864, height: 540)] {
+            controller.window?.setContentSize(quarterSize)
+            controller.window?.layoutIfNeeded()
+            controller.layoutWindowSubtree()
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+            #expect(controller.currentTypographyTier == .compact)
+            #expect(controller.sidebarView.typographyTier == .compact)
+            #expect(controller.tabBarView.typographyTier == .compact)
+            #expect(controller.statusBar.typographyTier == .compact)
+            #expect(controller.toolbarView.typographyTier == .compact)
+            #expect(controller.workspaceSwitcher.typographyTier == .compact)
+            #expect(controller.workspaceGrid.typographyTier == .compact)
+            #expect(controller.previewPanel.activeTypographyTier == .compact)
+            #expect(controller.previewPanel.titleFontSize == 12.5)
+
+            // Popping up bottom AI panel in 1/4 screen drops inspector to .tight with zero overlap
+            controller.toggleBottomAIPanel(.inbox)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+            #expect(controller.previewPanel.activeTypographyTier == .tight)
+            #expect(controller.previewPanel.titleFontSize == 12.0)
+            assertNoOverlap(controller.previewPanel)
+
+            controller.toggleBottomAIPanel(.inbox)
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        // Restoring desktop size returns to .standard
+        controller.window?.setContentSize(NSSize(width: 1240, height: 780))
+        controller.window?.layoutIfNeeded()
+        controller.layoutWindowSubtree()
+        #expect(controller.currentTypographyTier == .standard)
+        #expect(controller.sidebarView.typographyTier == .standard)
+        #expect(controller.previewPanel.activeTypographyTier == .standard)
+        #expect(controller.previewPanel.titleFontSize == 14.0)
+    }
+
+    @MainActor
+    @Test("Compact and tight typography tiers preserve Retina 2x optical alignment across PillButton, TabBar, PathBar, and StatusBar")
+    func compactAndTightTypographyRetina2xOpticalAlignment() throws {
+        func renderComposite2x(_ root: NSView) throws -> NSBitmapImageRep {
+            let size = root.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+
+            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
+                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
+                cg.saveGState()
+                let f = view.frame
+                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
+                cg.translateBy(x: f.origin.x, y: topY)
+
+                cg.saveGState()
+                if !view.isFlipped {
+                    cg.translateBy(x: 0, y: f.height)
+                    cg.scaleBy(x: 1, y: -1)
+                }
+                let prevCtx = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+                view.draw(view.bounds)
+                NSGraphicsContext.current = prevCtx
+                cg.restoreGState()
+
+                for sub in view.subviews {
+                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
+                }
+                cg.restoreGState()
+            }
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            AppState.shared.resolvedTheme.canvasBackground.setFill()
+            root.bounds.fill()
+
+            cg.saveGState()
+            if !root.isFlipped {
+                cg.translateBy(x: 0, y: size.height)
+                cg.scaleBy(x: 1, y: -1)
+            }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: root.isFlipped)
+            root.draw(root.bounds)
+            cg.restoreGState()
+
+            for sub in root.subviews {
+                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func analyzeRegion(
+            in rep: NSBitmapImageRep,
+            minX: Int,
+            maxX: Int,
+            xInset: Int = 10,
+            yPad: Int? = nil,
+            bgSamplePoint: (Int, Int)? = nil
+        ) throws -> [(minX: Int, maxX: Int, minY: Int, maxY: Int)] {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let ph = rep.pixelsHigh
+            let bgX = bgSamplePoint?.0 ?? min(rep.pixelsWide - 1, minX + xInset)
+            let bgY = bgSamplePoint?.1 ?? (ph / 2)
+            let bgOff = bgY * bpr + bgX * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xStart = max(0, minX + xInset)
+            let xEnd = min(rep.pixelsWide - 1, maxX - xInset)
+            let resolvedYPad = yPad ?? (ph >= 44 ? 10 : 8)
+            let yStart = resolvedYPad
+            let yEnd = max(yStart, ph - 1 - resolvedYPad)
+
+            var colYs: [[Int]] = Array(repeating: [], count: max(0, xEnd - xStart + 1))
+            for x in xStart...xEnd {
+                var ys: [Int] = []
+                for y in yStart...yEnd {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 90 && data[off + 3] > 60 {
+                        ys.append(y)
+                    }
+                }
+                colYs[x - xStart] = ys
+            }
+
+            var clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)] = []
+            var inCluster = false
+            var startIdx = 0
+            var gap = 0
+            for (idx, ys) in colYs.enumerated() {
+                if !ys.isEmpty {
+                    if !inCluster {
+                        startIdx = idx
+                        inCluster = true
+                    }
+                    gap = 0
+                } else if inCluster {
+                    gap += 1
+                    if gap >= 4 {
+                        let endIdx = idx - gap
+                        let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                        if let loY = allY.min(), let hiY = allY.max() {
+                            clusters.append((xStart + startIdx, xStart + endIdx, loY, hiY))
+                        }
+                        inCluster = false
+                    }
+                }
+            }
+            if inCluster {
+                let endIdx = colYs.count - 1
+                let allY = colYs[startIdx...endIdx].flatMap { $0 }
+                if let loY = allY.min(), let hiY = allY.max() {
+                    clusters.append((xStart + startIdx, xStart + endIdx, loY, hiY))
+                }
+            }
+            return clusters
+        }
+
+        func mergeClusters(_ clusters: [(minX: Int, maxX: Int, minY: Int, maxY: Int)]) -> (minX: Int, maxX: Int, minY: Int, maxY: Int)? {
+            guard let first = clusters.first else { return nil }
+            return clusters.dropFirst().reduce(first) { acc, cur in
+                (min(acc.minX, cur.minX), max(acc.maxX, cur.maxX), min(acc.minY, cur.minY), max(acc.maxY, cur.maxY))
+            }
+        }
+
+        // 1. PreviewPanelView action buttons under .compact and .tight (10.5pt medium + 11pt symbol)
+        for tier in [TypographyTier.compact, TypographyTier.tight] {
+            let scale = DesignTokens.typography(for: tier)
+            let btnFontSize: CGFloat = (tier == .standard) ? 11.0 : 10.5
+            for (title, sym, w) in [
+                ("打开", "arrow.up.forward.square", CGFloat(66)),
+                ("预览", "eye", CGFloat(66)),
+                ("下载并预览", "icloud.and.arrow.down", CGFloat(104)),
+            ] {
+                let btn = GotooPillButton(title: title, symbol: sym, style: .neutral)
+                btn.font = DesignTokens.fontMedium(btnFontSize)
+                btn.cornerRadius = 7
+                btn.horizontalPadding = 8
+                btn.verticalPadding = 4
+                btn.symbolPointSize = 11.0
+                btn.frame = NSRect(x: 0, y: 0, width: w, height: scale.inspectorActionBarHeight)
+                btn.layoutSubtreeIfNeeded()
+                let rep = try renderComposite2x(btn)
+                let clusters = try analyzeRegion(in: rep, minX: 0, maxX: rep.pixelsWide - 1)
+                #expect(clusters.count >= 2)
+                if let icon = clusters.first, let text = mergeClusters(Array(clusters.dropFirst())) {
+                    let leftMargin = icon.minX
+                    let rightMargin = (rep.pixelsWide - 1) - text.maxX
+                    #expect(abs(leftMargin - rightMargin) <= 2)
+                    let iconMidY = Double(icon.minY + icon.maxY) / 2.0
+                    let textMidY = Double(text.minY + text.maxY) / 2.0
+                    #expect(abs(iconMidY - textMidY) <= 0.5)
+                }
+            }
+        }
+
+        // 2. TabBarView in .compact (11.0pt): pinned tab + multi-pane layout icon tab
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let tab1 = WindowTab(customTitle: "报告文档", isPinned: true, layout: .single, panes: [PaneState(currentURL: home)])
+        let tab2 = WindowTab(customTitle: "工作区", isPinned: false, layout: .vertical, panes: [PaneState(currentURL: home), PaneState(currentURL: home)])
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.tabBarHeight))
+        tabBar.setTypographyTier(.compact)
+        tabBar.setTabs([tab1, tab2], activeID: tab2.id)
+        tabBar.layoutSubtreeIfNeeded()
+        let tabRep = try renderComposite2x(tabBar)
+        // Inspect the second tab (x: 135..317pt -> 270..634px; interior before close button) for layout icon + title alignment
+        let tab2Clusters = try analyzeRegion(in: tabRep, minX: 282, maxX: 540, xInset: 2, yPad: 14, bgSamplePoint: (284, 24))
+        #expect(tab2Clusters.count >= 2)
+        if let layoutIcon = tab2Clusters.first, let titleBox = mergeClusters(Array(tab2Clusters.dropFirst())) {
+            let iconMidY = Double(layoutIcon.minY + layoutIcon.maxY) / 2.0
+            let titleMidY = Double(titleBox.minY + titleBox.maxY) / 2.0
+            #expect(abs(iconMidY - titleMidY) <= 0.5)
+        }
+
+        // 3. PathBarView in .compact (11.0pt): breadcrumb segment text + chevron.right
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        pathBar.setTypographyTier(.compact)
+        pathBar.setURL(home.appendingPathComponent("Documents"))
+        pathBar.layoutSubtreeIfNeeded()
+        let pathRep = try renderComposite2x(pathBar)
+        if let scroll = pathBar.subviews.first {
+            let segs = scroll.subviews.filter { !$0.isHidden && $0.frame.width > 20 }
+            #expect(segs.count >= 2)
+            var segMidYs: [Double] = []
+            for seg in segs {
+                let f = pathBar.convert(seg.bounds, from: seg)
+                let minX = Int(round(f.minX * 2))
+                let maxX = Int(round(f.maxX * 2)) - 1
+                let clusters = try analyzeRegion(in: pathRep, minX: minX, maxX: maxX, xInset: 4, yPad: 8, bgSamplePoint: (minX + 3, pathRep.pixelsHigh / 2))
+                if let merged = mergeClusters(clusters) {
+                    segMidYs.append(Double(merged.minY + merged.maxY) / 2.0)
+                }
+            }
+            if let lo = segMidYs.min(), let hi = segMidYs.max() {
+                #expect((hi - lo) <= 1.0)
+            }
+        }
+
+        // 4. StatusBarView in .compact (10.0pt mono digits + 9.5pt micro): composite row <= 1.0px
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 756, height: DesignTokens.statusBarHeight + 2))
+        statusBar.setTypographyTier(.compact)
+        statusBar.setFreeSpaceTextForTesting("可用 245.6 GB")
+        statusBar.update(pane: nil, statusText: "1/4 屏紧凑字体", activeTasks: 0, totalTasks: 0, showHidden: false)
+        statusBar.layoutSubtreeIfNeeded()
+        let sbRep = try renderComposite2x(statusBar)
+        var sbMids: [Double] = []
+        for frame in [
+            statusBar.visibleAIInboxButtonFrame,
+            statusBar.visibleAIDedupeButtonFrame,
+            statusBar.visibleAITimelineButtonFrame,
+            statusBar.visibleHiddenButtonFrame,
+            statusBar.visibleTaskButtonFrame,
+            statusBar.visibleMessageFrame,
+            statusBar.visibleFreeSpaceFrame,
+        ] where frame.width > 0 {
+            let minX = Int(round(frame.minX * 2))
+            let maxX = Int(round(frame.maxX * 2)) - 1
+            let clusters = try analyzeRegion(in: sbRep, minX: minX, maxX: maxX, xInset: 4, yPad: 10, bgSamplePoint: (minX + 2, sbRep.pixelsHigh / 2))
+            if let merged = mergeClusters(clusters) {
+                sbMids.append(Double(merged.minY + merged.maxY) / 2.0)
+            }
+        }
+        #expect(sbMids.count >= 6)
+        if let lo = sbMids.min(), let hi = sbMids.max() {
+            #expect((hi - lo) <= 1.0)
+        }
+    }
+
+    @MainActor
+    @Test("GotooFontPickerButton maintains Retina 2x optical centering across system and custom fonts")
+    func fontPickerButtonRetina2xOpticalAlignment() throws {
+        let candidates: [(FontPickerMode, String)] = [
+            (.ui, ""),
+            (.ui, SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue"),
+            (.terminal, ""),
+            (.terminal, "Menlo"),
+        ]
+
+        for (mode, family) in candidates {
+            let btn = GotooFontPickerButton(
+                mode: mode,
+                selectedFamily: family,
+                frame: NSRect(x: 0, y: 0, width: 204, height: 26)
+            )
+            btn.layoutSubtreeIfNeeded()
+
+            let pw = 408
+            let ph = 52
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = btn.bounds.size
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.current = ctx
+            AppState.shared.resolvedTheme.surfaceRaised.setFill()
+            btn.bounds.fill()
+            btn.draw(btn.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bgOff = (ph / 2) * bpr + 8 * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            func verticalInkSpan(xStart: Int, xEnd: Int) -> (minY: Int, maxY: Int)? {
+                var lo = Int.max
+                var hi = Int.min
+                for x in xStart...xEnd {
+                    for y in 6...(ph - 7) {
+                        let off = y * bpr + x * spp
+                        let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                        if diff > 90 && data[off + 3] > 60 {
+                            lo = min(lo, y)
+                            hi = max(hi, y)
+                        }
+                    }
+                }
+                return lo <= hi ? (lo, hi) : nil
+            }
+
+            let textSpan = try #require(verticalInkSpan(xStart: 16, xEnd: 340))
+            let iconSpan = try #require(verticalInkSpan(xStart: 360, xEnd: 396))
+            let textMidY = Double(textSpan.minY + textSpan.maxY) / 2.0
+            let iconMidY = Double(iconSpan.minY + iconSpan.maxY) / 2.0
+            #expect(abs(textMidY - iconMidY) <= 0.5)
+        }
+    }
+
+    @MainActor
+    @Test("Font preview strips, OpticallyCenteredTextFieldCell, and FileListView rows maintain Retina 2x optical centering across custom fonts")
+    func fontPreviewStripAndListCellsRetina2xOpticalAlignment() throws {
+        func make2xRep(size: NSSize) throws -> NSBitmapImageRep {
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: max(2, Int(ceil(size.width * 2))),
+                pixelsHigh: max(2, Int(ceil(size.height * 2))),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+            return rep
+        }
+
+        func verticalInkSpan(in rep: NSBitmapImageRep, xStart: Int, xEnd: Int, yPad: Int = 6, bgPoint: (Int, Int)) throws -> (minY: Int, maxY: Int) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let ph = rep.pixelsHigh
+            let bgOff = bgPoint.1 * bpr + bgPoint.0 * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+            var lo = Int.max
+            var hi = Int.min
+            let xLo = max(0, xStart)
+            let xHi = min(rep.pixelsWide - 1, xEnd)
+            for x in xLo...xHi {
+                for y in yPad...(ph - 1 - yPad) {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 90 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            return (lo, hi)
+        }
+
+        // 1. GotooFontPreviewStripView: badge & sample share identical optical midline across built-in and installed custom fonts
+        var previewCases: [(FontPickerMode, String)] = [
+            (.ui, ""),
+            (.ui, SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue"),
+            (.terminal, ""),
+            (.terminal, "Menlo"),
+        ]
+        if SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB") {
+            previewCases.append((.ui, "FZKeBenFangSongS-R-GB"))
+        }
+        if SystemFontCatalog.isFamilyInstalled("LXGW Bright Code TC") {
+            previewCases.append((.terminal, "LXGW Bright Code TC"))
+        }
+
+        for (mode, fam) in previewCases {
+            let strip = GotooFontPreviewStripView(
+                mode: mode,
+                familyName: fam,
+                fontSize: 12.5,
+                frame: NSRect(x: 0, y: 0, width: 420, height: 32)
+            )
+            let rep = try make2xRep(size: strip.bounds.size)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            AppState.shared.resolvedTheme.surfaceRaised.setFill()
+            strip.bounds.fill()
+            strip.draw(strip.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+
+            let badgeSpan = try verticalInkSpan(in: rep, xStart: 20, xEnd: 120, yPad: 6, bgPoint: (10, 32))
+            let sampleSpan = try verticalInkSpan(in: rep, xStart: 130, xEnd: 600, yPad: 6, bgPoint: (10, 32))
+            let badgeMidY = Double(badgeSpan.minY + badgeSpan.maxY) / 2.0
+            let sampleMidY = Double(sampleSpan.minY + sampleSpan.maxY) / 2.0
+            #expect(abs(badgeMidY - sampleMidY) <= 1.0)
+            #expect(abs(sampleMidY - 31.5) <= 1.0)
+        }
+
+        // 2. OpticallyCenteredTextFieldCell in 26pt host aligns mixed & Latin text to row midline <= 0.5px
+        var cellFonts: [String] = ["", "PingFang SC", "Menlo"]
+        if SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB") {
+            cellFonts.append("FZKeBenFangSongS-R-GB")
+        }
+        for fam in cellFonts {
+            let font = SystemFontCatalog.resolveFont(familyName: fam, size: 13, weight: .regular)
+            for sample in ["Pictures", "下载文档H0"] {
+                let host = BackgroundView(frame: NSRect(x: 0, y: 0, width: 200, height: 26))
+                host.backgroundColor = .white
+                let tf = NSTextField(frame: NSRect(x: 0, y: 2, width: 200, height: 22))
+                let cell = OpticallyCenteredTextFieldCell(textCell: "")
+                tf.cell = cell
+                tf.font = font
+                tf.textColor = .black
+                tf.stringValue = sample
+                host.addSubview(tf)
+
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let span = try verticalInkSpan(in: rep, xStart: 2, xEnd: 380, yPad: 2, bgPoint: (390, 26))
+                let midY = Double(span.minY + span.maxY) / 2.0
+                let targetMidY = Double(rep.pixelsHigh - 1) / 2.0
+                #expect(abs(midY - targetMidY) <= 1.0)
+            }
+        }
+
+        // 3. DesignTokens, AppState, and TerminalCanvasView sync custom UI & terminal fonts while preserving opted-out views
+        let state = AppState.shared
+        let orig = state.settings
+        defer { state.replaceSettings(orig) }
+
+        let targetUI = SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
+            ? "FZKeBenFangSongS-R-GB"
+            : (SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue")
+        let normalLabel = NSTextField(labelWithString: "常规标签")
+        normalLabel.font = DesignTokens.fontBody(13)
+
+        let preservedLabel = NSTextField(labelWithString: "保留字体预览")
+        preservedLabel.identifier = DesignTokens.preserveOwnFontIdentifier
+        let preservedOriginalFont = NSFont(name: "Georgia", size: 13) ?? NSFont.systemFont(ofSize: 13)
+        preservedLabel.font = preservedOriginalFont
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+        container.addSubview(normalLabel)
+        container.addSubview(preservedLabel)
+
+        state.applyUIFontFamily(targetUI)
+        #expect(DesignTokens.activeUIFontFamily == targetUI)
+        #expect(DesignTokens.fontBody(13).familyName == targetUI)
+
+        DesignTokens.refreshFonts(in: container)
+        #expect(normalLabel.font?.familyName == targetUI)
+        #expect(preservedLabel.font == preservedOriginalFont)
+
+        state.applyTerminalFontFamily("Menlo")
+        #expect(DesignTokens.activeTerminalFontFamily == "Menlo")
+        #expect(DesignTokens.fontMonospace(11.5).familyName == "Menlo")
+
+        let canvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        canvas.fontFamilyName = "Menlo"
+        canvas.fontSize = 13
+        #expect(canvas.currentRegularFont.familyName == "Menlo")
+        #expect(canvas.currentRegularFont.pointSize == 13)
+
+        // 4. Real FileListView row renders icon and filename text optically aligned under custom UI font
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-font-align-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sub = dir.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 460, height: 120))
+        listView.setEntries([FileService.makeEntry(for: sub)], sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+
+        func findTable(in v: NSView) -> NSTableView? {
+            if let tv = v as? NSTableView { return tv }
+            for s in v.subviews {
+                if let hit = findTable(in: s) { return hit }
+            }
+            return nil
+        }
+        let table = try #require(findTable(in: listView))
+        let nameCellView = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        nameCellView.layoutSubtreeIfNeeded()
+        let cellHost = BackgroundView(frame: NSRect(origin: .zero, size: nameCellView.bounds.size))
+        cellHost.backgroundColor = AppState.shared.resolvedTheme.canvasBackground
+        nameCellView.frame = cellHost.bounds
+        cellHost.addSubview(nameCellView)
+        cellHost.layoutSubtreeIfNeeded()
+        let cellRep = try #require(cellHost.bitmapImageRepForCachingDisplay(in: cellHost.bounds))
+        cellHost.cacheDisplay(in: cellHost.bounds, to: cellRep)
+        let scaleFactor = Double(cellRep.pixelsHigh) / Double(cellHost.bounds.height)
+        let sx1 = Int(round(14 * scaleFactor))
+        let sx2 = Int(round(34 * scaleFactor))
+        let tx1 = Int(round(38 * scaleFactor))
+        let tx2 = Int(round(140 * scaleFactor))
+        let bgY = Int(round(12 * scaleFactor))
+        let iconSpan = try verticalInkSpan(in: cellRep, xStart: sx1, xEnd: sx2, yPad: 2, bgPoint: (4, bgY))
+        let nameSpan = try verticalInkSpan(in: cellRep, xStart: tx1, xEnd: tx2, yPad: 2, bgPoint: (4, bgY))
+        let iconMidY = Double(iconSpan.minY + iconSpan.maxY) / 2.0
+        let nameMidY = Double(nameSpan.minY + nameSpan.maxY) / 2.0
+        #expect(abs(iconMidY - nameMidY) <= 1.0 * (scaleFactor / 2.0))
+    }
+
+    @MainActor
+    @Test("WorkspaceSwitcherButton, FolderBriefBarView, and ToolbarView search field stay optically centered under custom fonts")
+    func customFontTopChromeAndInputsRetina2xOpticalAlignment() throws {
+        let state = AppState.shared
+        let orig = state.settings
+        defer { state.replaceSettings(orig) }
+
+        let customUI = SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
+            ? "FZKeBenFangSongS-R-GB"
+            : (SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue")
+        state.applyUIFontFamily(customUI)
+
+        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 3, bgPt: NSPoint) throws -> (minY: Double, maxY: Double, midY: Double) {
+            let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * scale))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * scale))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * scale)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * scale)))
+            let yLo = max(0, Int(floor(yPadPt * scale)))
+            let yHi = min(rep.pixelsHigh - 1, rep.pixelsHigh - 1 - Int(floor(yPadPt * scale)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 90 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            let normLo = Double(lo) / (scale / 2.0)
+            let normHi = Double(hi) / (scale / 2.0)
+            return (normLo, normHi, (normLo + normHi) / 2.0)
+        }
+
+        // 1. WorkspaceSwitcherButton (红框 1): icon + "工作区" + chevron
+        let wsBtn = WorkspaceSwitcherButton(frame: NSRect(x: 0, y: 0, width: 110, height: 26))
+        wsBtn.configure(title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: false, changeHint: nil)
+        let wsHost = BackgroundView(frame: NSRect(x: 0, y: 0, width: 110, height: 26))
+        wsHost.backgroundColor = AppState.shared.resolvedTheme.toolbarBackground
+        wsHost.addSubview(wsBtn)
+        wsHost.layoutSubtreeIfNeeded()
+        let wsRep = try #require(wsHost.bitmapImageRepForCachingDisplay(in: wsHost.bounds))
+        wsHost.cacheDisplay(in: wsHost.bounds, to: wsRep)
+        let wsIcon = try verticalSpan2x(in: wsRep, xMinPt: 4, xMaxPt: 21, bgPt: NSPoint(x: 2, y: 13))
+        let wsText = try verticalSpan2x(in: wsRep, xMinPt: 24, xMaxPt: 88, bgPt: NSPoint(x: 2, y: 13))
+        let wsChev = try verticalSpan2x(in: wsRep, xMinPt: 94, xMaxPt: 106, bgPt: NSPoint(x: 2, y: 13))
+        #expect(abs(wsIcon.midY - wsText.midY) <= 1.0)
+        #expect(abs(wsChev.midY - wsText.midY) <= 1.0)
+
+        // 2. FolderBriefBarView (红框 2): sparkles icon + summary text + "AI 整理" button
+        let briefBar = FolderBriefBarView(frame: NSRect(x: 0, y: 0, width: 480, height: 28))
+        let brief = FolderBrief(
+            directoryURL: URL(fileURLWithPath: "/tmp"),
+            summaryText: "含 19 个文件夹 · 近 7 天更新 9 项",
+            totalCount: 19,
+            recentCount: 9,
+            visualDuplicateHintCount: 0,
+            topCategories: [("文件夹", 19)]
+        )
+        briefBar.update(brief: brief)
+        briefBar.layoutSubtreeIfNeeded()
+        let briefRep = try #require(briefBar.bitmapImageRepForCachingDisplay(in: briefBar.bounds))
+        briefBar.cacheDisplay(in: briefBar.bounds, to: briefRep)
+        let briefIcon = try verticalSpan2x(in: briefRep, xMinPt: 15, xMaxPt: 31, yPadPt: 4, bgPt: NSPoint(x: 6, y: 14))
+        let briefText = try verticalSpan2x(in: briefRep, xMinPt: 35, xMaxPt: 300, yPadPt: 4, bgPt: NSPoint(x: 6, y: 14))
+        let briefBtn = try verticalSpan2x(in: briefRep, xMinPt: 392, xMaxPt: 438, yPadPt: 7, bgPt: NSPoint(x: 390, y: 14))
+        #expect(abs(briefIcon.midY - briefText.midY) <= 1.0)
+        #expect(abs(briefBtn.midY - briefText.midY) <= 1.0)
+
+        // 3. ToolbarView search container (红框 3): magnifier icon vs unfocused placeholder, focused placeholder, and live text
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: 40))
+        toolbar.applyTheme()
+        toolbar.layoutSubtreeIfNeeded()
+        let searchContainer = try #require(toolbar.subviews.first { sub in
+            sub.subviews.contains { $0 is GotooCenteredSymbolView } && sub.subviews.contains { $0 is NSTextField }
+        })
+        let searchField = try #require(searchContainer.subviews.compactMap { $0 as? NSTextField }.first)
+        searchContainer.layoutSubtreeIfNeeded()
+
+        let win = NSWindow(contentRect: toolbar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        win.contentView = toolbar
+        toolbar.layoutSubtreeIfNeeded()
+
+        // Isolate searchContainer on solid background at its true 26pt height for clean contrast sampling
+        let scHost = BackgroundView(frame: NSRect(origin: .zero, size: searchContainer.bounds.size))
+        scHost.backgroundColor = AppState.shared.resolvedTheme.toolbarBackground
+        let scOrigin = searchContainer.frame
+        searchContainer.removeFromSuperview()
+        searchContainer.frame = scHost.bounds
+        scHost.addSubview(searchContainer)
+        win.setContentSize(scHost.bounds.size)
+        win.contentView = scHost
+        scHost.layoutSubtreeIfNeeded()
+
+        let iconXEnd: CGFloat = 24
+        let fieldXStart: CGFloat = 27
+        let fieldXEnd = max(fieldXStart + 30, searchField.frame.maxX - 4)
+
+        let repUnfocused = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
+        scHost.cacheDisplay(in: scHost.bounds, to: repUnfocused)
+        let scIcon = try verticalSpan2x(in: repUnfocused, xMinPt: 8, xMaxPt: iconXEnd, yPadPt: 4, bgPt: NSPoint(x: 36, y: 13))
+        let scPlaceholder = try verticalSpan2x(in: repUnfocused, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 36, y: 13))
+        #expect(abs(scIcon.midY - scPlaceholder.midY) <= 1.0)
+
+        win.makeFirstResponder(searchField)
+        scHost.layoutSubtreeIfNeeded()
+        let repFocusedPh = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
+        scHost.cacheDisplay(in: scHost.bounds, to: repFocusedPh)
+        let scFocusedPh = try verticalSpan2x(in: repFocusedPh, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 36, y: 13))
+        #expect(abs(scIcon.midY - scFocusedPh.midY) <= 1.0)
+
+        searchField.stringValue = "搜索Abc"
+        scHost.layoutSubtreeIfNeeded()
+        let repFocusedTxt = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
+        scHost.cacheDisplay(in: scHost.bounds, to: repFocusedTxt)
+        let scFocusedTxt = try verticalSpan2x(in: repFocusedTxt, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 110, y: 13))
+        #expect(abs(scIcon.midY - scFocusedTxt.midY) <= 2.0)
+
+        win.makeFirstResponder(nil)
+        scHost.layoutSubtreeIfNeeded()
+        let repLiveTxt = try #require(scHost.bitmapImageRepForCachingDisplay(in: scHost.bounds))
+        scHost.cacheDisplay(in: scHost.bounds, to: repLiveTxt)
+        let scLiveTxt = try verticalSpan2x(in: repLiveTxt, xMinPt: fieldXStart, xMaxPt: fieldXEnd, yPadPt: 4, bgPt: NSPoint(x: 110, y: 13))
+        #expect(abs(scIcon.midY - scLiveTxt.midY) <= 1.0)
+
+        _ = scOrigin
+    }
+}

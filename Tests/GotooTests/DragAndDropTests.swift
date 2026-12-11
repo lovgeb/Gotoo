@@ -224,6 +224,38 @@ struct DragAndDropTests {
         #expect(galleryView.performDragOperation(copyInfo) == true)
         #expect(galleryDrop?.1.standardizedFileURL.path == dirA.standardizedFileURL.path)
         #expect(galleryDrop?.2 == true)
+
+        // 5. Drag exit / cancel / conclude lifecycle on inner tables, collection views, and outer containers must never crash
+        func collectDescendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+            var found: [T] = []
+            if let match = root as? T { found.append(match) }
+            for sub in root.subviews { found.append(contentsOf: collectDescendants(of: type, in: sub)) }
+            return found
+        }
+
+        let innerTables = collectDescendants(of: NSTableView.self, in: listView)
+            + collectDescendants(of: NSTableView.self, in: colView)
+        #expect(innerTables.count >= 2)
+        for tbl in innerTables {
+            tbl.draggingExited(moveInfo)
+            tbl.draggingEnded(moveInfo)
+            tbl.concludeDragOperation(moveInfo)
+        }
+
+        let innerCollections = collectDescendants(of: NSCollectionView.self, in: iconsView)
+            + collectDescendants(of: NSCollectionView.self, in: galleryView)
+        #expect(innerCollections.count >= 2)
+        for cv in innerCollections {
+            cv.draggingExited(moveInfo)
+            cv.draggingEnded(moveInfo)
+            cv.concludeDragOperation(moveInfo)
+        }
+
+        for outer: NSView in [colView, galleryView] {
+            outer.draggingExited(moveInfo)
+            outer.draggingEnded(moveInfo)
+            outer.concludeDragOperation(moveInfo)
+        }
     }
 
     @Test("TaskQueue moves and copies files and folders, including same-folder Option-copy duplicates")

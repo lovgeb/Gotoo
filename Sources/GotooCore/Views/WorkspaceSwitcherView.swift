@@ -37,6 +37,15 @@ public final class WorkspaceSwitcherButton: NSView {
     private var hovered = false
     private var pressed = false
     private var customTooltipText: String?
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        titleLabel.font = DesignTokens.fontMedium(DesignTokens.typography(for: tier).sidebarItemSize)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
 
     public override var toolTip: String? {
         get { customTooltipText }
@@ -58,14 +67,12 @@ public final class WorkspaceSwitcherButton: NSView {
         wantsLayer = true
         clipsToBounds = true
 
+        let titleCell = OpticallyCenteredTextFieldCell(textCell: "工作区")
+        titleCell.lineBreakMode = .byTruncatingTail
+        titleLabel.cell = titleCell
         titleLabel.font = DesignTokens.fontMedium(12.5)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
-        titleLabel.usesSingleLineMode = true
-        titleLabel.isEditable = false
-        titleLabel.isSelectable = false
-        titleLabel.isBordered = false
-        titleLabel.drawsBackground = false
 
         addSubview(iconView)
         addSubview(titleLabel)
@@ -122,7 +129,7 @@ public final class WorkspaceSwitcherButton: NSView {
     }
 
     private var measuredTitleWidth: CGFloat {
-        let font = titleLabel.font ?? DesignTokens.fontMedium(12.5)
+        let font = titleLabel.font ?? DesignTokens.fontMedium(DesignTokens.typography(for: typographyTier).sidebarItemSize)
         return ceil((workspaceTitle as NSString).size(withAttributes: [.font: font]).width)
     }
 
@@ -157,8 +164,8 @@ public final class WorkspaceSwitcherButton: NSView {
         let rightPad: CGFloat = 5
         let chevronX = max(leftPad + iconSize + 6, w - rightPad - chevronW)
 
-        iconView.frame = NSRect(x: leftPad, y: floor((h - iconSize) / 2), width: iconSize, height: iconSize)
-        chevronView.frame = NSRect(x: chevronX, y: floor((h - 10) / 2), width: chevronW, height: 10)
+        iconView.frame = NSRect(x: leftPad, y: 0, width: iconSize, height: h)
+        chevronView.frame = NSRect(x: chevronX, y: 0, width: chevronW, height: h)
 
         let titleX = leftPad + iconSize + 5
         let dotReserve: CGFloat = isModified ? 9 : 0
@@ -168,8 +175,7 @@ public final class WorkspaceSwitcherButton: NSView {
             titleLabel.frame = .zero
         } else {
             titleLabel.isHidden = false
-            let textHeight = ceil(titleLabel.intrinsicContentSize.height)
-            titleLabel.frame = NSRect(x: titleX, y: floor((h - textHeight) / 2), width: rawTitleW, height: textHeight)
+            titleLabel.frame = NSRect(x: titleX, y: 0, width: rawTitleW, height: h)
         }
     }
 
@@ -256,7 +262,7 @@ public final class WorkspaceSwitcherButton: NSView {
             let renderedTextW = min(measuredTitleWidth + 2, titleLabel.frame.width)
             let dotX = min(chevronView.frame.minX - 4 - dotSize, titleLabel.frame.minX + renderedTextW + 3)
             if dotX >= titleLabel.frame.minX + 6 {
-                let dotRect = NSRect(x: dotX, y: floor((bounds.height - dotSize) / 2), width: dotSize, height: dotSize)
+                let dotRect = NSRect(x: dotX, y: round(((bounds.height - dotSize) / 2) * 2) / 2, width: dotSize, height: dotSize)
                 theme.accent.setFill()
                 NSBezierPath(ovalIn: dotRect).fill()
             }
@@ -504,7 +510,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         saveAsNewBtn.target = self
         saveAsNewBtn.action = #selector(openCreateFormClicked)
 
-        saveAsNewShortcutLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        saveAsNewShortcutLabel.font = DesignTokens.fontMonoDigits(10.5)
         saveAsNewShortcutLabel.alignment = .right
         saveAsNewShortcutLabel.isHidden = true
 
@@ -1326,7 +1332,10 @@ private final class WorkspaceRowView: NSView {
         deleteBtn.isHidden = true
         deleteBtn.onClick = { [weak self] in self?.onDelete?() }
 
-        returnHintLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        let hintCell = OpticallyCenteredTextFieldCell(textCell: "↵")
+        hintCell.alignment = .center
+        returnHintLabel.cell = hintCell
+        returnHintLabel.font = DesignTokens.fontMonoDigits(11, weight: .medium)
         returnHintLabel.alignment = .center
         returnHintLabel.isHidden = true
 
@@ -1393,14 +1402,14 @@ private final class WorkspaceRowView: NSView {
 
         if isActiveWorkspace {
             rightX -= 18
-            activeBadge.frame = NSRect(x: rightX, y: floor((h - 14) / 2), width: 14, height: 14)
+            activeBadge.frame = NSRect(x: rightX, y: 0, width: 14, height: h)
             rightX -= 4
         }
 
         if isKeyboardHighlighted && !isHovered {
             returnHintLabel.isHidden = false
             rightX -= 18
-            returnHintLabel.frame = NSRect(x: rightX, y: floor((h - 14) / 2), width: 16, height: 14)
+            returnHintLabel.frame = NSRect(x: rightX, y: 0, width: 16, height: h)
             rightX -= 4
         } else {
             returnHintLabel.isHidden = true

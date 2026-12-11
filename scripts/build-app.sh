@@ -57,6 +57,19 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>NSDocumentsFolderUsageDescription</key><string>Gotoo 需要访问文稿文件夹以浏览和管理文件。</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Gotoo 需要访问下载文件夹以浏览和管理文件。</string>
     <key>NSRemovableVolumesUsageDescription</key><string>Gotoo 需要访问外接磁盘以浏览和管理文件。</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Folder</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+                <string>public.volume</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

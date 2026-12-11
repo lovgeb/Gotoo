@@ -38,6 +38,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private let layoutSubMenu = NSMenu(title: "窗格布局")
     private var layoutMenuItems: [(PaneLayout, NSMenuItem)] = []
     private var systemAppearanceObservation: NSKeyValueObservation?
+    private var pendingExternalOpenURLs: [URL] = []
+    private var pendingExternalRevealURLs: [URL] = []
+
+    public func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleRevealAppleEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kAEMiscStandards),
+            andEventID: AEEventID(kAEMakeObjectsVisible)
+        )
+    }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         state.syncAppearanceOnLaunch()
@@ -57,6 +68,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             self?.applyShortcuts(from: AppState.shared.settings)
         }
 
+        if !pendingExternalOpenURLs.isEmpty {
+            let urls = pendingExternalOpenURLs
+            pendingExternalOpenURLs.removeAll()
+            controller.openExternalURLs(urls, preferCurrentPaneIfSingleLaunch: true)
+        }
+        if !pendingExternalRevealURLs.isEmpty {
+            let urls = pendingExternalRevealURLs
+            pendingExternalRevealURLs.removeAll()
+            controller.revealExternalURLs(urls)
+        }
+
         if let snapshotPrefix = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] {
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
         } else {
@@ -66,6 +88,75 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            mainController?.showWindow(nil)
+            mainController?.window?.makeKeyAndOrderFront(nil)
+        }
+        return true
+    }
+
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        let fileURLs = urls.filter(\.isFileURL)
+        guard !fileURLs.isEmpty else { return }
+        if let mainController {
+            mainController.openExternalURLs(fileURLs)
+        } else {
+            pendingExternalOpenURLs.append(contentsOf: fileURLs)
+        }
+    }
+
+    @objc private func handleRevealAppleEvent(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
+        guard let directObj = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { return }
+        let urls = Self.extractFileURLs(from: directObj)
+        guard !urls.isEmpty else { return }
+        if let mainController {
+            mainController.revealExternalURLs(urls)
+        } else {
+            pendingExternalRevealURLs.append(contentsOf: urls)
+        }
+    }
+
+    public static func extractFileURLs(from descriptor: NSAppleEventDescriptor) -> [URL] {
+        var candidates: [NSAppleEventDescriptor] = []
+        if descriptor.descriptorType == DescType(typeAEList) {
+            let count = descriptor.numberOfItems
+            if count > 0 {
+                for idx in 1...count {
+                    if let item = descriptor.atIndex(idx) {
+                        candidates.append(item)
+                    }
+                }
+            }
+        } else {
+            candidates.append(descriptor)
+        }
+
+        var seenPaths = Set<String>()
+        var urls: [URL] = []
+        for item in candidates {
+            let resolvedURL: URL? = {
+                if let url = item.fileURLValue {
+                    return url
+                }
+                if let coerced = item.coerce(toDescriptorType: DescType(typeFileURL))?.fileURLValue {
+                    return coerced
+                }
+                if let str = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   str.hasPrefix("/") {
+                    return URL(fileURLWithPath: str)
+                }
+                return nil
+            }()
+            guard let resolvedURL, resolvedURL.isFileURL else { continue }
+            let standardized = resolvedURL.standardizedFileURL
+            if seenPaths.insert(standardized.path).inserted {
+                urls.append(standardized)
+            }
+        }
+        return urls
     }
 
     // MARK: - 菜单构建（统一使用小写 keyEquivalent + 显式 modifierMask）
@@ -118,6 +209,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         fileMenu.addItem(makeItem("压缩选项…", #selector(compressWithOptions)))
         fileMenu.addItem(makeItem("解压所选", #selector(extractSelected)))
         fileMenu.addItem(makeItem("解压到指定文件夹…", #selector(extractToFolder)))
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(makeItem("自动安装到「应用程序」", #selector(installSelectedPackages)))
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
@@ -167,13 +260,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         layoutMenuItems.removeAll()
         layoutSubMenu.delegate = self
         for layout in PaneLayout.allCases {
+            if layout == .leftOneRightTwo {
+                layoutSubMenu.addItem(.separator())
+            }
             let li = makeItem(layout.displayName, #selector(selectPaneLayout(_:)))
             li.representedObject = layout.rawValue
             if let img = GotooSymbolMetrics.configuredImage(
                 layout.symbol,
                 pointSize: 13,
                 weight: .medium,
-                accessibilityDescription: layout.displayName
+                accessibilityDescription: layout.rawValue
             ) {
                 img.isTemplate = true
                 li.image = img
@@ -321,6 +417,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(makeItem("编辑地址栏", #selector(focusPath), key: "l", mods: [.command]))
         goMenu.addItem(makeItem("连接服务器…", #selector(connectServer), key: "k", mods: [.command, .shift], actionID: .connectServer))
         goMenu.addItem(makeItem("连接云盘…", #selector(connectCloudDrive), key: "k", mods: [.command, .option, .shift], actionID: .connectCloudDrive))
+        goMenu.addItem(makeItem("推出临时磁盘", #selector(ejectAllAppDiskImages), key: "e", mods: [.command, .shift], actionID: .ejectAllAppDiskImages))
         goMenu.addItem(makeItem("命令面板 (Go to Anything)", #selector(openPalette), key: "k", mods: [.command], actionID: .commandPalette))
         goMenuItem.submenu = goMenu
         mainMenu.addItem(goMenuItem)
@@ -568,6 +665,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return first.isSymlink || FileService.isAliasFile(at: first.url)
         case #selector(extractSelected), #selector(extractToFolder):
             return sel.contains { $0.isArchive && !$0.isRemote }
+        case #selector(installSelectedPackages):
+            return sel.contains { entry in
+                guard !entry.isRemote, entry.url.isFileURL else { return false }
+                guard AppInstallerService.isInstallablePackage(entry.url) else { return false }
+                if AppInstallerService.isAppBundleURL(entry.url),
+                   AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory) {
+                    return false
+                }
+                return true
+            }
         case #selector(calcHash):
             return sel.count == 1 && !sel[0].isDirectory && !sel[0].isRemote
         case #selector(convertImages), #selector(rotateImageLeft), #selector(rotateImageRight):
@@ -575,7 +682,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         case #selector(moveHere):
             return state.clipboardService.hasItems
         case #selector(emptyTrash):
-            return !FileService.trashContents().isEmpty
+            return FileService.hasTrashItems()
         case #selector(goBack):
             return pane?.canGoBack == true
         case #selector(goForward):
@@ -644,6 +751,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func compressWithOptions() { mainController?.compressWithOptions() }
     @objc private func extractSelected() { mainController?.extractSelected() }
     @objc private func extractToFolder() { mainController?.extractToFolder() }
+    @objc private func installSelectedPackages() { mainController?.installSelectedPackages() }
     @objc private func moveHere() { mainController?.pasteHere(forceMove: true) }
     @objc private func duplicateSelected() { mainController?.duplicateSelected() }
     @objc private func renameSelected() { mainController?.renameSelected() }
@@ -723,6 +831,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func focusPath() { mainController?.focusPathEditor() }
     @objc private func connectServer() { mainController?.showConnectServer() }
     @objc private func connectCloudDrive() { mainController?.openConnectCloudDrive() }
+    @objc private func ejectAllAppDiskImages() { mainController?.ejectAllAppDiskImages() }
     @objc private func openPalette() { mainController?.openPalette() }
     @objc private func openTerminal() { mainController?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
     @objc private func openExternalTerminal() { mainController?.openExternalTerminal() }
@@ -734,9 +843,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func syncSelect() { mainController?.showSyncSelect() }
     @objc private func showFolderSync() { mainController?.showFolderSync() }
     @objc private func aiOrganizeFolder() { mainController?.promptAIOrganizeActiveFolder() }
-    @objc private func aiDedupeStudio() { mainController?.showDedupeStudio() }
-    @objc private func aiAutoInbox() { mainController?.showAutoInbox() }
-    @objc private func aiTimeline() { mainController?.showTransactionTimeline() }
+    @objc private func aiDedupeStudio() { mainController?.toggleBottomAIPanel(.dedupe) }
+    @objc private func aiAutoInbox() { mainController?.toggleBottomAIPanel(.inbox) }
+    @objc private func aiTimeline() { mainController?.toggleBottomAIPanel(.timeline) }
     @objc private func saveWorkspace() { mainController?.promptSaveWorkspace() }
     @objc private func saveTabGroup() { mainController?.promptSaveTabGroup() }
 

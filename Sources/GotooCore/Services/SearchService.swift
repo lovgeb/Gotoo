@@ -84,7 +84,7 @@ public struct SearchQuery: Sendable {
             return neg ? !hit : hit
 
         case .ext(let ext, let neg):
-            let hit = entry.fileExtension == ext.lowercased()
+            let hit = entry.fileExtension == ext
             return neg ? !hit : hit
 
         case .kind(let kind, let neg):
@@ -201,7 +201,7 @@ public struct SearchQuery: Sendable {
             guard !val.isEmpty else { return nil }
             switch key {
             case "ext":
-                return .ext(val.trimmingCharacters(in: CharacterSet(charactersIn: ".")), negated: negated)
+                return .ext(val.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(), negated: negated)
             case "kind", "type":
                 if let kf = KindFilter.parse(val) {
                     return .kind(kf, negated: negated)
@@ -294,9 +294,25 @@ public enum SearchService {
         limit: Int = 400,
         isCancelled: @Sendable @escaping () -> Bool
     ) -> [FileEntry] {
+        struct DirIdentity: Hashable {
+            let dev: dev_t
+            let ino: ino_t
+        }
+
+        func dirIdentity(for url: URL) -> DirIdentity? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return DirIdentity(dev: st.st_dev, ino: st.st_ino)
+        }
+
         let fm = FileManager.default
         var results: [FileEntry] = []
         let keys = Set(FileService.standardResourceKeys)
+        let searchNow = Date()
+        var visitedDirs = Set<DirIdentity>()
+        if let rootID = dirIdentity(for: root) {
+            visitedDirs.insert(rootID)
+        }
 
         func walk(_ dir: URL, depth: Int) {
             if isCancelled() || results.count >= limit { return }
@@ -311,11 +327,17 @@ public enum SearchService {
             for item in children {
                 if isCancelled() || results.count >= limit { return }
                 let entry = FileService.makeEntry(for: item, keys: keys)
-                if query.matches(entry) {
+                if query.matches(entry, now: searchNow) {
                     results.append(entry)
                 }
-                if entry.isDirectory && !entry.isPackage && depth < maxDepth {
-                    subdirs.append(item)
+                if entry.isDirectory && !entry.isPackage && !entry.isSymlink && depth < maxDepth {
+                    if let id = dirIdentity(for: item) {
+                        if visitedDirs.insert(id).inserted {
+                            subdirs.append(item)
+                        }
+                    } else {
+                        subdirs.append(item)
+                    }
                 }
             }
             for sub in subdirs {

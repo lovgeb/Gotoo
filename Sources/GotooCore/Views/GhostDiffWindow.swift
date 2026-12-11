@@ -587,7 +587,7 @@ private final class GhostDiffRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        check.frame = NSRect(x: 14, y: 18, width: 18, height: 18)
+        check.frame = NSRect(x: 13, y: 17, width: 20, height: 20)
         iconView.frame = NSRect(x: 40, y: 15, width: 24, height: 24)
         confLabel.frame = NSRect(x: w - 14 - 36, y: 20, width: 36, height: 14)
         let badgeW = max(54, kindBadge.intrinsicContentSize.width)

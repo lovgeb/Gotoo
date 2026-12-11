@@ -19,6 +19,21 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
     private var segmentViews: [NSView] = []
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        textField.font = DesignTokens.typography(for: tier).controlFont
+        for v in segmentViews {
+            if let btn = v as? SegmentButton {
+                btn.typographyTier = tier
+                btn.invalidateIntrinsicContentSize()
+                btn.needsDisplay = true
+            }
+        }
+        layoutSegments()
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -34,19 +49,21 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         scrollContainer.clipsToBounds = true
         addSubview(scrollContainer)
 
+        textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
         textField.font = DesignTokens.fontSmall(12)
         textField.isBordered = false
         textField.drawsBackground = false
         textField.focusRingType = .none
         textField.isHidden = true
         textField.delegate = self
+        toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
         addSubview(textField)
     }
 
     public override func layout() {
         super.layout()
         scrollContainer.frame = bounds
-        textField.frame = NSRect(x: 10, y: (bounds.height - 18) / 2, width: max(40, bounds.width - 20), height: 18)
+        textField.frame = NSRect(x: 10, y: 0, width: max(40, bounds.width - 20), height: bounds.height)
         layoutSegments()
     }
 
@@ -303,6 +320,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
                     targetURL = url
                 }
                 let btn = SegmentButton(title: crumb.name, url: targetURL, isLast: isLast, hasSiblingMenu: false)
+                btn.typographyTier = typographyTier
                 let crumbID = crumb.id
                 btn.onClick = { [weak self] target in
                     guard let self else { return }
@@ -321,6 +339,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
 
         if !url.isFileURL {
             let btn = SegmentButton(title: url.absoluteString, url: url, isLast: true, hasSiblingMenu: false)
+            btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
             scrollContainer.addSubview(btn)
             segmentViews.append(btn)
@@ -363,6 +382,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         for (i, item) in chain.enumerated() {
             let isLast = (i == chain.count - 1)
             let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast)
+            btn.typographyTier = typographyTier
             btn.onClick = { [weak self] target in self?.onNavigate?(target) }
             btn.onShowSiblings = { [weak self] target, anchor in
                 self?.showSiblingMenu(for: target, anchor: anchor)
@@ -486,6 +506,7 @@ private final class SegmentButton: NSView {
     var onShowSiblings: ((URL, NSView) -> Void)?
     var onDropFiles: (([URL], URL, Bool) -> Void)?
     var segmentTitle: String { title }
+    var typographyTier: TypographyTier = .standard
 
     init(title: String, url: URL, isLast: Bool, hasSiblingMenu: Bool = true) {
         self.title = title
@@ -509,7 +530,8 @@ private final class SegmentButton: NSView {
     }
 
     override var intrinsicContentSize: NSSize {
-        let font = isLast ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5)
+        let scale = DesignTokens.typography(for: typographyTier)
+        let font = isLast ? scale.chromeTabMediumFont : scale.chromeTabRegularFont
         let w = (title as NSString).size(withAttributes: [.font: font]).width
         return NSSize(width: min(140, ceil(w) + 12 + (isLast ? 0 : 14)), height: 20)
     }
@@ -549,30 +571,29 @@ private final class SegmentButton: NSView {
             NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(12, pillW), height: bounds.height), xRadius: 4, yRadius: 4).fill()
         }
 
-        let font = isLast ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5)
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let typeScale = DesignTokens.typography(for: typographyTier)
+        let font = isLast ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont
         let color = isLast ? theme.inkPrimary : theme.inkSecondary
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        let str = title as NSString
-        str.draw(with: NSRect(x: 6, y: 3, width: max(10, textW), height: 15), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+            title,
+            attributes: attrs,
+            in: NSRect(x: 6, y: 0, width: max(10, textW), height: bounds.height),
+            isFlipped: false,
+            backingScale: scale
+        )
 
         if !isLast {
-            if let base = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
-                let styled = base.withSymbolConfiguration(cfg) ?? base
-                let s = styled.size
-                let tinted = NSImage(size: s, flipped: false) { r in
-                    theme.inkTertiary.set()
-                    r.fill()
-                    styled.draw(in: r, from: .zero, operation: .destinationIn, fraction: 1)
-                    return true
-                }
-                tinted.draw(in: NSRect(
-                    x: bounds.width - s.width - 3,
-                    y: floor((bounds.height - s.height) / 2),
-                    width: s.width,
-                    height: s.height
-                ))
-            }
+            GotooSymbolMetrics.drawCenteredSymbol(
+                "chevron.right",
+                pointSize: 8.5,
+                weight: .semibold,
+                tint: theme.inkTertiary,
+                in: NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height),
+                backingScale: scale,
+                isFlipped: false
+            )
         }
     }
 

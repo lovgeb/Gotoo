@@ -6,25 +6,75 @@ public final class StatusBarView: NSView {
 
     public var onToggleHidden: (() -> Void)?
     public var onOpenTasks: (() -> Void)?
+    public var onOpenAIInbox: (() -> Void)?
+    public var onOpenAIDedupe: (() -> Void)?
+    public var onOpenAITimeline: (() -> Void)?
 
-    private let summaryLabel = NSTextField(labelWithString: "")
-    private let messageLabel = NSTextField(labelWithString: "")
-    private let hiddenButton = GotooPillButton(title: "隐藏: 关", symbol: "eye.slash", style: .ghost, tooltip: "隐藏文件 (⇧⌘.)")
+    private let summaryLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11))
+    private let messageLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .center)
+    private let hiddenButton = GotooPillButton(title: "", symbol: "eye.slash", style: .ghost, compactIconOnly: true, tooltip: "隐藏文件：已隐藏 (⇧⌘.)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
-    private let taskButton = GotooPillButton(title: "任务: 0", symbol: "checklist", style: .ghost, tooltip: "任务队列 (⇧⌘L)")
-    private let freeSpaceLabel = NSTextField(labelWithString: "")
+    private let taskButton = GotooPillButton(title: "", symbol: "checklist", style: .ghost, compactIconOnly: true, tooltip: "任务队列 (⇧⌘L)")
+    private let freeSpaceLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let aiInboxBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true, tooltip: "AI 智能收件箱 (⌥⌘I)")
+    private let aiDedupeBtn = GotooPillButton(title: "", symbol: "square.on.square.dashed", style: .ghost, compactIconOnly: true, tooltip: "视觉与字节去重 (⌥⌘U)")
+    private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
+    private let aiClusterSep = HairlineView(frame: .zero)
+    private var lastPendingInboxCount = 0
     private var lastCapacityPath: String = ""
     private var capacityGeneration: UInt64 = 0
-    private var isCompactBar = false
+    private var columnSplitMetrics: ColumnBarSplitMetrics?
+    private var lastPaneSummaryText: String = ""
+    private var activeAIMode: BottomAIPanelMode?
     private var lastActiveTasks = 0
     private var lastTotalTasks = 0
     private var lastShowHidden = false
+    private var lastActiveTaskTooltipSummary: String?
+    public private(set) var typographyTier: TypographyTier = .standard
 
-    public var visibleSummaryFrame: NSRect { summaryLabel.frame }
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let scale = DesignTokens.typography(for: tier)
+        let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
+        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+            l.font = labelFont
+            l.needsDisplay = true
+        }
+        let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
+        let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
+        hiddenButton.font = btnFont
+        taskButton.font = taskFont
+        for btn in [aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+            btn.font = btnFont
+            btn.needsDisplay = true
+        }
+        hiddenButton.needsDisplay = true
+        taskButton.needsDisplay = true
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public var visibleSummaryFrame: NSRect { .zero }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
     public var visibleHiddenButtonFrame: NSRect { hiddenButton.frame }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
     public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
+    public var visibleAIInboxButtonFrame: NSRect { aiInboxBtn.isHidden ? .zero : aiInboxBtn.frame }
+    public var visibleAIDedupeButtonFrame: NSRect { aiDedupeBtn.isHidden ? .zero : aiDedupeBtn.frame }
+    public var visibleAITimelineButtonFrame: NSRect { aiTimelineBtn.isHidden ? .zero : aiTimelineBtn.frame }
+    public var visibleAIClusterFrame: NSRect { aiInboxBtn.frame.union(aiDedupeBtn.frame).union(aiTimelineBtn.frame) }
+
+    public func setFreeSpaceTextForTesting(_ text: String) {
+        freeSpaceLabel.stringValue = text
+        needsLayout = true
+    }
+
+    public func setColumnSplitMetrics(_ metrics: ColumnBarSplitMetrics?) {
+        guard columnSplitMetrics != metrics else { return }
+        columnSplitMetrics = metrics
+        needsLayout = true
+    }
 
     private static let sizeFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -47,14 +97,16 @@ public final class StatusBarView: NSView {
             l.font = DesignTokens.fontMonoDigits(11)
             l.lineBreakMode = .byTruncatingMiddle
         }
+        summaryLabel.isHidden = true
         messageLabel.alignment = .center
         freeSpaceLabel.alignment = .right
 
         hiddenButton.font = DesignTokens.fontMicro(10.5)
         hiddenButton.cornerRadius = 5
-        hiddenButton.horizontalPadding = 7
+        hiddenButton.compactIconOnly = true
+        hiddenButton.horizontalPadding = 5
         hiddenButton.verticalPadding = 2
-        hiddenButton.symbolPointSize = 10
+        hiddenButton.symbolPointSize = 10.5
         hiddenButton.target = self
         hiddenButton.action = #selector(toggleHidden)
 
@@ -66,16 +118,33 @@ public final class StatusBarView: NSView {
 
         taskButton.font = DesignTokens.fontMonoDigits(10.5, weight: .medium)
         taskButton.cornerRadius = 5
-        taskButton.horizontalPadding = 7
+        taskButton.compactIconOnly = true
+        taskButton.horizontalPadding = 5
         taskButton.verticalPadding = 2
-        taskButton.symbolPointSize = 10
+        taskButton.symbolPointSize = 10.5
         taskButton.target = self
         taskButton.action = #selector(openTasks)
 
-        for v: NSView in [summaryLabel, messageLabel, hiddenButton, taskProgress, taskButton, freeSpaceLabel] {
+        for (btn, sel) in [
+            (aiInboxBtn, #selector(openAIInbox)),
+            (aiDedupeBtn, #selector(openAIDedupe)),
+            (aiTimelineBtn, #selector(openAITimeline)),
+        ] {
+            btn.font = DesignTokens.fontMicro(10.5)
+            btn.cornerRadius = 5
+            btn.compactIconOnly = true
+            btn.horizontalPadding = 5
+            btn.verticalPadding = 2
+            btn.symbolPointSize = 10.5
+            btn.target = self
+            btn.action = sel
+        }
+        aiClusterSep.isHidden = true
+        for v: NSView in [summaryLabel, messageLabel, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, hiddenButton, taskProgress, taskButton, freeSpaceLabel] {
             addSubview(v)
         }
         applyTheme()
+        refreshShortcutTooltips()
     }
 
     public func applyTheme() {
@@ -83,7 +152,11 @@ public final class StatusBarView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         summaryLabel.textColor = theme.inkSecondary
         freeSpaceLabel.textColor = theme.inkSecondary
+        aiClusterSep.lineColor = theme.hairline
         hiddenButton.needsDisplay = true
+        aiInboxBtn.needsDisplay = true
+        aiDedupeBtn.needsDisplay = true
+        aiTimelineBtn.needsDisplay = true
         taskButton.needsDisplay = true
         updateMessageColor()
         needsDisplay = true
@@ -99,76 +172,125 @@ public final class StatusBarView: NSView {
     }
 
     private func applyCompactButtonAppearance() {
-        if isCompactBar {
-            hiddenButton.compactIconOnly = true
-            hiddenButton.horizontalPadding = 5
-            if lastActiveTasks > 0 {
-                taskButton.compactIconOnly = false
-                taskButton.horizontalPadding = 5
-                taskButton.title = "\(lastActiveTasks)"
-            } else if lastTotalTasks > 0 {
-                taskButton.compactIconOnly = false
-                taskButton.horizontalPadding = 5
-                taskButton.title = "\(lastTotalTasks)"
-            } else {
-                taskButton.compactIconOnly = true
-                taskButton.horizontalPadding = 5
-                taskButton.title = ""
-            }
-        } else {
-            hiddenButton.compactIconOnly = false
-            hiddenButton.horizontalPadding = 7
-            hiddenButton.title = lastShowHidden ? "隐藏: 开" : "隐藏: 关"
-            taskButton.compactIconOnly = false
-            taskButton.horizontalPadding = 7
-            taskButton.title = lastActiveTasks > 0 ? "进行中: \(lastActiveTasks)" : "任务: \(lastTotalTasks)"
+        for btn in [hiddenButton, taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+            btn.compactIconOnly = true
+            btn.horizontalPadding = 5
+            btn.title = ""
         }
+        aiInboxBtn.style = (activeAIMode != .inbox && lastPendingInboxCount > 0) ? .neutral : .ghost
+        aiInboxBtn.isToggledOn = (activeAIMode == .inbox)
+        aiDedupeBtn.isToggledOn = (activeAIMode == .dedupe)
+        aiTimelineBtn.isToggledOn = (activeAIMode == .timeline)
+    }
+
+    public func setActiveAIMode(_ mode: BottomAIPanelMode?) {
+        guard activeAIMode != mode else { return }
+        activeAIMode = mode
+        applyCompactButtonAppearance()
+        refreshShortcutTooltips()
     }
 
     public override func layout() {
         let w = bounds.width
         let h = bounds.height
-        let compact = w > 0 && w < 680
-        if compact != isCompactBar {
-            isCompactBar = compact
-            applyCompactButtonAppearance()
+
+        summaryLabel.isHidden = true
+        summaryLabel.frame = .zero
+        aiClusterSep.isHidden = true
+        aiClusterSep.frame = .zero
+
+        let btnY = floor((h - 20) / 2)
+        let iconBtnW: CGFloat = 24
+        let aiGap: CGFloat = 4
+
+        if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
+            let centerMinX = floor(m.centerMinX)
+            let centerMaxX = floor(m.centerMaxX)
+            let rMinX = floor(rightMinX)
+            let rMaxX = floor(rightMaxX)
+            let rightW = max(80, rMaxX - rMinX)
+            let desiredSpaceW: CGFloat = freeSpaceLabel.stringValue.isEmpty
+                ? 0
+                : min(180, ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
+
+            super.layout()
+
+            // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置隐藏文件纯图标开关，中间留给状态消息
+            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: 20)
+            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+
+            let hidX = max(aiTimelineBtn.frame.maxX + 6, centerMaxX - iconBtnW)
+            hiddenButton.frame = NSRect(x: hidX, y: btnY, width: min(iconBtnW, max(iconBtnW, centerMaxX - hidX)), height: 20)
+
+            let msgX = aiTimelineBtn.frame.maxX + 8
+            let msgMaxW = hiddenButton.frame.minX - 8 - msgX
+            if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
+                messageLabel.isHidden = false
+                messageLabel.frame = NSRect(x: msgX, y: btnY, width: msgMaxW, height: 20)
+            } else {
+                messageLabel.isHidden = true
+                messageLabel.frame = .zero
+            }
+
+            // 右栏：左端对齐任务队列纯图标按钮，右端对齐磁盘可用空间
+            taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: 20)
+
+            let showProg = lastActiveTasks > 0 && (rightW - iconBtnW - min(desiredSpaceW, 110) - 16 >= 42)
+            taskProgress.isHidden = !showProg
+            if showProg {
+                taskProgress.frame = NSRect(x: taskButton.frame.maxX + 5, y: floor((h - 10) / 2), width: 44, height: 10)
+            }
+
+            let spaceMinX = (showProg ? taskProgress.frame.maxX : taskButton.frame.maxX) + 6
+            let availSpaceW = rMaxX - spaceMinX
+            if !freeSpaceLabel.stringValue.isEmpty && availSpaceW >= 54 {
+                freeSpaceLabel.isHidden = false
+                let spaceW = min(availSpaceW, max(54, desiredSpaceW))
+                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: 20)
+            } else {
+                freeSpaceLabel.isHidden = true
+                freeSpaceLabel.frame = .zero
+            }
+            return
         }
+
+        // 双栏或独立模式：AI 三纯图标按钮依然左顶格对齐，其余纯图标控件依次靠右
+        let leftEdge = floor(columnSplitMetrics?.centerMinX ?? 4)
+        let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (w - DesignTokens.windowEdgeMargin))
+        let compactBar = w > 0 && w < 680
         super.layout()
 
-        let labelY = (h - 15) / 2
-        let showFreeSpace = w >= 460 && !freeSpaceLabel.stringValue.isEmpty
+        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: 20)
+        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+
+        let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
         freeSpaceLabel.isHidden = !showFreeSpace
         let spaceW: CGFloat = showFreeSpace
-            ? min(compact ? 136 : 220, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
+            ? min(compactBar ? 136 : 220, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
             : 0
         let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
-        freeSpaceLabel.frame = NSRect(x: w - 10 - spaceW, y: labelY, width: spaceW, height: 15)
+        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: 20)
 
-        let taskW = max(taskButton.compactIconOnly ? 24 : (compact ? 42 : 78), ceil(taskButton.intrinsicContentSize.width))
-        let taskX = w - 10 - spaceW - spaceGap - taskW
-        taskButton.frame = NSRect(x: taskX, y: (h - 20) / 2, width: taskW, height: 20)
-        let progW: CGFloat = (!compact && !taskProgress.isHidden) ? 46 : 0
-        if !taskProgress.isHidden {
-            taskProgress.isHidden = compact
-            if progW > 0 {
-                taskProgress.frame = NSRect(x: taskX - 52, y: (h - 10) / 2, width: 46, height: 10)
-            }
+        let taskX = rightEdge - spaceW - spaceGap - iconBtnW
+        taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: 20)
+
+        let showProg = lastActiveTasks > 0 && w >= 520
+        taskProgress.isHidden = !showProg
+        let progW: CGFloat = showProg ? 46 : 0
+        if showProg {
+            taskProgress.frame = NSRect(x: taskX - 52, y: floor((h - 10) / 2), width: 46, height: 10)
         }
-        let hidW = max(hiddenButton.compactIconOnly ? 24 : 76, ceil(hiddenButton.intrinsicContentSize.width))
-        let hidX = taskX - hidW - 6 - (progW > 0 ? progW + 4 : 0)
-        hiddenButton.frame = NSRect(x: hidX, y: (h - 20) / 2, width: hidW, height: 20)
 
-        let rightClusterMinX = progW > 0 ? min(hidX, taskProgress.frame.minX) : hidX
-        let summaryAvailW = max(56, min(floor(w * 0.42), rightClusterMinX - 18))
-        let summaryDesiredW = ceil(summaryLabel.intrinsicContentSize.width) + 4
-        let summaryW = min(summaryAvailW, summaryDesiredW)
-        summaryLabel.frame = NSRect(x: 10, y: labelY, width: summaryW, height: 15)
+        let hidX = taskX - iconBtnW - 6 - (progW > 0 ? progW + 4 : 0)
+        hiddenButton.frame = NSRect(x: hidX, y: btnY, width: iconBtnW, height: 20)
 
-        let msgX = summaryLabel.frame.maxX + 8
-        let msgMaxW = rightClusterMinX - 8 - msgX
+        let msgX = aiTimelineBtn.frame.maxX + 8
+        let msgMaxW = hiddenButton.frame.minX - 8 - msgX
         if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
             messageLabel.isHidden = false
-            messageLabel.frame = NSRect(x: msgX, y: labelY, width: msgMaxW, height: 15)
+            messageLabel.frame = NSRect(x: msgX, y: btnY, width: msgMaxW, height: 20)
         } else {
             messageLabel.isHidden = true
             messageLabel.frame = .zero
@@ -177,16 +299,7 @@ public final class StatusBarView: NSView {
 
     public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool) {
         if let pane {
-            let totalCount = pane.entries.count
-            let sel = pane.selectedEntries
-            if sel.isEmpty {
-                summaryLabel.stringValue = "\(totalCount) 项"
-            } else {
-                let bytes = sel.compactMap(\.fileSize).reduce(0, +)
-                let sizeStr = bytes < 1000 ? "\(bytes) B" : Self.sizeFormatter.string(fromByteCount: bytes)
-                let sizeTxt = bytes > 0 ? " · \(sizeStr)" : ""
-                summaryLabel.stringValue = "\(totalCount) 项 · 已选 \(sel.count) 项\(sizeTxt)"
-            }
+            lastPaneSummaryText = PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: pane.selectedEntries)
 
             if let accountID = pane.activeCloudAccountID {
                 capacityGeneration &+= 1
@@ -231,7 +344,7 @@ public final class StatusBarView: NSView {
             }
         }
         let isRedundantSummary = AppState.shared.statusSeverity == .info && (
-            statusText == summaryLabel.stringValue
+            statusText == lastPaneSummaryText
             || statusText.contains("个项目 ·")
             || statusText.contains("项 ·")
             || statusText == "1 个项目"
@@ -243,6 +356,7 @@ public final class StatusBarView: NSView {
 
         lastShowHidden = showHidden
         lastActiveTasks = activeTasks
+        lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
         lastTotalTasks = totalTasks
 
         hiddenButton.isToggledOn = showHidden
@@ -261,28 +375,54 @@ public final class StatusBarView: NSView {
                 taskProgress.stopAnimation(nil)
                 taskProgress.doubleValue = avgProg
             }
-            taskProgress.isHidden = isCompactBar
-            taskButton.toolTip = GotooTooltipController.tooltipText(activeItems.first?.transferSummary ?? "进行中任务", action: .showTasks)
+            taskProgress.isHidden = false
+            lastActiveTaskTooltipSummary = activeItems.first?.transferSummary ?? "进行中任务 (\(activeTasks))"
         } else {
             taskButton.style = .ghost
             taskButton.isToggledOn = false
             taskButton.alphaValue = 1.0
             taskProgress.stopAnimation(nil)
             taskProgress.isHidden = true
-            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
+            lastActiveTaskTooltipSummary = nil
         }
-        hiddenButton.toolTip = GotooTooltipController.tooltipText("隐藏文件", action: .toggleHidden)
+        refreshShortcutTooltips()
         applyCompactButtonAppearance()
         needsLayout = true
     }
 
     public func refreshShortcutTooltips() {
-        hiddenButton.toolTip = GotooTooltipController.tooltipText("隐藏文件", action: .toggleHidden)
-        if lastActiveTasks <= 0 {
+        hiddenButton.toolTip = GotooTooltipController.tooltipText(
+            lastShowHidden ? "隐藏文件：已显示" : "隐藏文件：已隐藏",
+            action: .toggleHidden
+        )
+        if lastActiveTasks > 0 {
+            taskButton.toolTip = GotooTooltipController.tooltipText(
+                lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))",
+                action: .showTasks
+            )
+        } else if lastTotalTasks > 0 {
+            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列 (\(lastTotalTasks) 条记录)", action: .showTasks)
+        } else {
             taskButton.toolTip = GotooTooltipController.tooltipText("任务队列", action: .showTasks)
         }
+        let inboxBase = lastPendingInboxCount > 0 ? "AI 智能收件箱 (\(lastPendingInboxCount) 待审)" : "AI 智能收件箱"
+        aiInboxBtn.toolTip = GotooTooltipController.tooltipText(
+            activeAIMode == .inbox ? "\(inboxBase) · 点击收起" : inboxBase,
+            action: .aiAutoInbox
+        )
+        aiDedupeBtn.toolTip = GotooTooltipController.tooltipText(
+            activeAIMode == .dedupe ? "视觉与字节去重 · 点击收起" : "视觉与字节去重",
+            action: .aiDedupe
+        )
+        aiTimelineBtn.toolTip = GotooTooltipController.tooltipText(
+            activeAIMode == .timeline ? "操作时间轴 · 点击收起" : "操作时间轴",
+            action: .aiTimeline
+        )
     }
 
     @objc private func toggleHidden() { onToggleHidden?() }
+    @objc private func openAIInbox() { onOpenAIInbox?() }
+    @objc private func openAIDedupe() { onOpenAIDedupe?() }
+    @objc private func openAITimeline() { onOpenAITimeline?() }
     @objc private func openTasks() { onOpenTasks?() }
 }

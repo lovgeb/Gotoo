@@ -18,6 +18,17 @@ public final class SpatialCanvasView: NSView {
     public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
     public var onRequestRelations: ((FileEntry, URL) -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
+    public var onNavigateToSidebar: (() -> Bool)?
+
+    public override var acceptsFirstResponder: Bool { true }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 123 && mods.isEmpty && onNavigateToSidebar?() == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     public var currentDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     private var isDropHighlighted = false
@@ -111,6 +122,9 @@ public final class SpatialCanvasView: NSView {
         relationCanvas.onQuickLook = { [weak self] in self?.onQuickLook?() }
         relationCanvas.onZoomChanged = { [weak self] zoom in
             self?.zoomBadge.stringValue = "\(Int((zoom * 100).rounded()))% · ⌘+滚轮缩放"
+        }
+        relationCanvas.onNavigateToSidebar = { [weak self] in
+            self?.onNavigateToSidebar?() ?? false
         }
 
         addSubview(clusterScroll)
@@ -345,8 +359,12 @@ public final class SpatialCanvasView: NSView {
         }
     }
 
-    public func focusCanvas() {
-        window?.makeFirstResponder(submode == .relationMap ? relationCanvas : clusterScroll)
+    public func focusCanvas(selectFirstIfEmpty: Bool = false) {
+        window?.makeFirstResponder(submode == .relationMap ? relationCanvas : self)
+        if selectFirstIfEmpty && selectedEntriesList.isEmpty, let first = entries.first {
+            selectURLs([first.url])
+            onSelectionChanged?(selectedEntriesList)
+        }
     }
 
     public func applyTheme() {
@@ -702,6 +720,7 @@ private final class RelationMapCanvasView: NSView {
     var onOpenEntry: ((FileEntry) -> Void)?
     var onQuickLook: (() -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
+    var onNavigateToSidebar: (() -> Bool)?
 
     private var focus: FileEntry?
     private var neighbors: [(entry: FileEntry, edge: RelationEdge)] = []
@@ -941,6 +960,12 @@ private final class RelationMapCanvasView: NSView {
         if event.charactersIgnoringModifiers == " " {
             onQuickLook?()
             return
+        }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 123 && mods.isEmpty && (neighbors.isEmpty || selectedIndex <= -1) {
+            if onNavigateToSidebar?() == true {
+                return
+            }
         }
         guard !neighbors.isEmpty else { super.keyDown(with: event); return }
         switch event.keyCode {

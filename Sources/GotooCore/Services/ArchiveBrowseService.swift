@@ -63,6 +63,90 @@ public enum ArchiveBrowseService {
         return components.joined(separator: "/")
     }
 
+    /// 解压前校验归档全部条目，拦截绝对路径、`..` 越界（Zip-Slip）以及逃逸目标目录的符号链接/硬链接。
+    public static func validateSafeExtraction(of archiveURL: URL, to destination: URL) -> Result<Void, FileOpError> {
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else {
+            return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        }
+        let destStd = destination.resolvingSymlinksInPath().standardizedFileURL
+        let destPath = destStd.path
+        let destPrefix = destPath.hasSuffix("/") ? destPath : destPath + "/"
+
+        func isUnsafeRelativeMember(_ rawMember: String) -> Bool {
+            var s = rawMember.trimmingCharacters(in: .newlines)
+            if s.isEmpty { return false }
+            if s.hasPrefix("/") || s.hasPrefix("~") { return true }
+            while s.hasPrefix("./") { s.removeFirst(2) }
+            if s == ".." { return true }
+            let comps = s.split(separator: "/", omittingEmptySubsequences: false)
+            if comps.contains("..") { return true }
+            let resolved = destStd.appendingPathComponent(s).standardizedFileURL.path
+            return resolved != destPath && !resolved.hasPrefix(destPrefix)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-tvf", archiveURL.path]
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        process.environment = env
+
+        let res = runAndCapture(process)
+        if res.status == 0 {
+            let text = String(decoding: res.stdout, as: UTF8.self)
+            for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+                let lineStr = String(line)
+                if let regex = tarListRegex,
+                   let match = regex.firstMatch(in: lineStr, range: NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)),
+                   let modeR = Range(match.range(at: 1), in: lineStr),
+                   let pathR = Range(match.range(at: 4), in: lineStr) {
+                    let mode = String(lineStr[modeR])
+                    let rawEntry = String(lineStr[pathR])
+                    if mode.hasPrefix("l"), let arrow = rawEntry.range(of: " -> ") {
+                        let member = String(rawEntry[..<arrow.lowerBound])
+                        let linkTarget = String(rawEntry[arrow.upperBound...])
+                        if isUnsafeRelativeMember(member) || linkTarget.hasPrefix("/") {
+                            return .failure(FileOpError(message: "拒绝解压：归档包含越界符号链接「\(rawEntry)」"))
+                        }
+                        var cleanMember = member
+                        while cleanMember.hasPrefix("./") { cleanMember.removeFirst(2) }
+                        let linkParent = destStd.appendingPathComponent(cleanMember).deletingLastPathComponent()
+                        let resolvedTarget = linkParent.appendingPathComponent(linkTarget).standardizedFileURL.path
+                        if resolvedTarget != destPath && !resolvedTarget.hasPrefix(destPrefix) {
+                            return .failure(FileOpError(message: "拒绝解压：符号链接目标逃逸出解压目录「\(rawEntry)」"))
+                        }
+                    } else if mode.hasPrefix("h"), let linkRange = rawEntry.range(of: " link to ") {
+                        let member = String(rawEntry[..<linkRange.lowerBound])
+                        let hardTarget = String(rawEntry[linkRange.upperBound...])
+                        if isUnsafeRelativeMember(member) || isUnsafeRelativeMember(hardTarget) {
+                            return .failure(FileOpError(message: "拒绝解压：归档包含越界硬链接「\(rawEntry)」"))
+                        }
+                    } else if isUnsafeRelativeMember(rawEntry) {
+                        return .failure(FileOpError(message: "拒绝解压：归档包含越界路径「\(rawEntry)」"))
+                    }
+                }
+            }
+            return .success(())
+        }
+
+        if archiveURL.lastPathComponent.lowercased().hasSuffix(".zip") {
+            let zipInfo = Process()
+            zipInfo.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
+            zipInfo.arguments = ["-1", archiveURL.path]
+            let zRes = runAndCapture(zipInfo)
+            if zRes.status == 0 || zRes.status == 1 {
+                let zText = String(decoding: zRes.stdout, as: UTF8.self)
+                for line in zText.split(separator: "\n", omittingEmptySubsequences: true) {
+                    let rawEntry = String(line)
+                    if isUnsafeRelativeMember(rawEntry) {
+                        return .failure(FileOpError(message: "拒绝解压：ZIP 包含越界路径「\(rawEntry)」"))
+                    }
+                }
+            }
+        }
+        return .success(())
+    }
+
     public static func listEntries(in archiveURL: URL) -> Result<[ArchiveEntry], FileOpError> {
         guard FileManager.default.fileExists(atPath: archiveURL.path) else {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))

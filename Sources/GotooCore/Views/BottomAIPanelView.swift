@@ -1,0 +1,404 @@
+import AppKit
+import GotooAI
+
+/// 底部嵌入式 AI 工作台面板模式（工作原理与左右边栏一致，在主窗口内展开/切换/拖拽高度/收起，不弹出独立悬浮窗口）。
+public enum BottomAIPanelMode: Int, CaseIterable, Codable, Sendable {
+    case inbox = 0
+    case dedupe = 1
+    case timeline = 2
+
+    public var title: String {
+        switch self {
+        case .inbox: return "智能收件箱"
+        case .dedupe: return "视觉与字节去重"
+        case .timeline: return "操作时间轴"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .inbox: return "收件箱"
+        case .dedupe: return "去重"
+        case .timeline: return "时间轴"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .inbox: return "tray.2.fill"
+        case .dedupe: return "square.on.square.dashed"
+        case .timeline: return "clock.arrow.2.circlepath"
+        }
+    }
+
+    public var shortcutAction: ShortcutActionID {
+        switch self {
+        case .inbox: return .aiAutoInbox
+        case .dedupe: return .aiDedupe
+        case .timeline: return .aiTimeline
+        }
+    }
+}
+
+/// 顶部无痕拖拽调整高度热区（遵循 macOS 原生风格，不显示视觉横线，支持边缘上下拖拽改高度、下拉过阈值预览收起、双击恢复默认高度）。
+@MainActor
+private final class BottomPanelResizeBar: NSView {
+    var onDragBegan: (() -> Void)?
+    var onDragDeltaY: ((CGFloat) -> Void)?
+    var onDragEnded: ((CGFloat) -> Void)?
+    var onDoubleClick: (() -> Void)?
+
+    private var dragStartScreenY: CGFloat = 0
+    private var lastDeltaY: CGFloat = 0
+    private var isDragging = false
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeUpDown)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2 {
+            onDoubleClick?()
+            return
+        }
+        isDragging = true
+        lastDeltaY = 0
+        dragStartScreenY = NSEvent.mouseLocation.y
+        onDragBegan?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDragging else { return }
+        let currentY = NSEvent.mouseLocation.y
+        let delta = currentY - dragStartScreenY
+        lastDeltaY = delta
+        onDragDeltaY?(delta)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDragging else { return }
+        isDragging = false
+        let finalDelta = lastDeltaY
+        lastDeltaY = 0
+        onDragEnded?(finalDelta)
+    }
+}
+
+/// 主窗口底部一体化集约型 AI 抽屉容器：顶栏直接承载当前模式工具条与展开/收起按钮，模式切换统一由底部状态栏发起。
+@MainActor
+public final class BottomAIPanelView: NSView {
+
+    public static let defaultHeight: CGFloat = 236
+    public static let minHeight: CGFloat = 172
+    public static let collapseThresholdHeight: CGFloat = 116
+
+    public var onModeSelected: ((BottomAIPanelMode) -> Void)?
+    public var onCollapseRequested: (() -> Void)?
+    public var onToggleExpandRequested: (() -> Void)?
+    public var onHeightChanged: ((CGFloat, Bool) -> Void)?
+    public var onResetHeightRequested: (() -> Void)?
+
+    public private(set) var mode: BottomAIPanelMode = .inbox
+    public var hasSidebar: Bool = true {
+        didSet {
+            if hasSidebar != oldValue {
+                leadingConstraint?.constant = hasSidebar ? 4 : DesignTokens.windowEdgeMargin
+                needsLayout = true
+            }
+        }
+    }
+
+    public var resizeBarFrame: NSRect { resizeBar.frame }
+    public var headerBarFrame: NSRect { headerBar.frame }
+    public var bodyContainerFrame: NSRect { bodyContainer.frame }
+    public var accessoryContainerFrame: NSRect { accessoryContainer.frame }
+    public var cardContainerFrameInPanel: NSRect { shadowHost.frame }
+    public var isCompactHeaderMode: Bool { isCompactHeader }
+    public var isCollapsePreviewVisible: Bool { isCollapsePreview }
+    public var hasVisibleResizeGrabber: Bool { !resizeBar.subviews.isEmpty }
+    public var hasModeSwitcherInHeader: Bool { false }
+    public var headerBarViewForTesting: NSView { headerBar }
+
+    private let shadowHost = ShadowCardHostView(frame: .zero)
+    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let resizeBar = BottomPanelResizeBar(frame: .zero)
+    private let headerBar = NSView(frame: .zero)
+    private let accessoryContainer = NSView(frame: .zero)
+    private let collapseHintLabel = GotooCenteredLabel(string: "松开以收起底栏", font: DesignTokens.fontMedium(11), alignment: .right)
+    private let expandToggleBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "展开底栏高度")
+    private let collapseBtn = IconToolButton(symbol: "chevron.down", tooltip: "收起底栏 (Esc)")
+    private let headerHairline = HairlineView(frame: .zero)
+    private let bodyContainer = NSView(frame: .zero)
+
+    private var leadingConstraint: NSLayoutConstraint?
+    private var mountedViews: [BottomAIPanelMode: NSView] = [:]
+    private var mountedAccessories: [BottomAIPanelMode: NSView] = [:]
+    private var dragInitialHeight: CGFloat = BottomAIPanelView.defaultHeight
+    private var isCompactHeader: Bool = false
+    private var isCollapsePreview: Bool = false
+    private var isExpanded: Bool = false
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let scale = DesignTokens.typography(for: tier)
+        collapseHintLabel.font = DesignTokens.fontMedium(scale.metaSize)
+        collapseHintLabel.needsDisplay = true
+        needsLayout = true
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = false
+
+        shadowHost.cornerRadius = DesignTokens.paneCornerRadius
+        shadowHost.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(shadowHost)
+
+        cardContainer.cornerRadius = DesignTokens.paneCornerRadius
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        shadowHost.addSubview(cardContainer)
+
+        resizeBar.translatesAutoresizingMaskIntoConstraints = false
+        resizeBar.onDragBegan = { [weak self] in
+            guard let self else { return }
+            self.dragInitialHeight = max(Self.minHeight, self.bounds.height)
+        }
+        resizeBar.onDragDeltaY = { [weak self] deltaY in
+            guard let self else { return }
+            let proposed = self.dragInitialHeight + deltaY
+            self.onHeightChanged?(proposed, false)
+        }
+        resizeBar.onDragEnded = { [weak self] deltaY in
+            guard let self else { return }
+            let proposed = self.dragInitialHeight + deltaY
+            self.onHeightChanged?(proposed, true)
+        }
+        resizeBar.onDoubleClick = { [weak self] in
+            self?.onResetHeightRequested?()
+        }
+
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
+        accessoryContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        collapseHintLabel.font = DesignTokens.fontMedium(11)
+        collapseHintLabel.alignment = .right
+        collapseHintLabel.isHidden = true
+        collapseHintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        expandToggleBtn.symbolPointSize = 10.5
+        expandToggleBtn.translatesAutoresizingMaskIntoConstraints = false
+        expandToggleBtn.onClick = { [weak self] in
+            self?.onToggleExpandRequested?()
+        }
+
+        collapseBtn.symbolPointSize = 11
+        collapseBtn.translatesAutoresizingMaskIntoConstraints = false
+        collapseBtn.onClick = { [weak self] in
+            self?.onCollapseRequested?()
+        }
+
+        headerHairline.translatesAutoresizingMaskIntoConstraints = false
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        for v: NSView in [accessoryContainer, collapseHintLabel, expandToggleBtn, collapseBtn, headerHairline] {
+            headerBar.addSubview(v)
+        }
+        for v: NSView in [headerBar, bodyContainer, resizeBar] {
+            cardContainer.addSubview(v)
+        }
+
+        let lead = shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+        leadingConstraint = lead
+
+        NSLayoutConstraint.activate([
+            shadowHost.topAnchor.constraint(equalTo: topAnchor),
+            lead,
+            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
+            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+
+            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
+            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
+            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
+            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+
+            headerBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
+            headerBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+            headerBar.heightAnchor.constraint(equalToConstant: 30),
+
+            resizeBar.topAnchor.constraint(equalTo: cardContainer.topAnchor),
+            resizeBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
+            resizeBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -8),
+            resizeBar.heightAnchor.constraint(equalToConstant: 4),
+
+            collapseBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
+            collapseBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            collapseBtn.widthAnchor.constraint(equalToConstant: 22),
+            collapseBtn.heightAnchor.constraint(equalToConstant: 22),
+
+            expandToggleBtn.trailingAnchor.constraint(equalTo: collapseBtn.leadingAnchor, constant: -3),
+            expandToggleBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            expandToggleBtn.widthAnchor.constraint(equalToConstant: 22),
+            expandToggleBtn.heightAnchor.constraint(equalToConstant: 22),
+
+            accessoryContainer.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 10),
+            accessoryContainer.trailingAnchor.constraint(equalTo: expandToggleBtn.leadingAnchor, constant: -6),
+            accessoryContainer.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            accessoryContainer.heightAnchor.constraint(equalToConstant: 24),
+
+            collapseHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: headerBar.leadingAnchor, constant: 10),
+            collapseHintLabel.trailingAnchor.constraint(equalTo: expandToggleBtn.leadingAnchor, constant: -8),
+            collapseHintLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            collapseHintLabel.heightAnchor.constraint(equalToConstant: 22),
+
+            headerHairline.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+            headerHairline.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
+            headerHairline.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            headerHairline.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
+
+            bodyContainer.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            bodyContainer.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
+            bodyContainer.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+            bodyContainer.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+        ])
+
+        refreshCollapseTooltip()
+        applyTheme()
+    }
+
+    public override func layout() {
+        let w = bounds.width
+        if w > 0 {
+            let compact = w < 640
+            if compact != isCompactHeader {
+                isCompactHeader = compact
+            }
+        }
+        super.layout()
+    }
+
+    public func mountContentView(_ contentView: NSView, for panelMode: BottomAIPanelMode) {
+        if let existing = mountedViews[panelMode] {
+            if existing === contentView {
+                syncMountedVisibility()
+                return
+            }
+            existing.removeFromSuperview()
+        }
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        bodyContainer.addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+        ])
+        mountedViews[panelMode] = contentView
+        syncMountedVisibility()
+    }
+
+    public func mountHeaderAccessory(_ accessoryView: NSView, for panelMode: BottomAIPanelMode) {
+        if let existing = mountedAccessories[panelMode] {
+            if existing === accessoryView {
+                syncMountedVisibility()
+                return
+            }
+            existing.removeFromSuperview()
+        }
+        accessoryView.translatesAutoresizingMaskIntoConstraints = false
+        accessoryContainer.addSubview(accessoryView)
+        NSLayoutConstraint.activate([
+            accessoryView.topAnchor.constraint(equalTo: accessoryContainer.topAnchor),
+            accessoryView.leadingAnchor.constraint(equalTo: accessoryContainer.leadingAnchor),
+            accessoryView.trailingAnchor.constraint(equalTo: accessoryContainer.trailingAnchor),
+            accessoryView.bottomAnchor.constraint(equalTo: accessoryContainer.bottomAnchor),
+        ])
+        mountedAccessories[panelMode] = accessoryView
+        syncMountedVisibility()
+    }
+
+    public func setMode(_ newMode: BottomAIPanelMode, notify: Bool = false) {
+        mode = newMode
+        syncMountedVisibility()
+        refreshCollapseTooltip()
+        if notify {
+            onModeSelected?(newMode)
+        }
+    }
+
+    public func setContextText(_ text: String) {
+        _ = text
+    }
+
+    public func setExpandedState(_ expanded: Bool) {
+        isExpanded = expanded
+        expandToggleBtn.symbolName = expanded
+            ? "arrow.down.right.and.arrow.up.left"
+            : "arrow.up.left.and.arrow.down.right"
+        expandToggleBtn.toolTip = expanded ? "还原默认高度" : "展开底栏高度"
+    }
+
+    public func setCollapsePreviewActive(_ active: Bool) {
+        guard isCollapsePreview != active else { return }
+        isCollapsePreview = active
+        cardContainer.alphaValue = active ? 0.76 : 1.0
+        accessoryContainer.isHidden = active
+        collapseHintLabel.isHidden = !active
+        let theme = AppState.shared.resolvedTheme
+        cardContainer.layer?.borderColor = (active ? theme.warning : theme.paneBorderOuter).cgColor
+    }
+
+    public func updatePendingInboxCount(_ count: Int) {
+        _ = count
+    }
+
+    public func refreshShortcutTooltips() {
+        refreshCollapseTooltip()
+    }
+
+    private func refreshCollapseTooltip() {
+        collapseBtn.toolTip = GotooTooltipController.tooltipText("收起底栏 (Esc)", action: mode.shortcutAction)
+    }
+
+    private func syncMountedVisibility() {
+        for (itemMode, view) in mountedViews {
+            view.isHidden = (itemMode != mode)
+        }
+        for (itemMode, acc) in mountedAccessories {
+            acc.isHidden = (itemMode != mode)
+        }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        onCollapseRequested?()
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = NSColor.clear.cgColor
+        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
+        shadowHost.layer?.shadowRadius = 4.5
+        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)
+
+        cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
+        cardContainer.layer?.borderWidth = 0.75
+        cardContainer.layer?.borderColor = (isCollapsePreview ? theme.warning : theme.paneBorderOuter).cgColor
+        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+
+        collapseHintLabel.textColor = theme.warning
+        headerHairline.lineColor = theme.hairline
+        expandToggleBtn.needsDisplay = true
+        collapseBtn.needsDisplay = true
+        needsDisplay = true
+    }
+}

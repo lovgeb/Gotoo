@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import QuartzCore
 
 /// AppKit 复用辅助：绝不强解包或触发跨类型强转。
@@ -324,46 +325,70 @@ private func verticallyCenteredCellRect(for bounds: NSRect, contentHeight: CGFlo
     )
 }
 
-/// 单行无边框输入框垂直居中单元格，消除 AppKit 无边框 NSTextField 默认贴顶绘制导致的偏移。
+@MainActor
+private enum VerticallyCenteredCellGeometry {
+    static func configureDefaults(on cell: NSTextFieldCell) {
+        cell.isEditable = true
+        cell.isSelectable = true
+        cell.isBordered = false
+        cell.drawsBackground = false
+        cell.usesSingleLineMode = false
+        cell.wraps = false
+        cell.isScrollable = true
+        cell.lineBreakMode = .byTruncatingTail
+    }
+
+    static func shiftedRect(
+        for rect: NSRect,
+        font: NSFont?,
+        lineHeight: CGFloat,
+        forEditor: Bool
+    ) -> NSRect {
+        let activeFont = font ?? DesignTokens.fontSmall(12)
+        let offset = forEditor
+            ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
+            : GotooTextMetrics.inputCellOpticalCenterOffsetFromTop(for: activeFont)
+        let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
+        let topY = forEditor ? max(rect.origin.y, rawTop) : rawTop
+        return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineHeight, rect.maxY - topY))
+    }
+}
+
+/// 单行无边框输入框垂直居中单元格，消除 AppKit 默认贴顶绘制及 `usesSingleLineMode` 引发的占位字与光标错层。
+@MainActor
 public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
 
     private var isEditingOrSelecting = false
 
+    public override var usesSingleLineMode: Bool {
+        get { false }
+        set {}
+    }
+
     public override init(textCell string: String) {
         super.init(textCell: string)
-        configureDefaults()
+        VerticallyCenteredCellGeometry.configureDefaults(on: self)
     }
 
     required init(coder: NSCoder) {
         super.init(coder: coder)
-        configureDefaults()
+        VerticallyCenteredCellGeometry.configureDefaults(on: self)
     }
 
-    private func configureDefaults() {
-        isEditable = true
-        isSelectable = true
-        isBordered = false
-        drawsBackground = false
-        usesSingleLineMode = true
-        wraps = false
-        isScrollable = true
-        lineBreakMode = .byTruncatingTail
+    private func lineHeight(forWidth width: CGFloat) -> CGFloat {
+        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
     }
 
-    private func centeredRect(for bounds: NSRect) -> NSRect {
-        let contentH = super.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: max(1, bounds.width), height: .greatestFiniteMagnitude)
-        ).height
-        return verticallyCenteredCellRect(for: bounds, contentHeight: contentH)
-    }
-
-    public override func drawingRect(forBounds rect: NSRect) -> NSRect {
-        let base = super.drawingRect(forBounds: rect)
-        return isEditingOrSelecting ? base : centeredRect(for: base)
-    }
-
-    public override func titleRect(forBounds rect: NSRect) -> NSRect {
-        centeredRect(for: super.titleRect(forBounds: rect))
+    public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let targetFrame = isEditingOrSelecting
+            ? cellFrame
+            : VerticallyCenteredCellGeometry.shiftedRect(
+                for: cellFrame,
+                font: font,
+                lineHeight: lineHeight(forWidth: cellFrame.width),
+                forEditor: false
+            )
+        super.drawInterior(withFrame: targetFrame, in: controlView)
     }
 
     public override func select(
@@ -374,7 +399,13 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
         start selStart: Int,
         length selLength: Int
     ) {
-        let centered = centeredRect(for: super.drawingRect(forBounds: rect))
+        let base = super.drawingRect(forBounds: rect)
+        let centered = VerticallyCenteredCellGeometry.shiftedRect(
+            for: base,
+            font: font,
+            lineHeight: lineHeight(forWidth: base.width),
+            forEditor: true
+        )
         isEditingOrSelecting = true
         super.select(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
         isEditingOrSelecting = false
@@ -387,7 +418,13 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
         delegate: Any?,
         event: NSEvent?
     ) {
-        let centered = centeredRect(for: super.drawingRect(forBounds: rect))
+        let base = super.drawingRect(forBounds: rect)
+        let centered = VerticallyCenteredCellGeometry.shiftedRect(
+            for: base,
+            font: font,
+            lineHeight: lineHeight(forWidth: base.width),
+            forEditor: true
+        )
         isEditingOrSelecting = true
         super.edit(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, event: event)
         isEditingOrSelecting = false
@@ -395,45 +432,40 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
 }
 
 /// 密码输入场景的垂直居中单元格（NSSecureTextField 必须搭配 NSSecureTextFieldCell）。
+@MainActor
 public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell {
 
     private var isEditingOrSelecting = false
 
+    public override var usesSingleLineMode: Bool {
+        get { false }
+        set {}
+    }
+
     public override init(textCell string: String) {
         super.init(textCell: string)
-        configureDefaults()
+        VerticallyCenteredCellGeometry.configureDefaults(on: self)
     }
 
     required init(coder: NSCoder) {
         super.init(coder: coder)
-        configureDefaults()
+        VerticallyCenteredCellGeometry.configureDefaults(on: self)
     }
 
-    private func configureDefaults() {
-        isEditable = true
-        isSelectable = true
-        isBordered = false
-        drawsBackground = false
-        usesSingleLineMode = true
-        wraps = false
-        isScrollable = true
-        lineBreakMode = .byTruncatingTail
+    private func lineHeight(forWidth width: CGFloat) -> CGFloat {
+        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
     }
 
-    private func centeredRect(for bounds: NSRect) -> NSRect {
-        let contentH = super.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: max(1, bounds.width), height: .greatestFiniteMagnitude)
-        ).height
-        return verticallyCenteredCellRect(for: bounds, contentHeight: contentH)
-    }
-
-    public override func drawingRect(forBounds rect: NSRect) -> NSRect {
-        let base = super.drawingRect(forBounds: rect)
-        return isEditingOrSelecting ? base : centeredRect(for: base)
-    }
-
-    public override func titleRect(forBounds rect: NSRect) -> NSRect {
-        centeredRect(for: super.titleRect(forBounds: rect))
+    public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let targetFrame = isEditingOrSelecting
+            ? cellFrame
+            : VerticallyCenteredCellGeometry.shiftedRect(
+                for: cellFrame,
+                font: font,
+                lineHeight: lineHeight(forWidth: cellFrame.width),
+                forEditor: false
+            )
+        super.drawInterior(withFrame: targetFrame, in: controlView)
     }
 
     public override func select(
@@ -444,7 +476,13 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
         start selStart: Int,
         length selLength: Int
     ) {
-        let centered = centeredRect(for: super.drawingRect(forBounds: rect))
+        let base = super.drawingRect(forBounds: rect)
+        let centered = VerticallyCenteredCellGeometry.shiftedRect(
+            for: base,
+            font: font,
+            lineHeight: lineHeight(forWidth: base.width),
+            forEditor: true
+        )
         isEditingOrSelecting = true
         super.select(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
         isEditingOrSelecting = false
@@ -457,10 +495,120 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
         delegate: Any?,
         event: NSEvent?
     ) {
-        let centered = centeredRect(for: super.drawingRect(forBounds: rect))
+        let base = super.drawingRect(forBounds: rect)
+        let centered = VerticallyCenteredCellGeometry.shiftedRect(
+            for: base,
+            font: font,
+            lineHeight: lineHeight(forWidth: base.width),
+            forEditor: true
+        )
         isEditingOrSelecting = true
         super.edit(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, event: event)
         isEditingOrSelecting = false
+    }
+}
+
+/// 单行无边框文本光学垂直居中单元格：基于 `GotooTextMetrics.cellOpticalCenterOffsetFromTop`
+/// 对齐真实字形墨迹中心，消除任意系统/自定义字体的行框与基线偏差。
+@MainActor
+public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
+
+    private var isEditingOrSelecting = false
+
+    public override var usesSingleLineMode: Bool {
+        get { false }
+        set {}
+    }
+
+    public override init(textCell string: String) {
+        super.init(textCell: string)
+        configureDefaults()
+    }
+
+    required init(coder: NSCoder) {
+        super.init(coder: coder)
+        configureDefaults()
+    }
+
+    private func configureDefaults() {
+        isEditable = false
+        isSelectable = false
+        isBordered = false
+        drawsBackground = false
+        usesSingleLineMode = false
+        wraps = false
+        isScrollable = false
+        lineBreakMode = .byTruncatingTail
+    }
+
+    private func shiftedRect(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
+        let activeFont = self.font ?? DesignTokens.fontBody(13)
+        let offset = forEditor
+            ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
+            : GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont)
+        let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
+        let topY = clampTop ? max(rect.origin.y, rawTop) : rawTop
+        let lineH = ceil(super.cellSize(
+            forBounds: NSRect(x: 0, y: 0, width: max(1, rect.width), height: .greatestFiniteMagnitude)
+        ).height)
+        return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineH, rect.maxY - topY))
+    }
+
+    public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let targetFrame = isEditingOrSelecting ? cellFrame : shiftedRect(for: cellFrame)
+        super.drawInterior(withFrame: targetFrame, in: controlView)
+    }
+
+    public override func select(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        start selStart: Int,
+        length selLength: Int
+    ) {
+        let centered = shiftedRect(for: super.drawingRect(forBounds: rect), clampTop: true, forEditor: true)
+        isEditingOrSelecting = true
+        super.select(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        isEditingOrSelecting = false
+    }
+
+    public override func edit(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        event: NSEvent?
+    ) {
+        let centered = shiftedRect(for: super.drawingRect(forBounds: rect), clampTop: true, forEditor: true)
+        isEditingOrSelecting = true
+        super.edit(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, event: event)
+        isEditingOrSelecting = false
+    }
+}
+
+extension NSTextField {
+    /// 创建装配了 `OpticallyCenteredTextFieldCell` 的单行只读标签，使文字在任意自定义字体下严格光学垂直居中。
+    @MainActor
+    public static func gotooOpticallyCenteredLabel(
+        _ text: String = "",
+        font: NSFont? = nil,
+        alignment: NSTextAlignment = .left,
+        lineBreakMode: NSLineBreakMode = .byTruncatingTail
+    ) -> NSTextField {
+        let field = NSTextField(frame: .zero)
+        let cell = OpticallyCenteredTextFieldCell(textCell: text)
+        cell.alignment = alignment
+        cell.lineBreakMode = lineBreakMode
+        field.cell = cell
+        field.stringValue = text
+        field.alignment = alignment
+        field.lineBreakMode = lineBreakMode
+        field.maximumNumberOfLines = 1
+        if let font {
+            field.font = font
+        }
+        return field
     }
 }
 
@@ -482,7 +630,7 @@ public enum GotooSymbolMetrics {
         weight: NSFont.Weight,
         accessibilityDescription: String? = nil
     ) -> NSImage? {
-        if name == "gotoo.pane.split.1t2b" || name == "gotoo.pane.split.2t1b" {
+        if name.hasPrefix("gotoo.pane.split.") {
             return makePaneSplitSymbol(
                 name: name,
                 pointSize: pointSize,
@@ -502,9 +650,22 @@ public enum GotooSymbolMetrics {
         pointSize: CGFloat,
         weight: NSFont.Weight,
         accessibilityDescription: String?
-    ) -> NSImage {
-        let w = max(10, round(pointSize * 1.46))
-        let h = max(8, round(pointSize * 1.08))
+    ) -> NSImage? {
+        let suffix = String(name.dropFirst("gotoo.pane.split.".count))
+        switch suffix {
+        case "1", "2v", "2h", "2x2", "1l2r", "2l1r", "1t2b", "2t1b":
+            break
+        default:
+            return nil
+        }
+
+        let inkW = max(8, round(pointSize * 1.18))
+        let inkH = max(8, round(pointSize * 0.95))
+        let padX: CGFloat = pointSize >= 12 ? 2.0 : 1.0
+        let padY: CGFloat = 1.0
+        let canvasW = inkW + padX * 2
+        let canvasH = inkH + padY * 2
+
         let weightScale: CGFloat
         if weight.rawValue >= NSFont.Weight.semibold.rawValue {
             weightScale = 1.12
@@ -513,12 +674,14 @@ public enum GotooSymbolMetrics {
         } else {
             weightScale = 1.0
         }
-        let strokeW = max(1.0, min(1.5, pointSize * 0.095)) * weightScale
-        let cornerR = max(1.5, pointSize * 0.19)
-        let isTopOneBottomTwo = (name == "gotoo.pane.split.1t2b")
+        let strokeW = max(1.0, min(1.5, round(pointSize * 0.096 * 4) / 4)) * weightScale
+        let cornerR = max(1.5, min(3.0, round(pointSize * 0.17 * 2) / 2))
 
-        let img = NSImage(size: NSSize(width: w, height: h), flipped: false) { bounds in
-            let box = bounds.insetBy(dx: strokeW * 0.65, dy: strokeW * 0.65)
+        let img = NSImage(size: NSSize(width: canvasW, height: canvasH), flipped: false) { _ in
+            let targetInkRect = NSRect(x: padX, y: padY, width: inkW, height: inkH)
+            let box = targetInkRect.insetBy(dx: strokeW * 0.5, dy: strokeW * 0.5)
+            let midX = round(box.midX * 2) / 2
+            let midY = round(box.midY * 2) / 2
             NSColor.black.setStroke()
 
             let outer = NSBezierPath(roundedRect: box, xRadius: cornerR, yRadius: cornerR)
@@ -527,20 +690,51 @@ public enum GotooSymbolMetrics {
 
             let dividers = NSBezierPath()
             dividers.lineWidth = strokeW
-            // 水平中线
-            dividers.move(to: NSPoint(x: box.minX, y: box.midY))
-            dividers.line(to: NSPoint(x: box.maxX, y: box.midY))
             // AppKit 非翻转坐标系：minY 为底部，maxY 为顶部
-            if isTopOneBottomTwo {
-                // 上一下二：下半部分居中竖线
-                dividers.move(to: NSPoint(x: box.midX, y: box.minY))
-                dividers.line(to: NSPoint(x: box.midX, y: box.midY))
-            } else {
-                // 上二下一：上半部分居中竖线
-                dividers.move(to: NSPoint(x: box.midX, y: box.midY))
-                dividers.line(to: NSPoint(x: box.midX, y: box.maxY))
+            switch suffix {
+            case "1":
+                break
+            case "2v":
+                dividers.move(to: NSPoint(x: midX, y: box.minY))
+                dividers.line(to: NSPoint(x: midX, y: box.maxY))
+            case "2h":
+                dividers.move(to: NSPoint(x: box.minX, y: midY))
+                dividers.line(to: NSPoint(x: box.maxX, y: midY))
+            case "2x2":
+                dividers.move(to: NSPoint(x: midX, y: box.minY))
+                dividers.line(to: NSPoint(x: midX, y: box.maxY))
+                dividers.move(to: NSPoint(x: box.minX, y: midY))
+                dividers.line(to: NSPoint(x: box.maxX, y: midY))
+            case "1l2r":
+                // 左一右二：垂直中线 + 右半区水平中线
+                dividers.move(to: NSPoint(x: midX, y: box.minY))
+                dividers.line(to: NSPoint(x: midX, y: box.maxY))
+                dividers.move(to: NSPoint(x: midX, y: midY))
+                dividers.line(to: NSPoint(x: box.maxX, y: midY))
+            case "2l1r":
+                // 左二右一：垂直中线 + 左半区水平中线
+                dividers.move(to: NSPoint(x: midX, y: box.minY))
+                dividers.line(to: NSPoint(x: midX, y: box.maxY))
+                dividers.move(to: NSPoint(x: box.minX, y: midY))
+                dividers.line(to: NSPoint(x: midX, y: midY))
+            case "1t2b":
+                // 上一下二：水平中线 + 下半区居中竖线
+                dividers.move(to: NSPoint(x: box.minX, y: midY))
+                dividers.line(to: NSPoint(x: box.maxX, y: midY))
+                dividers.move(to: NSPoint(x: midX, y: box.minY))
+                dividers.line(to: NSPoint(x: midX, y: midY))
+            case "2t1b":
+                // 上二下一：水平中线 + 上半区居中竖线
+                dividers.move(to: NSPoint(x: box.minX, y: midY))
+                dividers.line(to: NSPoint(x: box.maxX, y: midY))
+                dividers.move(to: NSPoint(x: midX, y: midY))
+                dividers.line(to: NSPoint(x: midX, y: box.maxY))
+            default:
+                break
             }
-            dividers.stroke()
+            if !dividers.isEmpty {
+                dividers.stroke()
+            }
             return true
         }
         img.isTemplate = true
@@ -682,6 +876,521 @@ public enum GotooSymbolMetrics {
     }
 }
 
+/// 文本与「图标 + 文本」组合控件的光学对齐工具：统一测量实绘字形墨迹中心，杜绝行框留白与正反坐标系导致的 1px 偏移。
+@MainActor
+public enum GotooTextMetrics {
+
+    private struct FontMetricsKey: Hashable {
+        let fontName: String
+        let pt10: Int
+        let weightRaw: CGFloat
+    }
+
+    private struct TextMetricsKey: Hashable {
+        let font: FontMetricsKey
+        let text: String
+    }
+
+    private static var offsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
+    private static var textOffsetFromTopCache: [TextMetricsKey: CGFloat] = [:]
+    private static var cellOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
+    private static var inputCellOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
+    private static var editorOffsetFromTopCache: [FontMetricsKey: CGFloat] = [:]
+
+    private static func fontMetricsKey(for font: NSFont) -> FontMetricsKey {
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+        let weightRaw = (traits?[.weight] as? CGFloat) ?? 0
+        return FontMetricsKey(
+            fontName: font.fontName,
+            pt10: Int(round(font.pointSize * 10)),
+            weightRaw: weightRaw
+        )
+    }
+
+    public static func opticalInkBounds(for text: String, attributes: [NSAttributedString.Key: Any]) -> CGRect {
+        guard !text.isEmpty else { return .zero }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        let bounds = CTLineGetImageBounds(line, nil)
+        return bounds.isNull || bounds.isEmpty ? .zero : bounds
+    }
+
+    /// 测量给定字体通过 `NSString.draw(with:options:[.usesLineFragmentOrigin,.truncatesLastVisibleLine])` 绘制时，
+    /// 实际墨迹视觉中心距离行框顶部（Flipped minY / Unflipped maxY）的点数，保证图标与文字共享同一条光学水平中线。
+    public static func opticalCenterOffsetFromTop(for font: NSFont) -> CGFloat {
+        let key = fontMetricsKey(for: font)
+        if let hit = offsetFromTopCache[key] {
+            return hit
+        }
+        let result = measureOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")
+        offsetFromTopCache[key] = result
+        return result
+    }
+
+    /// 测量给定字体通过 `NSTextFieldCell.drawInterior` 绘制时，实际墨迹中心距离 cell 顶部的点数。
+    public static func cellOpticalCenterOffsetFromTop(for font: NSFont) -> CGFloat {
+        let key = fontMetricsKey(for: font)
+        if let hit = cellOffsetFromTopCache[key] {
+            return hit
+        }
+        if cellOffsetFromTopCache.count >= 512 {
+            cellOffsetFromTopCache.removeAll(keepingCapacity: true)
+        }
+        let result = measureCellOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0", singleLineMode: false)
+        cellOffsetFromTopCache[key] = result
+        return result
+    }
+
+    /// 测量 `usesSingleLineMode == false` 的单行输入框 cell 展示态（含占位字）的光学中心偏移。
+    public static func inputCellOpticalCenterOffsetFromTop(for font: NSFont) -> CGFloat {
+        let key = fontMetricsKey(for: font)
+        if let hit = inputCellOffsetFromTopCache[key] {
+            return hit
+        }
+        if inputCellOffsetFromTopCache.count >= 512 {
+            inputCellOffsetFromTopCache.removeAll(keepingCapacity: true)
+        }
+        let result = measureCellOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0", singleLineMode: false)
+        inputCellOffsetFromTopCache[key] = result
+        return result
+    }
+
+    /// 测量输入态 field editor (`NSTextView`) 的单行墨迹光学中心偏移，避免光标与占位字错层。
+    public static func editorOpticalCenterOffsetFromTop(for font: NSFont) -> CGFloat {
+        let key = fontMetricsKey(for: font)
+        if let hit = editorOffsetFromTopCache[key] {
+            return hit
+        }
+        if editorOffsetFromTopCache.count >= 512 {
+            editorOffsetFromTopCache.removeAll(keepingCapacity: true)
+        }
+        let result = measureEditorOpticalCenterOffsetFromTop(for: font, sample: "去重时间轴H0")
+        editorOffsetFromTopCache[key] = result
+        return result
+    }
+
+    private final class FlippedMeasureHostView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    private static func measureEditorOpticalCenterOffsetFromTop(for font: NSFont, sample: String) -> CGFloat {
+        let wPt: CGFloat = 160
+        let hPt: CGFloat = 32
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: wPt, height: hPt))
+        tv.drawsBackground = false
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.font = font
+        tv.textColor = .black
+        tv.string = sample
+        if let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds) {
+            tv.cacheDisplay(in: tv.bounds, to: rep)
+            let scale = max(1.0, CGFloat(rep.pixelsHigh) / hPt)
+            if let data = rep.bitmapData {
+                let bpr = rep.bytesPerRow
+                let spp = rep.samplesPerPixel
+                var lo = rep.pixelsHigh
+                var hi = -1
+                for y in 0..<rep.pixelsHigh {
+                    let row = data.advanced(by: y * bpr)
+                    for x in 0..<rep.pixelsWide where row[x * spp + (spp - 1)] > 60 {
+                        if y < lo { lo = y }
+                        if y > hi { hi = y }
+                    }
+                }
+                if hi >= lo {
+                    return CGFloat(lo + hi + 1) / (2.0 * scale)
+                }
+            }
+        }
+        return opticalCenterOffsetFromTop(for: font)
+    }
+
+    private static func measureCellOpticalCenterOffsetFromTop(for font: NSFont, sample: String, singleLineMode: Bool) -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let sz = (sample as NSString).size(withAttributes: attrs)
+        let wPt = max(32, ceil(sz.width) + 12)
+        let hPt = max(24, ceil(sz.height) + 12)
+        let scale = 2
+        let pw = Int(wPt) * scale
+        let ph = Int(hPt) * scale
+        let fallback = opticalCenterOffsetFromTop(for: font)
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pw,
+            pixelsHigh: ph,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return fallback
+        }
+        rep.size = NSSize(width: wPt, height: hPt)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx.cgContext, flipped: true)
+            ctx.cgContext.translateBy(x: 0, y: hPt)
+            ctx.cgContext.scaleBy(x: 1, y: -1)
+            let cell = NSTextFieldCell(textCell: sample)
+            cell.isBordered = false
+            cell.drawsBackground = false
+            cell.usesSingleLineMode = singleLineMode
+            cell.wraps = false
+            cell.font = font
+            cell.textColor = .black
+            cell.drawInterior(
+                withFrame: NSRect(x: 0, y: 0, width: wPt, height: hPt),
+                in: FlippedMeasureHostView(frame: NSRect(x: 0, y: 0, width: wPt, height: hPt))
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        var lo = ph
+        var hi = -1
+        if let data = rep.bitmapData {
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            for y in 0..<ph {
+                let row = data.advanced(by: y * bpr)
+                for x in 0..<pw where row[x * spp + (spp - 1)] > 60 {
+                    if y < lo { lo = y }
+                    if y > hi { hi = y }
+                }
+            }
+        }
+        if hi >= lo {
+            return CGFloat(lo + hi + 1) / CGFloat(2 * scale)
+        }
+        return fallback
+    }
+
+    /// 针对纯西文/数字独立胶囊标题测量具体文案的光学墨迹中心偏移，避免无 CJK 字符的纯小写/降部标题（如目录名）相对混合参考串下沉；含 CJK 文案统一使用混合参考串以保证同排基线稳定。
+    public static func opticalCenterOffsetFromTop(for font: NSFont, text: String) -> CGFloat {
+        guard !text.isEmpty else {
+            return opticalCenterOffsetFromTop(for: font)
+        }
+        let sample = text.count <= 32 ? text : String(text.prefix(32))
+        let hasCJK = sample.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+        }
+        if hasCJK {
+            return opticalCenterOffsetFromTop(for: font)
+        }
+        let key = TextMetricsKey(font: fontMetricsKey(for: font), text: sample)
+        if let hit = textOffsetFromTopCache[key] {
+            return hit
+        }
+        if textOffsetFromTopCache.count >= 256 {
+            textOffsetFromTopCache.removeAll(keepingCapacity: true)
+        }
+        let result = measureOpticalCenterOffsetFromTop(for: font, sample: sample)
+        textOffsetFromTopCache[key] = result
+        return result
+    }
+
+    private static func measureOpticalCenterOffsetFromTop(for font: NSFont, sample: String) -> CGFloat {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        let ref = sample as NSString
+        let sz = ref.size(withAttributes: attrs)
+        let wPt = max(16, ceil(sz.width) + 8)
+        let hPt = max(16, ceil(sz.height) + 8)
+        let scale = 2
+        let pw = Int(wPt) * scale
+        let ph = Int(hPt) * scale
+
+        let fallback = max(1, font.ascender - font.capHeight / 2.0)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pw,
+            pixelsHigh: ph,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return fallback
+        }
+        rep.size = NSSize(width: wPt, height: hPt)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx.cgContext, flipped: true)
+            ctx.cgContext.translateBy(x: 0, y: hPt)
+            ctx.cgContext.scaleBy(x: 1, y: -1)
+            ref.draw(
+                with: NSRect(x: 4, y: 4, width: wPt - 4, height: sz.height + 1),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: attrs
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        var lo = ph
+        var hi = -1
+        if let data = rep.bitmapData {
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            for y in 0..<ph {
+                let row = data.advanced(by: y * bpr)
+                for x in 0..<pw where row[x * spp + (spp - 1)] > 60 {
+                    if y < lo { lo = y }
+                    if y > hi { hi = y }
+                }
+            }
+        }
+        if hi >= lo {
+            return (CGFloat(lo + hi + 1) / CGFloat(2 * scale)) - 4.0
+        }
+        return fallback
+    }
+
+    @discardableResult
+    public static func drawOpticallyCenteredText(
+        _ text: String,
+        attributes: [NSAttributedString.Key: Any],
+        in rect: NSRect,
+        alignment: NSTextAlignment = .left,
+        isFlipped: Bool,
+        backingScale: CGFloat = 2.0
+    ) -> CGFloat {
+        guard !text.isEmpty else { return rect.midY }
+        let scale = max(1.0, backingScale)
+        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+        let font = (attributes[.font] as? NSFont) ?? DesignTokens.fontMedium(11)
+        let textSize = (text as NSString).size(withAttributes: attributes)
+        let optOff = opticalCenterOffsetFromTop(for: font)
+        let drawH = textSize.height + 1
+
+        let drawY: CGFloat
+        let renderedMidY: CGFloat
+        let topFromTop = align(rect.height / 2 - optOff)
+        if isFlipped {
+            let topY = align(rect.minY) + topFromTop
+            drawY = topY
+            renderedMidY = topY + optOff
+        } else {
+            let topY = align(rect.maxY) - topFromTop
+            drawY = topY - drawH
+            renderedMidY = topY - optOff
+        }
+
+        var drawAttrs = attributes
+        let existingLineBreak = (attributes[.paragraphStyle] as? NSParagraphStyle)?.lineBreakMode ?? .byTruncatingTail
+        var drawX = rect.minX
+        var drawW = max(8, rect.width)
+
+        if alignment == .center {
+            let textInk = opticalInkBounds(for: text, attributes: attributes)
+            if textInk.width > 0 && textSize.width <= rect.width {
+                drawX = align(rect.midX - textInk.width / 2 - textInk.origin.x)
+                drawW = max(ceil(textSize.width) + 2, rect.maxX - drawX)
+                let p = NSMutableParagraphStyle()
+                p.alignment = .left
+                p.lineBreakMode = existingLineBreak
+                drawAttrs[.paragraphStyle] = p
+            } else {
+                let p = NSMutableParagraphStyle()
+                p.alignment = .center
+                p.lineBreakMode = existingLineBreak
+                drawAttrs[.paragraphStyle] = p
+            }
+        } else if alignment == .right {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .right
+            p.lineBreakMode = existingLineBreak
+            drawAttrs[.paragraphStyle] = p
+        } else {
+            let p = NSMutableParagraphStyle()
+            p.alignment = alignment
+            p.lineBreakMode = existingLineBreak
+            drawAttrs[.paragraphStyle] = p
+        }
+
+        (text as NSString).draw(
+            with: NSRect(x: drawX, y: drawY, width: drawW, height: drawH),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: drawAttrs
+        )
+        return renderedMidY
+    }
+
+    public static func drawOpticallyCenteredIconAndText(
+        symbolName: String?,
+        symbolPointSize: CGFloat,
+        symbolWeight: NSFont.Weight,
+        title: String,
+        attributes: [NSAttributedString.Key: Any],
+        tint: NSColor,
+        in rect: NSRect,
+        horizontalInset: CGFloat = 4,
+        spacing baseSpacing: CGFloat = 5,
+        symbolTrailing: Bool = false,
+        accessibilityDescription: String? = nil,
+        isFlipped: Bool,
+        backingScale: CGFloat = 2.0
+    ) {
+        let scale = max(1.0, backingScale)
+        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+
+        var iconVisualW: CGFloat = 0
+        if let symbolName,
+           let styled = GotooSymbolMetrics.configuredImage(
+               symbolName,
+               pointSize: symbolPointSize,
+               weight: symbolWeight,
+               accessibilityDescription: accessibilityDescription
+           ) {
+            iconVisualW = GotooSymbolMetrics.inkBounds(
+                for: symbolName,
+                pointSize: symbolPointSize,
+                weight: symbolWeight,
+                image: styled
+            ).width
+        }
+        let hasIcon = symbolName != nil && iconVisualW > 0
+        let hasTitle = !title.isEmpty
+
+        if !hasTitle {
+            if hasIcon, let symbolName {
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    symbolName,
+                    pointSize: symbolPointSize,
+                    weight: symbolWeight,
+                    tint: tint,
+                    in: rect,
+                    accessibilityDescription: accessibilityDescription,
+                    backingScale: scale,
+                    isFlipped: isFlipped
+                )
+            }
+            return
+        }
+
+        let font = (attributes[.font] as? NSFont) ?? DesignTokens.fontMedium(11)
+        let textSize = (title as NSString).size(withAttributes: attributes)
+        let optOff = opticalCenterOffsetFromTop(for: font, text: title)
+        let drawH = textSize.height + 1
+
+        let drawYText: CGFloat
+        let renderedTextMidY: CGFloat
+        let topFromTop = align(rect.height / 2 - optOff)
+        if isFlipped {
+            let topY = align(rect.minY) + topFromTop
+            drawYText = topY
+            renderedTextMidY = topY + optOff
+        } else {
+            let topY = align(rect.maxY) - topFromTop
+            drawYText = topY - drawH
+            renderedTextMidY = topY - optOff
+        }
+
+        func iconYRect(x: CGFloat, width: CGFloat) -> NSRect {
+            NSRect(x: x, y: renderedTextMidY - rect.height / 2, width: width, height: rect.height)
+        }
+
+        let spacing: CGFloat = hasIcon ? baseSpacing : 0
+        let textInk = opticalInkBounds(for: title, attributes: attributes)
+        let maxContentW = max(8, rect.width - horizontalInset * 2)
+        let useOpticalX = (textInk.width > 0) && ((iconVisualW + spacing + textSize.width) <= maxContentW)
+
+        if useOpticalX {
+            let totalW = iconVisualW + spacing + textInk.width
+            let startX = max(rect.minX + horizontalInset, align(rect.midX - totalW / 2))
+            if symbolTrailing {
+                let textX = align(startX - textInk.origin.x)
+                let availW = max(ceil(textSize.width) + 2, rect.maxX - textX - 2)
+                (title as NSString).draw(
+                    with: NSRect(x: textX, y: drawYText, width: availW, height: drawH),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: attributes
+                )
+                if hasIcon, let symbolName {
+                    GotooSymbolMetrics.drawCenteredSymbol(
+                        symbolName,
+                        pointSize: symbolPointSize,
+                        weight: symbolWeight,
+                        tint: tint,
+                        in: iconYRect(x: align(startX + textInk.width + spacing), width: iconVisualW),
+                        accessibilityDescription: accessibilityDescription,
+                        backingScale: scale,
+                        isFlipped: isFlipped
+                    )
+                }
+            } else {
+                if hasIcon, let symbolName {
+                    GotooSymbolMetrics.drawCenteredSymbol(
+                        symbolName,
+                        pointSize: symbolPointSize,
+                        weight: symbolWeight,
+                        tint: tint,
+                        in: iconYRect(x: startX, width: iconVisualW),
+                        accessibilityDescription: accessibilityDescription,
+                        backingScale: scale,
+                        isFlipped: isFlipped
+                    )
+                }
+                let textX = align(startX + (hasIcon ? (iconVisualW + spacing) : 0) - textInk.origin.x)
+                let availW = max(ceil(textSize.width) + 2, rect.maxX - textX - 2)
+                (title as NSString).draw(
+                    with: NSRect(x: textX, y: drawYText, width: availW, height: drawH),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: attributes
+                )
+            }
+        } else {
+            let totalW = min(maxContentW, iconVisualW + spacing + textSize.width)
+            var drawX = max(rect.minX + horizontalInset, align(rect.midX - totalW / 2))
+            if symbolTrailing {
+                let maxTextW = max(8, rect.maxX - drawX - horizontalInset - (hasIcon ? (iconVisualW + spacing) : 0))
+                let drawnTextW = min(textSize.width, maxTextW)
+                (title as NSString).draw(
+                    with: NSRect(x: drawX, y: drawYText, width: maxTextW, height: drawH),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: attributes
+                )
+                if hasIcon, let symbolName {
+                    GotooSymbolMetrics.drawCenteredSymbol(
+                        symbolName,
+                        pointSize: symbolPointSize,
+                        weight: symbolWeight,
+                        tint: tint,
+                        in: iconYRect(x: drawX + drawnTextW + spacing, width: iconVisualW),
+                        accessibilityDescription: accessibilityDescription,
+                        backingScale: scale,
+                        isFlipped: isFlipped
+                    )
+                }
+            } else {
+                if hasIcon, let symbolName {
+                    GotooSymbolMetrics.drawCenteredSymbol(
+                        symbolName,
+                        pointSize: symbolPointSize,
+                        weight: symbolWeight,
+                        tint: tint,
+                        in: iconYRect(x: drawX, width: iconVisualW),
+                        accessibilityDescription: accessibilityDescription,
+                        backingScale: scale,
+                        isFlipped: isFlipped
+                    )
+                    drawX += iconVisualW + spacing
+                }
+                let availW = max(8, rect.maxX - drawX - horizontalInset)
+                (title as NSString).draw(
+                    with: NSRect(x: drawX, y: drawYText, width: availW, height: drawH),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                    attributes: attributes
+                )
+            }
+        }
+    }
+}
+
 /// 基于实际墨迹包围盒光学居中的纯符号视图（替代易受 SF Symbol 留白影响的 NSImageView）。
 @MainActor
 public final class GotooCenteredSymbolView: NSView {
@@ -720,6 +1429,88 @@ public final class GotooCenteredSymbolView: NSView {
             accessibilityDescription: accessibilityLabel,
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
+        )
+    }
+}
+
+/// 基于实际字形墨迹中心光学居中的单行标签视图（替代易受行框留白影响的 NSTextField(labelWithString:)）。
+@MainActor
+public final class GotooCenteredLabel: NSView {
+
+    public var stringValue: String {
+        didSet {
+            guard oldValue != stringValue else { return }
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+    public var font: NSFont {
+        didSet {
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+    public var textColor: NSColor {
+        didSet { needsDisplay = true }
+    }
+    public var alignment: NSTextAlignment {
+        didSet { needsDisplay = true }
+    }
+    public var lineBreakMode: NSLineBreakMode {
+        didSet { needsDisplay = true }
+    }
+    public var minHeight: CGFloat = 20 {
+        didSet { invalidateIntrinsicContentSize() }
+    }
+
+    public init(
+        string: String = "",
+        font: NSFont = DesignTokens.fontSmall(11),
+        textColor: NSColor = .secondaryLabelColor,
+        alignment: NSTextAlignment = .left,
+        lineBreakMode: NSLineBreakMode = .byTruncatingTail
+    ) {
+        self.stringValue = string
+        self.font = font
+        self.textColor = textColor
+        self.alignment = alignment
+        self.lineBreakMode = lineBreakMode
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var intrinsicContentSize: NSSize {
+        guard !stringValue.isEmpty else {
+            return NSSize(width: 0, height: minHeight)
+        }
+        let sz = (stringValue as NSString).size(withAttributes: [.font: font])
+        return NSSize(width: ceil(sz.width) + 2, height: max(minHeight, ceil(sz.height) + 4))
+    }
+
+    public override func isAccessibilityElement() -> Bool { !stringValue.isEmpty }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    public override func accessibilityLabel() -> String? { stringValue }
+    public override func accessibilityValue() -> Any? { stringValue }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard !stringValue.isEmpty else { return }
+        let para = NSMutableParagraphStyle()
+        para.alignment = .left
+        para.lineBreakMode = lineBreakMode
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor,
+            .paragraphStyle: para,
+        ]
+        _ = GotooTextMetrics.drawOpticallyCenteredText(
+            stringValue,
+            attributes: attrs,
+            in: bounds,
+            alignment: alignment,
+            isFlipped: isFlipped,
+            backingScale: window?.backingScaleFactor ?? 2.0
         )
     }
 }
@@ -1035,81 +1826,25 @@ public final class GotooPillButton: NSButton {
         }
 
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
-
         let showTitle = !compactIconOnly && !title.isEmpty
         let textFont = font ?? DesignTokens.fontMedium(11)
         let textAttrs: [NSAttributedString.Key: Any] = [.font: textFont, .foregroundColor: fg]
-        let textSize = showTitle ? (title as NSString).size(withAttributes: textAttrs) : .zero
 
-        var iconVisualWidth: CGFloat = 0
-        if let symbolName,
-           let styled = GotooSymbolMetrics.configuredImage(
-               symbolName,
-               pointSize: symbolPointSize,
-               weight: .medium,
-               accessibilityDescription: toolTip ?? title
-           ) {
-            iconVisualWidth = GotooSymbolMetrics.inkBounds(
-                for: symbolName,
-                pointSize: symbolPointSize,
-                weight: .medium,
-                image: styled
-            ).width
-        }
-        let hasIcon = symbolName != nil && iconVisualWidth > 0
-
-        let spacing: CGFloat = (hasIcon && showTitle) ? 5 : 0
-        let totalW = iconVisualWidth + spacing + textSize.width
-        var x = max(bounds.minX + 4, align((bounds.width - totalW) / 2))
-
-        if symbolPosition == .trailing && showTitle {
-            let maxTextW = max(8, bounds.maxX - x - 4 - (hasIcon ? (iconVisualWidth + spacing) : 0))
-            let drawnTextW = min(textSize.width, maxTextW)
-            let ty = align((bounds.height - textSize.height) / 2)
-            (title as NSString).draw(
-                with: NSRect(x: x, y: ty, width: maxTextW, height: textSize.height + 1),
-                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                attributes: textAttrs
-            )
-            if hasIcon, let symbolName {
-                let iconRect = NSRect(x: x + drawnTextW + spacing, y: bounds.minY, width: iconVisualWidth, height: bounds.height)
-                GotooSymbolMetrics.drawCenteredSymbol(
-                    symbolName,
-                    pointSize: symbolPointSize,
-                    weight: .medium,
-                    tint: fg,
-                    in: iconRect,
-                    accessibilityDescription: toolTip ?? title,
-                    backingScale: scale,
-                    isFlipped: true
-                )
-            }
-        } else {
-            if hasIcon, let symbolName {
-                let iconRect = NSRect(x: x, y: bounds.minY, width: iconVisualWidth, height: bounds.height)
-                GotooSymbolMetrics.drawCenteredSymbol(
-                    symbolName,
-                    pointSize: symbolPointSize,
-                    weight: .medium,
-                    tint: fg,
-                    in: iconRect,
-                    accessibilityDescription: toolTip ?? title,
-                    backingScale: scale,
-                    isFlipped: true
-                )
-                x += iconVisualWidth + spacing
-            }
-            if showTitle {
-                let ty = align((bounds.height - textSize.height) / 2)
-                let availW = max(8, bounds.maxX - x - 4)
-                (title as NSString).draw(
-                    with: NSRect(x: x, y: ty, width: availW, height: textSize.height + 1),
-                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                    attributes: textAttrs
-                )
-            }
-        }
+        GotooTextMetrics.drawOpticallyCenteredIconAndText(
+            symbolName: symbolName,
+            symbolPointSize: symbolPointSize,
+            symbolWeight: .medium,
+            title: showTitle ? title : "",
+            attributes: textAttrs,
+            tint: fg,
+            in: bounds,
+            horizontalInset: 4,
+            spacing: 5,
+            symbolTrailing: symbolPosition == .trailing,
+            accessibilityDescription: toolTip ?? title,
+            isFlipped: true,
+            backingScale: scale
+        )
 
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
             let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
@@ -1121,7 +1856,7 @@ public final class GotooPillButton: NSButton {
 }
 
 @MainActor
-private func isCurrentEventMouseClick() -> Bool {
+func isCurrentEventMouseClick() -> Bool {
     guard let type = NSApp?.currentEvent?.type else { return false }
     return type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
 }
@@ -1156,6 +1891,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     private var items: [Item] = []
+    public var segmentCount: Int { items.count }
     private var hoveredIndex: Int?
     private var showsKeyboardFocusRing = false
     public var iconItemWidth: CGFloat = 28 {
@@ -1394,7 +2130,6 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             }
 
             let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-            let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
 
             let tint = isSelected ? theme.inkPrimary : theme.inkSecondary
             let titleText = item.title ?? ""
@@ -1404,41 +2139,19 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             if hasTitle {
                 let textFont = isSelected ? DesignTokens.fontMedium(11.5) : DesignTokens.fontSmall(11.5)
                 let attrs: [NSAttributedString.Key: Any] = [.font: textFont, .foregroundColor: tint]
-                let textSize = (titleText as NSString).size(withAttributes: attrs)
-                var iconVisualW: CGFloat = 0
-                if let sym = item.symbol,
-                   let styled = GotooSymbolMetrics.configuredImage(
-                       sym,
-                       pointSize: 11,
-                       weight: weight,
-                       accessibilityDescription: item.tooltip
-                   ) {
-                    iconVisualW = GotooSymbolMetrics.inkBounds(for: sym, pointSize: 11, weight: weight, image: styled).width
-                }
-                let hasIcon = item.symbol != nil && iconVisualW > 0
-                let spacing: CGFloat = hasIcon ? 5 : 0
-                let totalW = min(rect.width - 10, iconVisualW + spacing + textSize.width)
-                var drawX = max(rect.minX + 5, align(rect.midX - totalW / 2))
-                if hasIcon, let sym = item.symbol {
-                    let iconRect = NSRect(x: drawX, y: rect.minY, width: iconVisualW, height: rect.height)
-                    GotooSymbolMetrics.drawCenteredSymbol(
-                        sym,
-                        pointSize: 11,
-                        weight: weight,
-                        tint: tint,
-                        in: iconRect,
-                        accessibilityDescription: item.tooltip,
-                        backingScale: scale,
-                        isFlipped: false
-                    )
-                    drawX += iconVisualW + spacing
-                }
-                let availW = max(8, rect.maxX - drawX - 5)
-                let ty = align(rect.midY - textSize.height / 2)
-                (titleText as NSString).draw(
-                    with: NSRect(x: drawX, y: ty, width: availW, height: textSize.height + 1),
-                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                    attributes: attrs
+                GotooTextMetrics.drawOpticallyCenteredIconAndText(
+                    symbolName: item.symbol,
+                    symbolPointSize: 11,
+                    symbolWeight: weight,
+                    title: titleText,
+                    attributes: attrs,
+                    tint: tint,
+                    in: rect,
+                    horizontalInset: 5,
+                    spacing: 5,
+                    accessibilityDescription: item.tooltip,
+                    isFlipped: false,
+                    backingScale: scale
                 )
             } else if let sym = item.symbol {
                 GotooSymbolMetrics.drawCenteredSymbol(
@@ -2609,41 +3322,29 @@ public final class GotooPopUpButton: NSView {
         }
         path.stroke()
 
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
         let text = titleOfSelectedItem ?? "—"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: DesignTokens.fontSmall(12),
             .foregroundColor: theme.inkPrimary,
         ]
-        let textH = (text as NSString).size(withAttributes: attrs).height
-        let textRect = NSRect(
-            x: 10,
-            y: floor((bounds.height - textH) / 2),
-            width: max(20, bounds.width - 32),
-            height: textH + 1
-        )
-        (text as NSString).draw(
-            with: textRect,
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            attributes: attrs
+        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+            text,
+            attributes: attrs,
+            in: NSRect(x: 10, y: 0, width: max(20, bounds.width - 32), height: bounds.height),
+            isFlipped: false,
+            backingScale: scale
         )
 
-        if let base = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            let styled = base.withSymbolConfiguration(cfg) ?? base
-            let s = styled.size
-            let tinted = NSImage(size: s, flipped: false) { r in
-                theme.inkSecondary.set()
-                r.fill()
-                styled.draw(in: r, from: .zero, operation: .destinationIn, fraction: 1)
-                return true
-            }
-            tinted.draw(in: NSRect(
-                x: bounds.width - 10 - s.width,
-                y: floor((bounds.height - s.height) / 2),
-                width: s.width,
-                height: s.height
-            ))
-        }
+        GotooSymbolMetrics.drawCenteredSymbol(
+            "chevron.up.chevron.down",
+            pointSize: 10,
+            weight: .medium,
+            tint: theme.inkSecondary,
+            in: NSRect(x: bounds.width - 22, y: textMidY - bounds.height / 2, width: 14, height: bounds.height),
+            backingScale: scale,
+            isFlipped: false
+        )
     }
 }
 
@@ -2810,23 +3511,15 @@ public final class GotooCheckBox: NSControl {
             fill.setFill()
             boxPath.fill()
 
-            if let base = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
-                let styled = base.withSymbolConfiguration(cfg) ?? base
-                let s = styled.size
-                let tinted = NSImage(size: s, flipped: false) { r in
-                    theme.accentForeground.set()
-                    r.fill()
-                    styled.draw(in: r, from: .zero, operation: .destinationIn, fraction: 1)
-                    return true
-                }
-                tinted.draw(in: NSRect(
-                    x: boxRect.midX - s.width / 2,
-                    y: boxRect.midY - s.height / 2,
-                    width: s.width,
-                    height: s.height
-                ))
-            }
+            GotooSymbolMetrics.drawCenteredSymbol(
+                "checkmark",
+                pointSize: 9.5,
+                weight: .bold,
+                tint: theme.accentForeground,
+                in: boxRect,
+                backingScale: max(1.0, window?.backingScaleFactor ?? 2.0),
+                isFlipped: false
+            )
         } else {
             let fill = isPressed ? theme.controlPressed : (isHovered ? theme.controlHover : theme.controlBg)
             fill.setFill()
@@ -2842,17 +3535,12 @@ public final class GotooCheckBox: NSControl {
                 .font: titleFont,
                 .foregroundColor: color,
             ]
-            let sz = (title as NSString).size(withAttributes: attrs)
-            let textRect = NSRect(
-                x: boxRect.maxX + 6,
-                y: floor((bounds.height - sz.height) / 2),
-                width: max(12, bounds.width - boxRect.maxX - 7),
-                height: sz.height + 1
-            )
-            (title as NSString).draw(
-                with: textRect,
-                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                attributes: attrs
+            GotooTextMetrics.drawOpticallyCenteredText(
+                title,
+                attributes: attrs,
+                in: NSRect(x: boxRect.maxX + 6, y: boxRect.minY, width: max(12, bounds.width - boxRect.maxX - 7), height: boxRect.height),
+                isFlipped: false,
+                backingScale: max(1.0, window?.backingScaleFactor ?? 2.0)
             )
         }
 
@@ -2908,10 +3596,13 @@ public final class GotooStatusBadge: NSView {
             .font: DesignTokens.fontMicro(10),
             .foregroundColor: tint,
         ]
-        let sz = (text as NSString).size(withAttributes: attrs)
-        (text as NSString).draw(
-            at: NSPoint(x: floor((bounds.width - sz.width) / 2), y: floor((bounds.height - sz.height) / 2)),
-            withAttributes: attrs
+        GotooTextMetrics.drawOpticallyCenteredText(
+            text,
+            attributes: attrs,
+            in: bounds,
+            alignment: .center,
+            isFlipped: false,
+            backingScale: max(1.0, window?.backingScaleFactor ?? 2.0)
         )
     }
 }
@@ -3296,10 +3987,73 @@ public struct TooltipPlacement: Equatable, Sendable {
     }
 }
 
+/// Gotoo 悬浮提示视觉色板（统一遵循半透明高对比表面，并针对浅色/深色与高对比度模式自适应）。
+public struct TooltipResolvedPalette: Equatable, Sendable {
+    public let fillColor: NSColor
+    public let innerRimColor: NSColor
+    public let borderColor: NSColor
+    public let borderWidth: CGFloat
+    public let shadowColor: NSColor
+    public let contactShadowColor: NSColor
+    public let shadowBlurRadius: CGFloat
+    public let primaryTextColor: NSColor
+    public let secondaryTextColor: NSColor
+    public let keycapFillColor: NSColor
+    public let keycapBorderColor: NSColor
+    public let keycapTextColor: NSColor
+}
+
+/// 悬浮提示实际墨迹渲染边距与中线信息（用于光学居中校准与回归测试）。
+public struct TooltipRenderedInkMargins: Equatable, Sendable {
+    public let leading: CGFloat
+    public let trailing: CGFloat
+    public let top: CGFloat
+    public let bottom: CGFloat
+    public let labelMidY: CGFloat
+    public let shortcutMidY: CGFloat?
+    public let keycapLeading: CGFloat?
+    public let keycapTrailing: CGFloat?
+    public let keycapTop: CGFloat?
+    public let keycapBottom: CGFloat?
+}
+
 /// Gotoo 全局轻量悬停浮层控制器：鼠标悬停按钮/图标时无感浮现简洁名称（支持单/双行与侧栏右置）。
 @MainActor
 public final class GotooTooltipController {
     public static let shared = GotooTooltipController()
+
+    public static func resolvedPalette(for theme: ResolvedTheme) -> TooltipResolvedPalette {
+        if theme.isDark {
+            return TooltipResolvedPalette(
+                fillColor: theme.surfaceRaised.withAlphaComponent(theme.isIncreasedContrast ? 0.96 : 0.88),
+                innerRimColor: NSColor.white.withAlphaComponent(theme.isIncreasedContrast ? 0.24 : 0.14),
+                borderColor: theme.isIncreasedContrast ? theme.strokeStrong : theme.paneBorderOuter,
+                borderWidth: theme.isIncreasedContrast ? 1.0 : 0.75,
+                shadowColor: NSColor.black.withAlphaComponent(0.42),
+                contactShadowColor: NSColor.black.withAlphaComponent(0.24),
+                shadowBlurRadius: 10,
+                primaryTextColor: theme.inkPrimary,
+                secondaryTextColor: theme.inkSecondary,
+                keycapFillColor: NSColor.white.withAlphaComponent(0.10),
+                keycapBorderColor: NSColor.white.withAlphaComponent(0.16),
+                keycapTextColor: theme.inkSecondary
+            )
+        }
+        return TooltipResolvedPalette(
+            fillColor: theme.surfaceRaised.withAlphaComponent(theme.isIncreasedContrast ? 0.96 : 0.90),
+            innerRimColor: NSColor.white.withAlphaComponent(0.70),
+            borderColor: theme.strokeStrong,
+            borderWidth: theme.isIncreasedContrast ? 1.0 : 0.75,
+            shadowColor: NSColor.black.withAlphaComponent(0.14),
+            contactShadowColor: NSColor.black.withAlphaComponent(0.08),
+            shadowBlurRadius: 8,
+            primaryTextColor: theme.inkPrimary,
+            secondaryTextColor: theme.inkSecondary,
+            keycapFillColor: theme.inkPrimary.withAlphaComponent(0.065),
+            keycapBorderColor: theme.hairline.scalingAlpha(by: 1.35),
+            keycapTextColor: theme.inkSecondary
+        )
+    }
 
     static let shadowPadX: CGFloat = 12
     static let shadowPadTop: CGFloat = 8
@@ -3315,15 +4069,23 @@ public final class GotooTooltipController {
     private weak var pendingOwner: NSView?
     private weak var currentOwner: NSView?
     private var currentPreferredSide: TooltipPreferredSide = .vertical
-    private var pendingWork: DispatchWorkItem?
+    nonisolated(unsafe) private var pendingWork: DispatchWorkItem?
     private var lastDismissTime: CFAbsoluteTime = 0
-    private var eventMonitor: Any?
-    private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var eventMonitor: Any?
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
     public private(set) var isVisible: Bool = false
     public private(set) var currentDisplayedText: String?
     public private(set) var currentBeakEdge: TooltipBeakEdge?
     public var currentPanelFrame: NSRect { panel.frame }
+
+    public func currentLineInkMargins() -> [TooltipRenderedInkMargins] {
+        bubbleView.lineInkMargins()
+    }
+
+    public func currentLineHorizontalMargins() -> [(leading: CGFloat, trailing: CGFloat)] {
+        bubbleView.lineInkMargins().map { (leading: $0.leading, trailing: $0.trailing) }
+    }
 
     private init() {
         let p = NSPanel(
@@ -3344,6 +4106,19 @@ public final class GotooTooltipController {
         self.panel = p
 
         installDismissMonitors()
+    }
+
+    deinit {
+        pendingWork?.cancel()
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+        let nc = NotificationCenter.default
+        for obs in observers {
+            nc.removeObserver(obs)
+        }
+        observers.removeAll()
     }
 
     /// 拼接命令名称与 ShortcutRegistry 实时快捷键绑定（如 `后退 (⌘[)`）。
@@ -3576,6 +4351,7 @@ public final class GotooTooltipController {
         currentBeakEdge = placement.beakEdge
         isVisible = true
 
+        panel.appearance = AppState.shared.resolvedTheme.appearance
         bubbleView.configure(
             text: text,
             pillSize: pillSize,
@@ -3618,6 +4394,12 @@ public final class GotooTooltipController {
         }
         guard clean != currentDisplayedText else { return }
         showImmediately(text: rawText, for: owner, anchorRect: owner.bounds, preferredSide: currentPreferredSide)
+    }
+
+    public func refreshThemeIfVisible() {
+        guard isVisible else { return }
+        panel.appearance = AppState.shared.resolvedTheme.appearance
+        bubbleView.needsDisplay = true
     }
 
     public func hide(for owner: NSView) {
@@ -3694,15 +4476,14 @@ private final class GotooTooltipBubbleView: NSView {
     private var beakCenterX: CGFloat = 30
     private var beakCenterY: CGFloat = 27
 
-    private static let primaryFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-    private static let multiPrimaryFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-    private static let secondaryFont = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-    private static let shortcutFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+    private static var primaryFont: NSFont { DesignTokens.fontMedium(11.5) }
+    private static var multiPrimaryFont: NSFont { DesignTokens.fontSection(11.5) }
+    private static var secondaryFont: NSFont { DesignTokens.fontSmall(10.5) }
+    private static var shortcutFont: NSFont { DesignTokens.fontMedium(10.5) }
 
-    private static let labelPadLeading: CGFloat = 10
-    private static let keycapPadTrailing: CGFloat = 5.5
+    private static let horizontalPad: CGFloat = 9
     private static let keycapPadX: CGFloat = 5.5
-    private static let keycapGap: CGFloat = 6.5
+    private static let keycapGap: CGFloat = 6
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -3711,13 +4492,52 @@ private final class GotooTooltipBubbleView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private static func shortcutAttributes(paragraphStyle: NSParagraphStyle) -> [NSAttributedString.Key: Any] {
-        [
-            .font: shortcutFont,
-            .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 0.96),
-            .kern: 0.85,
-            .paragraphStyle: paragraphStyle,
-        ]
+    private static func makeFittedCTLine(
+        text: String,
+        font: NSFont,
+        color: NSColor,
+        kern: CGFloat? = nil,
+        maxWidth: CGFloat? = nil
+    ) -> (line: CTLine, inkBounds: CGRect) {
+        let attr = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+            ]
+        )
+        if let kern, attr.length > 1 {
+            attr.addAttribute(.kern, value: kern, range: NSRange(location: 0, length: attr.length - 1))
+        }
+
+        let rawLine = CTLineCreateWithAttributedString(attr)
+        let rawInk = CTLineGetBoundsWithOptions(rawLine, .useGlyphPathBounds)
+        let finalLine: CTLine
+        if let maxWidth, maxWidth > 0, rawInk.width > maxWidth + 0.5 {
+            let ellipsisAttr = NSAttributedString(
+                string: "…",
+                attributes: [
+                    .font: font,
+                    .foregroundColor: color,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+                ]
+            )
+            let token = CTLineCreateWithAttributedString(ellipsisAttr)
+            finalLine = CTLineCreateTruncatedLine(rawLine, Double(maxWidth), .end, token) ?? rawLine
+        } else {
+            finalLine = rawLine
+        }
+
+        let ink = CTLineGetBoundsWithOptions(finalLine, .useGlyphPathBounds)
+        if !ink.isEmpty && ink.width > 0 && ink.height > 0 {
+            return (finalLine, ink)
+        }
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let typoW = CGFloat(CTLineGetTypographicBounds(finalLine, &ascent, &descent, &leading))
+        return (finalLine, CGRect(x: 0, y: -descent, width: max(1, typoW), height: max(1, ascent + descent)))
     }
 
     private static func parseLines(from text: String) -> [(label: String, shortcut: String?)] {
@@ -3731,15 +4551,14 @@ private final class GotooTooltipBubbleView: NSView {
     }
 
     private func measureRequiredPillWidth(for line: (label: String, shortcut: String?), font: NSFont) -> CGFloat {
-        let labelW = ceil((line.label as NSString).size(withAttributes: [.font: font]).width) + 1
+        let (_, labelInk) = Self.makeFittedCTLine(text: line.label, font: font, color: .white)
+        let labelW = ceil(labelInk.width)
         guard let sc = line.shortcut else {
-            return labelW + 20
+            return labelW + Self.horizontalPad * 2
         }
-        let scPara = NSMutableParagraphStyle()
-        scPara.alignment = .center
-        let scW = ceil((sc as NSString).size(withAttributes: Self.shortcutAttributes(paragraphStyle: scPara)).width)
-        let keycapW = scW + Self.keycapPadX * 2
-        return Self.labelPadLeading + labelW + Self.keycapGap + keycapW + Self.keycapPadTrailing
+        let (_, scInk) = Self.makeFittedCTLine(text: sc, font: Self.shortcutFont, color: .white, kern: 0.6)
+        let keycapW = ceil(scInk.width) + Self.keycapPadX * 2
+        return Self.horizontalPad * 2 + labelW + Self.keycapGap + keycapW
     }
 
     func measurePillSize(for text: String) -> NSSize {
@@ -3747,11 +4566,13 @@ private final class GotooTooltipBubbleView: NSView {
         if parts.count >= 2 {
             let w0 = measureRequiredPillWidth(for: parts[0], font: Self.multiPrimaryFont)
             let w1 = measureRequiredPillWidth(for: parts[1], font: Self.secondaryFont)
-            let s1H = ceil(("A" as NSString).size(withAttributes: [.font: Self.multiPrimaryFont]).height)
-            let s2H = ceil(("A" as NSString).size(withAttributes: [.font: Self.secondaryFont]).height)
+            let (_, ink0) = Self.makeFittedCTLine(text: parts[0].label, font: Self.multiPrimaryFont, color: .white)
+            let (_, ink1) = Self.makeFittedCTLine(text: parts[1].label, font: Self.secondaryFont, color: .white)
+            let h1 = ceil(max(12, ink0.height))
+            let h2 = ceil(max(10, ink1.height))
             let hasShortcut = parts.contains { $0.shortcut != nil }
             let w = min(304, max(56, ceil(max(w0, w1))))
-            let h = ceil(s1H + 3 + s2H) + (hasShortcut ? 14 : 12)
+            let h = ceil(h1 + 4 + h2) + (hasShortcut ? 14 : 12)
             return NSSize(width: w, height: max(GotooTooltipController.pillHeight, h))
         }
         if let first = parts.first {
@@ -3768,6 +4589,179 @@ private final class GotooTooltipBubbleView: NSView {
         self.beakCenterX = beakCenterX
         self.beakCenterY = beakCenterY
         needsDisplay = true
+    }
+
+    private struct LineLayout {
+        let labelLine: CTLine
+        let labelOrigin: CGPoint
+        let renderedLabelInk: CGRect
+        let keycapRect: NSRect?
+        let shortcutLine: CTLine?
+        let shortcutOrigin: CGPoint
+        let renderedShortcutInk: CGRect?
+        let contentBounds: CGRect
+    }
+
+    private func computeLineLayout(
+        for item: (label: String, shortcut: String?),
+        pillRect: NSRect,
+        centerY: CGFloat,
+        font: NSFont,
+        palette: TooltipResolvedPalette,
+        textColor: NSColor,
+        scale: CGFloat
+    ) -> LineLayout {
+        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+
+        if let sc = item.shortcut {
+            let (scLine, scInk) = Self.makeFittedCTLine(text: sc, font: Self.shortcutFont, color: palette.keycapTextColor, kern: 0.6)
+            let keycapW = ceil(scInk.width) + Self.keycapPadX * 2
+            let keycapH: CGFloat = max(17, ceil(scInk.height) + 6)
+            let availW = max(16, pillRect.width - Self.horizontalPad * 2)
+            let maxLabelW = max(16, availW - keycapW - Self.keycapGap)
+            let (labelLine, labelInk) = Self.makeFittedCTLine(text: item.label, font: font, color: textColor, maxWidth: maxLabelW)
+            let drawLabelW = min(maxLabelW, labelInk.width)
+            let totalW = drawLabelW + Self.keycapGap + keycapW
+            let startX = align(pillRect.minX + (pillRect.width - totalW) / 2)
+
+            let labelOrigin = CGPoint(
+                x: align(startX + drawLabelW / 2 - labelInk.midX),
+                y: align(centerY - labelInk.midY)
+            )
+            let capRect = NSRect(
+                x: align(startX + drawLabelW + Self.keycapGap),
+                y: align(centerY - keycapH / 2),
+                width: keycapW,
+                height: keycapH
+            )
+            let scOrigin = CGPoint(
+                x: align(capRect.midX - scInk.midX),
+                y: align(capRect.midY - scInk.midY)
+            )
+            let renderedLabelInk = CGRect(
+                x: labelOrigin.x + labelInk.minX,
+                y: labelOrigin.y + labelInk.minY,
+                width: labelInk.width,
+                height: labelInk.height
+            )
+            let renderedScInk = CGRect(
+                x: scOrigin.x + scInk.minX,
+                y: scOrigin.y + scInk.minY,
+                width: scInk.width,
+                height: scInk.height
+            )
+            let contentBounds = renderedLabelInk.union(capRect)
+            return LineLayout(
+                labelLine: labelLine,
+                labelOrigin: labelOrigin,
+                renderedLabelInk: renderedLabelInk,
+                keycapRect: capRect,
+                shortcutLine: scLine,
+                shortcutOrigin: scOrigin,
+                renderedShortcutInk: renderedScInk,
+                contentBounds: contentBounds
+            )
+        }
+
+        let availW = max(16, pillRect.width - Self.horizontalPad * 2)
+        let (labelLine, labelInk) = Self.makeFittedCTLine(text: item.label, font: font, color: textColor, maxWidth: availW)
+        let labelOrigin = CGPoint(
+            x: align(pillRect.midX - labelInk.midX),
+            y: align(centerY - labelInk.midY)
+        )
+        let renderedLabelInk = CGRect(
+            x: labelOrigin.x + labelInk.minX,
+            y: labelOrigin.y + labelInk.minY,
+            width: labelInk.width,
+            height: labelInk.height
+        )
+        return LineLayout(
+            labelLine: labelLine,
+            labelOrigin: labelOrigin,
+            renderedLabelInk: renderedLabelInk,
+            keycapRect: nil,
+            shortcutLine: nil,
+            shortcutOrigin: .zero,
+            renderedShortcutInk: nil,
+            contentBounds: renderedLabelInk
+        )
+    }
+
+    private func computeAllLineLayouts(
+        pillRect: NSRect,
+        palette: TooltipResolvedPalette,
+        scale: CGFloat
+    ) -> [LineLayout] {
+        if parsedLines.count >= 2 {
+            let (_, ink0) = Self.makeFittedCTLine(text: parsedLines[0].label, font: Self.multiPrimaryFont, color: palette.primaryTextColor)
+            let (_, ink1) = Self.makeFittedCTLine(text: parsedLines[1].label, font: Self.secondaryFont, color: palette.secondaryTextColor)
+            let h1 = max(11, ink0.height)
+            let h2 = max(10, ink1.height)
+            let lineGap: CGFloat = 4
+            let totalH = h1 + lineGap + h2
+            let baseBottom = pillRect.minY + (pillRect.height - totalH) / 2
+            let l0 = computeLineLayout(
+                for: parsedLines[0],
+                pillRect: pillRect,
+                centerY: baseBottom + h2 + lineGap + h1 / 2,
+                font: Self.multiPrimaryFont,
+                palette: palette,
+                textColor: palette.primaryTextColor,
+                scale: scale
+            )
+            let l1 = computeLineLayout(
+                for: parsedLines[1],
+                pillRect: pillRect,
+                centerY: baseBottom + h2 / 2,
+                font: Self.secondaryFont,
+                palette: palette,
+                textColor: palette.secondaryTextColor,
+                scale: scale
+            )
+            return [l0, l1]
+        }
+        if let line = parsedLines.first {
+            return [
+                computeLineLayout(
+                    for: line,
+                    pillRect: pillRect,
+                    centerY: pillRect.midY,
+                    font: Self.primaryFont,
+                    palette: palette,
+                    textColor: palette.primaryTextColor,
+                    scale: scale
+                ),
+            ]
+        }
+        return []
+    }
+
+    func lineInkMargins() -> [TooltipRenderedInkMargins] {
+        guard !parsedLines.isEmpty else { return [] }
+        let palette = GotooTooltipController.resolvedPalette(for: AppState.shared.resolvedTheme)
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let padX = GotooTooltipController.shadowPadX
+        let padBottom = GotooTooltipController.shadowPadBottom
+        let pillX = padX + (beakEdge == .leading ? GotooTooltipController.beakHeight : 0)
+        let pillY = padBottom + (beakEdge == .bottom ? GotooTooltipController.beakHeight : 0)
+        let pillRect = NSRect(x: pillX, y: pillY, width: pillSize.width, height: pillSize.height)
+
+        return computeAllLineLayouts(pillRect: pillRect, palette: palette, scale: scale).map { layout in
+            let kc = layout.keycapRect
+            let sc = layout.renderedShortcutInk
+            return TooltipRenderedInkMargins(
+                leading: layout.contentBounds.minX - pillRect.minX,
+                trailing: pillRect.maxX - layout.contentBounds.maxX,
+                top: pillRect.maxY - layout.contentBounds.maxY,
+                bottom: layout.contentBounds.minY - pillRect.minY,
+                labelMidY: layout.renderedLabelInk.midY,
+                shortcutMidY: sc?.midY,
+                keycapLeading: (kc != nil && sc != nil) ? (sc!.minX - kc!.minX) : nil,
+                keycapTrailing: (kc != nil && sc != nil) ? (kc!.maxX - sc!.maxX) : nil,
+                keycapTop: (kc != nil && sc != nil) ? (kc!.maxY - sc!.maxY) : nil,
+                keycapBottom: (kc != nil && sc != nil) ? (sc!.minY - kc!.minY) : nil
+            )
+        }
     }
 
     private func makeBubblePath(pillRect: NSRect) -> NSBezierPath {
@@ -3843,7 +4837,7 @@ private final class GotooTooltipBubbleView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard !parsedLines.isEmpty else { return }
         let theme = AppState.shared.resolvedTheme
-        let isDark = theme.isDark
+        let palette = GotooTooltipController.resolvedPalette(for: theme)
         let padX = GotooTooltipController.shadowPadX
         let padBottom = GotooTooltipController.shadowPadBottom
         let pillX = padX + (beakEdge == .leading ? GotooTooltipController.beakHeight : 0)
@@ -3851,148 +4845,76 @@ private final class GotooTooltipBubbleView: NSView {
         let pillRect = NSRect(x: pillX, y: pillY, width: pillSize.width, height: pillSize.height)
         let path = makeBubblePath(pillRect: pillRect)
 
+        // 使用 evenOdd 外部裁剪，确保投影仅绘制在气泡外侧，不污染内部半透明背景
+        let outerClip = NSBezierPath(rect: bounds)
+        outerClip.append(path)
+        outerClip.windingRule = .evenOdd
+        let shadowCasterColor = NSColor(white: theme.isDark ? 0.12 : 0.85, alpha: 1.0)
+
         // 1. 环境柔和阴影
         NSGraphicsContext.saveGraphicsState()
+        outerClip.addClip()
         let ambient = NSShadow()
-        ambient.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.36 : 0.18)
-        ambient.shadowBlurRadius = 10
-        ambient.shadowOffset = NSSize(width: 0, height: -3)
+        ambient.shadowColor = palette.shadowColor
+        ambient.shadowBlurRadius = palette.shadowBlurRadius
+        ambient.shadowOffset = NSSize(width: 0, height: -2.5)
         ambient.set()
-        NSColor(calibratedWhite: 0.12, alpha: 1.0).setFill()
+        shadowCasterColor.setFill()
         path.fill()
         NSGraphicsContext.restoreGraphicsState()
 
         // 2. 近距接触阴影
         NSGraphicsContext.saveGraphicsState()
+        outerClip.addClip()
         let contact = NSShadow()
-        contact.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.28 : 0.12)
+        contact.shadowColor = palette.contactShadowColor
         contact.shadowBlurRadius = 2
         contact.shadowOffset = NSSize(width: 0, height: -1)
         contact.set()
-        NSColor(calibratedWhite: 0.12, alpha: 1.0).setFill()
+        shadowCasterColor.setFill()
         path.fill()
         NSGraphicsContext.restoreGraphicsState()
 
-        // 3. 烟熏石墨纵向微渐变填充 + 内侧高光细描边
+        // 3. 主题自适应半透明填充 + 内侧高光细描边（一体覆盖气泡与箭头）
         NSGraphicsContext.saveGraphicsState()
         path.addClip()
-        let topColor = isDark
-            ? NSColor(calibratedRed: 0.22, green: 0.235, blue: 0.28, alpha: 0.97)
-            : NSColor(calibratedRed: 0.155, green: 0.17, blue: 0.205, alpha: 0.96)
-        let bottomColor = isDark
-            ? NSColor(calibratedRed: 0.16, green: 0.175, blue: 0.21, alpha: 0.97)
-            : NSColor(calibratedRed: 0.105, green: 0.115, blue: 0.145, alpha: 0.96)
-        if let gradient = NSGradient(starting: bottomColor, ending: topColor) {
-            gradient.draw(in: path.bounds, angle: 90)
-        } else {
-            topColor.setFill()
-            path.fill()
-        }
-        NSColor.white.withAlphaComponent(isDark ? 0.15 : 0.12).setStroke()
-        path.lineWidth = 1.2
+        palette.fillColor.setFill()
+        path.fill()
+        palette.innerRimColor.setStroke()
+        path.lineWidth = 1.0
         path.stroke()
         NSGraphicsContext.restoreGraphicsState()
 
         // 4. 外侧发丝边框
-        NSColor.black.withAlphaComponent(isDark ? 0.48 : 0.22).setStroke()
-        path.lineWidth = 0.75
+        palette.borderColor.setStroke()
+        path.lineWidth = palette.borderWidth
         path.stroke()
 
-        // 5. 光学居中排版（支持单行/双行及右侧同心圆角快捷键键帽徽标）
+        // 5. CoreText 字形墨迹中心光学居中排版（水平/垂直均以真实字形边界对齐）
+        guard let cgCtx = NSGraphicsContext.current?.cgContext else { return }
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-        let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+        let layouts = computeAllLineLayouts(pillRect: pillRect, palette: palette, scale: scale)
+        for layout in layouts {
+            cgCtx.saveGState()
+            cgCtx.textMatrix = .identity
+            cgCtx.textPosition = layout.labelOrigin
+            CTLineDraw(layout.labelLine, cgCtx)
+            cgCtx.restoreGState()
 
-        func drawLine(
-            _ item: (label: String, shortcut: String?),
-            centerY: CGFloat,
-            font: NSFont,
-            textColor: NSColor
-        ) {
-            let para = NSMutableParagraphStyle()
-            para.alignment = .left
-            para.lineBreakMode = .byTruncatingTail
-            let labelAttrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: textColor,
-                .paragraphStyle: para,
-            ]
-            let labelSize = (item.label as NSString).size(withAttributes: labelAttrs)
-
-            if let sc = item.shortcut {
-                let scPara = NSMutableParagraphStyle()
-                scPara.alignment = .center
-                let scAttrs = Self.shortcutAttributes(paragraphStyle: scPara)
-                let scSize = (sc as NSString).size(withAttributes: scAttrs)
-                let keycapW = ceil(scSize.width) + Self.keycapPadX * 2
-                let keycapH: CGFloat = max(17, ceil(scSize.height) + 4)
-                let availW = max(16, pillRect.width - Self.labelPadLeading - Self.keycapPadTrailing)
-                let maxLabelW = max(16, availW - keycapW - Self.keycapGap)
-                let drawLabelW = min(maxLabelW, ceil(labelSize.width) + 1)
-                let totalW = drawLabelW + Self.keycapGap + keycapW
-                let startX = align(pillRect.minX + Self.labelPadLeading + max(0, (availW - totalW) / 2))
-                let labelY = align(centerY - labelSize.height / 2)
-                (item.label as NSString).draw(
-                    with: NSRect(x: startX, y: labelY, width: drawLabelW, height: labelSize.height + 1),
-                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                    attributes: labelAttrs
-                )
-
-                let capRect = NSRect(
-                    x: align(startX + drawLabelW + Self.keycapGap),
-                    y: align(centerY - keycapH / 2),
-                    width: keycapW,
-                    height: keycapH
-                )
+            if let capRect = layout.keycapRect, let scLine = layout.shortcutLine {
                 let capPath = NSBezierPath(roundedRect: capRect, xRadius: 4.5, yRadius: 4.5)
-                NSColor.white.withAlphaComponent(0.12).setFill()
+                palette.keycapFillColor.setFill()
                 capPath.fill()
-                NSColor.white.withAlphaComponent(0.16).setStroke()
+                palette.keycapBorderColor.setStroke()
                 capPath.lineWidth = 0.5
                 capPath.stroke()
 
-                let scY = align(capRect.midY - scSize.height / 2 + 0.5)
-                (sc as NSString).draw(
-                    with: NSRect(x: capRect.minX, y: scY, width: capRect.width, height: scSize.height + 1),
-                    options: [.usesLineFragmentOrigin],
-                    attributes: scAttrs
-                )
-            } else {
-                let availW = max(16, pillRect.width - 20)
-                let drawW = min(availW, ceil(labelSize.width) + 2)
-                let drawX = align(pillRect.minX + (pillRect.width - drawW) / 2)
-                let drawY = align(centerY - labelSize.height / 2)
-                (item.label as NSString).draw(
-                    with: NSRect(x: drawX, y: drawY, width: drawW, height: labelSize.height + 1),
-                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                    attributes: labelAttrs
-                )
+                cgCtx.saveGState()
+                cgCtx.textMatrix = .identity
+                cgCtx.textPosition = layout.shortcutOrigin
+                CTLineDraw(scLine, cgCtx)
+                cgCtx.restoreGState()
             }
-        }
-
-        if parsedLines.count >= 2 {
-            let s1H = ceil(("A" as NSString).size(withAttributes: [.font: Self.multiPrimaryFont]).height)
-            let s2H = ceil(("A" as NSString).size(withAttributes: [.font: Self.secondaryFont]).height)
-            let totalH = s1H + 3 + s2H
-            let baseBottom = pillRect.minY + (pillRect.height - totalH) / 2
-            drawLine(
-                parsedLines[0],
-                centerY: baseBottom + s2H + 3 + s1H / 2,
-                font: Self.multiPrimaryFont,
-                textColor: NSColor(calibratedWhite: 0.98, alpha: 1.0)
-            )
-            drawLine(
-                parsedLines[1],
-                centerY: baseBottom + s2H / 2,
-                font: Self.secondaryFont,
-                textColor: NSColor(calibratedWhite: 0.78, alpha: 1.0)
-            )
-        } else if let line = parsedLines.first {
-            drawLine(
-                line,
-                centerY: pillRect.midY,
-                font: Self.primaryFont,
-                textColor: NSColor(calibratedWhite: 0.98, alpha: 1.0)
-            )
         }
     }
 }

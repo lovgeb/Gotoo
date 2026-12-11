@@ -74,6 +74,154 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
         case .spacious: return 18
         }
     }
+
+    public func effectiveListFontSize(for tier: TypographyTier) -> CGFloat {
+        switch tier {
+        case .standard:
+            return listFontSize
+        case .compact, .tight:
+            return max(11.5, listFontSize - 1.0)
+        }
+    }
+
+    public func effectiveListRowHeight(for tier: TypographyTier) -> CGFloat {
+        switch tier {
+        case .standard:
+            return listRowHeight
+        case .compact, .tight:
+            return max(20, listRowHeight - 2)
+        }
+    }
+
+    public func effectiveSidebarRowHeight(for tier: TypographyTier) -> CGFloat {
+        switch tier {
+        case .standard:
+            return sidebarRowHeight
+        case .compact, .tight:
+            return max(22, sidebarRowHeight - 2)
+        }
+    }
+
+    public func effectiveIconSize(for tier: TypographyTier) -> CGFloat {
+        switch tier {
+        case .standard:
+            return iconSize
+        case .compact, .tight:
+            return max(14, iconSize - 1)
+        }
+    }
+}
+
+/// 三档自适应排版层级：覆盖桌面全屏、MacBook 14"/16" 1/4 屏以及底栏弹起后的局部紧凑卡片。
+public enum TypographyTier: String, CaseIterable, Equatable, Sendable {
+    case standard
+    case compact
+    case tight
+}
+
+/// 面向 Mac 14"/16" 1/4 屏（756×472 / 864×540 pt）与局部窄/矮面板的最小可读字体组合。
+public struct TypographyScale: Equatable, Sendable {
+    public let tier: TypographyTier
+
+    public let heroTitleSize: CGFloat
+    public let panelTitleSize: CGFloat
+    public let bodySize: CGFloat
+    public let sidebarItemSize: CGFloat
+    public let controlSize: CGFloat
+    public let chromeTabSize: CGFloat
+    public let listMetaSize: CGFloat
+    public let metaSize: CGFloat
+    public let sectionSize: CGFloat
+    public let groupHeaderSize: CGFloat
+    public let codeSize: CGFloat
+    public let microSize: CGFloat
+
+    public let inspectorHeaderIconSize: CGFloat
+    public let inspectorMetaKeyWidth: CGFloat
+    public let inspectorActionBarHeight: CGFloat
+    public let inspectorHeaderHeightEstimate: CGFloat
+    public let inspectorMetaRowHeightEstimate: CGFloat
+
+    @MainActor public var heroTitleFont: NSFont { DesignTokens.fontTitle(heroTitleSize) }
+    @MainActor public var panelTitleFont: NSFont { DesignTokens.fontTitle(panelTitleSize) }
+    @MainActor public var bodyFont: NSFont { DesignTokens.fontBody(bodySize) }
+    @MainActor public var bodyMediumFont: NSFont { DesignTokens.fontMedium(bodySize) }
+    @MainActor public var sidebarItemFont: NSFont { DesignTokens.fontBody(sidebarItemSize) }
+    @MainActor public var controlFont: NSFont { DesignTokens.fontSmall(controlSize) }
+    @MainActor public var controlMediumFont: NSFont { DesignTokens.fontMedium(controlSize) }
+    @MainActor public var chromeTabRegularFont: NSFont { DesignTokens.fontSmall(chromeTabSize) }
+    @MainActor public var chromeTabMediumFont: NSFont { DesignTokens.fontMedium(chromeTabSize) }
+    @MainActor public var listMetaFont: NSFont { DesignTokens.fontMonoDigits(listMetaSize) }
+    @MainActor public var metaFont: NSFont { DesignTokens.fontSmall(metaSize) }
+    @MainActor public var metaMonoFont: NSFont { DesignTokens.fontMonoDigits(metaSize) }
+    @MainActor public var sectionFont: NSFont { DesignTokens.fontSection(sectionSize) }
+    @MainActor public var groupHeaderFont: NSFont { DesignTokens.fontSection(groupHeaderSize) }
+    @MainActor public var codeFont: NSFont { DesignTokens.fontMonospace(codeSize) }
+    @MainActor public var microFont: NSFont { DesignTokens.fontMicro(microSize) }
+    @MainActor public var microMonoFont: NSFont { DesignTokens.fontMonoDigits(microSize, weight: .medium) }
+
+    public static let standard = TypographyScale(
+        tier: .standard,
+        heroTitleSize: 15.0,
+        panelTitleSize: 14.0,
+        bodySize: 13.0,
+        sidebarItemSize: 12.5,
+        controlSize: 12.0,
+        chromeTabSize: 11.5,
+        listMetaSize: 11.5,
+        metaSize: 11.0,
+        sectionSize: 10.5,
+        groupHeaderSize: 11.5,
+        codeSize: 10.5,
+        microSize: 10.0,
+        inspectorHeaderIconSize: 28,
+        inspectorMetaKeyWidth: 56,
+        inspectorActionBarHeight: 26,
+        inspectorHeaderHeightEstimate: 34,
+        inspectorMetaRowHeightEstimate: 15
+    )
+
+    public static let compact = TypographyScale(
+        tier: .compact,
+        heroTitleSize: 13.0,
+        panelTitleSize: 12.5,
+        bodySize: 12.0,
+        sidebarItemSize: 11.5,
+        controlSize: 11.0,
+        chromeTabSize: 11.0,
+        listMetaSize: 10.5,
+        metaSize: 10.5,
+        sectionSize: 10.0,
+        groupHeaderSize: 10.5,
+        codeSize: 10.0,
+        microSize: 9.5,
+        inspectorHeaderIconSize: 24,
+        inspectorMetaKeyWidth: 50,
+        inspectorActionBarHeight: 24,
+        inspectorHeaderHeightEstimate: 30,
+        inspectorMetaRowHeightEstimate: 14.5
+    )
+
+    public static let tight = TypographyScale(
+        tier: .tight,
+        heroTitleSize: 12.5,
+        panelTitleSize: 12.0,
+        bodySize: 11.5,
+        sidebarItemSize: 11.5,
+        controlSize: 11.0,
+        chromeTabSize: 10.5,
+        listMetaSize: 10.5,
+        metaSize: 10.0,
+        sectionSize: 10.0,
+        groupHeaderSize: 10.5,
+        codeSize: 9.5,
+        microSize: 9.5,
+        inspectorHeaderIconSize: 22,
+        inspectorMetaKeyWidth: 46,
+        inspectorActionBarHeight: 24,
+        inspectorHeaderHeightEstimate: 27,
+        inspectorMetaRowHeightEstimate: 14
+    )
 }
 
 /// 动效速度（快 / 自然 / 关，遵循系统减少动态效果设置）。
@@ -105,6 +253,7 @@ public enum DesignTokens {
     public static let defaultWindowSize = NSSize(width: 1240, height: 780)
     public static let minWindowSize = NSSize(width: 680, height: 420)
     public static let compactWindowWidthThreshold: CGFloat = 960
+    public static let compactWindowHeightThreshold: CGFloat = 580
 
     public static let titleToolbarHeight: CGFloat = 40
     public static let trafficLightsClearance: CGFloat = 84
@@ -155,33 +304,303 @@ public enum DesignTokens {
     public static let strokeHairline: CGFloat = 0.5
     public static let strokeRegular: CGFloat = 1.0
 
-    // MARK: - 排版刻度
+    // MARK: - 排版刻度（支持系统已安装字体自定义）
+    public static let preserveOwnFontIdentifier = NSUserInterfaceItemIdentifier("Gotoo.PreserveOwnFont")
+
+    private enum FontRole: Int, Hashable {
+        case ui
+        case uiMonoDigits
+        case monospace
+    }
+
+    private struct FontSpec: Hashable {
+        let role: FontRole
+        let pt10: Int
+        let weightRaw: CGFloat
+    }
+
+    private struct FontIdentityKey: Hashable {
+        let fontName: String
+        let pt10: Int
+        let weightRaw: CGFloat
+        let hasTabularDigits: Bool
+    }
+
+    @MainActor public private(set) static var activeUIFontFamily: String = ""
+    @MainActor public private(set) static var activeTerminalFontFamily: String = ""
+    @MainActor private static var resolvedFontCache: [FontSpec: NSFont] = [:]
+    @MainActor private static var vendedFontSpecs: [FontIdentityKey: FontSpec] = [:]
+
+    @MainActor
+    public static func configureFonts(uiFontFamily: String, terminalFontFamily: String) {
+        let normUI = uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normTerm = terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normUI != activeUIFontFamily || normTerm != activeTerminalFontFamily else { return }
+        activeUIFontFamily = normUI
+        activeTerminalFontFamily = normTerm
+        resolvedFontCache.removeAll(keepingCapacity: true)
+    }
+
+    @MainActor
+    private static func fontIdentityKey(for font: NSFont) -> FontIdentityKey {
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+        let weightRaw = (traits?[.weight] as? CGFloat) ?? 0
+        let features = font.fontDescriptor.object(forKey: .featureSettings) as? [[NSFontDescriptor.FeatureKey: Any]]
+        let hasTabular = features?.contains { feat in
+            (feat[.typeIdentifier] as? Int) == kNumberSpacingType &&
+            (feat[.selectorIdentifier] as? Int) == kMonospacedNumbersSelector
+        } ?? false
+        return FontIdentityKey(
+            fontName: font.fontName,
+            pt10: Int(round(font.pointSize * 10)),
+            weightRaw: weightRaw,
+            hasTabularDigits: hasTabular
+        )
+    }
+
+    @MainActor
+    private static func vendedFont(role: FontRole, size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let pt10 = max(10, Int(round(size * 10)))
+        let spec = FontSpec(role: role, pt10: pt10, weightRaw: weight.rawValue)
+        if let hit = resolvedFontCache[spec] {
+            return hit
+        }
+        let font: NSFont
+        switch role {
+        case .ui:
+            font = SystemFontCatalog.resolveFont(
+                familyName: activeUIFontFamily,
+                size: size,
+                weight: weight,
+                monospacedFallback: false,
+                tabularDigits: false
+            )
+        case .uiMonoDigits:
+            font = SystemFontCatalog.resolveFont(
+                familyName: activeUIFontFamily,
+                size: size,
+                weight: weight,
+                monospacedFallback: false,
+                tabularDigits: true
+            )
+        case .monospace:
+            font = SystemFontCatalog.resolveFont(
+                familyName: activeTerminalFontFamily,
+                size: size,
+                weight: weight,
+                monospacedFallback: true,
+                tabularDigits: false
+            )
+        }
+        if resolvedFontCache.count >= 512 {
+            resolvedFontCache.removeAll(keepingCapacity: true)
+        }
+        resolvedFontCache[spec] = font
+        if vendedFontSpecs.count >= 1024 {
+            vendedFontSpecs.removeAll(keepingCapacity: true)
+        }
+        vendedFontSpecs[fontIdentityKey(for: font)] = spec
+        return font
+    }
+
+    @MainActor
     public static func fontTitle(_ size: CGFloat = 15) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .semibold)
+        vendedFont(role: .ui, size: size, weight: .semibold)
     }
 
+    @MainActor
     public static func fontBody(_ size: CGFloat = 13) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .regular)
+        vendedFont(role: .ui, size: size, weight: .regular)
     }
 
+    @MainActor
     public static func fontMedium(_ size: CGFloat = 13) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .medium)
+        vendedFont(role: .ui, size: size, weight: .medium)
     }
 
+    @MainActor
     public static func fontSection(_ size: CGFloat = 10.5) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .semibold)
+        vendedFont(role: .ui, size: size, weight: .semibold)
     }
 
+    @MainActor
     public static func fontSmall(_ size: CGFloat = 11) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .regular)
+        vendedFont(role: .ui, size: size, weight: .regular)
     }
 
+    @MainActor
     public static func fontMicro(_ size: CGFloat = 10) -> NSFont {
-        NSFont.systemFont(ofSize: size, weight: .medium)
+        vendedFont(role: .ui, size: size, weight: .medium)
     }
 
+    @MainActor
     public static func fontMonoDigits(_ size: CGFloat = 11.5, weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        vendedFont(role: .uiMonoDigits, size: size, weight: weight)
+    }
+
+    @MainActor
+    public static func fontMonospace(_ size: CGFloat = 11.5, weight: NSFont.Weight = .regular) -> NSFont {
+        vendedFont(role: .monospace, size: size, weight: weight)
+    }
+
+    @MainActor
+    public static func fontTerminal(_ size: CGFloat = 12.0, weight: NSFont.Weight = .regular) -> NSFont {
+        vendedFont(role: .monospace, size: size, weight: weight)
+    }
+
+    @MainActor
+    public static func remappedFont(from font: NSFont) -> NSFont {
+        let key = fontIdentityKey(for: font)
+        if let spec = vendedFontSpecs[key] {
+            return vendedFont(role: spec.role, size: CGFloat(spec.pt10) / 10.0, weight: NSFont.Weight(rawValue: spec.weightRaw))
+        }
+        let isMono = font.isFixedPitch || font.fontDescriptor.symbolicTraits.contains(.monoSpace)
+        let role: FontRole = isMono ? .monospace : (key.hasTabularDigits ? .uiMonoDigits : .ui)
+        let weight = NSFont.Weight(rawValue: key.weightRaw)
+        return vendedFont(role: role, size: font.pointSize, weight: weight)
+    }
+
+    /// 递归刷新视图树中由 `DesignTokens` 分发的控件字体，跳过 `preserveOwnFontIdentifier` 与终端画布自身视图。
+    @MainActor
+    public static func refreshFonts(in rootView: NSView) {
+        if rootView.identifier == preserveOwnFontIdentifier || rootView is TerminalCanvasView {
+            return
+        }
+        var didChangeFont = false
+
+        if let tf = rootView as? NSTextField {
+            if let cur = tf.font {
+                let next = remappedFont(from: cur)
+                if next != cur {
+                    tf.font = next
+                    didChangeFont = true
+                }
+            }
+            if let ph = tf.placeholderAttributedString, ph.length > 0 {
+                let mutable = NSMutableAttributedString(attributedString: ph)
+                var changed = false
+                mutable.enumerateAttribute(.font, in: NSRange(location: 0, length: mutable.length), options: []) { val, range, _ in
+                    if let f = val as? NSFont {
+                        let next = remappedFont(from: f)
+                        if next != f {
+                            mutable.addAttribute(.font, value: next, range: range)
+                            changed = true
+                        }
+                    }
+                }
+                if changed {
+                    tf.placeholderAttributedString = mutable
+                    didChangeFont = true
+                }
+            }
+        } else if let btn = rootView as? NSButton {
+            if let cur = btn.font {
+                let next = remappedFont(from: cur)
+                if next != cur {
+                    btn.font = next
+                    didChangeFont = true
+                }
+            }
+        } else if let tv = rootView as? NSTextView {
+            if let cur = tv.font {
+                let next = remappedFont(from: cur)
+                if next != cur {
+                    tv.font = next
+                    didChangeFont = true
+                }
+            }
+            if let typingFont = tv.typingAttributes[.font] as? NSFont {
+                let next = remappedFont(from: typingFont)
+                if next != typingFont {
+                    tv.typingAttributes[.font] = next
+                    didChangeFont = true
+                }
+            }
+            if let storage = tv.textStorage, storage.length > 0 {
+                storage.beginEditing()
+                storage.enumerateAttribute(.font, in: NSRange(location: 0, length: storage.length), options: []) { val, range, _ in
+                    if let f = val as? NSFont {
+                        let next = remappedFont(from: f)
+                        if next != f {
+                            storage.addAttribute(.font, value: next, range: range)
+                            didChangeFont = true
+                        }
+                    }
+                }
+                storage.endEditing()
+            }
+        } else if let label = rootView as? GotooCenteredLabel {
+            let next = remappedFont(from: label.font)
+            if next != label.font {
+                label.font = next
+                didChangeFont = true
+            }
+        } else if let cb = rootView as? GotooCheckBox {
+            let next = remappedFont(from: cb.titleFont)
+            if next != cb.titleFont {
+                cb.titleFont = next
+                didChangeFont = true
+            }
+        } else if let table = rootView as? NSTableView {
+            table.headerView?.needsDisplay = true
+        }
+
+        for sub in rootView.subviews {
+            refreshFonts(in: sub)
+        }
+        if didChangeFont {
+            rootView.needsLayout = true
+        }
+        rootView.needsDisplay = true
+    }
+
+    public static func typography(for tier: TypographyTier) -> TypographyScale {
+        switch tier {
+        case .standard: return .standard
+        case .compact: return .compact
+        case .tight: return .tight
+        }
+    }
+}
+
+/// 顶栏与底栏按「中栏｜右栏」严格分区的几何边界（均在 `rightColumnView` 坐标系下）。
+public struct ColumnBarSplitMetrics: Equatable, Sendable {
+    public let centerMinX: CGFloat
+    public let centerMaxX: CGFloat
+    public let rightMinX: CGFloat?
+    public let rightMaxX: CGFloat?
+
+    public var hasRightColumn: Bool {
+        rightMinX != nil && rightMaxX != nil
+    }
+
+    public init(centerMinX: CGFloat, centerMaxX: CGFloat, rightMinX: CGFloat?, rightMaxX: CGFloat?) {
+        self.centerMinX = centerMinX
+        self.centerMaxX = centerMaxX
+        self.rightMinX = rightMinX
+        self.rightMaxX = rightMaxX
+    }
+}
+
+/// 窗格右下角与冗余状态过滤共享的项目计数格式化器。
+@MainActor
+public enum PaneItemCountFormatter {
+    private static let sizeFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f
+    }()
+
+    public static func format(totalCount: Int, selectedEntries: [FileEntry]) -> String {
+        if selectedEntries.isEmpty {
+            return "\(totalCount) 项"
+        }
+        let bytes = selectedEntries.compactMap(\.fileSize).reduce(0, +)
+        if bytes > 0 {
+            let sizeStr = bytes < 1000 ? "\(bytes) B" : sizeFormatter.string(fromByteCount: bytes)
+            return "\(totalCount) 项 · 已选 \(selectedEntries.count) 项 · \(sizeStr)"
+        }
+        return "\(totalCount) 项 · 已选 \(selectedEntries.count) 项"
     }
 }
 

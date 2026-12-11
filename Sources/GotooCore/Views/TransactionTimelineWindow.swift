@@ -1,29 +1,61 @@
 import AppKit
 import GotooAI
 
+@MainActor
+private final class TimelineRootView: NSView {
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+}
+
+@MainActor
+private final class TimelineEmptyOverlayView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// 工作区操作时间轴（Transaction Journal）：跨会话持久记录每次 AI / 手动文件变更批次，支持整批时间旅行撤回。
 @MainActor
 public final class TransactionTimelineWindowController: NSWindowController {
 
     private let journal: TransactionJournal
+    public let isEmbedded: Bool
+    private let timelineRoot = TimelineRootView(frame: .zero)
+    public var rootView: NSView { timelineRoot }
+    public let embeddedHeaderAccessoryView = NSView(frame: .zero)
     public var onRolledBack: ((String) -> Void)?
-
+    public var onRequestClose: (() -> Void)?
     private var records: [TransactionRecord] = []
+    private var hasInitializedSplitPosition = false
     private var selectedRecord: TransactionRecord? {
         let row = txTable.selectedRow
         return records[safe: row]
     }
 
-    private let splitView = GotooCanvasSplitView(frame: .zero, dividerThickness: 8)
+    public var isEdgeToEdgeEmbedded: Bool { isEmbedded && txCard.superview == nil }
+
+    private let splitView: GotooCanvasSplitView
+    private let txPane = NSView(frame: .zero)
+    private let opsPane = NSView(frame: .zero)
+    private let splitHairline = HairlineView(frame: .zero)
     private let txCard = GotooCardView(frame: .zero)
     private let opsCard = GotooCardView(frame: .zero)
     private let txTable = NSTableView(frame: .zero)
     private let opsTable = NSTableView(frame: .zero)
-    private let opsHeaderTitle = NSTextField(labelWithString: "选择一个事务批次查看变更明细")
+    private let emptyTxBox = TimelineEmptyOverlayView(frame: .zero)
+    private let emptyTxIcon = NSImageView()
+    private let emptyTxTitle = NSTextField(labelWithString: "暂无事务记录")
+    private let emptyTxSub = NSTextField(labelWithString: "AI 整理或批量文件操作将自动记录于此")
+    private let opsHeaderTitle = NSTextField(labelWithString: "选择一个事务批次")
     private let opsHeaderMeta = NSTextField(labelWithString: "")
     private let opsHeaderDivider = HairlineView(frame: .zero)
+    private let summaryCountLabel = GotooCenteredLabel(string: "")
+    private let inlineStatusLabel = GotooCenteredLabel(string: "", alignment: .right)
     private let statusLabel = NSTextField(labelWithString: "")
     private let refreshBtn = GotooPillButton(title: "刷新", symbol: "arrow.clockwise", style: .neutral)
+    private let refreshIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新加载持久化事务日志")
     private let rollbackBtn = GotooPillButton(title: "回滚此批次", symbol: "arrow.uturn.backward", style: .destructive)
 
     private let dateFormatter: DateFormatter = {
@@ -32,38 +64,58 @@ public final class TransactionTimelineWindowController: NSWindowController {
         return f
     }()
 
-    public init(journal: TransactionJournal) {
+    public init(journal: TransactionJournal, embedded: Bool = false) {
         self.journal = journal
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 500),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "操作时间轴（时间旅行撤销）"
-        window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 640, height: 380)
-        super.init(window: window)
+        self.isEmbedded = embedded
+        self.splitView = GotooCanvasSplitView(frame: .zero, dividerThickness: embedded ? 1 : 8)
+        if embedded {
+            super.init(window: nil)
+        } else {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 780, height: 500),
+                styleMask: [.titled, .closable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "操作时间轴（时间旅行撤销）"
+            window.isReleasedWhenClosed = false
+            window.minSize = NSSize(width: 640, height: 380)
+            window.contentView = timelineRoot
+            super.init(window: window)
+        }
+        timelineRoot.onLayout = { [weak self] in
+            self?.ensureInitialSplitPosition()
+        }
         buildUI()
         reload()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func buildUI() {
-        guard let window, let root = window.contentView else { return }
-        let theme = AppState.shared.resolvedTheme
-        window.appearance = theme.appearance
-        window.titlebarAppearsTransparent = true
-        window.backgroundColor = theme.windowBackground
-        root.wantsLayer = true
-        root.layer?.backgroundColor = theme.windowBackground.cgColor
+    private func ensureInitialSplitPosition() {
+        let w = splitView.bounds.width
+        guard !hasInitializedSplitPosition, w > 340 else { return }
+        hasInitializedSplitPosition = true
+        let target = isEmbedded
+            ? min(260, max(156, round(w * 0.35)))
+            : 280
+        splitView.setPosition(target, ofDividerAt: 0)
+    }
 
+    private func buildUI() {
+        let theme = AppState.shared.resolvedTheme
+        if let window {
+            window.appearance = theme.appearance
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = theme.windowBackground
+        }
+        timelineRoot.wantsLayer = true
+        timelineRoot.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
         splitView.isVertical = true
         splitView.translatesAutoresizingMaskIntoConstraints = false
 
         let leftCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("tx"))
-        leftCol.width = 300
+        leftCol.width = 260
         leftCol.resizingMask = .autoresizingMask
         txTable.addTableColumn(leftCol)
         txTable.style = .plain
@@ -71,7 +123,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         txTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         txTable.headerView = nil
         txTable.backgroundColor = .clear
-        txTable.rowHeight = 46
+        txTable.rowHeight = isEmbedded ? 38 : 46
         txTable.dataSource = self
         txTable.delegate = self
 
@@ -82,14 +134,36 @@ public final class TransactionTimelineWindowController: NSWindowController {
         leftScroll.borderType = .noBorder
         leftScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        txCard.translatesAutoresizingMaskIntoConstraints = false
-        txCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
-        txCard.contentContainer.addSubview(leftScroll)
+        if let img = NSImage(systemSymbolName: "clock.arrow.2.circlepath", accessibilityDescription: nil) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: isEmbedded ? 18 : 20, weight: .light)
+            let styled = img.withSymbolConfiguration(cfg) ?? img
+            styled.isTemplate = true
+            emptyTxIcon.image = styled
+        }
+        emptyTxIcon.imageScaling = .scaleProportionallyUpOrDown
+        emptyTxTitle.font = DesignTokens.fontMedium(isEmbedded ? 11.5 : 12)
+        emptyTxTitle.alignment = .center
+        emptyTxSub.font = DesignTokens.fontSmall(10.5)
+        emptyTxSub.alignment = .center
+        emptyTxSub.lineBreakMode = .byTruncatingTail
+        emptyTxBox.isHidden = true
+        emptyTxBox.translatesAutoresizingMaskIntoConstraints = false
+        for v: NSView in [emptyTxIcon, emptyTxTitle, emptyTxSub] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            emptyTxBox.addSubview(v)
+        }
+        let iconSz: CGFloat = isEmbedded ? 20 : 24
         NSLayoutConstraint.activate([
-            leftScroll.topAnchor.constraint(equalTo: txCard.contentContainer.topAnchor, constant: 4),
-            leftScroll.leadingAnchor.constraint(equalTo: txCard.contentContainer.leadingAnchor, constant: 2),
-            leftScroll.trailingAnchor.constraint(equalTo: txCard.contentContainer.trailingAnchor, constant: -2),
-            leftScroll.bottomAnchor.constraint(equalTo: txCard.contentContainer.bottomAnchor, constant: -4),
+            emptyTxIcon.topAnchor.constraint(equalTo: emptyTxBox.topAnchor),
+            emptyTxIcon.centerXAnchor.constraint(equalTo: emptyTxBox.centerXAnchor),
+            emptyTxIcon.widthAnchor.constraint(equalToConstant: iconSz),
+            emptyTxIcon.heightAnchor.constraint(equalToConstant: iconSz),
+            emptyTxTitle.topAnchor.constraint(equalTo: emptyTxIcon.bottomAnchor, constant: 4),
+            emptyTxTitle.centerXAnchor.constraint(equalTo: emptyTxBox.centerXAnchor),
+            emptyTxSub.topAnchor.constraint(equalTo: emptyTxTitle.bottomAnchor, constant: 2),
+            emptyTxSub.leadingAnchor.constraint(equalTo: emptyTxBox.leadingAnchor),
+            emptyTxSub.trailingAnchor.constraint(equalTo: emptyTxBox.trailingAnchor),
+            emptyTxSub.bottomAnchor.constraint(equalTo: emptyTxBox.bottomAnchor),
         ])
 
         let rightCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("op"))
@@ -101,7 +175,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         opsTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         opsTable.headerView = nil
         opsTable.backgroundColor = .clear
-        opsTable.rowHeight = 46
+        opsTable.rowHeight = isEmbedded ? 38 : 46
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
@@ -113,18 +187,164 @@ public final class TransactionTimelineWindowController: NSWindowController {
         rightScroll.borderType = .noBorder
         rightScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        opsHeaderTitle.font = DesignTokens.fontTitle(13.5)
+        opsHeaderTitle.font = DesignTokens.fontTitle(isEmbedded ? 11.5 : 13.5)
         opsHeaderTitle.textColor = theme.inkPrimary
         opsHeaderTitle.lineBreakMode = .byTruncatingTail
+        opsHeaderTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         opsHeaderTitle.translatesAutoresizingMaskIntoConstraints = false
 
-        opsHeaderMeta.font = DesignTokens.fontSmall(11)
-        opsHeaderMeta.textColor = theme.inkSecondary
+        opsHeaderMeta.font = DesignTokens.fontSmall(10.5)
+        opsHeaderMeta.textColor = isEmbedded ? theme.inkTertiary : theme.inkSecondary
         opsHeaderMeta.lineBreakMode = .byTruncatingTail
+        opsHeaderMeta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         opsHeaderMeta.translatesAutoresizingMaskIntoConstraints = false
 
         opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
         opsHeaderDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        rollbackBtn.toolTip = "按逆序安全撤销选中批次中的所有文件变更"
+        rollbackBtn.target = self
+        rollbackBtn.action = #selector(performRollback)
+
+        if isEmbedded {
+            buildEmbeddedUI(leftScroll: leftScroll, rightScroll: rightScroll, theme: theme)
+        } else {
+            buildStandaloneUI(leftScroll: leftScroll, rightScroll: rightScroll, theme: theme)
+        }
+
+        timelineRoot.layoutSubtreeIfNeeded()
+        ensureInitialSplitPosition()
+        applyTheme()
+    }
+
+    private func buildEmbeddedUI(leftScroll: GotooScrollView, rightScroll: GotooScrollView, theme: ResolvedTheme) {
+        // 1. Unified single-header accessory bar
+        summaryCountLabel.font = DesignTokens.fontMonoDigits(10.5)
+        summaryCountLabel.textColor = theme.inkSecondary
+        summaryCountLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        inlineStatusLabel.font = DesignTokens.fontSmall(10.5)
+        inlineStatusLabel.textColor = theme.inkSecondary
+        inlineStatusLabel.lineBreakMode = .byTruncatingTail
+        inlineStatusLabel.isHidden = true
+        inlineStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        inlineStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        refreshIconBtn.symbolPointSize = 11
+        refreshIconBtn.onClick = { [weak self] in
+            self?.reload()
+        }
+        refreshIconBtn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            refreshIconBtn.widthAnchor.constraint(equalToConstant: 22),
+            refreshIconBtn.heightAnchor.constraint(equalToConstant: 22),
+        ])
+
+        rollbackBtn.title = "回滚"
+        rollbackBtn.font = DesignTokens.fontMicro(10.5)
+        rollbackBtn.cornerRadius = 5
+        rollbackBtn.horizontalPadding = 7
+        rollbackBtn.verticalPadding = 2
+        rollbackBtn.symbolPointSize = 9.5
+        rollbackBtn.isHidden = true
+        rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
+        rollbackBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        let rightStack = NSStackView(views: [inlineStatusLabel, refreshIconBtn, rollbackBtn])
+        rightStack.orientation = .horizontal
+        rightStack.alignment = .centerY
+        rightStack.spacing = 4
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+
+        embeddedHeaderAccessoryView.addSubview(summaryCountLabel)
+        embeddedHeaderAccessoryView.addSubview(rightStack)
+        NSLayoutConstraint.activate([
+            summaryCountLabel.leadingAnchor.constraint(equalTo: embeddedHeaderAccessoryView.leadingAnchor),
+            summaryCountLabel.centerYAnchor.constraint(equalTo: embeddedHeaderAccessoryView.centerYAnchor),
+            summaryCountLabel.heightAnchor.constraint(equalToConstant: 22),
+
+            rightStack.trailingAnchor.constraint(equalTo: embeddedHeaderAccessoryView.trailingAnchor),
+            rightStack.centerYAnchor.constraint(equalTo: embeddedHeaderAccessoryView.centerYAnchor),
+            rightStack.leadingAnchor.constraint(greaterThanOrEqualTo: summaryCountLabel.trailingAnchor, constant: 6),
+        ])
+
+        // 2. Edge-to-edge split panes
+        txPane.translatesAutoresizingMaskIntoConstraints = false
+        txPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 144).isActive = true
+        txPane.addSubview(leftScroll)
+        txPane.addSubview(emptyTxBox)
+        NSLayoutConstraint.activate([
+            leftScroll.topAnchor.constraint(equalTo: txPane.topAnchor),
+            leftScroll.leadingAnchor.constraint(equalTo: txPane.leadingAnchor),
+            leftScroll.trailingAnchor.constraint(equalTo: txPane.trailingAnchor),
+            leftScroll.bottomAnchor.constraint(equalTo: txPane.bottomAnchor),
+
+            emptyTxBox.centerXAnchor.constraint(equalTo: txPane.centerXAnchor),
+            emptyTxBox.centerYAnchor.constraint(equalTo: txPane.centerYAnchor),
+            emptyTxBox.leadingAnchor.constraint(greaterThanOrEqualTo: txPane.leadingAnchor, constant: 10),
+            emptyTxBox.trailingAnchor.constraint(lessThanOrEqualTo: txPane.trailingAnchor, constant: -10),
+        ])
+
+        opsPane.translatesAutoresizingMaskIntoConstraints = false
+        opsPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 172).isActive = true
+        splitHairline.translatesAutoresizingMaskIntoConstraints = false
+        opsHeaderMeta.alignment = .right
+        for v: NSView in [splitHairline, opsHeaderTitle, opsHeaderMeta, opsHeaderDivider, rightScroll] {
+            opsPane.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            splitHairline.topAnchor.constraint(equalTo: opsPane.topAnchor),
+            splitHairline.bottomAnchor.constraint(equalTo: opsPane.bottomAnchor),
+            splitHairline.leadingAnchor.constraint(equalTo: opsPane.leadingAnchor),
+            splitHairline.widthAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
+
+            opsHeaderTitle.topAnchor.constraint(equalTo: opsPane.topAnchor, constant: 5),
+            opsHeaderTitle.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor, constant: 10),
+            opsHeaderTitle.heightAnchor.constraint(equalToConstant: 16),
+
+            opsHeaderMeta.centerYAnchor.constraint(equalTo: opsHeaderTitle.centerYAnchor),
+            opsHeaderMeta.leadingAnchor.constraint(greaterThanOrEqualTo: opsHeaderTitle.trailingAnchor, constant: 8),
+            opsHeaderMeta.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor, constant: -10),
+
+            opsHeaderDivider.topAnchor.constraint(equalTo: opsPane.topAnchor, constant: 26),
+            opsHeaderDivider.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor),
+            opsHeaderDivider.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor),
+            opsHeaderDivider.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
+
+            rightScroll.topAnchor.constraint(equalTo: opsHeaderDivider.bottomAnchor),
+            rightScroll.leadingAnchor.constraint(equalTo: splitHairline.trailingAnchor),
+            rightScroll.trailingAnchor.constraint(equalTo: opsPane.trailingAnchor),
+            rightScroll.bottomAnchor.constraint(equalTo: opsPane.bottomAnchor),
+        ])
+
+        splitView.addArrangedSubview(txPane)
+        splitView.addArrangedSubview(opsPane)
+        timelineRoot.addSubview(splitView)
+        NSLayoutConstraint.activate([
+            splitView.topAnchor.constraint(equalTo: timelineRoot.topAnchor),
+            splitView.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor),
+            splitView.bottomAnchor.constraint(equalTo: timelineRoot.bottomAnchor),
+        ])
+    }
+
+    private func buildStandaloneUI(leftScroll: GotooScrollView, rightScroll: GotooScrollView, theme: ResolvedTheme) {
+        txCard.translatesAutoresizingMaskIntoConstraints = false
+        txCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
+        txCard.contentContainer.addSubview(leftScroll)
+        txCard.contentContainer.addSubview(emptyTxBox)
+        NSLayoutConstraint.activate([
+            leftScroll.topAnchor.constraint(equalTo: txCard.contentContainer.topAnchor, constant: 4),
+            leftScroll.leadingAnchor.constraint(equalTo: txCard.contentContainer.leadingAnchor, constant: 2),
+            leftScroll.trailingAnchor.constraint(equalTo: txCard.contentContainer.trailingAnchor, constant: -2),
+            leftScroll.bottomAnchor.constraint(equalTo: txCard.contentContainer.bottomAnchor, constant: -4),
+
+            emptyTxBox.centerXAnchor.constraint(equalTo: txCard.contentContainer.centerXAnchor),
+            emptyTxBox.centerYAnchor.constraint(equalTo: txCard.contentContainer.centerYAnchor),
+            emptyTxBox.leadingAnchor.constraint(greaterThanOrEqualTo: txCard.contentContainer.leadingAnchor, constant: 10),
+            emptyTxBox.trailingAnchor.constraint(lessThanOrEqualTo: txCard.contentContainer.trailingAnchor, constant: -10),
+        ])
 
         opsCard.translatesAutoresizingMaskIntoConstraints = false
         opsCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
@@ -157,55 +377,93 @@ public final class TransactionTimelineWindowController: NSWindowController {
 
         statusLabel.font = DesignTokens.fontSmall(11.5)
         statusLabel.textColor = theme.inkSecondary
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        refreshBtn.toolTip = "重新加载持久化事务日志"
         refreshBtn.target = self
         refreshBtn.action = #selector(reload)
         refreshBtn.translatesAutoresizingMaskIntoConstraints = false
-
-        rollbackBtn.target = self
-        rollbackBtn.action = #selector(performRollback)
         rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
 
         for v: NSView in [splitView, statusLabel, refreshBtn, rollbackBtn] {
-            root.addSubview(v)
+            timelineRoot.addSubview(v)
         }
 
         NSLayoutConstraint.activate([
-            splitView.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            splitView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            splitView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            splitView.topAnchor.constraint(equalTo: timelineRoot.topAnchor, constant: 14),
+            splitView.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor, constant: 14),
+            splitView.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor, constant: -14),
             splitView.bottomAnchor.constraint(equalTo: rollbackBtn.topAnchor, constant: -12),
 
             statusLabel.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            statusLabel.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor, constant: 14),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: refreshBtn.leadingAnchor, constant: -8),
 
-            rollbackBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
-            rollbackBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            rollbackBtn.bottomAnchor.constraint(equalTo: timelineRoot.bottomAnchor, constant: -12),
+            rollbackBtn.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor, constant: -14),
             refreshBtn.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
             refreshBtn.trailingAnchor.constraint(equalTo: rollbackBtn.leadingAnchor, constant: -8),
         ])
+    }
 
-        root.layoutSubtreeIfNeeded()
-        splitView.setPosition(280, ofDividerAt: 0)
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        if let window {
+            window.appearance = theme.appearance
+            window.backgroundColor = theme.windowBackground
+        }
+        timelineRoot.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        opsHeaderTitle.textColor = theme.inkPrimary
+        opsHeaderMeta.textColor = isEmbedded ? theme.inkTertiary : theme.inkSecondary
+        opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
+        statusLabel.textColor = theme.inkSecondary
+        summaryCountLabel.textColor = theme.inkSecondary
+        inlineStatusLabel.textColor = theme.inkSecondary
+        emptyTxIcon.contentTintColor = theme.inkTertiary
+        emptyTxTitle.textColor = theme.inkSecondary
+        emptyTxSub.textColor = theme.inkTertiary
+        if isEmbedded {
+            splitHairline.lineColor = theme.hairline
+            refreshIconBtn.needsDisplay = true
+        } else {
+            txCard.applyTheme()
+            opsCard.applyTheme()
+            refreshBtn.needsDisplay = true
+        }
+        rollbackBtn.needsDisplay = true
+        txTable.reloadData()
+        opsTable.reloadData()
     }
 
     public override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         window?.contentView?.layoutSubtreeIfNeeded()
-        splitView.setPosition(280, ofDividerAt: 0)
+        ensureInitialSplitPosition()
     }
 
     public override func cancelOperation(_ sender: Any?) {
-        close()
+        if isEmbedded {
+            onRequestClose?()
+        } else {
+            close()
+        }
     }
 
     @objc public func reload() {
+        inlineStatusLabel.stringValue = ""
+        inlineStatusLabel.isHidden = true
         reloadSelecting(id: nil)
     }
 
     private func reloadSelecting(id: UUID?) {
         records = (try? journal.listTransactions(limit: 80)) ?? []
+        emptyTxBox.isHidden = !records.isEmpty
+        if isEmbedded {
+            summaryCountLabel.stringValue = records.isEmpty ? "暂无记录" : "\(records.count) 批次"
+            rollbackBtn.isHidden = records.isEmpty
+        }
         txTable.reloadData()
         if !records.isEmpty {
             let targetIdx = id.flatMap { tid in records.firstIndex(where: { $0.id == tid }) } ?? 0
@@ -217,14 +475,18 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private func updateDetail() {
         if let sel = selectedRecord {
             opsHeaderTitle.stringValue = sel.title
-            opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.status.displayName) · \(sel.operations.count) 项变更"
+            if isEmbedded {
+                opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.operations.count) 项"
+            } else {
+                opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.status.displayName) · \(sel.operations.count) 项变更"
+                statusLabel.stringValue = "该批次包含 \(sel.operations.count) 条文件级记录"
+            }
             rollbackBtn.isEnabled = (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
-            statusLabel.stringValue = "该批次包含 \(sel.operations.count) 条文件级记录"
         } else {
             opsHeaderTitle.stringValue = records.isEmpty ? "暂无已持久化事务记录" : "选择一个事务批次"
-            opsHeaderMeta.stringValue = records.isEmpty ? "AI 整理或手动批操作后自动记录" : "在左侧点击批次查看每条操作明细"
+            opsHeaderMeta.stringValue = records.isEmpty ? "操作后自动记录" : "点击左侧查看明细"
             rollbackBtn.isEnabled = false
-            statusLabel.stringValue = ""
+            statusLabel.stringValue = records.isEmpty ? "尚无事务日志" : ""
         }
         opsTable.reloadData()
     }
@@ -235,19 +497,36 @@ public final class TransactionTimelineWindowController: NSWindowController {
         let journalRef = self.journal
         rollbackBtn.isEnabled = false
         refreshBtn.isEnabled = false
-        statusLabel.stringValue = "正在按事务日志回滚文件…"
+        refreshIconBtn.isEnabled = false
+        if isEmbedded {
+            inlineStatusLabel.stringValue = "正在回滚…"
+            inlineStatusLabel.isHidden = false
+        } else {
+            statusLabel.stringValue = "正在按事务日志回滚文件…"
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = journalRef.rollback(transactionID: targetID)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshBtn.isEnabled = true
+                self.refreshIconBtn.isEnabled = true
                 self.reloadSelecting(id: targetID)
                 switch result {
                 case .success(let msg):
-                    self.statusLabel.stringValue = msg
+                    if self.isEmbedded {
+                        self.inlineStatusLabel.stringValue = msg
+                        self.inlineStatusLabel.isHidden = false
+                    } else {
+                        self.statusLabel.stringValue = msg
+                    }
                     self.onRolledBack?(msg)
                 case .failure(let err):
-                    self.statusLabel.stringValue = "回滚遇到异常：\(err.message)"
+                    if self.isEmbedded {
+                        self.inlineStatusLabel.stringValue = "回滚异常：\(err.message)"
+                        self.inlineStatusLabel.isHidden = false
+                    } else {
+                        self.statusLabel.stringValue = "回滚遇到异常：\(err.message)"
+                    }
                 }
             }
         }
@@ -293,9 +572,9 @@ private final class TimelineTxCell: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        titleLbl.font = DesignTokens.fontMedium(12.5)
+        titleLbl.font = DesignTokens.fontMedium(11.5)
         titleLbl.lineBreakMode = .byTruncatingTail
-        subLbl.font = DesignTokens.fontSmall(10.5)
+        subLbl.font = DesignTokens.fontSmall(10)
         subLbl.lineBreakMode = .byTruncatingTail
         for v: NSView in [titleLbl, subLbl, statusBadge, divider] { addSubview(v) }
     }
@@ -305,12 +584,13 @@ private final class TimelineTxCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        let badgeW = max(46, statusBadge.intrinsicContentSize.width)
-        statusBadge.frame = NSRect(x: w - 14 - badgeW, y: 21, width: badgeW, height: 18)
-        let titleW = max(60, statusBadge.frame.minX - 22)
-        titleLbl.frame = NSRect(x: 14, y: 23, width: titleW, height: 16)
-        subLbl.frame = NSRect(x: 14, y: 5, width: max(60, w - 28), height: 14)
-        divider.frame = NSRect(x: 14, y: 0, width: max(0, w - 28), height: 0.5)
+        let h = bounds.height
+        let badgeW = max(44, statusBadge.intrinsicContentSize.width)
+        statusBadge.frame = NSRect(x: w - 10 - badgeW, y: floor((h - 17) / 2), width: badgeW, height: 17)
+        let titleW = max(56, statusBadge.frame.minX - 18)
+        titleLbl.frame = NSRect(x: 10, y: floor(h * 0.5), width: titleW, height: 15)
+        subLbl.frame = NSRect(x: 10, y: 3, width: titleW, height: 13)
+        divider.frame = NSRect(x: 10, y: 0, width: max(0, w - 20), height: 0.5)
     }
 
     func configure(record: TransactionRecord, dateText: String, isLastRow: Bool, theme: ResolvedTheme) {
@@ -340,9 +620,9 @@ private final class TimelineOpCell: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        titleLbl.font = DesignTokens.fontMedium(12)
+        titleLbl.font = DesignTokens.fontMedium(11.5)
         titleLbl.lineBreakMode = .byTruncatingMiddle
-        pathLbl.font = DesignTokens.fontSmall(10.5)
+        pathLbl.font = DesignTokens.fontSmall(10)
         pathLbl.lineBreakMode = .byTruncatingMiddle
         for v: NSView in [kindBadge, titleLbl, pathLbl, divider] { addSubview(v) }
     }
@@ -352,13 +632,14 @@ private final class TimelineOpCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        let badgeW = max(56, kindBadge.intrinsicContentSize.width)
-        kindBadge.frame = NSRect(x: 12, y: 14, width: badgeW, height: 18)
-        let textX = kindBadge.frame.maxX + 10
-        let textW = max(80, w - textX - 12)
-        titleLbl.frame = NSRect(x: textX, y: 23, width: textW, height: 16)
-        pathLbl.frame = NSRect(x: textX, y: 6, width: textW, height: 14)
-        divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
+        let h = bounds.height
+        let badgeW = max(52, kindBadge.intrinsicContentSize.width)
+        kindBadge.frame = NSRect(x: 10, y: floor((h - 17) / 2), width: badgeW, height: 17)
+        let textX = kindBadge.frame.maxX + 8
+        let textW = max(72, w - textX - 10)
+        titleLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: 15)
+        pathLbl.frame = NSRect(x: textX, y: 3, width: textW, height: 13)
+        divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 10), height: 0.5)
     }
 
     private static func shortenPath(_ path: String) -> String {
@@ -403,7 +684,7 @@ private final class TimelineOpCell: NSTableCellView {
 private final class TimelineRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let pill = bounds.insetBy(dx: 6, dy: 2)
+        let pill = bounds.insetBy(dx: 4, dy: 2)
         theme.rowSelected.setFill()
         let path = NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6)
         path.fill()

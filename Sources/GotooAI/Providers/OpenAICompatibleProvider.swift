@@ -169,17 +169,19 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         }
         return jsonData
     }
+    private static let thinkTagRegex = try? NSRegularExpression(pattern: #"<think>[\s\S]*?</think>"#, options: [.caseInsensitive])
+    private static let codeFenceRegex = try? NSRegularExpression(pattern: #"```(?:json)?\s*([\s\S]*?)```"#, options: [.caseInsensitive])
 
     public static func extractJSONObjectData(from text: String) -> Data? {
         var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 1. 剥离推理模型 <think>...</think> 思考段
-        if let thinkRE = try? NSRegularExpression(pattern: #"<think>[\s\S]*?</think>"#, options: [.caseInsensitive]) {
+        if let thinkRE = thinkTagRegex {
             let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
             cleaned = thinkRE.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         // 2. 提取 Markdown 代码块（兼容单行 ```json {...}``` 与多行块）
-        if let fenceRE = try? NSRegularExpression(pattern: #"```(?:json)?\s*([\s\S]*?)```"#, options: [.caseInsensitive]),
+        if let fenceRE = codeFenceRegex,
            let match = fenceRE.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)),
            let innerRange = Range(match.range(at: 1), in: cleaned) {
             cleaned = String(cleaned[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)

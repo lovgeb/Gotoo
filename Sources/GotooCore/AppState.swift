@@ -7,12 +7,64 @@ public enum StatusSeverity: Sendable {
     case error
 }
 
+public enum StashOrigin: String, Codable, Sendable {
+    case manual
+    case autoDetected
+}
+
+public struct StashItem: Identifiable, Equatable, Sendable {
+    public var id: String { entry.id }
+    public let entry: FileEntry
+    public let addedAt: Date
+    public var lastInteractedAt: Date
+    public let origin: StashOrigin
+
+    public init(
+        entry: FileEntry,
+        addedAt: Date = Date(),
+        lastInteractedAt: Date = Date(),
+        origin: StashOrigin = .manual
+    ) {
+        self.entry = entry
+        self.addedAt = addedAt
+        self.lastInteractedAt = lastInteractedAt
+        self.origin = origin
+    }
+}
+
 /// 全局应用状态（@MainActor 单一事实来源）。
 /// 负责主题解析、标签页/多窗格状态、收藏/工作区/标签页组持久化、暂存架、撤销与剪贴板协调。
 @MainActor
 public final class AppState {
 
-    public static let shared = AppState()
+    private static let isRunningUnitTests: Bool = {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestBundlePath"] != nil
+            || env["XCTestSessionIdentifier"] != nil {
+            return true
+        }
+        let procName = ProcessInfo.processInfo.processName.lowercased()
+        if procName == "xctest" || procName.contains("testing-helper") {
+            return true
+        }
+        return NSClassFromString("XCTestCase") != nil
+    }()
+
+    public static let shared: AppState = {
+        if isRunningUnitTests {
+            let testDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-xctest-appstate-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            var testDefaults = UserSettings()
+            testDefaults.themePreset = .classic
+            testDefaults.appearanceMode = .light
+            return AppState(
+                settingsURL: testDir.appendingPathComponent("settings.json"),
+                initialSettings: testDefaults
+            )
+        }
+        return AppState()
+    }()
 
     public enum ChangeTopic: Hashable {
         case theme
@@ -25,6 +77,7 @@ public final class AppState {
         case workspace
         case shortcuts
         case terminalSettings
+        case automationSettings
     }
 
     public private(set) var settings: UserSettings
@@ -38,10 +91,11 @@ public final class AppState {
     public private(set) var tabs: [WindowTab] = []
     public private(set) var closedTabs: [WindowTab] = []
     public var activeTabID: UUID? {
-        didSet { emit(.activeTab) }
+        didSet { if activeTabID != oldValue { emit(.activeTab) } }
     }
 
-    public private(set) var stashEntries: [FileEntry] = []
+    public private(set) var stashItems: [StashItem] = []
+    public var stashEntries: [FileEntry] { stashItems.map(\.entry) }
     public private(set) var statusMessage: String = ""
     public private(set) var statusSeverity: StatusSeverity = .info
 
@@ -50,7 +104,7 @@ public final class AppState {
     public lazy var aiCoordinator = AIWorkspaceCoordinator()
     public var cachedPendingInboxCount: Int = 0 {
         didSet {
-            if cachedPendingInboxCount != oldValue { rebuildSidebarNodes() }
+            if cachedPendingInboxCount != oldValue { emit(.status) }
         }
     }
 
@@ -66,6 +120,7 @@ public final class AppState {
     private var cachedCloudFolders: [(name: String, url: URL)] = []
     private var cachedCloudProviderRoots: [(name: String, url: URL, isICloud: Bool)] = []
     private var lastVolumesRefresh: Date?
+    private var cachedPathExists: [String: Bool] = [:]
     private var isRefreshingVolumes = false
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
 
@@ -87,6 +142,10 @@ public final class AppState {
         self.monitorVolumes = monitorVolumes
         let loaded = initialSettings ?? SettingsStore.load(from: settingsURL)
         self.settings = loaded
+        DesignTokens.configureFonts(
+            uiFontFamily: loaded.uiFontFamily,
+            terminalFontFamily: loaded.terminalFontFamily
+        )
         self.resolvedTheme = ResolvedTheme.resolve(preset: loaded.themePreset, appearanceMode: loaded.appearanceMode)
         self.cloudDriveService = CloudDriveService(
             transport: transport,
@@ -240,8 +299,22 @@ public final class AppState {
     // MARK: - 主题 / 密度 / 动效 / 设置
 
     public func updateSettings(_ mutate: (inout UserSettings) -> Void) {
+        let prevAutoInstall = settings.autoInstallAppPackages
+        let prevAutoEject = settings.autoEjectAfterAppInstall
+        let prevAutoStash = settings.autoStashNewItems
+        let prevAutoStashDirs = settings.autoStashDirectories
         mutate(&settings)
         SettingsStore.save(settings, to: settingsURL)
+        if settings.autoInstallAppPackages != prevAutoInstall
+            || settings.autoEjectAfterAppInstall != prevAutoEject
+            || settings.autoStashNewItems != prevAutoStash
+            || settings.autoStashDirectories != prevAutoStashDirs {
+            emit(.automationSettings)
+        }
+    }
+
+    public func notifyAutomationSettingsChanged() {
+        emit(.automationSettings)
     }
 
     private func syncThemeAndAppAppearance() {
@@ -258,6 +331,10 @@ public final class AppState {
     }
 
     public func syncAppearanceOnLaunch() {
+        DesignTokens.configureFonts(
+            uiFontFamily: settings.uiFontFamily,
+            terminalFontFamily: settings.terminalFontFamily
+        )
         syncThemeAndAppAppearance()
     }
 
@@ -301,14 +378,44 @@ public final class AppState {
         SettingsStore.save(settings, to: settingsURL)
     }
 
+    public func applyUIFontFamily(_ familyName: String) {
+        let trimmed = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.uiFontFamily = trimmed
+        SettingsStore.save(settings, to: settingsURL)
+        DesignTokens.configureFonts(
+            uiFontFamily: settings.uiFontFamily,
+            terminalFontFamily: settings.terminalFontFamily
+        )
+        emit(.theme)
+    }
+
+    public func applyTerminalFontFamily(_ familyName: String) {
+        let trimmed = familyName.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.terminalFontFamily = trimmed
+        SettingsStore.save(settings, to: settingsURL)
+        DesignTokens.configureFonts(
+            uiFontFamily: settings.uiFontFamily,
+            terminalFontFamily: settings.terminalFontFamily
+        )
+        emit(.terminalSettings)
+        emit(.theme)
+    }
+
     public func replaceSettings(_ newSettings: UserSettings) {
         var sanitized = newSettings
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         settings = sanitized
         SettingsStore.save(settings, to: settingsURL)
         TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks
+        DesignTokens.configureFonts(
+            uiFontFamily: sanitized.uiFontFamily,
+            terminalFontFamily: sanitized.terminalFontFamily
+        )
         syncThemeAndAppAppearance()
         rebuildSidebarNodes()
+        emit(.terminalSettings)
         emit(.theme)
         emit(.layout)
     }
@@ -1037,23 +1144,80 @@ public final class AppState {
 
     // MARK: - 暂存架 (Stash Shelf)
 
-    public func addToStash(_ entries: [FileEntry]) {
+    public func addToStash(
+        _ entries: [FileEntry],
+        origin: StashOrigin = .manual,
+        silent: Bool = false,
+        now: Date = Date()
+    ) {
         var added = 0
-        for entry in entries where !stashEntries.contains(where: { $0.id == entry.id }) {
-            stashEntries.append(entry)
-            added += 1
+        for entry in entries.reversed() {
+            if let existingIdx = stashItems.firstIndex(where: { $0.id == entry.id }) {
+                stashItems.remove(at: existingIdx)
+            } else {
+                added += 1
+            }
+            let item = StashItem(
+                entry: entry,
+                addedAt: now,
+                lastInteractedAt: now,
+                origin: origin
+            )
+            stashItems.insert(item, at: 0)
         }
         emit(.stash)
-        setStatus("已添加 \(added) 项到暂存架（共 \(stashEntries.count) 项）", severity: .info)
+        if !silent {
+            setStatus("已添加 \(added) 项到暂存架（共 \(stashItems.count) 项）", severity: .info)
+        }
+    }
+
+    public func touchStashInteraction(now: Date = Date()) {
+        guard !stashItems.isEmpty else { return }
+        for idx in stashItems.indices {
+            stashItems[idx].lastInteractedAt = now
+        }
+    }
+
+    @discardableResult
+    public func pruneExpiredStashItems(
+        now: Date = Date(),
+        maxAge: TimeInterval? = nil,
+        verifyLocalFileExists: Bool = true
+    ) -> Int {
+        guard !stashItems.isEmpty else { return 0 }
+        let effectiveMaxAge: TimeInterval? = {
+            if let maxAge { return maxAge > 0 ? maxAge : nil }
+            let mins = settings.stashAutoExpireMinutes
+            return mins > 0 ? TimeInterval(mins * 60) : nil
+        }()
+
+        let before = stashItems.count
+        let fm = FileManager.default
+        stashItems.removeAll { item in
+            if verifyLocalFileExists && !item.entry.isRemote && item.entry.url.isFileURL {
+                if !fm.fileExists(atPath: item.entry.url.path) {
+                    return true
+                }
+            }
+            if let effectiveMaxAge, now.timeIntervalSince(item.lastInteractedAt) >= effectiveMaxAge {
+                return true
+            }
+            return false
+        }
+        let removed = before - stashItems.count
+        if removed > 0 {
+            emit(.stash)
+        }
+        return removed
     }
 
     public func removeFromStash(id: String) {
-        stashEntries.removeAll { $0.id == id }
+        stashItems.removeAll { $0.id == id }
         emit(.stash)
     }
 
     public func clearStash() {
-        stashEntries.removeAll()
+        stashItems.removeAll()
         emit(.stash)
     }
 
@@ -1219,6 +1383,13 @@ public final class AppState {
 
     public func rebuildSidebarNodes() {
         let fm = FileManager.default
+        cachedPathExists.removeAll(keepingCapacity: true)
+        func pathExists(_ path: String) -> Bool {
+            if let cached = cachedPathExists[path] { return cached }
+            let exists = fm.fileExists(atPath: path)
+            cachedPathExists[path] = exists
+            return exists
+        }
         let home = fm.homeDirectoryForCurrentUser
         let filter = sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1236,7 +1407,7 @@ public final class AppState {
             SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: home.appendingPathComponent(".Trash").path),
         ]
         for bm in settings.bookmarks {
-            let exists = fm.fileExists(atPath: bm.path)
+            let exists = pathExists(bm.path)
             favChildren.append(SidebarNode(
                 id: "bm-\(bm.id.uuidString)",
                 kind: .bookmark,
@@ -1315,7 +1486,7 @@ public final class AppState {
                     title: root.name,
                     iconName: root.isICloud ? "icloud.fill" : "externaldrive.badge.icloud",
                     path: root.url.path,
-                    isUnavailable: !fm.fileExists(atPath: root.url.path)
+                    isUnavailable: !pathExists(root.url.path)
                 ))
             }
         }
@@ -1349,7 +1520,7 @@ public final class AppState {
                     locationColorHex: colorHex,
                     usageFraction: vol.usageFraction,
                     isEjectable: vol.isEjectable && !vol.isStartupDisk,
-                    isUnavailable: !fm.fileExists(atPath: vol.url.path)
+                    isUnavailable: !pathExists(vol.url.path)
                 ))
             }
         }
@@ -1388,7 +1559,7 @@ public final class AppState {
             let url = URL(fileURLWithPath: path)
             let title = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
             guard matches(title) else { return nil }
-            let exists = fm.fileExists(atPath: path)
+            let exists = pathExists(path)
             return SidebarNode(
                 id: "recent-\(path)",
                 kind: .recent,
@@ -1402,22 +1573,6 @@ public final class AppState {
         var sections: [SidebarNode] = []
         if !favChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
-        }
-
-        // AI 工作台快捷入口（收件箱、视觉去重、操作时间轴）
-        let aiNodes: [SidebarNode] = [
-            SidebarNode(
-                id: "ai-inbox",
-                kind: .aiInbox,
-                title: "智能收件箱",
-                iconName: "tray.2.fill",
-                subtitle: cachedPendingInboxCount > 0 ? "\(cachedPendingInboxCount) 待审" : nil
-            ),
-            SidebarNode(id: "ai-dedupe", kind: .aiDedupe, title: "视觉与字节去重", iconName: "square.on.square.dashed"),
-            SidebarNode(id: "ai-timeline", kind: .aiTimeline, title: "操作时间轴", iconName: "clock.arrow.2.circlepath")
-        ].filter { matches($0.title) }
-        if !aiNodes.isEmpty {
-            sections.append(SidebarNode(id: "sec-ai", kind: .section, title: "AI 工作台", children: aiNodes))
         }
 
         if !wsChildren.isEmpty || filter.isEmpty {

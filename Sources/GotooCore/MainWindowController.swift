@@ -22,7 +22,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public let rightPanelContainer: RightPanelContainerView
     public let stashShelf = StashShelfView(frame: .zero)
     public let statusBar = StatusBarView(frame: .zero)
+    public let bottomAIPanel = BottomAIPanelView(frame: .zero)
     public let palette = CommandPaletteView()
+
+    public var appInstallerService: AppInstallerService = .shared
+    public var autoStashService: AutoStashService = .shared
+    public var diskImageEjectService: DiskImageEjectService = .shared
+    public var stashSmartClassifier = StashSmartClassifierService()
 
     private let rightColumnView = RightColumnContainerView(frame: .zero)
     private let workspaceContainer = NSView(frame: .zero)
@@ -34,13 +40,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var similarSearchToken = UUID()
     nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
     private let paneProxy = PaneViewActionProxy()
+    private var contextMenuTarget: (paneID: UUID, entries: [FileEntry])?
 
     private var sidebarVisible: Bool = true
     private var previewVisible: Bool = true
     private var rightPanelMode: RightPanelMode = .preview
     private var stashVisible: Bool = false
+    public private(set) var bottomAIPanelVisible: Bool = false
+    private var liveBottomAIPanelHeight: CGFloat?
+    private var pendingBottomAICollapse: Bool = false
+    private var lastNonExpandedBottomAIHeight: CGFloat = BottomAIPanelView.defaultHeight
+    private var isBottomAIPanelExpanded: Bool = false
+    private var bottomAIAnimState: (startDate: Date, duration: TimeInterval, startH: CGFloat, targetH: CGFloat, startAlpha: CGFloat, targetAlpha: CGFloat, hidingOnComplete: Bool)?
+    nonisolated(unsafe) private var bottomAIAnimTimer: DispatchSourceTimer?
     private var isCompactWindowMode: Bool = false
+    public private(set) var currentTypographyTier: TypographyTier = .standard
     private var workspacePopover: WorkspacePopoverController?
+    private var stashItemsPopover: NSPopover?
+    private var stashSmartClassifyPopover: NSPopover?
+    nonisolated(unsafe) private var stashExpiryTask: Task<Void, Never>?
+    private var stashOpenedByAutoDetect = false
     private var sessionBaselineTabs: [SavedWorkspaceTab] = []
     private var sessionBaselineLayout: WorkspaceWindowLayout?
     private var isApplyingWorkspaceLayout = false
@@ -83,6 +102,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
+    private var lastForegroundResyncAt: Date = .distantPast
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
 
     public init() {
@@ -133,6 +153,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         splitSaveDebounceWork?.cancel()
         sidebarSnapTimer?.cancel()
         sidebarSnapTimer = nil
+        bottomAIAnimTimer?.cancel()
+        bottomAIAnimTimer = nil
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -197,7 +219,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightColumnView.onDidLayout = { [weak self] in
             self?.layoutRightColumn()
         }
-        for v: NSView in [toolbarView, tabBarView, contentSplitView, stashShelf, statusBar] {
+        for v: NSView in [toolbarView, tabBarView, contentSplitView, stashShelf, bottomAIPanel, statusBar] {
             rightColumnView.addSubview(v)
         }
 
@@ -212,6 +234,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         tabBarView.isHidden = state.tabs.count <= 1
         stashShelf.isHidden = !stashVisible
+        bottomAIPanel.isHidden = !bottomAIPanelVisible
         sidebarView.isHidden = !sidebarVisible
         rightPanelContainer.isHidden = !previewVisible
         rightPanelContainer.setMode(rightPanelMode, notify: false)
@@ -220,6 +243,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         window.setContentSize(DesignTokens.defaultWindowSize)
         window.center()
         window.layoutIfNeeded()
+        applyWindowTypographyTier(currentTypographyTier)
         layoutWindowSubtree()
 
         let wantCompact = state.settings.sidebarCompactRail || isCompactWindowMode
@@ -248,6 +272,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         contentSplitView.layoutSubtreeIfNeeded()
         isApplyingRightPanelLayout = false
+        syncBarColumnSplitMetrics()
         syncWorkspaceSwitcher()
     }
 
@@ -277,6 +302,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func windowDidBecomeKey(_ notification: Notification) {
         sidebarView.setWindowActive(true)
         workspaceGrid.refreshWindowFocusState()
+        if window?.isVisible == true,
+           !state.tabs.isEmpty,
+           Date().timeIntervalSince(lastForegroundResyncAt) >= 0.8 {
+            lastForegroundResyncAt = Date()
+            resyncVisibleLocalPanes()
+        }
+        let env = ProcessInfo.processInfo.environment
+        if env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
+            autoStashService.ensureWatchersActiveAndScan()
+        }
     }
 
     public func windowDidResignKey(_ notification: Notification) {
@@ -287,6 +322,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func windowWillClose(_ notification: Notification) {
         cancelSidebarSnapAnimation()
         terminalPanel.terminateSession()
+        stashExpiryTask?.cancel()
+        stashExpiryTask = nil
+        stashItemsPopover?.performClose(nil)
+        stashSmartClassifyPopover?.performClose(nil)
     }
 
     private func trafficLightsTrailingX() -> CGFloat {
@@ -389,11 +428,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if workspaceSwitcher.frame.width > 0 {
             let switcherOverflow = ceil(workspaceSwitcher.frame.maxX) - rightColMinX
             if switcherOverflow > 0 {
-                return max(DesignTokens.spacingS, switcherOverflow + 8)
+                return max(4, switcherOverflow + 8)
             }
         }
         if sidebarVisible {
-            return DesignTokens.spacingS
+            return 4
         }
         if window?.styleMask.contains(.fullScreen) == true {
             return DesignTokens.windowEdgeMargin
@@ -405,7 +444,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return DesignTokens.trafficLightsClearance
     }
 
-    private func updateResponsiveLayoutMode(windowWidth: CGFloat) {
+    private func applyWindowTypographyTier(_ tier: TypographyTier) {
+        previewPanel.setWindowTypographyTier(tier)
+        terminalPanel.setTypographyTier(tier)
+        workspaceGrid.setTypographyTier(tier)
+        sidebarView.setTypographyTier(tier)
+        toolbarView.setTypographyTier(tier)
+        workspaceSwitcher.setTypographyTier(tier)
+        tabBarView.setTypographyTier(tier)
+        statusBar.setTypographyTier(tier)
+        stashShelf.setTypographyTier(tier)
+        bottomAIPanel.setTypographyTier(tier)
+    }
+
+    private func updateResponsiveLayoutMode(windowSize: NSSize) {
+        let windowWidth = windowSize.width
+        let windowHeight = windowSize.height
+        let desiredTypographyTier: TypographyTier = (
+            (windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold)
+                || (windowHeight > 0 && windowHeight < DesignTokens.compactWindowHeightThreshold)
+        ) ? .compact : .standard
+        if desiredTypographyTier != currentTypographyTier {
+            currentTypographyTier = desiredTypographyTier
+            applyWindowTypographyTier(desiredTypographyTier)
+        }
+
         let shouldBeCompact = windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold
         guard shouldBeCompact != isCompactWindowMode else { return }
         cancelSidebarSnapAnimation()
@@ -426,18 +489,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let pw = CGFloat(max(Double(DesignTokens.previewMinWidth), state.settings.previewWidth))
             let divT = contentSplitView.dividerThickness
             contentSplitView.setPosition(max(DesignTokens.centerMinWidth, contentSplitView.bounds.width - divT - pw), ofDividerAt: 0)
+            contentSplitView.layoutSubtreeIfNeeded()
         }
+        syncBarColumnSplitMetrics()
     }
 
     public func layoutWindowSubtree() {
         guard let root = window?.contentView else { return }
-        updateResponsiveLayoutMode(windowWidth: root.bounds.width)
+        updateResponsiveLayoutMode(windowSize: root.bounds.size)
         sidebarView.headerHeight = effectiveToolbarHeight
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         mainSplitView.frame = root.bounds
         mainSplitView.layoutSubtreeIfNeeded()
         layoutRightColumn()
+    }
+
+    private func maxBottomAIPanelHeight() -> CGFloat {
+        let h = rightColumnView.bounds.height
+        guard h > 0 else { return BottomAIPanelView.defaultHeight }
+        let toolH = effectiveToolbarHeight
+        let tabH: CGFloat = state.tabs.count > 1 ? DesignTokens.tabBarHeight : 0
+        let statusH = DesignTokens.statusBarHeight
+        let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
+        let interCardGap: CGFloat = stashVisible ? 10 : 6
+        return max(BottomAIPanelView.minHeight, min(540, h - toolH - tabH - statusH - stashH - interCardGap - 160))
     }
 
     private func layoutRightColumn() {
@@ -451,16 +527,76 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let tabH: CGFloat = showTabs ? DesignTokens.tabBarHeight : 0
         let statusH = DesignTokens.statusBarHeight
         let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
+        let maxAIH = maxBottomAIPanelHeight()
+        let configuredAIH = CGFloat(state.settings.bottomAIPanelHeight)
+        let showingAI = bottomAIPanelVisible || (bottomAIAnimState != nil)
+        let aiH: CGFloat
+        if let liveH = liveBottomAIPanelHeight, showingAI {
+            aiH = max(0, min(maxAIH, liveH))
+        } else {
+            aiH = bottomAIPanelVisible ? min(maxAIH, max(BottomAIPanelView.minHeight, configuredAIH)) : 0
+        }
+
+        let aiTopGap: CGFloat = showingAI ? min(6, max(0, round(aiH * 0.25))) : 0
+        let stashBottomGap: CGFloat = (showingAI && stashVisible) ? aiTopGap : 0
+        let contentBottomGap: CGFloat = stashVisible ? 4 : (showingAI ? aiTopGap : 0)
 
         toolbarView.frame = NSRect(x: 0, y: h - toolH, width: w, height: toolH)
         tabBarView.isHidden = !showTabs
         tabBarView.frame = NSRect(x: 0, y: h - toolH - tabH, width: w, height: tabH)
-        statusBar.frame = NSRect(x: 0, y: 0, width: w, height: statusH)
+        statusBar.frame = NSRect(x: 0, y: 0, width: w, height: statusH + 2)
+        bottomAIPanel.isHidden = !showingAI
+        bottomAIPanel.hasSidebar = sidebarVisible
+        bottomAIPanel.frame = NSRect(x: 0, y: statusH, width: w, height: aiH)
         stashShelf.isHidden = !stashVisible
-        stashShelf.frame = NSRect(x: 0, y: statusH, width: w, height: stashH)
+        stashShelf.frame = NSRect(x: 0, y: statusH + aiH + stashBottomGap, width: w, height: stashH)
 
-        let bodyH = max(120, h - toolH - tabH - statusH - stashH)
-        contentSplitView.frame = NSRect(x: 0, y: statusH + stashH, width: w, height: bodyH)
+        let contentMinY = statusH + aiH + stashBottomGap + stashH + contentBottomGap
+        let bodyH = max(120, h - toolH - tabH - contentMinY)
+        previewPanel.setBottomPanelVisible(showingAI)
+        let prevContentW = contentSplitView.frame.width
+        let prevContentH = contentSplitView.frame.height
+        contentSplitView.frame = NSRect(x: 0, y: contentMinY, width: w, height: bodyH)
+        if abs(prevContentW - w) > 0.5 || abs(prevContentH - bodyH) > 0.5 {
+            contentSplitView.layoutSubtreeIfNeeded()
+        }
+        syncBarColumnSplitMetrics()
+    }
+
+    private func currentColumnBarSplitMetrics() -> ColumnBarSplitMetrics {
+        let w = rightColumnView.bounds.width
+        let centerMinX: CGFloat = sidebarVisible ? 4 : DesignTokens.windowEdgeMargin
+        let defaultMaxX = max(centerMinX + 80, floor(w - DesignTokens.windowEdgeMargin))
+        let rightVisible = previewVisible
+            && !rightPanelContainer.isHidden
+            && !contentSplitView.isSubviewCollapsed(rightPanelContainer)
+            && rightPanelContainer.frame.width > 0
+            && workspaceContainer.frame.width > 0
+        if rightVisible {
+            let cMax = floor(workspaceContainer.frame.maxX)
+            let rMin = floor(rightPanelContainer.frame.minX)
+            let rMax = floor(rightPanelContainer.frame.maxX - DesignTokens.windowEdgeMargin)
+            if cMax > centerMinX + 80 && rMax > rMin + 60 {
+                return ColumnBarSplitMetrics(
+                    centerMinX: centerMinX,
+                    centerMaxX: cMax,
+                    rightMinX: rMin,
+                    rightMaxX: rMax
+                )
+            }
+        }
+        return ColumnBarSplitMetrics(
+            centerMinX: centerMinX,
+            centerMaxX: defaultMaxX,
+            rightMinX: nil,
+            rightMaxX: nil
+        )
+    }
+
+    private func syncBarColumnSplitMetrics() {
+        let metrics = currentColumnBarSplitMetrics()
+        toolbarView.setColumnSplitMetrics(metrics)
+        statusBar.setColumnSplitMetrics(metrics)
     }
 
     // MARK: - NSSplitViewDelegate（保证最小栏宽 & 记住用户拖拽宽度）
@@ -526,6 +662,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             layoutWorkspaceSwitcher()
             toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
             syncSidebarZoomButton()
+        }
+        if resizedSplit === mainSplitView || resizedSplit === contentSplitView {
+            syncBarColumnSplitMetrics()
         }
 
         if isDraggingSidebarDivider || isSnappingSidebarWidth {
@@ -762,14 +901,47 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
         toolbarView.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
 
-        tabBarView.onSelectTab = { [weak self] id in self?.state.selectTab(id: id) }
-        tabBarView.onCloseTab = { [weak self] id in self?.state.closeTab(id: id) }
-        tabBarView.onDuplicateTab = { [weak self] id in self?.state.duplicateTab(id: id) }
+        tabBarView.onSelectTab = { [weak self] id in
+            self?.state.selectTab(id: id)
+            self?.restoreActivePaneFirstResponder()
+        }
+        tabBarView.onCloseTab = { [weak self] id in
+            guard let self else { return }
+            self.state.closeTab(id: id)
+            self.reloadAllVisiblePanes()
+            self.syncWorkspace()
+            self.restoreActivePaneFirstResponder()
+        }
+        tabBarView.onDuplicateTab = { [weak self] id in
+            guard let self else { return }
+            self.state.duplicateTab(id: id)
+            self.reloadAllVisiblePanes()
+            self.syncWorkspace()
+            self.restoreActivePaneFirstResponder()
+        }
         tabBarView.onPinTab = { [weak self] id in self?.state.togglePinTab(id: id) }
-        tabBarView.onCloseOtherTabs = { [weak self] id in self?.state.closeOtherTabs(keeping: id) }
-        tabBarView.onCloseTabsToRight = { [weak self] id in self?.state.closeTabsToRight(of: id) }
+        tabBarView.onCloseOtherTabs = { [weak self] id in
+            guard let self else { return }
+            self.state.closeOtherTabs(keeping: id)
+            self.reloadAllVisiblePanes()
+            self.syncWorkspace()
+            self.restoreActivePaneFirstResponder()
+        }
+        tabBarView.onCloseTabsToRight = { [weak self] id in
+            guard let self else { return }
+            self.state.closeTabsToRight(of: id)
+            self.reloadAllVisiblePanes()
+            self.syncWorkspace()
+            self.restoreActivePaneFirstResponder()
+        }
         tabBarView.onSaveTabGroup = { [weak self] in self?.promptSaveTabGroup() }
-        tabBarView.onRestoreTabGroup = { [weak self] id in self?.state.restoreTabGroup(id: id) }
+        tabBarView.onRestoreTabGroup = { [weak self] id in
+            guard let self else { return }
+            self.state.restoreTabGroup(id: id)
+            self.reloadAllVisiblePanes()
+            self.syncWorkspace()
+            self.restoreActivePaneFirstResponder()
+        }
         tabBarView.onNewTab = { [weak self] in self?.newTab() }
         tabBarView.onMoveTab = { [weak self] f, t in self?.state.moveTab(from: f, to: t) }
         tabBarView.onDropURLsToTab = { [weak self] tabID, urls, isCopy in
@@ -805,6 +977,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onEjectVolume = { [weak self] url in
             self?.ejectVolume(at: url)
         }
+        sidebarView.onEjectAllAppDiskImages = { [weak self] in
+            self?.ejectAllAppDiskImages()
+        }
         sidebarView.onSetLocationColor = { [weak self] key, hex in
             guard let self else { return }
             self.state.setLocationColor(hex, forLocationKey: key)
@@ -823,6 +998,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         sidebarView.onEmptyTrash = { [weak self] in
             self?.emptyTrash()
+        }
+        sidebarView.onNavigateRight = { [weak self] in
+            self?.focusActivePaneFromSidebar()
         }
 
         paneProxy.onActivated = { [weak self] pid in self?.state.setActivePane(id: pid) }
@@ -846,7 +1024,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.syncToolbarAndStatus()
         }
         paneProxy.onQuickLook = { [weak self] _ in self?.toggleQuickLookPanel() }
-        paneProxy.onDeleteRequested = { [weak self] _ in self?.moveToTrash() }
+        paneProxy.onDeleteRequested = { [weak self] pid in
+            self?.state.setActivePane(id: pid)
+            self?.moveToTrash()
+        }
         paneProxy.onDropURLs = { [weak self] pid, urls, dest, isCopy in self?.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid) }
         paneProxy.onContextMenuRequested = { [weak self] pid, entries in self?.buildContextMenu(for: entries, paneID: pid) ?? NSMenu() }
         paneProxy.onCopyToOtherPane = { [weak self] pid in self?.transferToOtherPane(from: pid, isMove: false) }
@@ -861,6 +1042,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onStashEntries = { [weak self] ents in self?.state.addToStash(ents) }
         paneProxy.onMaterializeCluster = { [weak self] _, cl, dir in self?.materializeCluster(cl, in: dir) }
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
+        paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onOpenEntry = { [weak self] entry in
@@ -920,6 +1102,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let entries = urls.map { FileService.makeEntry(for: $0) }
             self?.state.addToStash(entries)
         }
+        stashShelf.setAutoStashEnabled(state.settings.autoStashNewItems)
+        stashShelf.onToggleAutoStash = { [weak self] enabled in
+            self?.setAutoStashNewItems(enabled)
+        }
+        stashShelf.onAutoHideTriggered = { [weak self] in
+            self?.setStashVisible(false)
+        }
+        stashShelf.onUserInteraction = { [weak self] in
+            self?.stashOpenedByAutoDetect = false
+            self?.state.touchStashInteraction()
+        }
+        stashShelf.onOpenStackPopover = { [weak self] anchor in
+            self?.presentStashItemsPopover(anchoredTo: anchor)
+        }
+        stashShelf.onSmartClassify = { [weak self] anchor in
+            self?.presentSmartClassifyStash(anchoredTo: anchor)
+        }
 
         statusBar.onToggleHidden = { [weak self] in self?.state.toggleShowHiddenFiles() }
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
@@ -951,6 +1150,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.clipboardService.onChange = { [weak self] in
             self?.syncCutDimmingAcrossVisiblePanes()
         }
+        statusBar.onOpenAIInbox = { [weak self] in self?.toggleBottomAIPanel(.inbox) }
+        statusBar.onOpenAIDedupe = { [weak self] in self?.toggleBottomAIPanel(.dedupe) }
+        statusBar.onOpenAITimeline = { [weak self] in self?.toggleBottomAIPanel(.timeline) }
+        bottomAIPanel.onModeSelected = { [weak self] nextMode in
+            self?.openBottomAIPanel(nextMode)
+        }
+        bottomAIPanel.onCollapseRequested = { [weak self] in
+            self?.hideBottomAIPanel()
+        }
+        bottomAIPanel.onToggleExpandRequested = { [weak self] in
+            self?.toggleBottomAIPanelExpanded()
+        }
+        bottomAIPanel.onHeightChanged = { [weak self] proposedHeight, ended in
+            self?.handleBottomAIPanelResize(proposedHeight: proposedHeight, ended: ended)
+        }
+        bottomAIPanel.onResetHeightRequested = { [weak self] in
+            guard let self else { return }
+            self.isBottomAIPanelExpanded = false
+            self.lastNonExpandedBottomAIHeight = BottomAIPanelView.defaultHeight
+            self.bottomAIPanel.setExpandedState(false)
+            self.state.updateSettings { $0.bottomAIPanelHeight = Double(BottomAIPanelView.defaultHeight) }
+            let startH = self.bottomAIPanel.bounds.height
+            self.animateBottomAIPanel(
+                from: startH,
+                to: BottomAIPanelView.defaultHeight,
+                startAlpha: 1.0,
+                targetAlpha: 1.0,
+                hidingOnComplete: false,
+                animated: true
+            )
+        }
 
         TaskQueue.shared.onDestinationUpdated = { [weak self] dest in
             self?.reloadVisiblePanesMatching(url: dest)
@@ -977,15 +1207,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         })
         observerIDs.append(state.observe(.terminalSettings) { [weak self] in
             guard let self else { return }
-            self.terminalPanel.applyFontSize(CGFloat(self.state.settings.embeddedTerminalFontSize))
+            self.terminalPanel.applyFont(
+                familyName: self.state.settings.terminalFontFamily,
+                size: CGFloat(self.state.settings.embeddedTerminalFontSize)
+            )
             self.syncToolbarAndStatus()
         })
         observerIDs.append(state.observe(.shortcuts) { [weak self] in
             guard let self else { return }
             self.toolbarView.refreshShortcutTooltips()
+            self.bottomAIPanel.refreshShortcutTooltips()
             self.statusBar.refreshShortcutTooltips()
+            self.previewPanel.refreshShortcutTooltips()
+            self.terminalPanel.refreshShortcutTooltips()
+            self.stashShelf.refreshShortcutTooltips()
+            self.sidebarView.refreshShortcutTooltips()
             self.syncSidebarZoomButton()
             self.syncWorkspace()
+        })
+        observerIDs.append(state.observe(.automationSettings) { [weak self] in
+            guard let self else { return }
+            self.stashShelf.setAutoStashEnabled(self.state.settings.autoStashNewItems)
+            self.syncAutoStashService()
         })
         observerIDs.append(state.observe(.sidebar, fireImmediately: true) { [weak self] in
             guard let self else { return }
@@ -1015,8 +1258,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         })
         observerIDs.append(state.observe(.stash) { [weak self] in
             guard let self else { return }
-            self.stashShelf.setEntries(self.state.stashEntries)
-            if !self.state.stashEntries.isEmpty && !self.stashVisible {
+            self.stashShelf.setItems(self.state.stashItems)
+            if self.state.stashItems.isEmpty && self.stashOpenedByAutoDetect {
+                self.stashOpenedByAutoDetect = false
+                self.stashShelf.cancelAutoHideCountdown()
+                if self.stashVisible {
+                    self.setStashVisible(false)
+                }
+            } else if !self.state.stashItems.isEmpty && !self.stashVisible {
                 self.setStashVisible(true)
             }
             self.syncToolbarAndStatus()
@@ -1050,6 +1299,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 else if self.timelineWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.timelineWindow = nil }
                 else if self.dedupeWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.dedupeWindow = nil }
                 else if self.autoInboxWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.autoInboxWindow = nil }
+                else if self.folderSyncWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.folderSyncWindow = nil }
+                else if self.archiveInspectorWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.archiveInspectorWindow = nil }
             }
         }
     }
@@ -1072,6 +1323,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         contentSplitView.layoutSubtreeIfNeeded()
         sessionBaselineTabs = state.currentWorkspaceTabsSnapshot()
         sessionBaselineLayout = captureCurrentWindowLayout()
+        terminalPanel.applyFont(
+            familyName: state.settings.terminalFontFamily,
+            size: CGFloat(state.settings.embeddedTerminalFontSize)
+        )
         applyThemeToAll()
         reloadAllVisiblePanes()
         syncTabBar()
@@ -1085,6 +1340,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
         state.aiCoordinator.refreshAutoInboxWatchers(settings: state.settings.ai)
+        stashShelf.setAutoStashEnabled(state.settings.autoStashNewItems)
+        stashShelf.setItems(state.stashItems)
+        syncAutoStashService()
+        startStashExpiryLoopIfNeeded()
         SystemIntegrationService.shared.startWatchingPendingMCPPlans()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(state.settings.workspaces)
         publishExternalContext()
@@ -1115,7 +1374,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.applyTheme()
         rightPanelContainer.applyTheme()
         stashShelf.applyTheme()
+        bottomAIPanel.applyTheme()
+        timelineWindow?.applyTheme()
+        dedupeWindow?.applyTheme()
+        autoInboxWindow?.applyTheme()
         statusBar.applyTheme()
+        GotooTooltipController.shared.refreshThemeIfVisible()
         let isMulti = (state.activeTab?.layout.paneCount ?? 1) > 1
         workspaceGrid.applyTheme(isMultiPane: isMulti)
         palette.applyTheme()
@@ -1125,6 +1389,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         taskListWindow?.applyTheme()
         cloudDriveController?.applyTheme()
         ghostDiffWindow?.applyTheme()
+        terminalPanel.applyFont(
+            familyName: state.settings.terminalFontFamily,
+            size: CGFloat(state.settings.embeddedTerminalFontSize)
+        )
+        if let contentView = window?.contentView {
+            DesignTokens.refreshFonts(in: contentView)
+        }
+        for win in [
+            timelineWindow?.window,
+            dedupeWindow?.window,
+            autoInboxWindow?.window,
+            taskListWindow?.window,
+            cloudDriveController?.window,
+            ghostDiffWindow?.window,
+            folderSyncWindow?.window,
+            archiveInspectorWindow?.window,
+            batchRenameWindow?.window,
+            fileInfoWindow?.window,
+            convertImageWindow?.window,
+            hashWindow?.window,
+            matchSelectWindow?.window,
+            syncSelectWindow?.window,
+            compressWindow?.window,
+            serverWindow?.window,
+        ].compactMap({ $0 }) {
+            if let root = win.contentView {
+                DesignTokens.refreshFonts(in: root)
+            }
+        }
+        if let wsView = workspacePopover?.view {
+            DesignTokens.refreshFonts(in: wsView)
+        }
+        GotooTooltipController.shared.refreshThemeIfVisible()
         syncWorkspace()
     }
 
@@ -1287,6 +1584,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         syncWorkspaceSwitcher()
         syncStatusBarOnly()
+        syncBottomAIPanelDirectoryContext()
     }
 
     private func resolvedWindowTitle(for pane: PaneState) -> String {
@@ -1311,6 +1609,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncStatusBarOnly() {
+        statusBar.setActiveAIMode(bottomAIPanelVisible ? bottomAIPanel.mode : nil)
+        bottomAIPanel.updatePendingInboxCount(state.cachedPendingInboxCount)
         statusBar.update(
             pane: state.activePane,
             statusText: state.statusMessage,
@@ -1375,6 +1675,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.isSearching = false
             pane.searchQuery = ""
             pane.selection = []
+            pane.resolvedSelectedEntries = []
             pane.activeServerID = nil
             pane.remotePath = nil
             pane.activeCloudAccountID = nil
@@ -1420,6 +1721,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
+        workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
         syncTabBar()
         syncWorkspace()
         syncToolbarAndStatus()
@@ -1427,6 +1729,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.aiCoordinator.scheduleBackgroundIndex(for: std, settings: state.settings.ai)
             if paneID == state.activePane?.id {
                 terminalPanel.updateActiveFolder(std, autoFollow: state.settings.embeddedTerminalFollowFolder)
+            }
+            let env = ProcessInfo.processInfo.environment
+            if env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
+                autoStashService.ensureWatchersActiveAndScan()
             }
         }
         let count = state.activePane?.entries.count ?? 0
@@ -1470,7 +1776,42 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
         }
         syncWorkspace()
+        if pane.viewMode == .columns {
+            workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+        }
         syncToolbarAndStatus()
+    }
+
+    private func resyncVisibleLocalPanes() {
+        guard let tab = state.activeTab else { return }
+        var changed = false
+        for pane in tab.panes.prefix(tab.layout.paneCount) {
+            guard pane.activeCloudAccountID == nil,
+                  pane.activeServerID == nil,
+                  !pane.isSearching,
+                  pane.currentURL.isFileURL else { continue }
+            let fresh = FileService.loadEntries(
+                at: pane.currentURL,
+                showHidden: state.settings.showHiddenFiles,
+                sortKey: pane.sortKey,
+                ascending: pane.sortAscending,
+                folderPlacement: state.settings.folderPlacement,
+                customHiddenPatterns: state.settings.customHiddenPatterns
+            )
+            if !FileEntry.listContentEquals(fresh, pane.entries) {
+                state.updatePane(id: pane.id) { p in
+                    p.entries = fresh
+                }
+                changed = true
+            }
+            if pane.viewMode == .columns {
+                workspaceGrid.paneView(for: pane.id)?.browserView.columnsView.reloadSubcolumns()
+            }
+        }
+        if changed {
+            syncWorkspace()
+            syncToolbarAndStatus()
+        }
     }
 
     public func reloadAllVisiblePanes() {
@@ -1588,6 +1929,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func refresh() {
         guard let pid = state.activePane?.id else { return }
         reloadPane(pid)
+        resyncVisibleLocalPanes()
         state.setStatus("已刷新", severity: .info)
     }
 
@@ -1669,6 +2011,109 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 syncTabBar()
                 syncWorkspace()
                 syncToolbarAndStatus()
+            }
+        }
+    }
+
+    public func openExternalURLs(_ urls: [URL], preferCurrentPaneIfSingleLaunch: Bool = false) {
+        let isAutomatedEnv = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if !isAutomatedEnv {
+            showWindow(nil)
+            window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        let fm = FileManager.default
+        var folders: [URL] = []
+        var seenFolders = Set<String>()
+        var filesToReveal: [URL] = []
+        var seenFiles = Set<String>()
+
+        for rawURL in urls where rawURL.isFileURL {
+            let std = rawURL.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: std.path, isDirectory: &isDir) else { continue }
+            let rv = try? std.resourceValues(forKeys: [.isPackageKey])
+            let isPackage = rv?.isPackage ?? false
+            if isDir.boolValue && !isPackage {
+                if seenFolders.insert(std.path).inserted {
+                    folders.append(std)
+                }
+            } else {
+                if seenFiles.insert(std.path).inserted {
+                    filesToReveal.append(std)
+                }
+            }
+        }
+
+        for (idx, folder) in folders.enumerated() {
+            if let existingTab = state.tabs.first(where: {
+                $0.activePane?.currentURL.standardizedFileURL.path == folder.path
+            }) {
+                state.selectTab(id: existingTab.id)
+                if let paneID = existingTab.activePane?.id {
+                    reloadPane(paneID)
+                }
+                syncTabBar()
+                syncWorkspace()
+                syncToolbarAndStatus()
+            } else if preferCurrentPaneIfSingleLaunch && idx == 0 && state.tabs.count == 1 {
+                navigate(to: folder)
+            } else {
+                _ = state.addTab(url: folder)
+                reloadAllVisiblePanes()
+                syncTabBar()
+                syncWorkspace()
+                syncToolbarAndStatus()
+            }
+        }
+
+        if !filesToReveal.isEmpty {
+            revealExternalURLs(filesToReveal)
+        }
+    }
+
+    public func revealExternalURLs(_ urls: [URL]) {
+        let isAutomatedEnv = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if !isAutomatedEnv {
+            showWindow(nil)
+            window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+
+        let fm = FileManager.default
+        var groupedByParent: [(parent: URL, items: [URL])] = []
+        var groupIndexByPath: [String: Int] = [:]
+
+        for rawURL in urls where rawURL.isFileURL {
+            let std = rawURL.standardizedFileURL
+            guard fm.fileExists(atPath: std.path) else { continue }
+            let parent = std.deletingLastPathComponent().standardizedFileURL
+            if let existingIdx = groupIndexByPath[parent.path] {
+                if !groupedByParent[existingIdx].items.contains(where: { $0.path == std.path }) {
+                    groupedByParent[existingIdx].items.append(std)
+                }
+            } else {
+                groupIndexByPath[parent.path] = groupedByParent.count
+                groupedByParent.append((parent: parent, items: [std]))
+            }
+        }
+
+        for group in groupedByParent {
+            let targetPaneID: UUID?
+            if let existingTab = state.tabs.first(where: {
+                $0.activePane?.currentURL.standardizedFileURL.path == group.parent.path
+            }) {
+                state.selectTab(id: existingTab.id)
+                targetPaneID = existingTab.activePane?.id
+            } else {
+                let tab = state.addTab(url: group.parent)
+                targetPaneID = tab.activePane?.id
+            }
+            if let targetPaneID {
+                reloadAndSelect(urls: group.items, inPane: targetPaneID, directory: group.parent)
             }
         }
     }
@@ -2132,10 +2577,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         CATransaction.commit()
         isApplyingRightPanelLayout = false
+        syncBarColumnSplitMetrics()
         if !visible {
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
         syncToolbarAndStatus()
+    }
+
+    @discardableResult
+    public func focusActivePaneFromSidebar() -> Bool {
+        guard let activePV = workspaceGrid.activePaneView(for: state.activeTab) else { return false }
+        activePV.browserView.focusContentView(selectFirstIfEmpty: true)
+        sidebarView.refreshFocusAppearance()
+        workspaceGrid.refreshWindowFocusState()
+        return true
+    }
+
+    @discardableResult
+    public func focusSidebarFromActivePane() -> Bool {
+        guard sidebarVisible,
+              !sidebarView.isHidden,
+              !mainSplitView.isSubviewCollapsed(sidebarView) else {
+            return false
+        }
+        let focused = sidebarView.focusOutline()
+        workspaceGrid.refreshWindowFocusState()
+        return focused
     }
 
     private func restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: Bool) {
@@ -2173,12 +2640,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func toggleStashShelf() {
-        setStashVisible(!stashVisible)
+        let next = !stashVisible
+        stashOpenedByAutoDetect = false
+        stashShelf.cancelAutoHideCountdown()
+        if next {
+            state.touchStashInteraction()
+        }
+        setStashVisible(next)
     }
 
     private func setStashVisible(_ visible: Bool) {
         stashVisible = visible
         layoutWindowSubtree()
+        if visible {
+            stashShelf.layoutSubtreeIfNeeded()
+        }
         syncToolbarAndStatus()
     }
 
@@ -2327,7 +2803,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 选择与 Quick Look
 
     private func handleSelectionChanged(paneID: UUID, entries: [FileEntry]) {
-        state.updatePane(id: paneID) { $0.selection = Set(entries.map(\.url)) }
+        state.updatePane(id: paneID) {
+            $0.selection = Set(entries.map(\.url))
+            $0.resolvedSelectedEntries = entries
+        }
         if paneID == state.activePane?.id {
             previewPanel.setEntries(entries)
             syncStatusBarOnly()
@@ -2396,6 +2875,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.closeTab(id: id)
         reloadAllVisiblePanes()
         syncWorkspace()
+        restoreActivePaneFirstResponder()
+    }
+
+    private func restoreActivePaneFirstResponder() {
+        if let activePV = workspaceGrid.activePaneView(for: state.activeTab) {
+            window?.makeFirstResponder(activePV.browserView)
+        }
     }
 
     public func reopenClosedTab() {
@@ -2745,11 +3231,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func moveToTrash() {
+    public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) {
         if let pane = state.activePane,
            let cloudID = pane.activeCloudAccountID,
            let account = state.cloudAccount(id: cloudID) {
-            let sel = activeSelection
+            let sel = overrideEntries ?? activeSelection
             guard !sel.isEmpty else { return }
             trashCloudEntries(sel, account: account, paneID: pane.id)
             return
@@ -2758,7 +3244,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             deleteRemoteEntry()
             return
         }
-        let sel = activeSelection
+        let sel = overrideEntries ?? activeSelection
         guard !sel.isEmpty else { return }
         if state.settings.confirmDelete {
             let alert = NSAlert()
@@ -2774,9 +3260,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
             }
             state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success)
+            let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
+            if let pid = state.activePane?.id {
+                state.updatePane(id: pid) {
+                    $0.selection = []
+                    $0.resolvedSelectedEntries = []
+                }
+            }
+            for dir in parentDirs {
+                reloadVisiblePanesMatching(url: dir)
+            }
             refresh()
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
+            let errAlert = NSAlert()
+            errAlert.alertStyle = .warning
+            errAlert.messageText = "移到废纸篓失败"
+            errAlert.informativeText = err.message
+            errAlert.runModal()
         }
     }
 
@@ -2805,11 +3306,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func deleteDirectly() {
+    public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) {
         if let pane = state.activePane,
            let cloudID = pane.activeCloudAccountID,
            let account = state.cloudAccount(id: cloudID) {
-            let sel = activeSelection
+            let sel = overrideEntries ?? activeSelection
             guard !sel.isEmpty else { return }
             deleteCloudEntriesPermanently(sel, account: account, paneID: pane.id)
             return
@@ -2818,7 +3319,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             deleteRemoteEntry()
             return
         }
-        let sel = activeSelection
+        let sel = overrideEntries ?? activeSelection
         guard !sel.isEmpty else { return }
         let alert = NSAlert()
         alert.alertStyle = .critical
@@ -2830,9 +3331,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         switch FileService.delete(sel, directly: true) {
         case .success:
             state.setStatus("已永久删除 \(sel.count) 项", severity: .success)
+            let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
+            if let pid = state.activePane?.id {
+                state.updatePane(id: pid) {
+                    $0.selection = []
+                    $0.resolvedSelectedEntries = []
+                }
+            }
+            for dir in parentDirs {
+                reloadVisiblePanesMatching(url: dir)
+            }
             refresh()
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
+            let errAlert = NSAlert()
+            errAlert.alertStyle = .warning
+            errAlert.messageText = "永久删除失败"
+            errAlert.informativeText = err.message
+            errAlert.runModal()
         }
     }
 
@@ -3191,6 +3707,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: pid) { p in
                     p.isSearching = true
                     p.searchQuery = "tag:\(node.title)"
+                    p.selection = []
+                    p.resolvedSelectedEntries = []
                     p.entries = sorted
                 }
                 self.syncWorkspace()
@@ -3248,6 +3766,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     var resultCount = 0
                     self.state.updatePane(id: paneID) { p in
                         p.currentURL = url
+                        p.selection = []
+                        p.resolvedSelectedEntries = []
                         p.activeServerID = config.id
                         p.remotePath = path
                         p.activeCloudAccountID = nil
@@ -3620,6 +4140,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 上下文菜单分派
 
     private func buildContextMenu(for entries: [FileEntry], paneID: UUID) -> NSMenu {
+        contextMenuTarget = (paneID, entries)
         let tab = state.activeTab
         let pane = tab?.panes.first(where: { $0.id == paneID })
         let hasOther = (tab?.layout.paneCount ?? 1) > 1
@@ -3636,8 +4157,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func handleContextAction(_ action: FileContextMenu.ContextAction) {
-        guard let pid = state.activePane?.id else { return }
-        let sel = activeSelection
+        let targetCtx = contextMenuTarget
+        contextMenuTarget = nil
+        if let targetPaneID = targetCtx?.paneID {
+            state.setActivePane(id: targetPaneID)
+        }
+        guard let pid = targetCtx?.paneID ?? state.activePane?.id else { return }
+        let sel = (targetCtx?.entries.isEmpty == false) ? (targetCtx?.entries ?? []) : activeSelection
         switch action {
         case .open:
             openSelectedEntries(inPane: pid, entries: sel)
@@ -3645,6 +4171,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showPackageContents(for: sel.first)
         case .showOriginal:
             showOriginal(for: sel.first)
+        case .installToApplications:
+            installPackages(at: sel.map(\.url))
         case .openWithOther:
             openSelectedWithOtherApp()
         case .openInNewTab:
@@ -3747,12 +4275,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             NSPasteboard.general.setString(text, forType: .string)
             state.setStatus("已复制路径", severity: .success)
         case .revealInFinder:
-            NSWorkspace.shared.activateFileViewerSelecting(sel.map(\.url))
+            DefaultFileManagerService.shared.revealInFinder(sel.map(\.url))
         case .share:
             shareSelected()
         case .showInfo: showInfoDialog()
-        case .moveToTrash: moveToTrash()
-        case .deleteDirectly: deleteDirectly()
+        case .moveToTrash: moveToTrash(entries: sel)
+        case .deleteDirectly: deleteDirectly(entries: sel)
         case .emptyTrash: emptyTrash()
         case .refresh: refresh()
         case .addBookmark:
@@ -3826,6 +4354,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     for: dir,
                     shell: state.settings.embeddedTerminalShell,
                     fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                    fontFamily: state.settings.terminalFontFamily,
                     forceChangeDirectory: false
                 )
             } else {
@@ -3885,6 +4414,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             for: resolvedDir,
             shell: state.settings.embeddedTerminalShell,
             fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+            fontFamily: state.settings.terminalFontFamily,
             forceChangeDirectory: true
         )
         terminalPanel.focusTerminal()
@@ -4154,16 +4684,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "rotateLeft": transformSelectedImages(.rotateLeft90)
             case "rotateRight": transformSelectedImages(.rotateRight90)
             case "toggleStash": toggleStashShelf()
+            case "toggleAutoStash": toggleAutoStashNewItems()
+            case "smartClassifyStash": presentSmartClassifyStash()
+            case "installSelectedPackages": installSelectedPackages()
             case "toggleSidebar": toggleSidebar()
             case "togglePreview": togglePreview()
             case "toggleHidden": state.toggleShowHiddenFiles()
             case "connectServer": showConnectServer()
             case "connectCloudDrive": openConnectCloudDrive()
             case "ejectActiveVolume": ejectActiveVolume()
+            case "ejectAllAppDiskImages": ejectAllAppDiskImages()
             case "showTasks": showTaskList()
             case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
             case "saveWorkspace": promptSaveWorkspace()
             case "openPrefs": showPreferences()
+            case "openDefaultFileManagerPrefs": showPreferences(category: 2)
             case "openTerminal": invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true)
             case "toggleRightTerminal": toggleRightTerminal()
             case "openExternalTerminal": openExternalTerminal()
@@ -4437,19 +4972,273 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
+    public func toggleBottomAIPanel(_ targetMode: BottomAIPanelMode) {
+        if bottomAIPanelVisible && bottomAIPanel.mode == targetMode {
+            hideBottomAIPanel()
+        } else {
+            openBottomAIPanel(targetMode)
+        }
+    }
+
+    public func openBottomAIPanel(_ targetMode: BottomAIPanelMode) {
+        switch targetMode {
+        case .inbox:
+            showAutoInbox()
+        case .dedupe:
+            showDedupeStudio()
+        case .timeline:
+            showTransactionTimeline()
+        }
+    }
+
+    public func hideBottomAIPanel() {
+        guard bottomAIPanelVisible else { return }
+        cancelBottomAIPanelAnimation()
+        pendingBottomAICollapse = false
+        bottomAIPanel.setCollapsePreviewActive(false)
+        bottomAIPanelVisible = false
+        let startH = bottomAIPanel.bounds.height > 0
+            ? bottomAIPanel.bounds.height
+            : min(maxBottomAIPanelHeight(), max(BottomAIPanelView.minHeight, CGFloat(state.settings.bottomAIPanelHeight)))
+        animateBottomAIPanel(
+            from: startH,
+            to: 0,
+            startAlpha: bottomAIPanel.alphaValue,
+            targetAlpha: 0.0,
+            hidingOnComplete: true,
+            animated: true
+        )
+        syncStatusBarOnly()
+        syncBottomAIPanelDirectoryContext()
+        if let activePV = workspaceGrid.activePaneView(for: state.activeTab) {
+            window?.makeFirstResponder(activePV.browserView)
+        }
+    }
+
+    public func toggleBottomAIPanelExpanded() {
+        guard bottomAIPanelVisible else { return }
+        let maxH = maxBottomAIPanelHeight()
+        let expandedTarget = min(maxH, max(360, round(maxH * 0.80)))
+        let currentH = liveBottomAIPanelHeight
+            ?? (bottomAIPanel.bounds.height > 0 ? bottomAIPanel.bounds.height : CGFloat(state.settings.bottomAIPanelHeight))
+
+        let targetH: CGFloat
+        if isBottomAIPanelExpanded || currentH >= expandedTarget - 16 {
+            let fallback = (lastNonExpandedBottomAIHeight >= BottomAIPanelView.minHeight && lastNonExpandedBottomAIHeight < expandedTarget - 20)
+                ? lastNonExpandedBottomAIHeight
+                : BottomAIPanelView.defaultHeight
+            targetH = min(maxH, max(BottomAIPanelView.minHeight, round(fallback)))
+            isBottomAIPanelExpanded = false
+        } else {
+            lastNonExpandedBottomAIHeight = min(maxH, max(BottomAIPanelView.minHeight, round(currentH)))
+            targetH = expandedTarget
+            isBottomAIPanelExpanded = true
+        }
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+        state.updateSettings { $0.bottomAIPanelHeight = Double(targetH) }
+        animateBottomAIPanel(
+            from: currentH,
+            to: targetH,
+            startAlpha: 1.0,
+            targetAlpha: 1.0,
+            hidingOnComplete: false,
+            animated: true
+        )
+    }
+
+    public func simulateBottomAIPanelResizeForTesting(proposedHeight: CGFloat, ended: Bool) {
+        handleBottomAIPanelResize(proposedHeight: proposedHeight, ended: ended)
+    }
+
+    private func presentBottomAIPanel(mode: BottomAIPanelMode, contextText: String = "") {
+        let wasVisible = bottomAIPanelVisible
+        let wasAnimatingH = bottomAIAnimState != nil ? (liveBottomAIPanelHeight ?? 0) : 0
+        cancelBottomAIPanelAnimation()
+        pendingBottomAICollapse = false
+        bottomAIPanel.setCollapsePreviewActive(false)
+        bottomAIPanel.updatePendingInboxCount(state.cachedPendingInboxCount)
+        bottomAIPanel.setContextText(contextText)
+        bottomAIPanel.setMode(mode, notify: false)
+        if state.settings.bottomAIPanelMode != mode {
+            state.updateSettings { $0.bottomAIPanelMode = mode }
+        }
+        if !wasVisible {
+            bottomAIPanelVisible = true
+        }
+        let maxH = maxBottomAIPanelHeight()
+        let targetH = min(maxH, max(BottomAIPanelView.minHeight, CGFloat(state.settings.bottomAIPanelHeight)))
+        updateBottomAIExpandedFlag(for: targetH, maxH: maxH)
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+        if !wasVisible {
+            animateBottomAIPanel(
+                from: wasAnimatingH,
+                to: targetH,
+                startAlpha: wasAnimatingH > 0 ? bottomAIPanel.alphaValue : 0.25,
+                targetAlpha: 1.0,
+                hidingOnComplete: false,
+                animated: true
+            )
+        } else {
+            liveBottomAIPanelHeight = nil
+            bottomAIPanel.alphaValue = 1.0
+            layoutRightColumn()
+            bottomAIPanel.layoutSubtreeIfNeeded()
+        }
+        syncStatusBarOnly()
+        syncBottomAIPanelDirectoryContext()
+    }
+
+    private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat) {
+        let expandedTarget = min(maxH, max(360, round(maxH * 0.80)))
+        isBottomAIPanelExpanded = (expandedTarget > BottomAIPanelView.defaultHeight + 24) && (height >= expandedTarget - 16)
+        if !isBottomAIPanelExpanded {
+            lastNonExpandedBottomAIHeight = height
+        }
+        bottomAIPanel.setExpandedState(isBottomAIPanelExpanded)
+    }
+
+    private func cancelBottomAIPanelAnimation() {
+        bottomAIAnimTimer?.cancel()
+        bottomAIAnimTimer = nil
+        bottomAIAnimState = nil
+    }
+
+    private func commitBottomAIPanelAnimation(hidingOnComplete: Bool) {
+        cancelBottomAIPanelAnimation()
+        liveBottomAIPanelHeight = nil
+        bottomAIPanel.alphaValue = 1.0
+        if hidingOnComplete {
+            bottomAIPanelVisible = false
+        }
+        layoutRightColumn()
+        if !hidingOnComplete {
+            bottomAIPanel.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func stepBottomAIPanelAnimation() {
+        guard let anim = bottomAIAnimState else {
+            cancelBottomAIPanelAnimation()
+            return
+        }
+        let elapsed = Date().timeIntervalSince(anim.startDate)
+        let progress = min(1.0, elapsed / anim.duration)
+        if progress >= 1.0 {
+            commitBottomAIPanelAnimation(hidingOnComplete: anim.hidingOnComplete)
+            return
+        }
+        let eased = CGFloat(1.0 - pow(1.0 - progress, 3.0))
+        liveBottomAIPanelHeight = anim.startH + (anim.targetH - anim.startH) * eased
+        bottomAIPanel.alphaValue = anim.startAlpha + (anim.targetAlpha - anim.startAlpha) * eased
+        layoutRightColumn()
+    }
+
+    private func animateBottomAIPanel(
+        from startH: CGFloat,
+        to targetH: CGFloat,
+        startAlpha: CGFloat,
+        targetAlpha: CGFloat,
+        hidingOnComplete: Bool,
+        animated: Bool
+    ) {
+        cancelBottomAIPanelAnimation()
+        let dur = animated ? state.settings.motionSpeed.effectiveDuration : 0
+        if dur <= 0 || window?.isVisible != true || abs(targetH - startH) <= 1.0 {
+            commitBottomAIPanelAnimation(hidingOnComplete: hidingOnComplete)
+            return
+        }
+        let animDuration = min(0.22, max(0.14, dur))
+        liveBottomAIPanelHeight = startH
+        bottomAIPanel.alphaValue = startAlpha
+        bottomAIAnimState = (
+            startDate: Date(),
+            duration: animDuration,
+            startH: startH,
+            targetH: targetH,
+            startAlpha: startAlpha,
+            targetAlpha: targetAlpha,
+            hidingOnComplete: hidingOnComplete
+        )
+        layoutRightColumn()
+        let timer = DispatchSource.makeTimerSource(flags: [], queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.stepBottomAIPanelAnimation()
+            }
+        }
+        bottomAIAnimTimer = timer
+        timer.resume()
+    }
+
+    private func handleBottomAIPanelResize(proposedHeight: CGFloat, ended: Bool) {
+        guard bottomAIPanelVisible else { return }
+        cancelBottomAIPanelAnimation()
+        let maxAIH = maxBottomAIPanelHeight()
+
+        if !ended {
+            if proposedHeight < BottomAIPanelView.collapseThresholdHeight {
+                pendingBottomAICollapse = true
+                liveBottomAIPanelHeight = BottomAIPanelView.minHeight
+                bottomAIPanel.setCollapsePreviewActive(true)
+            } else {
+                pendingBottomAICollapse = false
+                bottomAIPanel.setCollapsePreviewActive(false)
+                let clamped = min(maxAIH, max(BottomAIPanelView.minHeight, round(proposedHeight)))
+                liveBottomAIPanelHeight = clamped
+            }
+            layoutRightColumn()
+            return
+        }
+
+        bottomAIPanel.setCollapsePreviewActive(false)
+        if pendingBottomAICollapse || proposedHeight < BottomAIPanelView.collapseThresholdHeight {
+            pendingBottomAICollapse = false
+            liveBottomAIPanelHeight = nil
+            hideBottomAIPanel()
+            return
+        }
+        let clamped = min(maxAIH, max(BottomAIPanelView.minHeight, round(proposedHeight)))
+        liveBottomAIPanelHeight = nil
+        updateBottomAIExpandedFlag(for: clamped, maxH: maxAIH)
+        state.updateSettings { $0.bottomAIPanelHeight = Double(clamped) }
+        layoutRightColumn()
+    }
+
+    private func syncBottomAIPanelDirectoryContext() {
+        guard bottomAIPanelVisible,
+              bottomAIPanel.mode == .dedupe,
+              let activeDir = state.activePane?.currentURL,
+              activeDir.isFileURL else {
+            dedupeWindow?.setPendingDirectoryHint(nil)
+            return
+        }
+        dedupeWindow?.setPendingDirectoryHint(activeDir)
+    }
+
     public func showTransactionTimeline() {
         guard let journal = state.aiCoordinator.journal else {
             state.setStatus("事务日志尚未初始化", severity: .error)
             return
         }
-        let ctrl = TransactionTimelineWindowController(journal: journal)
-        ctrl.onRolledBack = { [weak self] msg in
-            self?.state.setStatus(msg, severity: .success)
-            self?.refresh()
+        if let existing = timelineWindow {
+            existing.reload()
+            bottomAIPanel.mountContentView(existing.rootView, for: .timeline)
+            bottomAIPanel.mountHeaderAccessory(existing.embeddedHeaderAccessoryView, for: .timeline)
+        } else {
+            let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+            ctrl.onRolledBack = { [weak self] msg in
+                self?.state.setStatus(msg, severity: .success)
+                self?.refresh()
+            }
+            ctrl.onRequestClose = { [weak self] in
+                self?.hideBottomAIPanel()
+            }
+            timelineWindow = ctrl
+            bottomAIPanel.mountContentView(ctrl.rootView, for: .timeline)
+            bottomAIPanel.mountHeaderAccessory(ctrl.embeddedHeaderAccessoryView, for: .timeline)
         }
-        timelineWindow = ctrl
-        ctrl.showWindow(nil)
-        ctrl.window?.makeKeyAndOrderFront(nil)
+        presentBottomAIPanel(mode: .timeline)
     }
 
     public func promptAIOrganizeActiveFolder() {
@@ -4487,13 +5276,39 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func showDedupeStudio(directory: URL? = nil, precomputedGroups: [DuplicateGroup]? = nil) {
         guard let dir = directory ?? state.activePane?.currentURL else { return }
-        let ctrl = DedupeStudioWindowController(directory: dir, precomputedGroups: precomputedGroups)
-        ctrl.onProposePlan = { [weak self] plan in
-            self?.presentGhostDiff(for: plan)
+        if let existing = dedupeWindow {
+            existing.setDirectory(dir, precomputedGroups: precomputedGroups, rescan: precomputedGroups == nil)
+            bottomAIPanel.mountContentView(existing.rootView, for: .dedupe)
+            bottomAIPanel.mountHeaderAccessory(existing.embeddedHeaderAccessoryView, for: .dedupe)
+        } else {
+            let ctrl = DedupeStudioWindowController(directory: dir, precomputedGroups: precomputedGroups, embedded: true)
+            ctrl.onProposePlan = { [weak self] plan in
+                self?.presentGhostDiff(for: plan) {
+                    self?.timelineWindow?.reload()
+                }
+            }
+            ctrl.onRevealURL = { [weak self] url in
+                guard let self, let pane = self.state.activePane else { return }
+                let parent = url.deletingLastPathComponent()
+                if pane.currentURL.standardizedFileURL.path != parent.standardizedFileURL.path {
+                    self.navigatePane(pane.id, to: parent)
+                }
+                let sel: Set<URL> = [url]
+                self.state.updatePane(id: pane.id) { $0.selection = sel }
+                self.workspaceGrid.paneView(for: pane.id)?.browserView.selectURLs(sel)
+                self.syncWorkspace()
+            }
+            ctrl.onSwitchToActiveDirectory = { [weak self] nextDir in
+                self?.showDedupeStudio(directory: nextDir)
+            }
+            ctrl.onRequestClose = { [weak self] in
+                self?.hideBottomAIPanel()
+            }
+            dedupeWindow = ctrl
+            bottomAIPanel.mountContentView(ctrl.rootView, for: .dedupe)
+            bottomAIPanel.mountHeaderAccessory(ctrl.embeddedHeaderAccessoryView, for: .dedupe)
         }
-        dedupeWindow = ctrl
-        ctrl.showWindow(nil)
-        ctrl.window?.makeKeyAndOrderFront(nil)
+        presentBottomAIPanel(mode: .dedupe)
     }
 
     public func showAutoInbox(tabIndex: Int = 0) {
@@ -4501,35 +5316,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("自动收件箱引擎尚未就绪", severity: .error)
             return
         }
-        let ctrl = AutoInboxRulesWindowController(engine: engine)
-        ctrl.switchTab(tabIndex)
-        ctrl.onProposePlan = { [weak self] plan in
-            self?.presentGhostDiff(for: plan)
-        }
-        ctrl.onProposePendingPlan = { [weak self, weak engine] plan, itemIDs in
-            self?.presentGhostDiff(for: plan) {
-                guard let self, let engine else { return }
-                for id in itemIDs {
-                    try? engine.dismissPendingItem(id: id)
+        if let existing = autoInboxWindow {
+            existing.reloadData()
+            existing.switchTab(tabIndex)
+            bottomAIPanel.mountContentView(existing.rootView, for: .inbox)
+            bottomAIPanel.mountHeaderAccessory(existing.embeddedHeaderAccessoryView, for: .inbox)
+        } else {
+            let ctrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
+            ctrl.switchTab(tabIndex)
+            ctrl.onProposePlan = { [weak self] plan in
+                self?.presentGhostDiff(for: plan) {
+                    self?.timelineWindow?.reload()
                 }
-                self.state.cachedPendingInboxCount = engine.pendingCount()
-                self.autoInboxWindow?.reloadData()
             }
+            ctrl.onProposePendingPlan = { [weak self, weak engine] plan, itemIDs in
+                self?.presentGhostDiff(for: plan) {
+                    guard let self, let engine else { return }
+                    for id in itemIDs {
+                        try? engine.dismissPendingItem(id: id)
+                    }
+                    self.state.cachedPendingInboxCount = engine.pendingCount()
+                    self.autoInboxWindow?.reloadData()
+                    self.timelineWindow?.reload()
+                }
+            }
+            ctrl.onPendingChanged = { [weak self] in
+                guard let self else { return }
+                self.state.cachedPendingInboxCount = engine.pendingCount()
+                self.state.aiCoordinator.refreshAutoInboxWatchers(settings: self.state.settings.ai)
+            }
+            ctrl.onRequestClose = { [weak self] in
+                self?.hideBottomAIPanel()
+            }
+            autoInboxWindow = ctrl
+            bottomAIPanel.mountContentView(ctrl.rootView, for: .inbox)
+            bottomAIPanel.mountHeaderAccessory(ctrl.embeddedHeaderAccessoryView, for: .inbox)
         }
-        ctrl.onPendingChanged = { [weak self] in
-            guard let self else { return }
-            self.state.cachedPendingInboxCount = engine.pendingCount()
-            self.state.aiCoordinator.refreshAutoInboxWatchers(settings: self.state.settings.ai)
-        }
-        ctrl.onUserDidMove = { [weak self] in
-            guard let self, !self.isRepositioningDockedDialog else { return }
-            self.autoInboxDockedToMainWindow = false
-        }
-        autoInboxWindow = ctrl
-        autoInboxDockedToMainWindow = true
-        positionDockedWindow(ctrl.window)
-        ctrl.showWindow(nil)
-        ctrl.window?.makeKeyAndOrderFront(nil)
+        presentBottomAIPanel(mode: .inbox)
     }
 
     public func findSimilarForSelection() {
@@ -4592,12 +5415,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 工作区切换、布局记忆与变动恢复
 
     public func captureCurrentWindowLayout() -> WorkspaceWindowLayout {
-        let savedSidebarW: Double = (sidebarVisible && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+        let rawSidebarW: Double = (sidebarVisible && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width)
             : state.settings.sidebarWidth
-        let savedPreviewW: Double = (previewVisible && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+        let savedSidebarW = max(Double(DesignTokens.sidebarMinWidth), min(Double(DesignTokens.sidebarMaxWidth), rawSidebarW))
+        let rawPreviewW: Double = (previewVisible && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
             ? Double(rightPanelContainer.bounds.width)
             : state.settings.previewWidth
+        let savedPreviewW = max(Double(DesignTokens.previewMinWidth), min(Double(DesignTokens.previewMaxWidth), rawPreviewW))
         let activeTabIdx = state.activeTabIndex ?? 0
         let frame = (window != nil && !(window!.styleMask.contains(.fullScreen)))
             ? SavedWindowFrame(rect: window!.frame)
@@ -4685,6 +5510,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             contentSplitView.layoutSubtreeIfNeeded()
         }
         isApplyingRightPanelLayout = false
+        syncBarColumnSplitMetrics()
         layoutWorkspaceSwitcher()
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         syncSidebarZoomButton()
@@ -4695,6 +5521,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     for: dir,
                     shell: state.settings.embeddedTerminalShell,
                     fontSize: CGFloat(state.settings.embeddedTerminalFontSize),
+                    fontFamily: state.settings.terminalFontFamily,
                     forceChangeDirectory: false
                 )
             } else {
@@ -4986,6 +5813,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.searchQuery = ""
                 p.entries = []
                 p.selection = []
+                p.resolvedSelectedEntries = []
             }
             syncTabBar()
             syncWorkspace()
@@ -5010,6 +5838,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.searchQuery = ""
                 p.entries = []
                 p.selection = []
+                p.resolvedSelectedEntries = []
             }
             syncTabBar()
             syncWorkspace()
@@ -5055,6 +5884,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.isSearching = false
             p.searchQuery = ""
             p.selection = []
+            p.resolvedSelectedEntries = []
         }
 
         if !fromSync {
@@ -5685,6 +6515,360 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         ejectVolume(at: matched.url)
+    }
+
+    // MARK: - 自动化：自动暂存架 / 安装包自动安装 / 一键推出临时磁盘镜像
+
+    public func syncAutoStashService(forceStartInTests: Bool = false) {
+        autoStashService.onNewEntriesReady = { [weak self] entries in
+            guard let self, self.state.settings.autoStashNewItems, !entries.isEmpty else { return }
+            let existingIDs = Set(self.state.stashEntries.map(\.id))
+            let fresh = entries.filter { !existingIDs.contains($0.id) }
+            guard !fresh.isEmpty else { return }
+            let shouldAutoCountdown = !self.stashVisible
+                || self.stashShelf.countdownState != .inactive
+                || self.stashOpenedByAutoDetect
+            // 自动弹出暂存架即作为无打扰提醒，不额外覆写状态栏通知
+            self.state.addToStash(fresh, origin: .autoDetected, silent: true)
+            if shouldAutoCountdown {
+                self.stashOpenedByAutoDetect = true
+                let hideSeconds = TimeInterval(self.state.settings.stashAutoHideSeconds)
+                if hideSeconds > 0 {
+                    self.stashShelf.startAutoHideCountdown(seconds: hideSeconds)
+                }
+            }
+        }
+        autoStashService.onNewURLsDetected = { [weak self] urls in
+            guard let self, self.state.settings.autoInstallAppPackages else { return }
+            let dmgs = urls.filter { AppInstallerService.isInstallableDiskImage($0) }
+            guard !dmgs.isEmpty else { return }
+            self.installPackages(at: dmgs, autoTriggered: true)
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        let skipLiveWatcher = !forceStartInTests && (env["GOTOO_SNAPSHOT"] != nil || env["XCTestConfigurationFilePath"] != nil)
+        let shouldWatch = state.settings.autoStashNewItems || state.settings.autoInstallAppPackages
+        if shouldWatch && !skipLiveWatcher {
+            autoStashService.configure(enabled: true, directoryPaths: state.settings.autoStashDirectories)
+        } else {
+            autoStashService.stop()
+        }
+    }
+
+    private func startStashExpiryLoopIfNeeded() {
+        stashExpiryTask?.cancel()
+        stashExpiryTask = nil
+        let env = ProcessInfo.processInfo.environment
+        guard env["GOTOO_SNAPSHOT"] == nil, env["XCTestConfigurationFilePath"] == nil else { return }
+        stashExpiryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, let self else { break }
+                self.pruneExpiredStashAndHideIfEmpty()
+            }
+        }
+    }
+
+    @discardableResult
+    public func pruneExpiredStashAndHideIfEmpty(now: Date = Date(), maxAge: TimeInterval? = nil) -> Int {
+        let removed = state.pruneExpiredStashItems(now: now, maxAge: maxAge)
+        if state.stashItems.isEmpty && stashVisible {
+            stashOpenedByAutoDetect = false
+            stashShelf.cancelAutoHideCountdown()
+            setStashVisible(false)
+        }
+        return removed
+    }
+
+    public func presentStashItemsPopover(anchoredTo anchorView: NSView? = nil) {
+        let items = state.stashItems
+        guard !items.isEmpty else {
+            state.setStatus("暂存架为空", severity: .info)
+            return
+        }
+        stashItemsPopover?.performClose(nil)
+        let pop = NSPopover()
+        pop.behavior = .transient
+        let vc = StashItemsPopoverController(
+            items: items,
+            expireMinutes: state.settings.stashAutoExpireMinutes,
+            onRemoveItem: { [weak self] id in
+                self?.state.removeFromStash(id: id)
+            },
+            onRevealItem: { [weak self] entry in
+                guard let self else { return }
+                let dir = entry.isDirectory && !entry.isPackage ? entry.url : entry.url.deletingLastPathComponent()
+                self.navigate(to: dir)
+                if let pid = self.state.activePane?.id {
+                    self.reloadAndSelect(urls: [entry.url], inPane: pid, directory: dir)
+                }
+            },
+            onClearAll: { [weak self] in
+                self?.state.clearStash()
+            },
+            onClose: { [weak pop] in
+                pop?.performClose(nil)
+            }
+        )
+        pop.contentViewController = vc
+        stashItemsPopover = pop
+        let targetView = anchorView ?? stashShelf
+        pop.show(relativeTo: targetView.bounds, of: targetView, preferredEdge: .maxY)
+    }
+
+    public func presentSmartClassifyStash(anchoredTo anchorView: NSView? = nil) {
+        let entries = state.stashEntries
+        guard !entries.isEmpty else {
+            state.setStatus("暂存架当前没有可分类的项目", severity: .info)
+            return
+        }
+        stashOpenedByAutoDetect = false
+        stashShelf.cancelAutoHideCountdown()
+        state.touchStashInteraction()
+        if !stashVisible {
+            setStashVisible(true)
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+            let summaries = await self.state.aiCoordinator.buildContextSummaries(urls: localURLs)
+            var ocrByPath: [String: String] = [:]
+            for s in summaries {
+                if let snippet = s.ocrSnippet, !snippet.isEmpty {
+                    ocrByPath[URL(fileURLWithPath: s.path).standardizedFileURL.path] = snippet
+                }
+            }
+            let watchRules = (try? self.state.aiCoordinator.inboxEngine?.listRules()) ?? []
+            let activeDir = (self.state.activePane?.currentURL.isFileURL == true) ? self.state.activePane?.currentURL : nil
+            let suggestions = self.stashSmartClassifier.suggestDestinations(
+                for: entries,
+                scope: self.state.settings.stashSmartClassifyScope,
+                activeDirectory: activeDir,
+                bookmarks: self.state.settings.bookmarks,
+                watchRules: watchRules,
+                ocrSnippetsByPath: ocrByPath
+            )
+            guard !suggestions.isEmpty else {
+                self.state.setStatus("暂存架中没有可移动的本地文件", severity: .info)
+                return
+            }
+
+            self.stashSmartClassifyPopover?.performClose(nil)
+            let pop = NSPopover()
+            pop.behavior = .transient
+            let vc = StashSmartClassifyPopoverController(
+                suggestions: suggestions,
+                onConfirm: { [weak self, weak pop] chosen in
+                    pop?.performClose(nil)
+                    Task { @MainActor in
+                        await self?.executeSmartClassifySuggestions(chosen)
+                    }
+                },
+                onOpenGhostDiff: { [weak self, weak pop] chosen in
+                    pop?.performClose(nil)
+                    guard let self else { return }
+                    let plan = self.stashSmartClassifier.buildActionPlan(from: chosen)
+                    self.presentGhostDiff(for: plan) { [weak self] in
+                        guard let self else { return }
+                        let fm = FileManager.default
+                        for s in chosen where !fm.fileExists(atPath: s.entry.url.path) {
+                            self.state.removeFromStash(id: s.entry.id)
+                        }
+                    }
+                },
+                onCancel: { [weak pop] in
+                    pop?.performClose(nil)
+                }
+            )
+            pop.contentViewController = vc
+            self.stashSmartClassifyPopover = pop
+            let targetView = anchorView ?? self.stashShelf
+            pop.show(relativeTo: targetView.bounds, of: targetView, preferredEdge: .maxY)
+        }
+    }
+
+    @discardableResult
+    public func executeSmartClassifySuggestions(_ suggestions: [StashMoveSuggestion]) async -> Int {
+        let selected = suggestions.filter(\.isSelected)
+        guard !selected.isEmpty else { return 0 }
+
+        var processedCount = 0
+        let installItems = selected.filter(\.isInstallAction)
+        if !installItems.isEmpty {
+            let installResults = await installPackagesAsync(at: installItems.map(\.entry.url), autoTriggered: false)
+            for (item, res) in zip(installItems, installResults) where res.succeeded {
+                state.removeFromStash(id: item.entry.id)
+                processedCount += 1
+            }
+        }
+
+        let moveItems = selected.filter { !$0.isInstallAction }
+        if !moveItems.isEmpty {
+            let rawPlan = stashSmartClassifier.buildActionPlan(from: moveItems)
+            let validated = PrivacyGuard.validatePlan(rawPlan, settings: state.settings.ai)
+            if !validated.operations.isEmpty {
+                let journal = state.aiCoordinator.journal
+                let aiSettings = state.settings.ai
+                let report = await Task.detached(priority: .userInitiated) {
+                    AIPlanExecutor.execute(plan: validated, journal: journal, settings: aiSettings)
+                }.value
+
+                let fm = FileManager.default
+                for item in moveItems where !fm.fileExists(atPath: item.entry.url.path) {
+                    state.removeFromStash(id: item.entry.id)
+                }
+                processedCount += report.succeededCount
+                if report.errors.isEmpty {
+                    state.setStatus("已智能归类移动 \(processedCount) 项（支持 ⌘Z 撤回）", severity: .success)
+                } else {
+                    state.setStatus("已归类 \(processedCount) 项，\(report.errors.count) 项失败", severity: .error)
+                }
+            } else {
+                state.setStatus("所选项目已在建议目录或受隐私保护策略跳过", severity: .info)
+            }
+        }
+
+        if state.stashItems.isEmpty && stashVisible {
+            stashOpenedByAutoDetect = false
+            stashShelf.cancelAutoHideCountdown()
+            setStashVisible(false)
+        }
+        reloadAllVisiblePanes()
+        return processedCount
+    }
+
+    public func setAutoStashNewItems(_ enabled: Bool) {
+        if state.settings.autoStashNewItems != enabled {
+            state.updateSettings { $0.autoStashNewItems = enabled }
+        } else {
+            stashShelf.setAutoStashEnabled(enabled)
+            syncAutoStashService()
+        }
+        let dirsDesc: String
+        if state.settings.autoStashDirectories.isEmpty {
+            dirsDesc = "下载目录"
+        } else {
+            dirsDesc = state.settings.autoStashDirectories
+                .map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).lastPathComponent }
+                .joined(separator: "、")
+        }
+        state.setStatus(
+            enabled ? "已开启自动收入暂存架（监控：\(dirsDesc)）" : "已关闭新内容自动进入暂存架",
+            severity: .info
+        )
+    }
+
+    public func toggleAutoStashNewItems() {
+        setAutoStashNewItems(!state.settings.autoStashNewItems)
+    }
+
+    public func installSelectedPackages() {
+        let urls = activeSelection
+            .filter { !$0.isRemote && $0.url.isFileURL }
+            .map(\.url)
+        installPackages(at: urls, autoTriggered: false)
+    }
+
+    public func installPackages(at urls: [URL], autoTriggered: Bool = false) {
+        Task { @MainActor [weak self] in
+            _ = await self?.installPackagesAsync(at: urls, autoTriggered: autoTriggered)
+        }
+    }
+
+    @discardableResult
+    public func installPackagesAsync(at urls: [URL], autoTriggered: Bool = false) async -> [AppInstallResult] {
+        let candidates = urls.filter { url in
+            guard url.isFileURL, AppInstallerService.isInstallablePackage(url) else { return false }
+            if AppInstallerService.isAppBundleURL(url),
+               AppInstallerService.isURL(url, insideDirectory: AppInstallerService.defaultApplicationsDirectory) {
+                return false
+            }
+            return true
+        }
+        guard !candidates.isEmpty else {
+            if !autoTriggered {
+                state.setStatus("请选择 .dmg、.zip 或 .app 安装包", severity: .info)
+            }
+            return []
+        }
+
+        let targetLabel = candidates.count == 1
+            ? candidates[0].lastPathComponent
+            : "\(candidates.count) 个安装包"
+        state.setStatus("正在自动安装 \(targetLabel) 到「应用程序」…", severity: .info)
+
+        let autoEject = state.settings.autoEjectAfterAppInstall
+        var results: [AppInstallResult] = []
+        for url in candidates {
+            let res = await appInstallerService.installPackage(
+                at: url,
+                autoEjectDiskImage: autoEject
+            )
+            results.append(res)
+        }
+
+        let installedApps = results.flatMap(\.installedAppNames)
+        if !installedApps.isEmpty {
+            reloadVisiblePanesMatching(url: AppInstallerService.defaultApplicationsDirectory)
+            state.refreshVolumesAndCloudsAsync(force: true)
+        }
+
+        if results.count == 1, let only = results.first {
+            state.setStatus(only.summaryMessage, severity: only.succeeded ? .success : .error)
+        } else {
+            let okCount = results.filter(\.succeeded).count
+            let failCount = results.count - okCount
+            if failCount == 0 {
+                let appList = installedApps.joined(separator: "、")
+                state.setStatus("已自动安装 \(installedApps.count) 个应用到「应用程序」：\(appList)", severity: .success)
+            } else if okCount == 0 {
+                state.setStatus(results.first?.errorMessage ?? "安装包自动安装失败", severity: .error)
+            } else {
+                state.setStatus("已安装 \(okCount) 个安装包，\(failCount) 个失败", severity: .error)
+            }
+        }
+        return results
+    }
+
+    @discardableResult
+    public func ejectAllAppDiskImagesAsync() async -> DiskImageEjectReport {
+        state.setStatus("正在扫描并推出应用程序临时挂载磁盘…", severity: .info)
+        let report = await diskImageEjectService.ejectAllAppDiskImages()
+        if !report.ejected.isEmpty {
+            state.refreshVolumesAndCloudsAsync(force: true)
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let ejectedPaths = report.ejected.map { $0.mountPoint.standardizedFileURL.path }
+            let affectedPaneIDs = state.tabs.flatMap(\.panes).compactMap { pane -> UUID? in
+                guard pane.activeCloudAccountID == nil,
+                      pane.activeServerID == nil,
+                      pane.currentURL.isFileURL else { return nil }
+                let p = pane.currentURL.standardizedFileURL.path
+                if ejectedPaths.contains(where: { vp in p == vp || p.hasPrefix(vp + "/") }) {
+                    return pane.id
+                }
+                return nil
+            }
+            for pid in affectedPaneIDs {
+                navigatePane(pid, to: home, recordHistory: false, propagateSync: false, fromSync: true)
+            }
+        }
+        let severity: StatusSeverity
+        if report.attemptedCount == 0 {
+            severity = .info
+        } else if report.succeeded {
+            severity = .success
+        } else {
+            severity = .error
+        }
+        state.setStatus(report.summaryMessage, severity: severity)
+        return report
+    }
+
+    public func ejectAllAppDiskImages() {
+        Task { @MainActor [weak self] in
+            _ = await self?.ejectAllAppDiskImagesAsync()
+        }
     }
 
     private func handleDropToCloudAccount(accountID: UUID, urls: [URL]) {

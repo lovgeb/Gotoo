@@ -9,6 +9,7 @@ public final class FileContextMenu: NSObject {
         case openInNewTab
         case showPackageContents
         case showOriginal
+        case installToApplications
         case openWithOther
         case openInTerminal
         case openInEmbeddedTerminal
@@ -109,7 +110,7 @@ public final class FileContextMenu: NSObject {
         if effectiveCloudDir {
             if hasSel {
                 let openTitle = (single && entries[0].isDirectory) ? "打开云端文件夹" : "打开"
-                add(menu, openTitle, #selector(actOpen), enabled: true)
+                add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
 
                 let canDownloadNow = entries.contains { !$0.isDirectory && $0.cloudSyncState != .materialized }
                 let canRemoveDownload = entries.contains { !$0.isDirectory && $0.cloudSyncState == .materialized }
@@ -136,14 +137,14 @@ public final class FileContextMenu: NSObject {
             }
             add(menu, "上传文件到此云端文件夹…", #selector(actCloudUpload), enabled: true)
             add(menu, "新建云端文件夹…", #selector(actCloudNewFolder), enabled: true)
-            add(menu, "刷新", #selector(actRefresh), enabled: true)
+            add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
             return menu
         }
 
         if isRemoteContext {
             if hasSel {
                 if single && entries[0].isDirectory {
-                    add(menu, "打开远程目录", #selector(actOpen), enabled: true)
+                    add(menu, "打开远程目录", #selector(actOpen), enabled: true, actionID: .openSelected)
                 } else {
                     add(menu, "下载到本地…", #selector(actRemoteDownload), enabled: single && !entries[0].isDirectory)
                 }
@@ -153,7 +154,7 @@ public final class FileContextMenu: NSObject {
             }
             add(menu, "上传本地文件到此远程目录…", #selector(actRemoteUpload), enabled: true)
             add(menu, "新建远程文件夹…", #selector(actRemoteNewFolder), enabled: true)
-            add(menu, "刷新", #selector(actRefresh), enabled: true)
+            add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
             return menu
         }
 
@@ -165,6 +166,18 @@ public final class FileContextMenu: NSObject {
             }
             if single && (entries[0].isSymlink || FileService.isAliasFile(at: entries[0].url)) {
                 add(menu, "显示原身", #selector(actShowOriginal), enabled: true, actionID: .showOriginal)
+            }
+            let hasInstallablePackage = entries.contains { entry in
+                guard !entry.isRemote, entry.url.isFileURL else { return false }
+                guard AppInstallerService.isInstallablePackage(entry.url) else { return false }
+                if AppInstallerService.isAppBundleURL(entry.url),
+                   AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory) {
+                    return false
+                }
+                return true
+            }
+            if hasInstallablePackage {
+                add(menu, "自动安装到「应用程序」", #selector(actInstallToApplications), enabled: true)
             }
             if single && entries[0].isDirectory {
                 add(menu, "在新标签页中打开", #selector(actOpenNewTab), enabled: true)
@@ -397,6 +410,10 @@ public final class FileContextMenu: NSObject {
             descItem.state = !currentAsc ? .on : .off
             sortSub.addItem(descItem)
 
+            let reverseDirItem = NSMenuItem(title: "反转排序方向", action: #selector(actSortReverseDirection), keyEquivalent: "")
+            reverseDirItem.target = self
+            reverseDirItem.applyShortcut(.toggleSortDirection)
+            sortSub.addItem(reverseDirItem)
             sortSub.addItem(.separator())
             let groupParent = NSMenuItem(title: "分组显示", action: nil, keyEquivalent: "")
             let groupSub = NSMenu()
@@ -405,6 +422,7 @@ public final class FileContextMenu: NSObject {
                 gi.target = self
                 gi.representedObject = g.rawValue
                 gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.rawValue)
+                if g == .kind { gi.applyShortcut(.toggleGroupByKind) }
                 if g == currentGroup { gi.state = .on }
                 groupSub.addItem(gi)
             }
@@ -542,6 +560,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actOpenNewTab() { onAction?(.openInNewTab) }
     @objc private func actShowPackageContents() { onAction?(.showPackageContents) }
     @objc private func actShowOriginal() { onAction?(.showOriginal) }
+    @objc private func actInstallToApplications() { onAction?(.installToApplications) }
     @objc private func actOpenWithOther() { onAction?(.openWithOther) }
     @objc private func actOpenTerminal() { onAction?(.openInTerminal) }
     @objc private func actOpenEmbeddedTerminal() { onAction?(.openInEmbeddedTerminal) }
@@ -641,6 +660,10 @@ public final class FileContextMenu: NSObject {
     }
     @objc private func actSortDirection(_ sender: NSMenuItem) {
         onAction?(.setSortAscending(sender.tag == 1))
+    }
+    @objc private func actSortReverseDirection() {
+        let asc = !(AppState.shared.activePane?.sortAscending ?? true)
+        onAction?(.setSortAscending(asc))
     }
     @objc private func actGroupBy(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let g = GroupByKey(rawValue: raw) {

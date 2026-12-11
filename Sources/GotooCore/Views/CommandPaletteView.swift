@@ -43,7 +43,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private var semanticTask: Task<Void, Never>?
 
     private let container = FloatingSurfaceView(frame: .zero)
-    private let searchIcon = NSImageView()
+    private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
     private let searchField = NSTextField(frame: .zero)
     private let divider = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
@@ -51,7 +51,11 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private let table = NSTableView(frame: .zero)
     private let emptyLabel = NSTextField(labelWithString: "未找到匹配的结果")
     private let footerDivider = HairlineView(frame: .zero)
-    private let footerHintLabel = NSTextField(labelWithString: "↑↓ 选择  ·  ⏎ 执行  ·  > 输入 AI 整理意图  ·  Esc 关闭")
+    private let footerHintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "↑↓ 选择  ·  ⏎ 执行  ·  > 输入 AI 整理意图  ·  Esc 关闭",
+        font: DesignTokens.fontMicro(10.5),
+        alignment: .center
+    )
 
     public init() {
         super.init(
@@ -64,6 +68,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     deinit {
+        semanticTask?.cancel()
+        semanticTask = nil
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -81,9 +87,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         container.isInteractiveGlass = true
         container.autoresizingMask = [.width, .height]
 
-        searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        searchIcon.imageScaling = .scaleProportionallyUpOrDown
-
+        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
@@ -146,8 +150,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         let host = container.innerContentView
         let w = host.bounds.width > 0 ? host.bounds.width : 520
         let h = host.bounds.height > 0 ? host.bounds.height : 420
-        searchIcon.frame = NSRect(x: 16, y: h - 34, width: 16, height: 16)
-        searchField.frame = NSRect(x: 40, y: h - 37, width: max(100, w - 56), height: 22)
+        searchIcon.frame = NSRect(x: 16, y: h - 39, width: 16, height: 26)
+        searchField.frame = NSRect(x: 40, y: h - 39, width: max(100, w - 56), height: 26)
         divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
         scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
         bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 14)
@@ -156,7 +160,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         table.frame = NSRect(x: 0, y: 0, width: contentW, height: max(table.frame.height, scrollView.contentSize.height))
         emptyLabel.frame = NSRect(x: 20, y: 30 + max(0, h - 80) / 2, width: w - 40, height: 20)
         footerDivider.frame = NSRect(x: 0, y: 28, width: w, height: 0.5)
-        footerHintLabel.frame = NSRect(x: 14, y: 6, width: max(60, w - 28), height: 16)
+        footerHintLabel.frame = NSRect(x: 14, y: 0, width: max(60, w - 28), height: 28)
         updateBottomFadeVisibility()
     }
 
@@ -183,7 +187,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         let theme = state.resolvedTheme
         appearance = theme.appearance
         container.applyAppearance(theme: theme, useLiquidGlass: state.settings.ai.enableLiquidGlass)
-        searchIcon.contentTintColor = theme.inkSecondary
+        searchIcon.tintColor = theme.inkSecondary
         searchField.textColor = theme.inkPrimary
         divider.lineColor = theme.hairline
         footerDivider.lineColor = theme.hairline
@@ -215,6 +219,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public func dismiss() {
+        semanticTask?.cancel()
+        semanticTask = nil
         orderOut(nil)
     }
 
@@ -248,7 +254,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ("视觉与字节去重工作室…", "SHA-256 精确去重 + Vision 视觉相似图片对比", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
             ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
             ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
-            ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", "rectangle.split.2x2", sc(.cycleLayout), "cycleLayout"),
+            ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"),
             ("切换活动窗格", "在多窗格间循环移动焦点", "arrow.right.square", sc(.cyclePane), "cyclePane"),
             ("交换双窗格目录", "互换左右/上下两侧窗格所在路径", "arrow.left.arrow.right.square", sc(.swapPanes), "swapPanes"),
             ("同步当前目录到另一窗格", "让另一窗格快速跳转到当前路径", "arrow.right.to.line", sc(.syncPaneFolder), "syncPaneFolder"),
@@ -266,6 +272,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ("向左旋转选中图片 90°", "基于 ImageIO 重编码左转 90°", "rotate.left", "", "rotateLeft"),
             ("向右旋转选中图片 90°", "基于 ImageIO 重编码右转 90°", "rotate.right", "", "rotateRight"),
             ("显示/隐藏暂存架", "跨目录收集与批量传输文件", "tray.and.arrow.down", sc(.toggleStash), "toggleStash"),
+            ("切换新内容自动进入暂存架", state.settings.autoStashNewItems ? "当前已开启：监控目录的新增文件会自动进入暂存架" : "开启后，监控目录（默认下载）的新增文件会自动进入暂存架", "tray.and.arrow.down.fill", "", "toggleAutoStash"),
+            ("智能分类移动暂存架内容", "按类型、OCR 与书签目录为暂存架文件推荐路径并批量移动", "wand.and.stars", "", "smartClassifyStash"),
+            ("自动安装选中安装包到「应用程序」", "打开 DMG / ZIP / App 安装包并将应用自动复制到 /Applications", "arrow.down.app", "", "installSelectedPackages"),
             ("显示/隐藏侧栏", "展开或收起左侧导航栏", "sidebar.left", sc(.toggleSidebar), "toggleSidebar"),
             ("显示/隐藏预览检查器", "展开或收起右侧 QuickLook 检查器", "sidebar.right", sc(.togglePreview), "togglePreview"),
             ("显示/隐藏隐藏文件", "切换点文件可见性", "eye", sc(.toggleHidden), "toggleHidden"),
@@ -275,6 +284,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ("计算文件哈希…", "MD5 / SHA-1 / SHA-256 / SHA-512 / CRC32", "number.square", sc(.calcHash), "calcHash"),
             ("保存当前工作区…", "将全部标签页与窗格布局保存为工作区", "square.stack.3d.up", "", "saveWorkspace"),
             ("打开偏好设置…", "主题、密度、动效与文件行为设置", "gearshape", sc(.openPreferences), "openPrefs"),
+            ("默认文件管理 App 设置…", "将 Gotoo 设为系统默认文件管理器或恢复访达", "folder.badge.gearshape", "", "openDefaultFileManagerPrefs"),
             ("在终端中打开当前目录", "按当前终端偏好在当前路径打开终端", "terminal", sc(.openTerminal), "openTerminal"),
             ("显示/隐藏右栏内置终端", "展开或切换右侧面板为当前目录内置终端", "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"),
             ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
@@ -313,6 +323,13 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             icon: "eject.fill",
             shortcut: "",
             payload: .action("ejectActiveVolume")
+        ))
+        list.append(Command(
+            title: "推出临时磁盘",
+            subtitle: "安全推出所有由应用程序挂载的 DMG / ISO 临时磁盘镜像",
+            icon: "eject.circle",
+            shortcut: sc(.ejectAllAppDiskImages),
+            payload: .action("ejectAllAppDiskImages")
         ))
 
         // 2.5 已连接的云盘账号快捷跳转
@@ -369,9 +386,11 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             case .single: layoutSub = "切换为单窗格浏览视图"
             case .vertical: layoutSub = "左右双栏并排布局"
             case .horizontal: layoutSub = "上下双栏堆叠布局"
+            case .quartered: layoutSub = "2×2 四窗格网格布局"
+            case .leftOneRightTwo: layoutSub = "左侧单窗格 + 右侧上下双栏三分屏"
+            case .leftTwoRightOne: layoutSub = "左侧上下双栏 + 右侧单窗格三分屏"
             case .topOneBottomTwo: layoutSub = "上方单窗格 + 下方双栏三分屏"
             case .topTwoBottomOne: layoutSub = "上方双栏 + 下方单窗格三分屏"
-            case .quartered: layoutSub = "2×2 四窗格网格布局"
             }
             list.append(Command(
                 title: "窗格布局：\(layout.displayName)",

@@ -31,15 +31,21 @@ public actor SemanticIndexStore {
         let vector: [Float]
     }
 
+    public static let defaultMaxCachedEmbeddings = 16_384
+
+    private let maxCachedEmbeddings: Int
     private var hasHydratedEmbeddings = false
+    private var embeddingCacheIsComplete = false
     private var embeddingCache: [Int64: CachedEmbeddingEntry] = [:]
+    private var embeddingCacheOrder: [Int64] = []
 
     private let maxVisualPrintCacheCount = 512
     private var visualPrintCache: [Int64: VNFeaturePrintObservation] = [:]
     private var visualPrintOrder: [Int64] = []
 
-    public init(database: SQLiteDatabase) {
+    public init(database: SQLiteDatabase, maxCachedEmbeddings: Int = SemanticIndexStore.defaultMaxCachedEmbeddings) {
         self.db = database
+        self.maxCachedEmbeddings = max(1, maxCachedEmbeddings)
     }
 
     private struct PreparedIndexPayload: Sendable {
@@ -128,9 +134,11 @@ public actor SemanticIndexStore {
                 }
             }.value
 
-            for payload in payloads {
-                if persistPayload(payload) {
-                    indexed += 1
+            try? db.inTransaction {
+                for payload in payloads {
+                    if persistPayload(payload) {
+                        indexed += 1
+                    }
                 }
             }
             if ProcessInfo.processInfo.thermalState == .serious {
@@ -195,9 +203,13 @@ public actor SemanticIndexStore {
                     try db.execute("DELETE FROM indexed_files WHERE file_id IN (\(placeholders));", bindings: bindings)
                 }
             }
+            let removedSet = Set(missingIDs)
             for id in missingIDs {
                 embeddingCache.removeValue(forKey: id)
                 invalidateVisualPrint(for: id)
+            }
+            if !removedSet.isEmpty {
+                embeddingCacheOrder.removeAll { removedSet.contains($0) }
             }
         } catch {}
     }
@@ -448,7 +460,7 @@ public actor SemanticIndexStore {
             }
 
             if hasHydratedEmbeddings {
-                embeddingCache[persistedFileID] = CachedEmbeddingEntry(
+                let entry = CachedEmbeddingEntry(
                     fileID: persistedFileID,
                     path: std.path,
                     fileName: fileName,
@@ -458,6 +470,16 @@ public actor SemanticIndexStore {
                     summaryBrief: payload.briefText,
                     vector: payload.vec
                 )
+                if embeddingCache[persistedFileID] != nil {
+                    embeddingCacheOrder.removeAll { $0 == persistedFileID }
+                }
+                embeddingCache[persistedFileID] = entry
+                embeddingCacheOrder.append(persistedFileID)
+                while embeddingCache.count > maxCachedEmbeddings, !embeddingCacheOrder.isEmpty {
+                    let oldest = embeddingCacheOrder.removeFirst()
+                    embeddingCache.removeValue(forKey: oldest)
+                    embeddingCacheIsComplete = false
+                }
             }
             invalidateVisualPrint(for: persistedFileID)
             return true
@@ -468,15 +490,35 @@ public actor SemanticIndexStore {
 
     private func ensureEmbeddingsHydrated() {
         guard !hasHydratedEmbeddings else { return }
-        let rows = (try? db.query(
-            """
+        let totalCount = Int((try? db.query(
+            "SELECT COUNT(*) FROM file_embeddings WHERE model_id = ?;",
+            bindings: [.text(SemanticEmbedder.modelID)],
+            mapRow: { $0.int(0) }
+        ).first) ?? 0)
+
+        let isComplete = totalCount <= maxCachedEmbeddings
+        let sql: String
+        let bindings: [SQLiteDatabase.BindValue]
+        if isComplete {
+            sql = """
             SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
             FROM file_embeddings e
             JOIN indexed_files f ON f.file_id = e.file_id
             WHERE e.model_id = ?;
-            """,
-            bindings: [.text(SemanticEmbedder.modelID)]
-        ) { row in
+            """
+            bindings = [.text(SemanticEmbedder.modelID)]
+        } else {
+            sql = """
+            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+            FROM file_embeddings e
+            JOIN indexed_files f ON f.file_id = e.file_id
+            WHERE e.model_id = ?
+            ORDER BY f.modified_at DESC
+            LIMIT ?;
+            """
+            bindings = [.text(SemanticEmbedder.modelID), .int(Int64(maxCachedEmbeddings))]
+        }
+        let rows = (try? db.query(sql, bindings: bindings) { row in
             CachedEmbeddingEntry(
                 fileID: row.int(0),
                 path: row.text(1) ?? "",
@@ -490,12 +532,64 @@ public actor SemanticIndexStore {
         }) ?? []
 
         var next: [Int64: CachedEmbeddingEntry] = [:]
+        var order: [Int64] = []
         next.reserveCapacity(rows.count)
-        for entry in rows {
+        order.reserveCapacity(rows.count)
+        for entry in rows.reversed() {
+            if next[entry.fileID] == nil {
+                order.append(entry.fileID)
+            }
             next[entry.fileID] = entry
         }
         embeddingCache = next
+        embeddingCacheOrder = order
+        embeddingCacheIsComplete = isComplete
         hasHydratedEmbeddings = true
+    }
+
+    private func candidateEmbeddings(scopeStdPath: String?, scopePrefix: String?) -> [CachedEmbeddingEntry] {
+        ensureEmbeddingsHydrated()
+        if embeddingCacheIsComplete {
+            guard let scopeStdPath, let scopePrefix else {
+                return Array(embeddingCache.values)
+            }
+            return embeddingCache.values.filter { $0.path == scopeStdPath || $0.path.hasPrefix(scopePrefix) }
+        }
+        let sql: String
+        let bindings: [SQLiteDatabase.BindValue]
+        if let scopeStdPath, let scopePrefix {
+            sql = """
+            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+            FROM file_embeddings e
+            JOIN indexed_files f ON f.file_id = e.file_id
+            WHERE e.model_id = ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\');
+            """
+            bindings = [.text(SemanticEmbedder.modelID), .text(scopeStdPath), .text(escapeLike(scopePrefix) + "%")]
+        } else {
+            sql = """
+            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+            FROM file_embeddings e
+            JOIN indexed_files f ON f.file_id = e.file_id
+            WHERE e.model_id = ?;
+            """
+            bindings = [.text(SemanticEmbedder.modelID)]
+        }
+        return (try? db.query(sql, bindings: bindings) { row in
+            CachedEmbeddingEntry(
+                fileID: row.int(0),
+                path: row.text(1) ?? "",
+                fileName: row.text(2) ?? "",
+                ext: row.text(3) ?? "",
+                kind: row.text(4) ?? "other",
+                ocrText: row.text(5),
+                summaryBrief: row.text(6),
+                vector: VectorMath.decodeFloat32(row.blob(7) ?? Data())
+            )
+        }) ?? []
+    }
+
+    public var cachedEmbeddingCount: Int {
+        embeddingCache.count
     }
 
     private func cachedOrUnarchiveVisualPrint(fileID: Int64, blob: Data) -> VNFeaturePrintObservation? {
@@ -599,13 +693,12 @@ public actor SemanticIndexStore {
             }
         }
 
-        // 2. 向量余弦相似度召回（内存向量缓存 + vDSP 归一化点积加速）
-        ensureEmbeddingsHydrated()
+        // 2. 向量余弦相似度召回（有界内存向量缓存 + 超限 SQLite 无损回退 + vDSP 归一化点积加速）
         let qVec = SemanticEmbedder.embed(text: trimmed)
 
         let fm = FileManager.default
         var vecScored: [(id: Int64, sim: Float, row: CachedEmbeddingEntry)] = []
-        for entry in embeddingCache.values where inScope(entry.path) {
+        for entry in candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix) {
             let sim = VectorMath.dotProductNormalized(qVec, entry.vector)
             let nameHit = entry.fileName.localizedCaseInsensitiveContains(trimmed)
             if sim > 0.14 || nameHit {
@@ -617,10 +710,19 @@ public actor SemanticIndexStore {
             return $0.id < $1.id
         }
 
+        var existenceCache: [String: Bool] = [:]
+        existenceCache.reserveCapacity(min(256, map.count + vecScored.count))
+        func fileExistsCached(_ path: String) -> Bool {
+            if let cached = existenceCache[path] { return cached }
+            let exists = fm.fileExists(atPath: path)
+            existenceCache[path] = exists
+            return exists
+        }
+
         var vecRankMap: [Int64: Int] = [:]
         var liveVecCount = 0
         for item in vecScored {
-            guard fm.fileExists(atPath: item.row.path) else { continue }
+            guard fileExistsCached(item.row.path) else { continue }
             vecRankMap[item.id] = liveVecCount
             if var existing = map[item.id] {
                 existing.vecSim = item.sim
@@ -639,7 +741,7 @@ public actor SemanticIndexStore {
         // 3. RRF (Reciprocal Rank Fusion) + 文件名直击加权 + 磁盘存在校验
         var hits: [SearchHit] = []
         for (id, cand) in map {
-            guard fm.fileExists(atPath: cand.path) else { continue }
+            guard fileExistsCached(cand.path) else { continue }
             var rrf: Double = 0
             if let fr = cand.ftsRank {
                 rrf += 1.2 / Double(50 + fr)
@@ -773,26 +875,32 @@ public actor SemanticIndexStore {
         }
 
         // 2. 语义近邻
-        ensureEmbeddingsHydrated()
+        let scopeStdPath = directory?.standardizedFileURL.path
+        let scopePrefix = scopeStdPath.map { p in p.hasSuffix("/") ? p : p + "/" }
+        let candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
+
         let targetVec: [Float]
-        if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path }) {
+        if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path })
+            ?? candidates.first(where: { $0.path == std.path }) {
             targetVec = cachedTarget.vector
+        } else if let dbBlob = (try? db.query(
+            """
+            SELECT e.vector_blob FROM file_embeddings e
+            JOIN indexed_files f ON f.file_id = e.file_id
+            WHERE e.model_id = ? AND f.path = ? LIMIT 1;
+            """,
+            bindings: [.text(SemanticEmbedder.modelID), .text(std.path)],
+            mapRow: { $0.blob(0) ?? Data() }
+        ))?.first, !dbBlob.isEmpty {
+            targetVec = VectorMath.decodeFloat32(dbBlob)
         } else {
             let ex = ContentExtractor.extract(url: std, includeVision: false)
             targetVec = SemanticEmbedder.embed(text: std.lastPathComponent + "\n" + String(ex.text.prefix(1500)))
         }
 
-        let scopeStdPath = directory?.standardizedFileURL.path
-        let scopePrefix = scopeStdPath.map { p in p.hasSuffix("/") ? p : p + "/" }
-
         let fm = FileManager.default
         let targetExt = std.pathExtension.lowercased()
-        for entry in embeddingCache.values where entry.path != std.path {
-            if let scopePrefix, let scopeStdPath {
-                if entry.path != scopeStdPath && !entry.path.hasPrefix(scopePrefix) {
-                    continue
-                }
-            }
+        for entry in candidates where entry.path != std.path {
             guard fm.fileExists(atPath: entry.path) else { continue }
             let sim = Double(VectorMath.dotProductNormalized(targetVec, entry.vector))
             let sameExtBoost = (!targetExt.isEmpty && entry.ext == targetExt) ? 0.08 : 0.0
@@ -850,7 +958,9 @@ public actor SemanticIndexStore {
             try db.execute("DELETE FROM indexed_files;")
         }
         hasHydratedEmbeddings = false
+        embeddingCacheIsComplete = false
         embeddingCache.removeAll()
+        embeddingCacheOrder.removeAll()
         visualPrintCache.removeAll()
         visualPrintOrder.removeAll()
     }

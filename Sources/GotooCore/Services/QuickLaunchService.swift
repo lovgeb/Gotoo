@@ -16,11 +16,41 @@ public enum QuickLaunchService {
         ("文本编辑 (TextEdit)", "/System/Applications/TextEdit.app"),
     ]
 
-    public static func detectInstalledEditors() -> [(name: String, path: String)] {
+    public static func displayNameForApp(at path: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        let url = URL(fileURLWithPath: expanded)
+        if let bundle = Bundle(url: url) {
+            if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+               !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return displayName
+            }
+            if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
+               !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return bundleName
+            }
+        }
+        let base = url.deletingPathExtension().lastPathComponent
+        return base.isEmpty ? url.lastPathComponent : base
+    }
+
+    public static func detectInstalledEditors(including customPath: String? = nil) -> [(name: String, path: String)] {
         let fm = FileManager.default
         var found = candidateEditors.filter { fm.fileExists(atPath: $0.path) }
         if found.isEmpty {
             found.append(("文本编辑 (TextEdit)", "/System/Applications/TextEdit.app"))
+        }
+        if let customPath {
+            let expanded = (customPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            if !expanded.isEmpty,
+               fm.fileExists(atPath: expanded) {
+                let stdExpanded = URL(fileURLWithPath: expanded).standardizedFileURL.path
+                let alreadyIncluded = found.contains {
+                    URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdExpanded
+                }
+                if !alreadyIncluded {
+                    found.append(("\(displayNameForApp(at: expanded)) (自定义)", expanded))
+                }
+            }
         }
         return found
     }
@@ -62,8 +92,9 @@ public enum QuickLaunchService {
     @discardableResult
     public static func openInEditor(urls: [URL], configuredPath: String) -> Bool {
         let fm = FileManager.default
-        let resolvedPath = (!configuredPath.isEmpty && fm.fileExists(atPath: configuredPath))
-            ? configuredPath
+        let expandedConfigured = (configuredPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        let resolvedPath = (!expandedConfigured.isEmpty && fm.fileExists(atPath: expandedConfigured))
+            ? expandedConfigured
             : defaultEditorPath()
         let appURL = URL(fileURLWithPath: resolvedPath)
         guard !urls.isEmpty else { return false }

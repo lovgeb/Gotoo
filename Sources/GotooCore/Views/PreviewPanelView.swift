@@ -44,6 +44,7 @@ public final class PreviewPanelView: NSView {
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
 
     private let metaCard = BackgroundView(frame: .zero)
+    private let metaStack = FullWidthStackView(frame: .zero)
     private let kindRow = MetaRowView(key: "类型")
     private let tagsRow = MetaRowView(key: "标签")
     private let sizeRow = MetaRowView(key: "大小")
@@ -65,18 +66,79 @@ public final class PreviewPanelView: NSView {
     private let hashBtn = GotooPillButton(title: "", symbol: "number", style: .neutral, compactIconOnly: true, tooltip: "哈希 (⌥⌘H)")
     private let similarBtn = GotooPillButton(title: "", symbol: "sparkles", style: .neutral, compactIconOnly: true, tooltip: "查找相似文件")
     private var actionIconWidthConstraints: [NSLayoutConstraint] = []
+    private var actionBarHeightConstraints: [NSLayoutConstraint] = []
     private var openQlEqualWidthConstraint: NSLayoutConstraint?
-    private var quickLookTopWithHeaderConstraint: NSLayoutConstraint?
-    private var quickLookTopNoHeaderConstraint: NSLayoutConstraint?
+    private var headerIconTopConstraint: NSLayoutConstraint?
+    private var headerIconWidthConstraint: NSLayoutConstraint?
+    private var headerIconHeightConstraint: NSLayoutConstraint?
+    private var titleLabelTopConstraint: NSLayoutConstraint?
+    private var subtitleTopConstraint: NSLayoutConstraint?
+    private var metaStackTopConstraint: NSLayoutConstraint?
+    private var metaStackBottomConstraint: NSLayoutConstraint?
+    private var verticalLayoutConstraints: [NSLayoutConstraint] = []
+    private var lastVerticalSignature: VerticalLayoutSignature?
+    private var headerWantedVisible = false
+    private var dataVisibleMetaRowIDs: Set<ObjectIdentifier> = []
     private var isCompactInspector = false
+    private var windowTypographyTier: TypographyTier = .standard
+    private var isBottomPanelVisible: Bool = false
+    private var inspectorTypographyTier: TypographyTier = .standard
+
+    private struct VerticalLayoutSignature: Equatable {
+        let showHeader: Bool
+        let showPreview: Bool
+        let showMetaCard: Bool
+        let showTagBar: Bool
+        let showActionBar: Bool
+        let edgePad: CGFloat
+        let gap: CGFloat
+        let metaPadV: CGFloat
+        let metaRowSpacing: CGFloat
+        let minPreviewH: CGFloat
+        let visibleRowMask: Int
+        let typographyTier: TypographyTier
+    }
 
     public var isCompactInspectorMode: Bool { isCompactInspector }
+    public var activeTypographyTier: TypographyTier { inspectorTypographyTier }
+    public var titleFontSize: CGFloat { titleLabel.font?.pointSize ?? 0 }
+    public var subtitleFontSize: CGFloat { subtitleLabel.font?.pointSize ?? 0 }
+    public var codeFontSize: CGFloat { codeLabel.font?.pointSize ?? 0 }
+    public var metaFontSize: CGFloat { kindRow.valueFontSize }
+    public var headerIconDimension: CGFloat { headerIconWidthConstraint?.constant ?? headerIcon.bounds.width }
     public var isHeaderVisible: Bool { !headerIcon.isHidden && !titleLabel.isHidden && !subtitleLabel.isHidden }
+    public var isPreviewSectionVisible: Bool { !quickLookContainer.isHidden }
+    public var isMetaCardVisible: Bool { !metaCard.isHidden }
+    public var isTagBarVisible: Bool { !tagBar.isHidden }
+    public var isActionBarVisible: Bool { !actionBar.isHidden }
+    public var visibleMetaRowCount: Int { prioritizedMetaRows.filter { !$0.isHidden }.count }
+    public var visibleMetaRowFramesInCard: [NSRect] {
+        guard !metaCard.isHidden else { return [] }
+        return prioritizedMetaRows.compactMap { row in
+            guard !row.isHidden else { return nil }
+            return row.convert(row.bounds, to: cardContainer)
+        }
+    }
+    public var visibleSectionFramesInCard: [NSRect] {
+        var frames: [NSRect] = []
+        if isHeaderVisible {
+            frames.append(headerIcon.frame.union(titleLabel.frame).union(subtitleLabel.frame))
+        }
+        if !quickLookContainer.isHidden { frames.append(quickLookContainer.frame) }
+        if !metaCard.isHidden { frames.append(metaCard.frame) }
+        if !tagBar.isHidden { frames.append(tagBar.frame) }
+        if !actionBar.isHidden { frames.append(actionBar.frame) }
+        return frames
+    }
     public var isActionBarCompactIconOnly: Bool { openBtn.compactIconOnly }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
     public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
     public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
     public var cardContainerBounds: NSRect { cardContainer.bounds }
+
+    private var prioritizedMetaRows: [MetaRowView] {
+        [kindRow, sizeRow, modifiedRow, availabilityRow, dimsRow, pathRow, tagsRow, createdRow, sizeOnDiskRow, permRow]
+    }
 
     /// 无头截图模式禁用 QLPreviewView 渲染避免系统沙盒/WindowServer 挂起，改用高分缩略图与文本代码预览。
     public var disableLiveQuickLookView: Bool = false
@@ -143,6 +205,7 @@ public final class PreviewPanelView: NSView {
         downloadPreviewBtn.cornerRadius = 7
         downloadPreviewBtn.horizontalPadding = 12
         downloadPreviewBtn.verticalPadding = 5
+        downloadPreviewBtn.toolTip = "下载云端文件并在检查器中预览 (≤ 8 MB)"
         downloadPreviewBtn.target = self
         downloadPreviewBtn.action = #selector(actDownloadForPreview)
         downloadPreviewBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -161,7 +224,7 @@ public final class PreviewPanelView: NSView {
 
         codeLabel.isEditable = false
         codeLabel.isSelectable = true
-        codeLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        codeLabel.font = DesignTokens.fontMonospace(10.5)
         codeLabel.lineBreakMode = .byWordWrapping
         codeLabel.translatesAutoresizingMaskIntoConstraints = false
         codeDocView.addSubview(codeLabel)
@@ -250,33 +313,57 @@ public final class PreviewPanelView: NSView {
             codeLabel.bottomAnchor.constraint(equalTo: codeDocView.bottomAnchor, constant: -6),
         ])
 
+        quickLookContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
+        quickLookContainer.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
         metaCard.cornerRadius = DesignTokens.radiusPanel
         metaCard.borderWidth = 0.5
-        tagsRow.isHidden = true
-        availabilityRow.isHidden = true
-        sizeOnDiskRow.isHidden = true
-        dimsRow.isHidden = true
-        permRow.isHidden = true
-        let metaStack = FullWidthStackView(views: [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow])
+        metaCard.clipsToBounds = true
+        metaCard.setContentHuggingPriority(.required, for: .vertical)
+        metaCard.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        for row in [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow] {
+            metaStack.addArrangedSubview(row)
+        }
+        setMetaRow(kindRow, dataVisible: true)
+        setMetaRow(tagsRow, dataVisible: false)
+        setMetaRow(sizeRow, dataVisible: true)
+        setMetaRow(availabilityRow, dataVisible: false)
+        setMetaRow(sizeOnDiskRow, dataVisible: false)
+        setMetaRow(dimsRow, dataVisible: false)
+        setMetaRow(permRow, dataVisible: false)
+        setMetaRow(modifiedRow, dataVisible: true)
+        setMetaRow(createdRow, dataVisible: true)
+        setMetaRow(pathRow, dataVisible: true)
+
         metaStack.orientation = .vertical
         metaStack.spacing = 5
         metaStack.alignment = .leading
+        metaStack.setContentHuggingPriority(.required, for: .vertical)
+        metaStack.setContentCompressionResistancePriority(.required, for: .vertical)
         metaStack.translatesAutoresizingMaskIntoConstraints = false
         metaCard.addSubview(metaStack)
+        let mTop = metaStack.topAnchor.constraint(equalTo: metaCard.topAnchor, constant: 10)
+        let mBot = metaStack.bottomAnchor.constraint(equalTo: metaCard.bottomAnchor, constant: -10)
+        metaStackTopConstraint = mTop
+        metaStackBottomConstraint = mBot
         NSLayoutConstraint.activate([
-            metaStack.topAnchor.constraint(equalTo: metaCard.topAnchor, constant: 10),
+            mTop,
             metaStack.leadingAnchor.constraint(equalTo: metaCard.leadingAnchor, constant: 10),
             metaStack.trailingAnchor.constraint(equalTo: metaCard.trailingAnchor, constant: -10),
-            metaStack.bottomAnchor.constraint(equalTo: metaCard.bottomAnchor, constant: -10),
+            mBot,
         ])
 
         tagBar.orientation = .horizontal
         tagBar.spacing = 6
         tagBar.alignment = .centerY
+        tagBar.setContentHuggingPriority(.required, for: .vertical)
+        tagBar.setContentCompressionResistancePriority(.required, for: .vertical)
         for pair in FileService.standardTagPalette {
             let dotBtn = GotooHoverButton(title: "", target: self, action: #selector(tagClicked(_:)))
             dotBtn.isBordered = false
             dotBtn.toolTip = pair.name
+            dotBtn.setAccessibilityLabel("标签：\(pair.name)")
             dotBtn.identifier = NSUserInterfaceItemIdentifier(pair.name)
             dotBtn.image = circleImage(color: pair.color, size: 13)
             dotButtons.append((dotBtn, pair.color))
@@ -293,6 +380,8 @@ public final class PreviewPanelView: NSView {
         actionBar.orientation = .horizontal
         actionBar.spacing = 5
         actionBar.distribution = .fill
+        actionBar.setContentHuggingPriority(.required, for: .vertical)
+        actionBar.setContentCompressionResistancePriority(.required, for: .vertical)
         for (btn, sel) in [
             (openBtn, #selector(actOpen)),
             (qlBtn, #selector(actQuickLook)),
@@ -310,19 +399,26 @@ public final class PreviewPanelView: NSView {
         }
         openBtn.horizontalPadding = 8
         qlBtn.horizontalPadding = 8
+        var barHeights: [NSLayoutConstraint] = []
         actionIconWidthConstraints = [infoBtn, hashBtn, similarBtn].map { iconBtn in
             iconBtn.horizontalPadding = 6
             iconBtn.symbolPointSize = 11.5
             let w = iconBtn.widthAnchor.constraint(equalToConstant: 28)
             let h = iconBtn.heightAnchor.constraint(equalToConstant: 26)
+            barHeights.append(h)
             NSLayoutConstraint.activate([w, h])
             return w
         }
         let eqWidth = openBtn.widthAnchor.constraint(equalTo: qlBtn.widthAnchor)
         openQlEqualWidthConstraint = eqWidth
+        let openH = openBtn.heightAnchor.constraint(equalToConstant: 26)
+        let qlH = qlBtn.heightAnchor.constraint(equalToConstant: 26)
+        barHeights.append(openH)
+        barHeights.append(qlH)
+        actionBarHeightConstraints = barHeights
         NSLayoutConstraint.activate([
-            openBtn.heightAnchor.constraint(equalToConstant: 26),
-            qlBtn.heightAnchor.constraint(equalToConstant: 26),
+            openH,
+            qlH,
             eqWidth,
         ])
 
@@ -331,70 +427,429 @@ public final class PreviewPanelView: NSView {
             cardContainer.addSubview(v)
         }
 
-        let topWithHeader = quickLookContainer.topAnchor.constraint(equalTo: headerIcon.bottomAnchor, constant: 10)
-        let topNoHeader = quickLookContainer.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12)
-        quickLookTopWithHeaderConstraint = topWithHeader
-        quickLookTopNoHeaderConstraint = topNoHeader
+        let headerIconTop = headerIcon.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12)
+        let headerIconW = headerIcon.widthAnchor.constraint(equalToConstant: 28)
+        let headerIconH = headerIcon.heightAnchor.constraint(equalToConstant: 28)
+        let titleTop = titleLabel.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 10)
+        let subtitleTop = subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2)
+        headerIconTopConstraint = headerIconTop
+        headerIconWidthConstraint = headerIconW
+        headerIconHeightConstraint = headerIconH
+        titleLabelTopConstraint = titleTop
+        subtitleTopConstraint = subtitleTop
 
         NSLayoutConstraint.activate([
             shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
             shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
             cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
             cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
             cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
 
-            headerIcon.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12),
+            headerIconTop,
             headerIcon.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
-            headerIcon.widthAnchor.constraint(equalToConstant: 28),
-            headerIcon.heightAnchor.constraint(equalToConstant: 28),
+            headerIconW,
+            headerIconH,
 
-            titleLabel.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 10),
+            titleTop,
             titleLabel.leadingAnchor.constraint(equalTo: headerIcon.trailingAnchor, constant: 8),
             titleLabel.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
 
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            subtitleTop,
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
 
-            topNoHeader,
             quickLookContainer.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             quickLookContainer.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
-            quickLookContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
 
-            metaCard.topAnchor.constraint(equalTo: quickLookContainer.bottomAnchor, constant: 10),
             metaCard.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             metaCard.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
 
-            tagBar.topAnchor.constraint(equalTo: metaCard.bottomAnchor, constant: 10),
             tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -12),
 
-            actionBar.topAnchor.constraint(equalTo: tagBar.bottomAnchor, constant: 10),
             actionBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             actionBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
-            actionBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -12),
         ])
 
         setHeaderVisible(false)
         updateTagBarEnabled(false)
         applyTheme()
+        refreshShortcutTooltips()
+    }
+
+    public func refreshShortcutTooltips() {
+        openBtn.toolTip = GotooTooltipController.tooltipText("打开", action: .openSelected)
+        qlBtn.toolTip = GotooTooltipController.tooltipText("快速查看", action: .quickLook)
+        infoBtn.toolTip = GotooTooltipController.tooltipText("简介", action: .showInfo)
+        hashBtn.toolTip = GotooTooltipController.tooltipText("哈希", action: .calcHash)
+        similarBtn.toolTip = "查找相似文件"
+    }
+
+    private func setMetaRow(_ row: MetaRowView, dataVisible: Bool) {
+        let id = ObjectIdentifier(row)
+        if dataVisible {
+            dataVisibleMetaRowIDs.insert(id)
+        } else {
+            dataVisibleMetaRowIDs.remove(id)
+        }
+    }
+
+    private func currentCardWidth() -> CGFloat {
+        if bounds.width > 20 {
+            return max(0, bounds.width - DesignTokens.windowEdgeMargin)
+        }
+        return cardContainer.bounds.width
+    }
+
+    private func currentCardHeight() -> CGFloat {
+        if cardContainer.bounds.height > 20 {
+            return cardContainer.bounds.height
+        }
+        return bounds.height > 20 ? max(0, bounds.height - 10) : 0
+    }
+
+    public func setWindowTypographyTier(_ tier: TypographyTier) {
+        guard windowTypographyTier != tier else { return }
+        windowTypographyTier = tier
+        refreshAdaptiveTypographyAndLayout()
+    }
+
+    public func setBottomPanelVisible(_ visible: Bool) {
+        guard isBottomPanelVisible != visible else { return }
+        isBottomPanelVisible = visible
+        refreshAdaptiveTypographyAndLayout()
+    }
+
+    private func resolvedInspectorTypographyTier(cardWidth: CGFloat, cardHeight: CGFloat) -> TypographyTier {
+        if cardHeight > 20 && cardHeight < 300 {
+            return .tight
+        }
+        if cardWidth > 20 && cardHeight > 20 && cardWidth < 236 && cardHeight < 350 {
+            return .tight
+        }
+        if windowTypographyTier != .standard
+            || (cardWidth > 20 && cardWidth < 246)
+            || (cardHeight > 20 && cardHeight < 380)
+            || (isBottomPanelVisible && (cardHeight <= 20 || cardHeight < 500)) {
+            return .compact
+        }
+        return .standard
+    }
+
+    private func applyInspectorTypographyTier(_ tier: TypographyTier) {
+        let scale = DesignTokens.typography(for: tier)
+        titleLabel.font = scale.panelTitleFont
+        subtitleLabel.font = scale.metaFont
+        headerIconWidthConstraint?.constant = scale.inspectorHeaderIconSize
+        headerIconHeightConstraint?.constant = scale.inspectorHeaderIconSize
+        subtitleTopConstraint?.constant = (tier == .standard) ? 2 : 1
+
+        codeHeaderLabel.font = scale.microFont
+        codeLabel.font = scale.codeFont
+        emptyPreviewLabel.font = scale.metaFont
+        lazyStatusLabel.font = scale.metaFont
+        let btnFontSize: CGFloat = (tier == .standard) ? 11.0 : 10.5
+        let btnFont = DesignTokens.fontMedium(btnFontSize)
+        downloadPreviewBtn.font = (tier == .standard) ? DesignTokens.fontSmall(11.5) : btnFont
+        downloadPreviewBtn.symbolPointSize = (tier == .standard) ? 11.5 : 11.0
+        downloadPreviewBtn.needsDisplay = true
+        clearTagBtn.font = scale.microFont
+
+        let symPt: CGFloat = (tier == .standard) ? 11.5 : 11.0
+        for btn in [openBtn, qlBtn, infoBtn, hashBtn, similarBtn] {
+            btn.font = btnFont
+            btn.symbolPointSize = symPt
+            btn.needsDisplay = true
+        }
+        for c in actionBarHeightConstraints {
+            c.constant = scale.inspectorActionBarHeight
+        }
+        for row in prioritizedMetaRows {
+            row.applyTypography(scale)
+        }
+        if !codeCard.isHidden {
+            syncCodeDocumentSize()
+        }
+    }
+
+    private func refreshAdaptiveTypographyAndLayout() {
+        let cardW = currentCardWidth()
+        let cardH = currentCardHeight()
+        let nextTier = resolvedInspectorTypographyTier(cardWidth: cardW, cardHeight: cardH)
+        if nextTier != inspectorTypographyTier {
+            inspectorTypographyTier = nextTier
+            applyInspectorTypographyTier(nextTier)
+        }
+        applyVerticalAdaptiveLayout(availableCardHeight: cardH)
+        needsLayout = true
     }
 
     private func setHeaderVisible(_ visible: Bool) {
+        headerWantedVisible = visible
         headerIcon.isHidden = !visible
         titleLabel.isHidden = !visible
         subtitleLabel.isHidden = !visible
-        if visible {
-            quickLookTopNoHeaderConstraint?.isActive = false
-            quickLookTopWithHeaderConstraint?.isActive = true
-        } else {
-            quickLookTopWithHeaderConstraint?.isActive = false
-            quickLookTopNoHeaderConstraint?.isActive = true
+        refreshAdaptiveVerticalLayout()
+    }
+
+    private func refreshAdaptiveVerticalLayout() {
+        refreshAdaptiveTypographyAndLayout()
+    }
+
+    private func applyVerticalAdaptiveLayout(availableCardHeight cardH: CGFloat) {
+        let scale = DesignTokens.typography(for: inspectorTypographyTier)
+        if cardH <= 20 {
+            headerIcon.isHidden = !headerWantedVisible
+            titleLabel.isHidden = !headerWantedVisible
+            subtitleLabel.isHidden = !headerWantedVisible
+            quickLookContainer.isHidden = false
+            metaCard.isHidden = false
+            tagBar.isHidden = false
+            actionBar.isHidden = false
+            var mask = 0
+            for (idx, row) in prioritizedMetaRows.enumerated() {
+                let visible = dataVisibleMetaRowIDs.contains(ObjectIdentifier(row))
+                row.isHidden = !visible
+                if visible { mask |= (1 << idx) }
+            }
+            let sig = VerticalLayoutSignature(
+                showHeader: headerWantedVisible,
+                showPreview: true,
+                showMetaCard: true,
+                showTagBar: true,
+                showActionBar: true,
+                edgePad: 12,
+                gap: 10,
+                metaPadV: 10,
+                metaRowSpacing: 5,
+                minPreviewH: 96,
+                visibleRowMask: mask,
+                typographyTier: inspectorTypographyTier
+            )
+            applyVerticalSignature(sig)
+            return
         }
+
+        let edgePad: CGFloat = cardH < 240 ? 8 : 12
+        let gap: CGFloat = cardH < 260 ? 6 : 10
+        let metaPadV: CGFloat = cardH < 260 ? 7 : 10
+        let metaRowSpacing: CGFloat = cardH < 260 ? 3 : 5
+        let rowH: CGFloat = scale.inspectorMetaRowHeightEstimate
+
+        func metaHeight(for count: Int) -> CGFloat {
+            guard count > 0 else { return 0 }
+            return metaPadV * 2 + CGFloat(count) * rowH + CGFloat(max(0, count - 1)) * metaRowSpacing
+        }
+
+        let availableH = max(0, cardH - edgePad * 2)
+        let candidates = prioritizedMetaRows.filter { dataVisibleMetaRowIDs.contains(ObjectIdentifier($0)) }
+        let headerH: CGFloat = scale.inspectorHeaderHeightEstimate
+        let tagBarH: CGFloat = 18
+        let actionBarH: CGFloat = scale.inspectorActionBarHeight
+        let minPreviewH: CGFloat = !lazyPreviewBox.isHidden ? 108 : (headerWantedVisible ? 72 : 68)
+        let comfortPreviewH: CGFloat = !lazyPreviewBox.isHidden ? 116 : 96
+
+        let showHeader = headerWantedVisible
+        var showActionBar = false
+        var showTagBar = false
+        var showPreview = false
+        var keptCount = 0
+
+        if showHeader {
+            showActionBar = availableH >= (headerH + gap + actionBarH)
+            var rem = availableH - headerH - (showActionBar ? (actionBarH + gap) : 0)
+            let minCoreCount = min(candidates.count, 2)
+            let keyCount = min(candidates.count, 3)
+
+            let tagThreshold = (comfortPreviewH + gap)
+                + (keyCount > 0 ? metaHeight(for: keyCount) + gap : 0)
+                + (tagBarH + gap)
+            if rem >= tagThreshold {
+                showTagBar = true
+                rem -= (tagBarH + gap)
+            }
+
+            let minCoreNeed = (minPreviewH + gap) + (minCoreCount > 0 ? metaHeight(for: minCoreCount) + gap : 0)
+            if rem >= minCoreNeed {
+                showPreview = true
+                keptCount = minCoreCount
+                for k in (minCoreCount + 1)...candidates.count {
+                    let previewFloor = (k <= keyCount) ? minPreviewH : comfortPreviewH
+                    let needed = (metaHeight(for: k) + gap) + (previewFloor + gap)
+                    if rem >= needed {
+                        keptCount = k
+                    } else {
+                        break
+                    }
+                }
+            } else {
+                showPreview = false
+                for k in stride(from: candidates.count, through: 0, by: -1) {
+                    if k == 0 || (metaHeight(for: k) + gap) <= rem {
+                        keptCount = k
+                        break
+                    }
+                }
+            }
+        } else {
+            showActionBar = availableH >= (minPreviewH + gap + actionBarH)
+            var rem = availableH - (showActionBar ? (actionBarH + gap) : 0)
+            let keyCount = min(candidates.count, 3)
+            let tagThreshold = (comfortPreviewH + gap)
+                + (keyCount > 0 ? metaHeight(for: keyCount) + gap : 0)
+                + (tagBarH + gap)
+            if rem >= tagThreshold {
+                showTagBar = true
+                rem -= (tagBarH + gap)
+            }
+
+            showPreview = availableH >= minPreviewH
+            if showPreview {
+                let minEmptyMetaCount = min(candidates.count, 2)
+                if minEmptyMetaCount >= 2 {
+                    for k in minEmptyMetaCount...candidates.count {
+                        let previewFloor = (k <= 3) ? minPreviewH : comfortPreviewH
+                        if rem - (metaHeight(for: k) + gap) >= previewFloor {
+                            keptCount = k
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        let showMetaCard = keptCount > 0
+        let keptSet = Set(candidates.prefix(keptCount).map { ObjectIdentifier($0) })
+        var mask = 0
+        for (idx, row) in prioritizedMetaRows.enumerated() {
+            let visible = keptSet.contains(ObjectIdentifier(row))
+            row.isHidden = !visible
+            if visible { mask |= (1 << idx) }
+        }
+
+        headerIcon.isHidden = !showHeader
+        titleLabel.isHidden = !showHeader
+        subtitleLabel.isHidden = !showHeader
+        quickLookContainer.isHidden = !showPreview
+        metaCard.isHidden = !showMetaCard
+        tagBar.isHidden = !showTagBar
+        actionBar.isHidden = !showActionBar
+
+        let sig = VerticalLayoutSignature(
+            showHeader: showHeader,
+            showPreview: showPreview,
+            showMetaCard: showMetaCard,
+            showTagBar: showTagBar,
+            showActionBar: showActionBar,
+            edgePad: edgePad,
+            gap: gap,
+            metaPadV: metaPadV,
+            metaRowSpacing: metaRowSpacing,
+            minPreviewH: minPreviewH,
+            visibleRowMask: mask,
+            typographyTier: inspectorTypographyTier
+        )
+        applyVerticalSignature(sig)
+    }
+
+    private func applyVerticalSignature(_ sig: VerticalLayoutSignature) {
+        guard sig != lastVerticalSignature else { return }
+        lastVerticalSignature = sig
+
+        metaStack.spacing = sig.metaRowSpacing
+        metaStackTopConstraint?.constant = sig.metaPadV
+        metaStackBottomConstraint?.constant = -sig.metaPadV
+        if sig.typographyTier == .standard {
+            headerIconTopConstraint?.constant = sig.edgePad
+            titleLabelTopConstraint?.constant = max(6, sig.edgePad - 2)
+        } else {
+            headerIconTopConstraint?.constant = sig.edgePad + 2
+            titleLabelTopConstraint?.constant = max(6, sig.edgePad - 1)
+        }
+
+        NSLayoutConstraint.deactivate(verticalLayoutConstraints)
+        var next: [NSLayoutConstraint] = []
+
+        func anchorBelowHeader(_ view: NSView) {
+            next.append(view.topAnchor.constraint(greaterThanOrEqualTo: headerIcon.bottomAnchor, constant: sig.gap))
+            next.append(view.topAnchor.constraint(greaterThanOrEqualTo: subtitleLabel.bottomAnchor, constant: sig.gap))
+            let preferred = view.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: sig.gap)
+            preferred.priority = .defaultHigh
+            next.append(preferred)
+        }
+
+        if sig.showPreview {
+            if sig.showHeader {
+                anchorBelowHeader(quickLookContainer)
+            } else {
+                next.append(quickLookContainer.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: sig.edgePad))
+            }
+            let minH = quickLookContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: sig.minPreviewH)
+            minH.priority = .defaultHigh
+            next.append(minH)
+
+            var prevBottom: NSLayoutYAxisAnchor = quickLookContainer.bottomAnchor
+            if sig.showMetaCard {
+                next.append(metaCard.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
+                prevBottom = metaCard.bottomAnchor
+            }
+            if sig.showTagBar {
+                next.append(tagBar.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
+                prevBottom = tagBar.bottomAnchor
+            }
+            if sig.showActionBar {
+                next.append(actionBar.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
+                prevBottom = actionBar.bottomAnchor
+            }
+            next.append(prevBottom.constraint(equalTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
+        } else {
+            var topSections: [NSView] = []
+            if sig.showMetaCard { topSections.append(metaCard) }
+            if sig.showTagBar { topSections.append(tagBar) }
+
+            var lastTopBottom: NSLayoutYAxisAnchor?
+            var hasHeaderOnlyAnchor = false
+            for (idx, section) in topSections.enumerated() {
+                if idx == 0 {
+                    if sig.showHeader {
+                        anchorBelowHeader(section)
+                    } else {
+                        next.append(section.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: sig.edgePad))
+                    }
+                } else if let prev = lastTopBottom {
+                    next.append(section.topAnchor.constraint(equalTo: prev, constant: sig.gap))
+                }
+                lastTopBottom = section.bottomAnchor
+            }
+            if topSections.isEmpty && sig.showHeader {
+                hasHeaderOnlyAnchor = true
+            }
+
+            if sig.showActionBar {
+                next.append(actionBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
+                if let prev = lastTopBottom {
+                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: prev, constant: sig.gap))
+                } else if hasHeaderOnlyAnchor {
+                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: headerIcon.bottomAnchor, constant: sig.gap))
+                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: subtitleLabel.bottomAnchor, constant: sig.gap))
+                } else {
+                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: cardContainer.topAnchor, constant: sig.edgePad))
+                }
+            } else if let prev = lastTopBottom {
+                next.append(prev.constraint(lessThanOrEqualTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
+            } else if hasHeaderOnlyAnchor {
+                next.append(headerIcon.bottomAnchor.constraint(lessThanOrEqualTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
+                next.append(subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
+            }
+        }
+
+        verticalLayoutConstraints = next
+        NSLayoutConstraint.activate(next)
     }
 
     public override func layout() {
@@ -406,6 +861,13 @@ public final class PreviewPanelView: NSView {
                 applyCompactInspectorMode(compact)
             }
         }
+        let cardH = bounds.height > 20 ? max(0, bounds.height - 10) : cardContainer.bounds.height
+        let nextTier = resolvedInspectorTypographyTier(cardWidth: cardW, cardHeight: cardH)
+        if nextTier != inspectorTypographyTier {
+            inspectorTypographyTier = nextTier
+            applyInspectorTypographyTier(nextTier)
+        }
+        applyVerticalAdaptiveLayout(availableCardHeight: cardH)
         super.layout()
         syncCodeDocumentSize()
     }
@@ -524,6 +986,7 @@ public final class PreviewPanelView: NSView {
         guard !entries.isEmpty else {
             setHeaderVisible(false)
             titleLabel.stringValue = "检查器"
+            titleLabel.toolTip = nil
             subtitleLabel.stringValue = "未选择项目"
             headerIcon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
             fallbackImageView.image = nil
@@ -534,15 +997,21 @@ public final class PreviewPanelView: NSView {
             quickLook?.isHidden = true
             quickLook?.previewItem = nil
             kindRow.setValue("—")
-            tagsRow.isHidden = true
+            setMetaRow(kindRow, dataVisible: true)
+            setMetaRow(tagsRow, dataVisible: false)
             sizeRow.setValue("—")
-            availabilityRow.isHidden = true
-            sizeOnDiskRow.isHidden = true
-            dimsRow.isHidden = true
-            permRow.isHidden = true
+            setMetaRow(sizeRow, dataVisible: true)
+            setMetaRow(availabilityRow, dataVisible: false)
+            setMetaRow(sizeOnDiskRow, dataVisible: false)
+            setMetaRow(dimsRow, dataVisible: false)
+            setMetaRow(permRow, dataVisible: false)
             modifiedRow.setValue("—")
+            setMetaRow(modifiedRow, dataVisible: true)
             createdRow.setValue("—")
+            setMetaRow(createdRow, dataVisible: true)
             pathRow.setValue("—")
+            setMetaRow(pathRow, dataVisible: true)
+            refreshAdaptiveVerticalLayout()
             updateTagBarEnabled(false)
             openBtn.isEnabled = false
             qlBtn.isEnabled = false
@@ -558,6 +1027,7 @@ public final class PreviewPanelView: NSView {
 
         if entries.count > 1 {
             titleLabel.stringValue = "已选择 \(entries.count) 个项目"
+            titleLabel.toolTip = nil
             let dirs = entries.filter(\.isDirectory).count
             let files = entries.count - dirs
             subtitleLabel.stringValue = "\(dirs) 个文件夹 · \(files) 个文件"
@@ -570,15 +1040,21 @@ public final class PreviewPanelView: NSView {
             quickLook?.previewItem = nil
             let knownBytes = entries.compactMap(\.fileSize).reduce(0, +)
             kindRow.setValue("多项选择")
-            tagsRow.isHidden = true
+            setMetaRow(kindRow, dataVisible: true)
+            setMetaRow(tagsRow, dataVisible: false)
             sizeRow.setValue(ByteCountFormatter.string(fromByteCount: knownBytes, countStyle: .file))
-            availabilityRow.isHidden = true
-            sizeOnDiskRow.isHidden = true
-            dimsRow.isHidden = true
-            permRow.isHidden = true
+            setMetaRow(sizeRow, dataVisible: true)
+            setMetaRow(availabilityRow, dataVisible: false)
+            setMetaRow(sizeOnDiskRow, dataVisible: false)
+            setMetaRow(dimsRow, dataVisible: false)
+            setMetaRow(permRow, dataVisible: false)
             modifiedRow.setValue("—")
+            setMetaRow(modifiedRow, dataVisible: true)
             createdRow.setValue("—")
+            setMetaRow(createdRow, dataVisible: true)
             pathRow.setValue(entries[0].parent.map { Self.displayPath(for: $0) } ?? "—")
+            setMetaRow(pathRow, dataVisible: true)
+            refreshAdaptiveVerticalLayout()
             openBtn.isEnabled = false
             qlBtn.isEnabled = true
             infoBtn.isEnabled = false
@@ -589,33 +1065,39 @@ public final class PreviewPanelView: NSView {
 
         let entry = entries[0]
         titleLabel.stringValue = entry.name
+        titleLabel.toolTip = entry.name
         subtitleLabel.stringValue = entry.localizedKind
         headerIcon.image = ThumbnailService.shared.immediateIcon(for: entry, size: 28)
 
         kindRow.setValue(entry.localizedKind)
+        setMetaRow(kindRow, dataVisible: true)
         if entry.tagNames.isEmpty {
-            tagsRow.isHidden = true
+            setMetaRow(tagsRow, dataVisible: false)
         } else {
             tagsRow.setValue(entry.tagNames.joined(separator: "、"))
-            tagsRow.isHidden = false
+            setMetaRow(tagsRow, dataVisible: true)
         }
         modifiedRow.setValue(entry.formattedDate)
+        setMetaRow(modifiedRow, dataVisible: true)
         createdRow.setValue(entry.formattedCreatedDate)
+        setMetaRow(createdRow, dataVisible: true)
         pathRow.setValue(Self.displayPath(for: entry.url))
+        setMetaRow(pathRow, dataVisible: true)
+        setMetaRow(sizeRow, dataVisible: true)
 
         let showCloudMeta = (entry.cloudSyncState != nil || entry.isRemote)
         if showCloudMeta {
             availabilityRow.setValue(entry.availabilityText)
             sizeOnDiskRow.setValue(entry.formattedSizeOnDisk)
-            availabilityRow.isHidden = false
-            sizeOnDiskRow.isHidden = false
+            setMetaRow(availabilityRow, dataVisible: true)
+            setMetaRow(sizeOnDiskRow, dataVisible: true)
         } else {
-            availabilityRow.isHidden = true
-            sizeOnDiskRow.isHidden = true
+            setMetaRow(availabilityRow, dataVisible: false)
+            setMetaRow(sizeOnDiskRow, dataVisible: false)
         }
 
-        permRow.isHidden = true
-        dimsRow.isHidden = true
+        setMetaRow(permRow, dataVisible: false)
+        setMetaRow(dimsRow, dataVisible: false)
 
         let localMaterializedURL = resolvedLocalMaterializedURL(for: entry)
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
@@ -654,10 +1136,12 @@ public final class PreviewPanelView: NSView {
                 lazyStatusLabel.stringValue = "文件较大，请双击或右键下载后查看"
                 downloadPreviewBtn.isHidden = true
             }
+            refreshAdaptiveVerticalLayout()
             return
         }
 
         lazyPreviewBox.isHidden = true
+        refreshAdaptiveVerticalLayout()
         let previewURL = localMaterializedURL ?? entry.url
         let previewEntry = (previewURL == entry.url)
             ? entry
@@ -706,11 +1190,14 @@ public final class PreviewPanelView: NSView {
                 guard let self, !cancelToken.isCancelled, self.sizeToken == token, self.currentEntries.first?.id == entryID else { return }
                 if let posix {
                     self.permRow.setValue(FileService.formatPOSIXPermissions(posix))
-                    self.permRow.isHidden = false
+                    self.setMetaRow(self.permRow, dataVisible: true)
                 }
                 if let imgMeta {
                     self.dimsRow.setValue(imgMeta.formattedSummary)
-                    self.dimsRow.isHidden = false
+                    self.setMetaRow(self.dimsRow, dataVisible: true)
+                }
+                if posix != nil || imgMeta != nil {
+                    self.refreshAdaptiveVerticalLayout()
                 }
                 if let dirStats {
                     let sizeTxt = ByteCountFormatter.string(fromByteCount: dirStats.bytes, countStyle: .file)
@@ -822,11 +1309,16 @@ public final class PreviewPanelView: NSView {
 private final class MetaRowView: NSView {
     private let keyLabel = NSTextField(labelWithString: "")
     private let valLabel = NSTextField(labelWithString: "—")
+    private var keyWidthConstraint: NSLayoutConstraint?
+
+    var valueFontSize: CGFloat { valLabel.font?.pointSize ?? 0 }
 
     init(key: String) {
         super.init(frame: .zero)
         keyLabel.stringValue = key
         keyLabel.font = DesignTokens.fontSmall(11)
+        keyLabel.setContentHuggingPriority(.required, for: .vertical)
+        keyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         valLabel.font = DesignTokens.fontMonoDigits(11)
         valLabel.lineBreakMode = .byTruncatingMiddle
         valLabel.usesSingleLineMode = true
@@ -835,15 +1327,25 @@ private final class MetaRowView: NSView {
         valLabel.isSelectable = true
         valLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         valLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        valLabel.setContentHuggingPriority(.required, for: .vertical)
+        valLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
 
         keyLabel.translatesAutoresizingMaskIntoConstraints = false
         valLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(keyLabel)
         addSubview(valLabel)
+        let keyW = keyLabel.widthAnchor.constraint(equalToConstant: 56)
+        keyWidthConstraint = keyW
         NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 14),
             keyLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
             keyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            keyLabel.widthAnchor.constraint(equalToConstant: 56),
+            keyLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            keyLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            keyW,
             valLabel.leadingAnchor.constraint(equalTo: keyLabel.trailingAnchor, constant: 6),
             valLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             valLabel.topAnchor.constraint(equalTo: topAnchor),
@@ -853,6 +1355,12 @@ private final class MetaRowView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTypography(_ scale: TypographyScale) {
+        keyLabel.font = scale.metaFont
+        valLabel.font = scale.metaMonoFont
+        keyWidthConstraint?.constant = scale.inspectorMetaKeyWidth
+    }
 
     func applyTheme() {
         let theme = AppState.shared.resolvedTheme

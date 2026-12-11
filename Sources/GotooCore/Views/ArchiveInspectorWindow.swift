@@ -163,7 +163,7 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         previewHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
 
         previewTextLabel.isSelectable = true
-        previewTextLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        previewTextLabel.font = DesignTokens.fontMonospace(11.5)
         previewTextLabel.textColor = theme.inkPrimary
         previewTextLabel.lineBreakMode = .byWordWrapping
         previewTextLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -409,16 +409,12 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
 @MainActor
 private final class ArchiveRowCell: NSTableCellView {
     private let iconView = NSImageView(frame: .zero)
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let metaLabel = NSTextField(labelWithString: "")
+    private let nameLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(12.5), lineBreakMode: .byTruncatingMiddle)
+    private let metaLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        nameLabel.font = DesignTokens.fontBody(12.5)
-        nameLabel.lineBreakMode = .byTruncatingMiddle
-        metaLabel.font = DesignTokens.fontMonoDigits(11)
-        metaLabel.alignment = .right
         for v: NSView in [iconView, nameLabel, metaLabel] { addSubview(v) }
     }
 
@@ -428,9 +424,9 @@ private final class ArchiveRowCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        iconView.frame = NSRect(x: 10, y: floor((h - 18) / 2), width: 18, height: 18)
-        metaLabel.frame = NSRect(x: w - 202, y: floor((h - 15) / 2), width: 190, height: 15)
-        nameLabel.frame = NSRect(x: 34, y: floor((h - 16) / 2), width: max(80, w - 246), height: 16)
+        iconView.frame = NSRect(x: 10, y: round(((h - 18) / 2) * 2) / 2, width: 18, height: 18)
+        metaLabel.frame = NSRect(x: w - 202, y: 0, width: 190, height: h)
+        nameLabel.frame = NSRect(x: 34, y: 0, width: max(80, w - 246), height: h)
     }
 
     func configure(entry: ArchiveEntry, showFullPath: Bool) {

@@ -53,6 +53,7 @@ public final class DirectoryWatcher {
     private let state = RuntimeState()
     private(set) var watchedURL: URL?
 
+    public var isWatching: Bool { state.hasActiveSource }
     public var onChange: (() -> Void)?
 
     public init() {}

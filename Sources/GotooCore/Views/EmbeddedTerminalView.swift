@@ -36,11 +36,30 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         }
     }
 
+    public var fontFamilyName: String = "" {
+        didSet {
+            let trimmed = fontFamilyName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != fontFamilyName {
+                fontFamilyName = trimmed
+                return
+            }
+            if oldValue != fontFamilyName {
+                recomputeMetrics()
+                resizeGridToFit()
+                needsDisplay = true
+            }
+        }
+    }
+
+    public var currentRegularFont: NSFont { regularFont }
+    public var currentBoldFont: NSFont { boldFont }
+
     private var regularFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var boldFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
     private var cellWidth: CGFloat = 7.5
     private var cellHeight: CGFloat = 17.0
     private var fontAscent: CGFloat = 12.0
+    private var glyphDrawOffsetY: CGFloat = 1.5
 
     private let insetX: CGFloat = 8
     private let insetY: CGFloat = 6
@@ -172,17 +191,31 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 
     private func recomputeMetrics() {
-        regularFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        boldFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
-        let attrStr = NSAttributedString(string: "M", attributes: [.font: regularFont])
+        regularFont = SystemFontCatalog.resolveFont(
+            familyName: fontFamilyName,
+            size: fontSize,
+            weight: .regular,
+            monospacedFallback: true
+        )
+        boldFont = SystemFontCatalog.resolveFont(
+            familyName: fontFamilyName,
+            size: fontSize,
+            weight: .semibold,
+            monospacedFallback: true
+        )
+        let isMono = regularFont.isFixedPitch || regularFont.fontDescriptor.symbolicTraits.contains(.monoSpace)
+        let sampleChar = isMono ? "M" : "0"
+        let attrStr = NSAttributedString(string: sampleChar, attributes: [.font: regularFont])
         let line = CTLineCreateWithAttributedString(attrStr)
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
         let width = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
         cellWidth = max(5.5, CGFloat(width))
-        cellHeight = max(12.0, ceil(ascent + descent + leading) + 3)
+        let lineHeight = ceil(ascent + descent + leading)
+        cellHeight = max(12.0, lineHeight + 3)
         fontAscent = ceil(ascent)
+        glyphDrawOffsetY = max(1.0, floor((cellHeight - lineHeight) / 2.0))
     }
 
     private func resizeGridToFit() {
@@ -303,7 +336,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                         attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                     }
                     let str = String(cell.character) as NSString
-                    let drawPoint = NSPoint(x: x, y: y + 1.5)
+                    let drawPoint = NSPoint(x: x, y: y + glyphDrawOffsetY)
                     str.draw(at: drawPoint, withAttributes: attrs)
                     _ = cellSpanW
                 } else if cell.underline || cell.strikethrough {
@@ -333,7 +366,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             let box = NSRect(x: cx, y: cy, width: max(cellWidth, size.width + 4), height: cellHeight)
             theme.surfaceRaised.setFill()
             box.fill()
-            text.draw(at: NSPoint(x: cx + 2, y: cy + 1.5), withAttributes: attrs)
+            text.draw(at: NSPoint(x: cx + 2, y: cy + glyphDrawOffsetY), withAttributes: attrs)
         }
 
         // 3. 绘制光标
@@ -845,6 +878,61 @@ public final class EmbeddedTerminalPanelView: NSView {
     private var currentTerminalDirectory: URL?
     private var targetActiveDirectory: URL?
     private var currentShellPath: String = "/bin/zsh"
+    private final class PTYOutputCoalescer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var buffer = Data()
+        private var scheduled = false
+        private var cancelled = false
+
+        func enqueue(_ data: Data, onFlush: @MainActor @escaping (Data) -> Void) {
+            guard !data.isEmpty else { return }
+            let shouldSchedule: Bool = lock.withLock {
+                guard !cancelled else { return false }
+                buffer.append(data)
+                if scheduled { return false }
+                scheduled = true
+                return true
+            }
+            guard shouldSchedule else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                guard let self else { return }
+                let chunk: Data? = self.lock.withLock {
+                    self.scheduled = false
+                    guard !self.cancelled, !self.buffer.isEmpty else { return nil }
+                    let out = self.buffer
+                    self.buffer.removeAll(keepingCapacity: true)
+                    return out
+                }
+                if let chunk {
+                    Task { @MainActor in
+                        onFlush(chunk)
+                    }
+                }
+            }
+        }
+
+        func cancel() {
+            lock.withLock {
+                cancelled = true
+                buffer.removeAll(keepingCapacity: false)
+            }
+        }
+    }
+    private var outputCoalescer: PTYOutputCoalescer?
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let scale = DesignTokens.typography(for: tier)
+        folderLabel.font = DesignTokens.fontMedium(tier == .standard ? 12.0 : scale.sidebarItemSize)
+        shellBadge.font = scale.microFont
+        exitedLabel.font = scale.metaFont
+        exitedRestartBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
+        shellBadge.needsDisplay = true
+        exitedRestartBtn.needsDisplay = true
+        needsLayout = true
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -871,6 +959,9 @@ public final class EmbeddedTerminalPanelView: NSView {
         statusDot.cornerRadius = 3.5
         statusDot.translatesAutoresizingMaskIntoConstraints = false
 
+        let folderCell = OpticallyCenteredTextFieldCell(textCell: "内置终端")
+        folderCell.lineBreakMode = .byTruncatingMiddle
+        folderLabel.cell = folderCell
         folderLabel.font = DesignTokens.fontMedium(12)
         folderLabel.lineBreakMode = .byTruncatingMiddle
         folderLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -936,6 +1027,9 @@ public final class EmbeddedTerminalPanelView: NSView {
         exitedBanner.isHidden = true
         exitedBanner.translatesAutoresizingMaskIntoConstraints = false
 
+        let exitedCell = OpticallyCenteredTextFieldCell(textCell: exitedLabel.stringValue)
+        exitedCell.lineBreakMode = .byTruncatingTail
+        exitedLabel.cell = exitedCell
         exitedLabel.font = DesignTokens.fontSmall(11)
         exitedLabel.translatesAutoresizingMaskIntoConstraints = false
         exitedRestartBtn.font = DesignTokens.fontMicro(10.5)
@@ -957,7 +1051,7 @@ public final class EmbeddedTerminalPanelView: NSView {
             shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
             shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DesignTokens.windowEdgeMargin),
-            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
             cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
             cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
@@ -976,6 +1070,7 @@ public final class EmbeddedTerminalPanelView: NSView {
 
             folderLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
             folderLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            folderLabel.heightAnchor.constraint(equalToConstant: 22),
             folderLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
 
             shellBadge.leadingAnchor.constraint(equalTo: folderLabel.trailingAnchor, constant: 6),
@@ -1019,6 +1114,7 @@ public final class EmbeddedTerminalPanelView: NSView {
 
             exitedLabel.leadingAnchor.constraint(equalTo: exitedBanner.leadingAnchor, constant: 10),
             exitedLabel.centerYAnchor.constraint(equalTo: exitedBanner.centerYAnchor),
+            exitedLabel.heightAnchor.constraint(equalToConstant: 20),
             exitedLabel.trailingAnchor.constraint(lessThanOrEqualTo: exitedRestartBtn.leadingAnchor, constant: -8),
 
             exitedRestartBtn.trailingAnchor.constraint(equalTo: exitedBanner.trailingAnchor, constant: -8),
@@ -1028,6 +1124,14 @@ public final class EmbeddedTerminalPanelView: NSView {
         folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         shellBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
         applyTheme()
+        refreshShortcutTooltips()
+    }
+
+    public func refreshShortcutTooltips() {
+        clearBtn.toolTip = "清屏 (⌘K)"
+        restartBtn.toolTip = "重启终端"
+        externalBtn.toolTip = "外部终端打开"
+        refreshHeaderState()
     }
 
     public func applyTheme() {
@@ -1069,6 +1173,15 @@ public final class EmbeddedTerminalPanelView: NSView {
         canvasView.fontSize = size
     }
 
+    public func applyFontFamily(_ familyName: String) {
+        canvasView.fontFamilyName = familyName
+    }
+
+    public func applyFont(familyName: String, size: CGFloat) {
+        canvasView.fontFamilyName = familyName
+        canvasView.fontSize = size
+    }
+
     public func focusTerminal() {
         window?.makeFirstResponder(canvasView)
     }
@@ -1077,10 +1190,12 @@ public final class EmbeddedTerminalPanelView: NSView {
         for directory: URL,
         shell configuredShell: String,
         fontSize: CGFloat,
+        fontFamily: String = AppState.shared.settings.terminalFontFamily,
         forceChangeDirectory: Bool
     ) {
         let stdDir = directory.isFileURL ? directory.standardizedFileURL : FileManager.default.homeDirectoryForCurrentUser
         targetActiveDirectory = stdDir
+        canvasView.fontFamilyName = fontFamily
         canvasView.fontSize = fontSize
         let resolvedShell = TerminalService.resolvedShellPath(configured: configuredShell)
 
@@ -1103,6 +1218,8 @@ public final class EmbeddedTerminalPanelView: NSView {
     }
 
     public func terminateSession() {
+        outputCoalescer?.cancel()
+        outputCoalescer = nil
         session?.terminate()
         session = nil
     }
@@ -1118,10 +1235,12 @@ public final class EmbeddedTerminalPanelView: NSView {
         let shellName = URL(fileURLWithPath: shell).lastPathComponent
         shellBadge.title = shellName
 
+        let coalescer = PTYOutputCoalescer()
+        self.outputCoalescer = coalescer
         let newSession = TerminalPTYSession()
-        newSession.onOutput = { [weak self] data in
-            Task { @MainActor [weak self] in
-                self?.canvasView.feedOutput(data)
+        newSession.onOutput = { [weak self, weak coalescer] data in
+            coalescer?.enqueue(data) { [weak self] chunk in
+                self?.canvasView.feedOutput(chunk)
             }
         }
         newSession.onExit = { [weak self, weak newSession] code in

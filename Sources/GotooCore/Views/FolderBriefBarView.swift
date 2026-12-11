@@ -9,23 +9,39 @@ public final class FolderBriefBarView: NSView {
     public var onDedupeClicked: (() -> Void)?
     public var onDismissClicked: (() -> Void)?
 
-    private let iconView = NSImageView()
-    private let summaryLabel = NSTextField(labelWithString: "")
+    private let iconView = GotooCenteredSymbolView(
+        symbol: "sparkles",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: "目录简报"
+    )
+    private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontSmall(11.5),
+        lineBreakMode: .byTruncatingTail
+    )
     private let organizeBtn = GotooPillButton(title: "AI 整理", style: .neutral)
     private let dedupeBtn = GotooPillButton(title: "去重", style: .neutral)
     private let closeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "收起")
     private let bottomHairline = HairlineView(frame: .zero)
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let scale = DesignTokens.typography(for: tier)
+        summaryLabel.font = scale.listMetaFont
+        for b in [organizeBtn, dedupeBtn, closeBtn] {
+            b.font = scale.microFont
+            b.needsDisplay = true
+        }
+        needsLayout = true
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = true
-
-        iconView.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "目录简报")
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-
-        summaryLabel.font = DesignTokens.fontSmall(11.5)
-        summaryLabel.lineBreakMode = .byTruncatingTail
 
         for (b, sel) in [
             (organizeBtn, #selector(actOrganize)),
@@ -46,6 +62,13 @@ public final class FolderBriefBarView: NSView {
             addSubview(v)
         }
         applyTheme()
+        refreshShortcutTooltips()
+    }
+
+    public func refreshShortcutTooltips() {
+        organizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
+        dedupeBtn.toolTip = GotooTooltipController.tooltipText("视觉与字节去重", action: .aiDedupe)
+        closeBtn.toolTip = "收起目录简报"
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -56,16 +79,17 @@ public final class FolderBriefBarView: NSView {
         let w = bounds.width
         let left = DesignTokens.listPillInset + DesignTokens.listInnerPadding
         bottomHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
-        iconView.frame = NSRect(x: left, y: (h - 13) / 2, width: 13, height: 13)
-        closeBtn.frame = NSRect(x: w - 28, y: (h - 18) / 2, width: 18, height: 18)
-        let labelX = left + 13 + 6
+        iconView.frame = NSRect(x: left, y: 0, width: 14, height: h)
+        let btnY = round(((h - 20) / 2) * 2) / 2
+        closeBtn.frame = NSRect(x: w - 30, y: btnY, width: 20, height: 20)
+        let labelX = left + 14 + 6
         if dedupeBtn.isHidden {
-            organizeBtn.frame = NSRect(x: w - 90, y: (h - 18) / 2, width: 56, height: 18)
-            summaryLabel.frame = NSRect(x: labelX, y: (h - 15) / 2, width: max(40, organizeBtn.frame.minX - labelX - 8), height: 15)
+            organizeBtn.frame = NSRect(x: w - 94, y: btnY, width: 58, height: 20)
+            summaryLabel.frame = NSRect(x: labelX, y: 0, width: max(40, organizeBtn.frame.minX - labelX - 8), height: h)
         } else {
-            dedupeBtn.frame = NSRect(x: w - 76, y: (h - 18) / 2, width: 42, height: 18)
-            organizeBtn.frame = NSRect(x: dedupeBtn.frame.minX - 62, y: (h - 18) / 2, width: 56, height: 18)
-            summaryLabel.frame = NSRect(x: labelX, y: (h - 15) / 2, width: max(40, organizeBtn.frame.minX - labelX - 8), height: 15)
+            dedupeBtn.frame = NSRect(x: w - 78, y: btnY, width: 44, height: 20)
+            organizeBtn.frame = NSRect(x: dedupeBtn.frame.minX - 64, y: btnY, width: 58, height: 20)
+            summaryLabel.frame = NSRect(x: labelX, y: 0, width: max(40, organizeBtn.frame.minX - labelX - 8), height: h)
         }
     }
 
@@ -82,7 +106,7 @@ public final class FolderBriefBarView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.surfaceBackground.cgColor
-        iconView.contentTintColor = theme.accent
+        iconView.tintColor = theme.accent
         summaryLabel.textColor = theme.inkSecondary
         closeBtn.needsDisplay = true
         organizeBtn.needsDisplay = true

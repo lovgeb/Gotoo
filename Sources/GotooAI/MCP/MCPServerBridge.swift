@@ -82,20 +82,105 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
 
     public func runStdioLoop() async {
-        while let line = readLine(strippingNewline: true) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            if let response = await handleJSONLine(trimmed),
-               let data = response.data(using: .utf8) {
-                do {
-                    try FileHandle.standardOutput.write(contentsOf: data)
-                    try FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
-                    fflush(stdout)
-                } catch {
-                    break
+        let stdinFD = STDIN_FILENO
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+
+        while true {
+            let n = Darwin.read(stdinFD, &chunk, chunk.count)
+            if n > 0 {
+                buffer.append(chunk, count: n)
+                while let msg = Self.extractNextMessage(from: &buffer) {
+                    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    if let response = await handleJSONLine(trimmed.framingPayload),
+                       let outData = response.data(using: .utf8) {
+                        do {
+                            if msg.usesContentLength {
+                                let header = "Content-Length: \(outData.count)\r\n\r\n"
+                                try FileHandle.standardOutput.write(contentsOf: Data(header.utf8))
+                                try FileHandle.standardOutput.write(contentsOf: outData)
+                            } else {
+                                try FileHandle.standardOutput.write(contentsOf: outData)
+                                try FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
+                            }
+                            fflush(stdout)
+                        } catch {
+                            return
+                        }
+                    }
                 }
+            } else if n == 0 {
+                let remaining = String(data: buffer, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !remaining.isEmpty,
+                   let response = await handleJSONLine(remaining),
+                   let outData = response.data(using: .utf8) {
+                    try? FileHandle.standardOutput.write(contentsOf: outData)
+                    try? FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
+                    fflush(stdout)
+                }
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                break
             }
         }
+    }
+
+    struct FramedMessage: Sendable, Equatable {
+        let framingPayload: String
+        let usesContentLength: Bool
+
+        func trimmingCharacters(in set: CharacterSet) -> FramedMessage {
+            FramedMessage(framingPayload: framingPayload.trimmingCharacters(in: set), usesContentLength: usesContentLength)
+        }
+
+        var isEmpty: Bool { framingPayload.isEmpty }
+    }
+
+    static func extractNextMessage(from buffer: inout Data) -> FramedMessage? {
+        while let first = buffer.first, first == UInt8(ascii: "\r") || first == UInt8(ascii: "\n") || first == UInt8(ascii: " ") || first == UInt8(ascii: "\t") {
+            buffer.removeFirst()
+        }
+        guard !buffer.isEmpty else { return nil }
+
+        let prefixBytes = Array(buffer.prefix(16))
+        if let prefixStr = String(bytes: prefixBytes, encoding: .ascii),
+           prefixStr.lowercased().hasPrefix("content-length:") {
+            let crlfSep = Data("\r\n\r\n".utf8)
+            let lfSep = Data("\n\n".utf8)
+            let headerRange = buffer.range(of: crlfSep) ?? buffer.range(of: lfSep)
+            guard let headerRange else { return nil }
+            let headerStr = String(data: buffer[buffer.startIndex..<headerRange.lowerBound], encoding: .utf8) ?? ""
+            var contentLength: Int?
+            for line in headerStr.components(separatedBy: .newlines) {
+                let parts = line.split(separator: ":", maxSplits: 1)
+                if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "content-length" {
+                    contentLength = Int(parts[1].trimmingCharacters(in: .whitespaces))
+                }
+            }
+            guard let length = contentLength, length >= 0 else {
+                buffer.removeSubrange(buffer.startIndex..<headerRange.upperBound)
+                return nil
+            }
+            let bodyStart = headerRange.upperBound
+            guard buffer.count - (bodyStart - buffer.startIndex) >= length else {
+                return nil
+            }
+            let bodyEnd = bodyStart + length
+            let payload = String(data: buffer[bodyStart..<bodyEnd], encoding: .utf8) ?? ""
+            buffer.removeSubrange(buffer.startIndex..<bodyEnd)
+            return FramedMessage(framingPayload: payload, usesContentLength: true)
+        }
+
+        guard let nlIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) else {
+            return nil
+        }
+        let lineData = buffer[buffer.startIndex..<nlIndex]
+        let payload = String(data: lineData, encoding: .utf8) ?? ""
+        buffer.removeSubrange(buffer.startIndex...nlIndex)
+        return FramedMessage(framingPayload: payload, usesContentLength: false)
     }
 
     public func handleJSONLine(_ line: String) async -> String? {
@@ -228,8 +313,45 @@ public final class MCPServerBridge: @unchecked Sendable {
             return encodeToolText(id: id, text: "operations 不能为空", isError: true)
         }
 
+        let snap = loadWorkspaceSnapshot()
+        let allowedRoots: [String] = {
+            var raw: [String] = []
+            if !snap.activeDirectory.isEmpty { raw.append(snap.activeDirectory) }
+            raw.append(contentsOf: snap.openDirectories.filter { !$0.isEmpty })
+            raw.append(contentsOf: settings.indexedRoots.filter { !$0.isEmpty })
+            var normalized: [String] = []
+            var seen = Set<String>()
+            for path in raw {
+                let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+                if !resolved.isEmpty, seen.insert(resolved).inserted {
+                    normalized.append(resolved)
+                }
+            }
+            return normalized
+        }()
+
+        func isPathWithinAllowedWorkspace(_ url: URL) -> Bool {
+            guard !allowedRoots.isEmpty else { return true }
+            let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            return allowedRoots.contains { root in
+                let prefix = root.hasSuffix("/") ? root : root + "/"
+                return resolved == root || resolved.hasPrefix(prefix)
+            }
+        }
+
+        func isProtectedByPrivacyOrIgnore(_ url: URL) -> Bool {
+            let std = url.standardizedFileURL
+            let res = url.resolvingSymlinksInPath().standardizedFileURL
+            var ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
+            if res.path != std.path {
+                ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: res.deletingLastPathComponent()))
+            }
+            return PrivacyGuard.isSensitive(url: url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+        }
+
         var ops: [AIFileOperation] = []
         var rejectedSensitive = 0
+        var rejectedOutOfScope = 0
 
         for item in rawOps {
             let kindStr = (item["kind"] as? String) ?? ""
@@ -243,12 +365,20 @@ public final class MCPServerBridge: @unchecked Sendable {
             let src = (item["source_path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             let dst = (item["destination_path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
 
-            if let src, PrivacyGuard.isSensitive(url: src, customPatterns: settings.customIgnorePatterns) {
+            if let src, isProtectedByPrivacyOrIgnore(src) {
                 rejectedSensitive += 1
                 continue
             }
-            if let dst, PrivacyGuard.isSensitive(url: dst, customPatterns: settings.customIgnorePatterns) {
+            if let dst, isProtectedByPrivacyOrIgnore(dst) {
                 rejectedSensitive += 1
+                continue
+            }
+            if let src, !isPathWithinAllowedWorkspace(src) {
+                rejectedOutOfScope += 1
+                continue
+            }
+            if let dst, !isPathWithinAllowedWorkspace(dst) {
+                rejectedOutOfScope += 1
                 continue
             }
 
@@ -282,7 +412,7 @@ public final class MCPServerBridge: @unchecked Sendable {
         guard !plan.operations.isEmpty else {
             return encodeToolText(
                 id: id,
-                text: "计划未生成任何可执行项（被隐私护栏过滤 \(rejectedSensitive) 项或源文件不存在）",
+                text: "计划未生成任何可执行项（被隐私护栏过滤 \(rejectedSensitive) 项，越出工作区过滤 \(rejectedOutOfScope) 项，或源文件不存在）",
                 isError: true
             )
         }
@@ -299,6 +429,7 @@ public final class MCPServerBridge: @unchecked Sendable {
                 "plan_id": plan.id.uuidString,
                 "accepted_operations": plan.operations.count,
                 "rejected_sensitive": rejectedSensitive,
+                "rejected_out_of_scope": rejectedOutOfScope,
                 "staged_file": outURL.path
             ])
             return encodeToolText(id: id, text: resp, isError: false)

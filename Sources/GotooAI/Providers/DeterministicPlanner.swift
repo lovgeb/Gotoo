@@ -101,12 +101,13 @@ public struct DeterministicPlanner: AIPlanningProvider {
                 ))
             }
         } else if isDateIntent {
-            let ymFmt = DateFormatter()
-            ymFmt.locale = Locale(identifier: "en_US_POSIX")
-            ymFmt.calendar = Calendar(identifier: .gregorian)
-            ymFmt.dateFormat = "yyyy/yyyy-MM"
+            var gregorian = Calendar(identifier: .gregorian)
+            gregorian.timeZone = .current
             for f in candidates {
-                let rel = ymFmt.string(from: f.modifiedAt)
+                let comps = gregorian.dateComponents([.year, .month], from: f.modifiedAt)
+                let y = comps.year ?? 1970
+                let m = comps.month ?? 1
+                let rel = String(format: "%04d/%04d-%02d", y, y, m)
                 let subDir = rel.split(separator: "/").reduce(baseDir) { $0.appendingPathComponent(String($1), isDirectory: true) }
                 ensureDir(subDir, rationale: "按年月目录分组 \(rel)")
                 let src = URL(fileURLWithPath: f.path)
@@ -262,8 +263,11 @@ public struct DeterministicPlanner: AIPlanningProvider {
         }
     }
 
+    private static let dateRegex = try? NSRegularExpression(pattern: #"(20[12][0-9])[-/.年](\d{1,2})[-/.月](\d{1,2})"#)
+    private static let dayThresholdRegex = try? NSRegularExpression(pattern: #"(\d+)\s*(天|日|days?)"#)
+
     private func extractDateString(from text: String) -> String? {
-        if let re = try? NSRegularExpression(pattern: #"(20[12][0-9])[-/.年](\d{1,2})[-/.月](\d{1,2})"#),
+        if let re = Self.dateRegex,
            let match = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
            let rY = Range(match.range(at: 1), in: text),
            let rM = Range(match.range(at: 2), in: text),
@@ -276,15 +280,14 @@ public struct DeterministicPlanner: AIPlanningProvider {
     }
 
     private func formatDate(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date)
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = .current
+        let comps = gregorian.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
     }
 
     private func extractDayThreshold(from text: String) -> Int? {
-        if let re = try? NSRegularExpression(pattern: #"(\d+)\s*(天|日|days?)"#),
+        if let re = Self.dayThresholdRegex,
            let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
            let r = Range(m.range(at: 1), in: text) {
             return Int(text[r])

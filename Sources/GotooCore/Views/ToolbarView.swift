@@ -49,7 +49,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     private let sortBtn = IconToolButton(symbol: "arrow.up.arrow.down", tooltip: "排序")
     private let groupSep1 = HairlineView(frame: .zero)
-    private let layoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "窗格布局 (⌘D)")
+    private let layoutBtn = IconToolButton(symbol: PaneLayout.vertical.symbol, tooltip: "窗格布局 (⌘D)")
     private let syncBtn = IconToolButton(symbol: "arrow.left.arrow.right", tooltip: "同步浏览 (⌥⌘D)")
     private let stashBtn = IconToolButton(symbol: "tray.and.arrow.down", tooltip: "暂存架 (⇧⌘S)")
     private let appearanceBtn = IconToolButton(symbol: "moon", tooltip: "深色模式")
@@ -75,7 +75,21 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private var currentSyncBrowsing: Bool = false
     private var lastSortSummary: String = "名称 ↑"
     private var customLeadingInset: CGFloat?
+    private var columnSplitMetrics: ColumnBarSplitMetrics?
     private var isSearchFocused: Bool = false
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let scale = DesignTokens.typography(for: tier)
+        searchField.font = scale.controlFont
+        searchScopeBtn.font = scale.microFont
+        searchScopeBtn.needsDisplay = true
+        pathBar.setTypographyTier(tier)
+        applyTheme()
+        needsLayout = true
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -104,7 +118,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         viewModeSeg.iconItemWidth = 26
         viewModeSeg.configure(items: ViewMode.allCases.map {
-            GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.toolTip)
+            GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
         })
         viewModeSeg.onSelect = { [weak self] idx in
             guard let mode = ViewMode.allCases[safe: idx] else { return }
@@ -147,7 +161,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.cell?.usesSingleLineMode = true
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.font = DesignTokens.fontSmall(12)
         searchField.placeholderString = "搜索…"
@@ -187,6 +200,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         backBtn.toolTip = GotooTooltipController.tooltipText("后退", action: .goBack)
         forwardBtn.toolTip = GotooTooltipController.tooltipText("前进", action: .goForward)
         upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
+        pathBar.toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
         viewModeSeg.configure(items: ViewMode.allCases.map {
             GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
         })
@@ -229,6 +243,12 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    public func setColumnSplitMetrics(_ metrics: ColumnBarSplitMetrics?) {
+        guard columnSplitMetrics != metrics else { return }
+        columnSplitMetrics = metrics
+        needsLayout = true
+    }
+
     public override func rightMouseDown(with event: NSEvent) {
         // 阻止空白工具栏区域的右键事件冒泡到系统 NSToolbarView 默认的「自定工具栏…」菜单
     }
@@ -251,11 +271,13 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
         updateSearchContainerAppearance(theme: theme)
         searchIcon.tintColor = theme.inkTertiary
+        let searchFont = DesignTokens.typography(for: typographyTier).controlFont
+        searchField.font = searchFont
         searchField.textColor = theme.inkPrimary
         searchField.placeholderAttributedString = NSAttributedString(
             string: "搜索…",
             attributes: [
-                .font: DesignTokens.fontSmall(12),
+                .font: searchFont,
                 .foregroundColor: theme.inkTertiary,
             ]
         )
@@ -286,7 +308,117 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let h = bounds.height
         neuralPulse.frame = NSRect(x: 8, y: 0, width: max(0, bounds.width - 16), height: 1.5)
         let midY = floor((h - 26) / 2)
-        let startX = floor(customLeadingInset ?? (isSidebarVisible ? DesignTokens.spacingS : DesignTokens.trafficLightsClearance))
+
+        let segW = viewModeSeg.intrinsicContentSize.width
+        let sepWidth: CGFloat = 13    // 6 + 1 + 6
+        let fullGroupBCount = isSyncButtonVisible ? 4 : 3
+        let fullGroupBWidth = CGFloat(fullGroupBCount) * 26 + CGFloat(fullGroupBCount - 1) * 3
+
+        if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
+            // 三栏严格分区模式：中栏只排布导航/路径/视图/排序/工作区，右栏只排布搜索/终端/检查器
+            let centerStartX = floor(max(m.centerMinX, customLeadingInset ?? m.centerMinX))
+            let centerEndX = floor(m.centerMaxX)
+
+            navGroupBg.frame = NSRect(x: centerStartX, y: midY, width: 80, height: 26)
+            backBtn.frame = NSRect(x: centerStartX + 2, y: midY + 2, width: 24, height: 22)
+            navSep1.frame = NSRect(x: centerStartX + 27, y: midY + 7, width: 0.5, height: 12)
+            forwardBtn.frame = NSRect(x: centerStartX + 28, y: midY + 2, width: 24, height: 22)
+            navSep2.frame = NSRect(x: centerStartX + 53, y: midY + 7, width: 0.5, height: 12)
+            upBtn.frame = NSRect(x: centerStartX + 54, y: midY + 2, width: 24, height: 22)
+            let pathStartX = navGroupBg.frame.maxX + 8
+
+            let centerAvail = centerEndX - pathStartX - 8
+            let tier1CenterTrailing = fullGroupBWidth + sepWidth + (segW + 4 + 26)
+            let tier2CenterTrailing = fullGroupBWidth + sepWidth + (26 + 4 + 26)
+            let tier3CenterTrailing = (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
+
+            let tier: Int
+            if centerAvail - tier1CenterTrailing >= 120 {
+                tier = 1
+            } else if centerAvail - tier2CenterTrailing >= 100 {
+                tier = 2
+            } else if centerAvail - tier3CenterTrailing >= 72 {
+                tier = 3
+            } else {
+                tier = 4
+            }
+            currentLayoutTier = tier
+
+            viewModeSeg.isHidden = (tier != 1)
+            viewModeCompactBtn.isHidden = (tier == 1)
+            let showFullGroupB = (tier <= 2)
+            layoutBtn.isHidden = (tier == 4)
+            syncBtn.isHidden = !(showFullGroupB && isSyncButtonVisible)
+            stashBtn.isHidden = !showFullGroupB
+            appearanceBtn.isHidden = !showFullGroupB
+            overflowBtn.isHidden = showFullGroupB
+
+            // 8pt 窗格间隙已自然隔开中栏与右栏，隐藏中栏右侧冗余分割线
+            groupSep2.isHidden = true
+            groupSep2.frame = .zero
+
+            var rx = centerEndX
+            let groupBButtons: [IconToolButton]
+            if tier == 4 {
+                groupBButtons = [overflowBtn]
+            } else if tier == 3 {
+                groupBButtons = [overflowBtn, layoutBtn]
+            } else if isSyncButtonVisible {
+                groupBButtons = [appearanceBtn, stashBtn, syncBtn, layoutBtn]
+            } else {
+                groupBButtons = [appearanceBtn, stashBtn, layoutBtn]
+            }
+            for (idx, btn) in groupBButtons.enumerated() {
+                rx -= 26
+                btn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
+                if idx < groupBButtons.count - 1 {
+                    rx -= 3
+                }
+            }
+
+            rx -= 6 + 1
+            groupSep1.frame = NSRect(x: rx, y: midY + 6, width: 1, height: 14)
+            rx -= 6
+
+            rx -= 26
+            sortBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
+            rx -= 4
+            if tier == 1 {
+                rx -= segW
+                viewModeSeg.frame = NSRect(x: rx, y: midY, width: segW, height: 26)
+            } else {
+                rx -= 26
+                viewModeCompactBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
+            }
+
+            let pathW = max(48, rx - pathStartX - 8)
+            pathBar.frame = NSRect(x: pathStartX, y: midY, width: pathW, height: 26)
+
+            // 右栏区域：搜索框左端对齐右栏，终端/检查器右端对齐右栏
+            let rightStartX = floor(rightMinX)
+            let rightEndX = floor(rightMaxX)
+            let rightW = max(80, rightEndX - rightStartX)
+
+            previewBtn.frame = NSRect(x: rightEndX - 26, y: midY, width: 26, height: 26)
+            terminalBtn.frame = NSRect(x: previewBtn.frame.minX - 3 - 26, y: midY, width: 26, height: 26)
+
+            groupSep3.isHidden = false
+            let sepMargin: CGFloat = rightW >= 200 ? 6 : 4
+            let sepX = terminalBtn.frame.minX - sepMargin - 1
+            groupSep3.frame = NSRect(x: sepX, y: midY + 6, width: 1, height: 14)
+
+            let searchW = max(72, (sepX - sepMargin) - rightStartX)
+            searchContainer.frame = NSRect(x: rightStartX, y: midY, width: searchW, height: 26)
+            searchScopeBtn.isHidden = (searchW < 132)
+            layoutSearchContainerSubviews(searchW: searchW)
+            return
+        }
+
+        // 双栏或独立模式：完整保留四档响应式布局
+        groupSep2.isHidden = false
+        groupSep3.isHidden = false
+
+        let startX = floor(customLeadingInset ?? (isSidebarVisible ? 4 : DesignTokens.trafficLightsClearance))
 
         // 1. 左侧导航胶囊：< | > | ↑
         navGroupBg.frame = NSRect(x: startX, y: midY, width: 80, height: 26)
@@ -297,17 +429,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         upBtn.frame = NSRect(x: startX + 54, y: midY + 2, width: 24, height: 22)
         let pathStartX = navGroupBg.frame.maxX + 8
 
-        // 2. 右侧四档自适应分组：
-        // Tier 1: [ViewSeg + Sort] | [Layout + (Sync) + Stash + Appearance] | [Search] | [Terminal + Preview]
-        // Tier 2: [ViewMenu + Sort] | [Layout + (Sync) + Stash + Appearance] | [Search] | [Terminal + Preview]
-        // Tier 3: [ViewMenu + Sort] | [Layout + Overflow] | [Search] | [Terminal + Preview]
-        // Tier 4: [ViewMenu + Sort] | [Overflow] | [CompactSearch] | [Terminal + Preview]
-        let rightEdge = floor(bounds.width - DesignTokens.windowEdgeMargin)
-        let segW = viewModeSeg.intrinsicContentSize.width
+        let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
         let groupCWidth: CGFloat = 55 // terminalBtn(26) + 3 + previewBtn(26)
-        let sepWidth: CGFloat = 13    // 6 + 1 + 6
-        let fullGroupBCount = isSyncButtonVisible ? 4 : 3
-        let fullGroupBWidth = CGFloat(fullGroupBCount) * 26 + CGFloat(fullGroupBCount - 1) * 3
 
         let searchW1: CGFloat = min(210, max(148, floor(bounds.width * 0.19)))
         let searchW2: CGFloat = min(168, max(128, floor(bounds.width * 0.18)))
@@ -361,17 +484,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         // 搜索框
         rx -= searchW
         searchContainer.frame = NSRect(x: rx, y: midY, width: searchW, height: 26)
-        searchIcon.frame = NSRect(x: 9, y: 0, width: 14, height: 26)
-        if searchScopeBtn.isHidden {
-            searchClearBtn.frame = NSRect(x: searchW - 22, y: 3, width: 20, height: 20)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchW - 24)
-            searchField.frame = NSRect(x: 26, y: 0, width: max(32, fieldEnd - 26), height: 26)
-        } else {
-            searchScopeBtn.frame = NSRect(x: searchW - 40, y: 3, width: 36, height: 20)
-            searchClearBtn.frame = NSRect(x: searchW - 60, y: 3, width: 20, height: 20)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 44) : (searchW - 62)
-            searchField.frame = NSRect(x: 27, y: 0, width: max(40, fieldEnd - 27), height: 26)
-        }
+        layoutSearchContainerSubviews(searchW: searchW)
 
         // groupSep2
         rx -= 6 + 1
@@ -416,6 +529,20 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         let pathW = max(60, rx - pathStartX - 8)
         pathBar.frame = NSRect(x: pathStartX, y: midY, width: pathW, height: 26)
+    }
+
+    private func layoutSearchContainerSubviews(searchW: CGFloat) {
+        searchIcon.frame = NSRect(x: 9, y: 0, width: 14, height: 26)
+        if searchScopeBtn.isHidden {
+            searchClearBtn.frame = NSRect(x: searchW - 22, y: 3, width: 20, height: 20)
+            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchW - 24)
+            searchField.frame = NSRect(x: 26, y: 0, width: max(32, fieldEnd - 26), height: 26)
+        } else {
+            searchScopeBtn.frame = NSRect(x: searchW - 40, y: 3, width: 36, height: 20)
+            searchClearBtn.frame = NSRect(x: searchW - 60, y: 3, width: 20, height: 20)
+            let fieldEnd = searchClearBtn.isHidden ? (searchW - 44) : (searchW - 62)
+            searchField.frame = NSRect(x: 27, y: 0, width: max(40, fieldEnd - 27), height: 26)
+        }
     }
 
     // MARK: - 状态同步
@@ -680,6 +807,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let menu = NSMenu()
         let current = AppState.shared.activeTab?.layout
         for layout in PaneLayout.allCases {
+            if layout == .leftOneRightTwo {
+                menu.addItem(.separator())
+            }
             let item = NSMenuItem(title: layout.displayName, action: #selector(layoutItemClicked(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = layout.rawValue
@@ -687,7 +817,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 layout.symbol,
                 pointSize: 13,
                 weight: .medium,
-                accessibilityDescription: layout.displayName
+                accessibilityDescription: layout.rawValue
             ) {
                 img.isTemplate = true
                 item.image = img
@@ -884,6 +1014,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             let layoutSub = NSMenu()
             let currentLayout = AppState.shared.activeTab?.layout
             for layout in PaneLayout.allCases {
+                if layout == .leftOneRightTwo {
+                    layoutSub.addItem(.separator())
+                }
                 let item = NSMenuItem(title: layout.displayName, action: #selector(layoutItemClicked(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = layout.rawValue
@@ -891,7 +1024,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                     layout.symbol,
                     pointSize: 13,
                     weight: .medium,
-                    accessibilityDescription: layout.displayName
+                    accessibilityDescription: layout.rawValue
                 ) {
                     img.isTemplate = true
                     item.image = img
@@ -900,6 +1033,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 layoutSub.addItem(item)
             }
             layoutRoot.submenu = layoutSub
+            let cycleLayoutItem = NSMenuItem(title: "切换下一窗格布局", action: #selector(layoutCycleClicked), keyEquivalent: "")
+            cycleLayoutItem.target = self
+            cycleLayoutItem.applyShortcut(.cycleLayout)
+            layoutSub.addItem(.separator())
+            layoutSub.addItem(cycleLayoutItem)
             menu.addItem(layoutRoot)
             menu.addItem(.separator())
         }

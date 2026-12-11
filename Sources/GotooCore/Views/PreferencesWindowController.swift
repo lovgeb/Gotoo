@@ -11,6 +11,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var onOpenConnectServer: (() -> Void)?
     public var onRebuildSemanticIndex: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
+    public var defaultFileManagerService: DefaultFileManagerService = .shared
+    public var currentDefaultFileManagerSummaryText: String? { defaultFileManagerStatusLabel?.stringValue }
+    public var currentBodyScrollY: CGFloat { bodyScroll.contentView.bounds.origin.y }
+    public var currentEditorChoiceNamesForTesting: [String] { editorChoices.map(\.name) }
+
+    public var renderedTextsInBodyForTesting: [String] {
+        var result: [String] = []
+        func walk(_ view: NSView) {
+            if let tf = view as? NSTextField, !tf.stringValue.isEmpty {
+                result.append(tf.stringValue)
+            }
+            for sub in view.subviews {
+                walk(sub)
+            }
+        }
+        walk(bodyDoc)
+        return result
+    }
+
+    public func scrollBodyToForTesting(y: CGFloat) {
+        bodyScroll.layoutSubtreeIfNeeded()
+        let maxScrollY = max(0, bodyDoc.frame.height - bodyScroll.contentView.bounds.height)
+        let targetY = max(0, min(y, maxScrollY))
+        bodyScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
+        updateBodyBottomFade()
+    }
 
     private let sidebarTitleLabel = NSTextField(labelWithString: "偏好设置")
     private let sidebarTable = NSTableView(frame: .zero)
@@ -27,9 +54,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private let categories = ["外观与主题", "浏览与密度", "文件行为", "位置与工作区", "AI 与隐私", "快捷键"]
     private let categorySubtitles = [
-        "定制界面配色预设、明暗材质与侧栏位置显示",
+        "定制界面配色预设、明暗材质、界面与终端字体及侧栏显示",
         "设置默认浏览模式、列表行高密度与动效节奏",
-        "配置删除确认、拖拽规则、并发队列与隐藏通配符",
+        "配置默认文件管理应用、删除确认、拖拽规则与终端集成",
         "管理云端存储、远程服务器、工作区、最近记录与备份",
         "控制隐私边界、端侧/本地/BYOK 推理路由与本地语义索引",
         "搜索命令、点击右侧键帽录制自定义快捷键",
@@ -72,6 +99,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var engineStatusLabel: NSTextField?
     private var indexStatusLabel: NSTextField?
     private var mcpStatusLabel: NSTextField?
+    private var defaultFileManagerStatusLabel: NSTextField?
+    private var setDefaultFileManagerBtn: GotooPillButton?
+    private var restoreFinderDefaultBtn: GotooPillButton?
+    private var lastRenderedDefaultFileManagerStatus: DefaultFileManagerStatus?
+    private var isUpdatingDefaultFileManager = false
+    private var automationObserverID: UUID?
+    private var fontPickerButtons: [GotooFontPickerButton] = []
 
     // 快捷键页签持久控件
     private let shortcutSearchField = GotooCapsuleSearchField(frame: .zero)
@@ -115,6 +149,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             initialCategory = UserDefaults.standard.integer(forKey: Self.lastCategoryDefaultsKey)
         }
         showCategory(initialCategory)
+        automationObserverID = AppState.shared.observe(.automationSettings) { [weak self] in
+            guard let self, self.selectedCategory == 2, self.window?.isVisible == true else { return }
+            self.showCategory(2, preserveScroll: true)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -193,8 +231,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         win.appearance = theme.appearance
         win.backgroundColor = theme.windowBackground
         content.layer?.backgroundColor = theme.windowBackground.cgColor
+        sidebarTitleLabel.font = DesignTokens.fontSmall(11.5)
         sidebarTitleLabel.textColor = theme.inkTertiary
         detailCard.applyTheme()
+        DesignTokens.refreshFonts(in: shortcutSearchField)
         sideScroll.applyThemeToScrollers()
         bodyScroll.applyThemeToScrollers()
         shortcutsScroll.applyThemeToScrollers()
@@ -206,9 +246,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showCategory(index)
     }
 
-    public func showCategory(_ index: Int) {
+    public func showCategory(_ index: Int, preserveScroll: Bool? = nil) {
         stopShortcutRecording()
         let clamped = max(0, min(categories.count - 1, index))
+        let shouldPreserveScroll = preserveScroll ?? (clamped == selectedCategory && clamped != 5 && !bodyDoc.subviews.isEmpty)
+        let savedScrollOrigin = shouldPreserveScroll ? bodyScroll.contentView.bounds.origin : .zero
         selectedCategory = clamped
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             UserDefaults.standard.set(clamped, forKey: Self.lastCategoryDefaultsKey)
@@ -272,7 +314,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         bodyScroll.drawsBackground = false
         bodyScroll.borderType = .noBorder
         bodyScroll.hasVerticalScroller = true
-        bodyScroll.documentView = bodyDoc
+        if bodyScroll.documentView !== bodyDoc {
+            bodyScroll.documentView = bodyDoc
+        }
         detailContainer.addSubview(bodyScroll)
 
         bodyBottomFade.baseColor = theme.surfaceBackground
@@ -298,11 +342,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         bodyDocContentHeight = nextY + 24
         bodyDoc.frame = NSRect(x: 0, y: 0, width: docW, height: max(bodyScroll.bounds.height, bodyDocContentHeight))
-        bodyDoc.scroll(.zero)
+        bodyScroll.layoutSubtreeIfNeeded()
+        if shouldPreserveScroll {
+            let maxScrollY = max(0, bodyDoc.frame.height - bodyScroll.contentView.bounds.height)
+            let targetY = max(0, min(savedScrollOrigin.y, maxScrollY))
+            bodyScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        } else {
+            bodyScroll.contentView.scroll(to: .zero)
+        }
+        bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
         updateBodyBottomFade()
     }
 
     private func clearTransientRefs() {
+        fontPickerButtons.forEach { $0.closePopover() }
+        fontPickerButtons.removeAll()
         hiddenPatternsDebounce?.cancel()
         hiddenPatternsDebounce = nil
         customTerminalCommandDebounce?.cancel()
@@ -320,6 +374,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         engineStatusLabel = nil
         indexStatusLabel = nil
         mcpStatusLabel = nil
+        defaultFileManagerStatusLabel = nil
+        setDefaultFileManagerBtn = nil
+        restoreFinderDefaultBtn = nil
+        lastRenderedDefaultFileManagerStatus = nil
     }
 
     // MARK: - 页签 0：外观与主题
@@ -386,6 +444,49 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.updateSettings { $0.ai.enableLiquidGlass.toggle() }
                 AppState.shared.applyTheme(preset: AppState.shared.settings.themePreset)
             },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("字体自定义", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let uiFontMissing = !settings.uiFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.uiFontFamily)
+        let termFontMissing = !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
+        let uiFontSubtitle = uiFontMissing
+            ? "所选字体「\(settings.uiFontFamily)」未安装，已自动回退系统默认字体"
+            : "应用于列表、侧栏、标签栏、弹窗与提示的界面显示字体"
+        let termFontSubtitle = termFontMissing
+            ? "所选字体「\(settings.terminalFontFamily)」未安装，已自动回退系统默认等宽字体"
+            : "应用于内置终端与代码预览；默认筛选等宽字体，支持切换全部系统字体"
+
+        y = addSettingGroup([
+            makeFontPickerRow(
+                mode: .ui,
+                selectedFamily: settings.uiFontFamily,
+                title: "界面字体",
+                subtitle: uiFontSubtitle,
+                subtitleHighlightedWarning: uiFontMissing
+            ) { [weak self] picked in
+                AppState.shared.applyUIFontFamily(picked)
+                self?.applyTheme()
+            },
+            makeFontPreviewRow(
+                mode: .ui,
+                familyName: settings.uiFontFamily,
+                fontSize: 12.5
+            ),
+            makeFontPickerRow(
+                mode: .terminal,
+                selectedFamily: settings.terminalFontFamily,
+                title: "终端字体",
+                subtitle: termFontSubtitle,
+                subtitleHighlightedWarning: termFontMissing
+            ) { [weak self] picked in
+                AppState.shared.applyTerminalFontFamily(picked)
+                self?.showCategory(0, preserveScroll: true)
+            },
+            makeFontPreviewRow(
+                mode: .terminal,
+                familyName: settings.terminalFontFamily,
+                fontSize: CGFloat(settings.embeddedTerminalFontSize)
+            ),
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("位置高亮与侧栏分组", to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -638,6 +739,57 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
+        y = addSectionHeading("系统集成与默认文件管理", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let fmStatus = defaultFileManagerService.currentStatus()
+        self.lastRenderedDefaultFileManagerStatus = fmStatus
+        let fmStatusLbl = NSTextField(labelWithString: fmStatus.summaryText)
+        fmStatusLbl.font = DesignTokens.fontSmall(11)
+        fmStatusLbl.textColor = fmStatus.isGotooDefault ? theme.accent : theme.inkTertiary
+        fmStatusLbl.lineBreakMode = .byTruncatingTail
+        self.defaultFileManagerStatusLabel = fmStatusLbl
+
+        let setDefaultBtn = GotooPillButton(
+            title: fmStatus.isPartiallyGotoo ? "重新设为默认" : "设为默认",
+            symbol: "checkmark.seal",
+            style: .accent
+        )
+        setDefaultBtn.controlSize = .small
+        setDefaultBtn.toolTip = "将 Gotoo 设为全局 NSFileViewer 与文件夹 (public.folder) 默认打开方式"
+        setDefaultBtn.target = self
+        setDefaultBtn.action = #selector(setAsDefaultFileManagerClicked)
+        setDefaultBtn.isEnabled = !isUpdatingDefaultFileManager
+        self.setDefaultFileManagerBtn = setDefaultBtn
+
+        let restoreFinderBtn = GotooPillButton(
+            title: "恢复访达",
+            symbol: "arrow.uturn.backward",
+            style: .neutral
+        )
+        restoreFinderBtn.controlSize = .small
+        restoreFinderBtn.toolTip = "清除全局 NSFileViewer 并将文件夹 (public.folder) 默认打开方式恢复为访达"
+        restoreFinderBtn.target = self
+        restoreFinderBtn.action = #selector(restoreFinderDefaultClicked)
+        restoreFinderBtn.isEnabled = !isUpdatingDefaultFileManager
+        self.restoreFinderDefaultBtn = restoreFinderBtn
+
+        let fmButtons: [GotooPillButton]
+        if fmStatus.isGotooDefault {
+            fmButtons = [restoreFinderBtn]
+        } else if fmStatus.isPartiallyGotoo || !fmStatus.isFinderDefault {
+            fmButtons = [setDefaultBtn, restoreFinderBtn]
+        } else {
+            fmButtons = [setDefaultBtn]
+        }
+
+        y = addSettingGroup([
+            .statusAction(title: "设为默认文件管理 App", statusLabel: fmStatusLbl, buttons: fmButtons),
+            .info(
+                title: "生效范围与提示",
+                subtitle: "同步配置全局 NSFileViewer 与文件夹 (public.folder) 默认打开方式；部分已运行应用重启后生效",
+                valueText: fmStatus.badgeText
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         y = addSectionHeading("操作与冲突策略", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         y = addSettingGroup([
             .toggle(title: "删除到废纸篓前弹窗确认", subtitle: "防止误触快捷键直接移除文件", isOn: settings.confirmDelete) { _ in
@@ -657,10 +809,150 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
+        y = addSectionHeading("安装包自动安装（DMG / ZIP / App）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .toggle(
+                title: "自动打开安装包并复制到「应用程序」",
+                subtitle: "监控目录收到新 .dmg 安装包时自动挂载并将 .app 复制到 /Applications（右键手动安装始终可用）",
+                isOn: settings.autoInstallAppPackages
+            ) { _ in
+                AppState.shared.updateSettings { $0.autoInstallAppPackages.toggle() }
+            },
+            .toggle(
+                title: "安装完成后自动推出临时挂载磁盘",
+                subtitle: "从 .dmg 复制应用到「应用程序」后自动安全卸载对应的磁盘镜像",
+                isOn: settings.autoEjectAfterAppInstall
+            ) { _ in
+                AppState.shared.updateSettings { $0.autoEjectAfterAppInstall.toggle() }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("暂存架自动化", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let defaultDownloadsStdPath = AutoStashService.defaultWatchDirectory.standardizedFileURL.path
+        let addAutoStashDirBtn = GotooPillButton(title: "新增目录…", symbol: "plus", style: .neutral)
+        addAutoStashDirBtn.font = DesignTokens.fontSmall(11.5)
+        addAutoStashDirBtn.cornerRadius = 7
+        addAutoStashDirBtn.horizontalPadding = 10
+        addAutoStashDirBtn.verticalPadding = 3
+        addAutoStashDirBtn.toolTip = "在默认下载目录基础上新增其他监控目录"
+        addAutoStashDirBtn.target = self
+        addAutoStashDirBtn.action = #selector(addAutoStashDirectoryClicked)
+
+        var autoStashDirButtons: [GotooPillButton] = [addAutoStashDirBtn]
+        if !settings.autoStashDirectories.isEmpty {
+            let resetAutoStashBtn = GotooPillButton(title: "恢复默认", style: .neutral)
+            resetAutoStashBtn.font = DesignTokens.fontSmall(11.5)
+            resetAutoStashBtn.cornerRadius = 7
+            resetAutoStashBtn.horizontalPadding = 10
+            resetAutoStashBtn.verticalPadding = 3
+            resetAutoStashBtn.toolTip = "恢复为默认监控下载目录 (~/Downloads)"
+            resetAutoStashBtn.target = self
+            resetAutoStashBtn.action = #selector(resetAutoStashDirectoriesClicked)
+            autoStashDirButtons.append(resetAutoStashBtn)
+        }
+
+        let hideSecondsOptions = [3, 5, 10, 0]
+        let hideSecondsTitles = ["3 秒", "5 秒", "10 秒", "不自动隐藏"]
+        let selectedHideIdx = hideSecondsOptions.firstIndex(of: settings.stashAutoHideSeconds) ?? 1
+
+        let expireMinuteOptions = [15, 30, 60, 0]
+        let expireMinuteTitles = ["15 分钟", "30 分钟", "60 分钟", "不自动移出"]
+        let selectedExpireIdx = expireMinuteOptions.firstIndex(of: settings.stashAutoExpireMinutes) ?? 1
+
+        var autoStashRows: [SettingRow] = [
+            .toggle(
+                title: "下载目录新内容自动进入暂存架",
+                subtitle: "默认监控下载目录，自动过滤下载中临时文件，就绪后自动弹出暂存架",
+                isOn: settings.autoStashNewItems
+            ) { _ in
+                AppState.shared.updateSettings { $0.autoStashNewItems.toggle() }
+            },
+            .segmented(
+                title: "自动弹出后隐藏倒计时",
+                subtitle: "鼠标停留在暂存架时暂停计数，任意操作后固定显示",
+                titles: hideSecondsTitles,
+                selectedIndex: selectedHideIdx
+            ) { idx in
+                let sec = hideSecondsOptions[safe: idx] ?? 5
+                AppState.shared.updateSettings { $0.stashAutoHideSeconds = sec }
+            },
+            .segmented(
+                title: "无操作自动移出时长",
+                subtitle: "超时未处理的项目将自动移出暂存架（仅清理暂存列表，不删除原文件）",
+                titles: expireMinuteTitles,
+                selectedIndex: selectedExpireIdx
+            ) { idx in
+                let mins = expireMinuteOptions[safe: idx] ?? 30
+                AppState.shared.updateSettings { $0.stashAutoExpireMinutes = mins }
+            },
+            .segmented(
+                title: "智能归类目标策略",
+                subtitle: "「智能归类」优先建议的系统标准目录或当前目录子文件夹",
+                titles: StashClassifyScope.allCases.map(\.rawValue),
+                selectedIndex: StashClassifyScope.allCases.firstIndex(of: settings.stashSmartClassifyScope) ?? 0
+            ) { idx in
+                guard let scope = StashClassifyScope.allCases[safe: idx] else { return }
+                AppState.shared.updateSettings { $0.stashSmartClassifyScope = scope }
+            },
+            .action(
+                title: "监控目录",
+                subtitle: settings.autoStashDirectories.isEmpty
+                    ? "~/Downloads（默认）"
+                    : "已监控 \(settings.autoStashDirectories.count) 个目录",
+                buttons: autoStashDirButtons
+            ),
+        ]
+
+        if !settings.autoStashDirectories.isEmpty {
+            for dirPath in settings.autoStashDirectories {
+                let expanded = (dirPath as NSString).expandingTildeInPath
+                let stdPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
+                let isDefaultDownloads = (stdPath == defaultDownloadsStdPath)
+                let shortPath = (stdPath as NSString).abbreviatingWithTildeInPath
+                let displayTitle = isDefaultDownloads ? "\(shortPath)（默认）" : shortPath
+                autoStashRows.append(.customView(height: 36) { [weak self] rowView, rowW, t in
+                    let removeBtn = GotooPillButton(title: "移除", style: .destructive)
+                    removeBtn.controlSize = .small
+                    removeBtn.frame = NSRect(x: rowW - 14 - 52, y: floor((36 - 22) / 2), width: 52, height: 22)
+                    removeBtn.identifier = NSUserInterfaceItemIdentifier("autostash:\(stdPath)")
+                    removeBtn.target = self
+                    removeBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                    rowView.addSubview(removeBtn)
+
+                    let textW = max(100, removeBtn.frame.minX - 24)
+                    self?.addRowLabelsFlipped(
+                        title: displayTitle,
+                        subtitle: nil,
+                        in: rowView,
+                        x: 14,
+                        rowH: 36,
+                        textW: textW,
+                        theme: t
+                    )
+                })
+            }
+        }
+
+        y = addSettingGroup(autoStashRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         y = addSectionHeading("任务队列与编辑器集成", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        editorChoices = QuickLaunchService.detectInstalledEditors()
-        let resolvedEditorPath = settings.customEditorApp.isEmpty ? QuickLaunchService.defaultEditorPath() : settings.customEditorApp
-        let selectedEditorIdx = editorChoices.firstIndex(where: { $0.path == resolvedEditorPath }) ?? 0
+        editorChoices = QuickLaunchService.detectInstalledEditors(including: settings.customEditorApp)
+        let resolvedEditorPath = settings.customEditorApp.isEmpty
+            ? QuickLaunchService.defaultEditorPath()
+            : (settings.customEditorApp as NSString).expandingTildeInPath
+        let stdResolvedEditorPath = URL(fileURLWithPath: resolvedEditorPath).standardizedFileURL.path
+        let selectedEditorIdx = editorChoices.firstIndex(where: {
+            URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdResolvedEditorPath
+        }) ?? 0
+
+        let browseEditorBtn = GotooPillButton(title: "选择应用…", symbol: "folder", style: .neutral)
+        browseEditorBtn.font = DesignTokens.fontSmall(11.5)
+        browseEditorBtn.cornerRadius = 7
+        browseEditorBtn.horizontalPadding = 10
+        browseEditorBtn.verticalPadding = 3
+        browseEditorBtn.toolTip = "浏览并选择任意 .app 作为默认文本/代码编辑器"
+        browseEditorBtn.target = self
+        browseEditorBtn.action = #selector(browseCustomEditorClicked)
 
         y = addSettingGroup([
             .segmented(
@@ -676,12 +968,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .popup(
                 title: "「在编辑器中打开」默认应用",
                 subtitle: "右键文件或目录时快速拉起的代码/文本编辑器",
-                items: editorChoices.map(\.name),
+                items: editorChoices.map(\.name) + ["选择其他应用…"],
                 selectedIndex: selectedEditorIdx
             ) { [weak self] idx, _ in
-                guard let choice = self?.editorChoices[safe: idx] else { return }
+                guard let self else { return }
+                if idx == self.editorChoices.count {
+                    self.browseCustomEditorClicked()
+                    return
+                }
+                guard let choice = self.editorChoices[safe: idx] else { return }
                 AppState.shared.updateSettings { $0.customEditorApp = choice.path }
+                self.showCategory(2, preserveScroll: true)
             },
+            .action(
+                title: "自定义编辑器应用 (.app)",
+                subtitle: resolvedEditorPath,
+                buttons: [browseEditorBtn]
+            ),
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("终端集成与自定义", to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -733,6 +1036,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     isOn: settings.embeddedTerminalFollowFolder
                 ) { _ in
                     AppState.shared.updateSettings { $0.embeddedTerminalFollowFolder.toggle() }
+                },
+                makeFontPickerRow(
+                    mode: .terminal,
+                    selectedFamily: settings.terminalFontFamily,
+                    title: "内置终端字体",
+                    subtitle: "从系统已安装字体中选择，默认优先筛选等宽字体",
+                    subtitleHighlightedWarning: !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
+                ) { [weak self] picked in
+                    AppState.shared.applyTerminalFontFamily(picked)
+                    self?.showCategory(2, preserveScroll: true)
                 },
                 .segmented(
                     title: "内置终端字体大小",
@@ -1310,8 +1623,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return y + 21
     }
 
-    private func makeGroupBox(x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> BackgroundView {
-        let box = BackgroundView(frame: NSRect(x: x, y: y, width: width, height: 40))
+    private func makeGroupBox(x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> FlippedSettingsGroupBoxView {
+        let box = FlippedSettingsGroupBoxView(frame: NSRect(x: x, y: y, width: width, height: 40))
         box.cornerRadius = 8
         box.borderWidth = 0.75
         box.backgroundColor = theme.surfaceRaised
@@ -1522,17 +1835,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let hasSub = (subtitle?.isEmpty == false)
             let rowH: CGFloat = hasSub ? 52 : 38
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                let valLbl = NSTextField(labelWithString: valueText)
-                valLbl.font = DesignTokens.fontMonoDigits(11)
+                let valLbl = NSTextField.gotooOpticallyCenteredLabel(
+                    valueText,
+                    font: DesignTokens.fontMonoDigits(11),
+                    alignment: .center
+                )
                 valLbl.textColor = theme.inkTertiary
-                valLbl.alignment = .center
                 let valW = max(38, ceil(valLbl.intrinsicContentSize.width) + 14)
-                let pill = BackgroundView(frame: NSRect(x: width - padX - valW, y: floor((rowH - 20) / 2), width: valW, height: 20))
+                let pill = BackgroundView(frame: NSRect(x: width - padX - valW, y: round(((rowH - 20) / 2) * 2) / 2, width: valW, height: 20))
                 pill.cornerRadius = 6
                 pill.borderWidth = 0.5
                 pill.backgroundColor = theme.controlBg
                 pill.borderColor = theme.hairline.scalingAlpha(by: 0.7)
-                valLbl.frame = NSRect(x: 0, y: 2, width: valW, height: 15)
+                valLbl.frame = NSRect(x: 0, y: 0, width: valW, height: 20)
                 pill.addSubview(valLbl)
                 rowView.addSubview(pill)
                 let textW = max(120, width - padX * 2 - valW - 10)
@@ -1596,6 +1911,72 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return height
     }
 
+    private func makeFontPickerRow(
+        mode: FontPickerMode,
+        selectedFamily: String,
+        title: String,
+        subtitle: String,
+        subtitleHighlightedWarning: Bool,
+        onSelect: @escaping (String) -> Void
+    ) -> SettingRow {
+        let picker = GotooFontPickerButton(mode: mode, selectedFamily: selectedFamily)
+        picker.onSelectFont = onSelect
+        fontPickerButtons.append(picker)
+
+        let resetBtn = GotooPillButton(title: "恢复默认", style: .neutral)
+        resetBtn.controlSize = .small
+        resetBtn.isEnabled = !selectedFamily.isEmpty
+        resetBtn.toolTip = "恢复为系统默认字体"
+        resetBtn.target = self
+        resetBtn.action = (mode == .ui) ? #selector(resetUIFontClicked) : #selector(resetTerminalFontClicked)
+
+        return .customView(height: 54) { [weak self] rowView, rowW, t in
+            let padX: CGFloat = 14
+            let resetW: CGFloat = 68
+            let pickerW: CGFloat = min(204, max(140, floor(rowW * 0.34)))
+            let controlsW = pickerW + 8 + resetW
+            let textW = max(120, rowW - padX * 2 - controlsW - 12)
+
+            resetBtn.frame = NSRect(x: rowW - padX - resetW, y: 14, width: resetW, height: 26)
+            picker.frame = NSRect(x: rowW - padX - resetW - 8 - pickerW, y: 14, width: pickerW, height: 26)
+            rowView.addSubview(picker)
+            rowView.addSubview(resetBtn)
+
+            self?.addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: 54, textW: textW, theme: t)
+            if subtitleHighlightedWarning,
+               let subLbl = rowView.subviews.compactMap({ $0 as? NSTextField }).last {
+                subLbl.textColor = t.warning
+            }
+        }
+    }
+
+    private func makeFontPreviewRow(
+        mode: FontPickerMode,
+        familyName: String,
+        fontSize: CGFloat
+    ) -> SettingRow {
+        .customView(height: 44) { rowView, rowW, _ in
+            let padX: CGFloat = 14
+            let previewStrip = GotooFontPreviewStripView(
+                mode: mode,
+                familyName: familyName,
+                fontSize: fontSize,
+                frame: NSRect(x: padX, y: 6, width: rowW - padX * 2, height: 32)
+            )
+            rowView.addSubview(previewStrip)
+        }
+    }
+
+    @objc private func resetUIFontClicked() {
+        AppState.shared.applyUIFontFamily("")
+        applyTheme()
+    }
+
+    @objc private func resetTerminalFontClicked() {
+        AppState.shared.applyTerminalFontFamily("")
+        showCategory(selectedCategory, preserveScroll: true)
+    }
+
     private func addRowLabels(title: String, subtitle: String?, in container: NSView, x: CGFloat, y: CGFloat, rowH: CGFloat, textW: CGFloat, theme: ResolvedTheme) {
         // 保留签名占位（实际布局统一走 addRowLabelsFlipped）
         _ = (title, subtitle, container, x, y, rowH, textW, theme)
@@ -1629,11 +2010,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             subLbl.frame = NSRect(x: x, y: 28, width: textW, height: wrapSubtitle ? 30 : 15)
             rowView.addSubview(subLbl)
         } else {
-            let titleLbl = NSTextField(labelWithString: title)
-            titleLbl.font = DesignTokens.fontBody(13)
+            let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
+                title,
+                font: DesignTokens.fontBody(13),
+                lineBreakMode: .byTruncatingTail
+            )
             titleLbl.textColor = theme.inkPrimary
-            titleLbl.lineBreakMode = .byTruncatingTail
-            titleLbl.frame = NSRect(x: x, y: floor((rowH - 17) / 2), width: textW, height: 17)
+            titleLbl.frame = NSRect(x: x, y: 0, width: textW, height: rowH)
             rowView.addSubview(titleLbl)
         }
     }
@@ -1722,7 +2105,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         onUserDidMove?()
     }
 
+    public func windowDidBecomeKey(_ notification: Notification) {
+        guard selectedCategory == 2, !isUpdatingDefaultFileManager else { return }
+        let latest = defaultFileManagerService.currentStatus()
+        if latest != lastRenderedDefaultFileManagerStatus {
+            showCategory(2, preserveScroll: true)
+        }
+    }
+
     public func windowWillClose(_ notification: Notification) {
+        fontPickerButtons.forEach { $0.closePopover() }
         stopShortcutRecording()
         pendingConflict = nil
     }
@@ -1793,18 +2185,115 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         AppState.shared.notifyTerminalSettingsChanged()
     }
 
+    @objc private func setAsDefaultFileManagerClicked() {
+        guard !isUpdatingDefaultFileManager else { return }
+        isUpdatingDefaultFileManager = true
+        setDefaultFileManagerBtn?.isEnabled = false
+        restoreFinderDefaultBtn?.isEnabled = false
+        defaultFileManagerStatusLabel?.stringValue = "正在更新系统默认文件管理设置…"
+        defaultFileManagerStatusLabel?.textColor = AppState.shared.resolvedTheme.inkSecondary
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.defaultFileManagerService.setGotooAsDefault()
+            self.finishDefaultFileManagerUpdate(
+                result: result,
+                successStatus: "已将 Gotoo 设为默认文件管理 App（部分已运行应用重启后生效）"
+            )
+        }
+    }
+
+    @objc private func restoreFinderDefaultClicked() {
+        guard !isUpdatingDefaultFileManager else { return }
+        isUpdatingDefaultFileManager = true
+        setDefaultFileManagerBtn?.isEnabled = false
+        restoreFinderDefaultBtn?.isEnabled = false
+        defaultFileManagerStatusLabel?.stringValue = "正在恢复系统默认文件管理设置…"
+        defaultFileManagerStatusLabel?.textColor = AppState.shared.resolvedTheme.inkSecondary
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.defaultFileManagerService.restoreFinderAsDefault()
+            self.finishDefaultFileManagerUpdate(
+                result: result,
+                successStatus: "已恢复访达 (Finder) 为默认文件管理 App"
+            )
+        }
+    }
+
+    private func finishDefaultFileManagerUpdate(result: DefaultFileManagerChangeResult, successStatus: String) {
+        isUpdatingDefaultFileManager = false
+        if result.succeeded {
+            AppState.shared.setStatus(successStatus, severity: .success)
+        } else if let warning = result.warningMessage {
+            AppState.shared.setStatus(warning, severity: .info)
+        } else if let error = result.errorMessage {
+            AppState.shared.setStatus(error, severity: .error)
+        }
+
+        if selectedCategory == 2 {
+            showCategory(2)
+            let theme = AppState.shared.resolvedTheme
+            if let warning = result.warningMessage {
+                defaultFileManagerStatusLabel?.stringValue = warning
+                defaultFileManagerStatusLabel?.textColor = theme.warning
+            } else if let error = result.errorMessage {
+                defaultFileManagerStatusLabel?.stringValue = error
+                defaultFileManagerStatusLabel?.textColor = theme.danger
+            }
+        }
+    }
+
+    @objc private func browseCustomEditorClicked() {
+        let panel = NSOpenPanel()
+        panel.title = "选择自定义编辑器应用"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        if panel.runModal() == .OK, let url = panel.url {
+            AppState.shared.updateSettings { $0.customEditorApp = url.path }
+            AppState.shared.setStatus(
+                "已将默认编辑器设为「\(QuickLaunchService.displayNameForApp(at: url.path))」",
+                severity: .success
+            )
+        }
+        showCategory(2, preserveScroll: true)
+    }
+
     @objc private func browseCustomTerminalClicked() {
         let panel = NSOpenPanel()
         panel.title = "选择自定义终端应用"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
         panel.allowedContentTypes = [.applicationBundle]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         AppState.shared.updateSettings { $0.customTerminalApp = url.path }
         AppState.shared.notifyTerminalSettingsChanged()
-        showCategory(2)
+        showCategory(2, preserveScroll: true)
+    }
+
+    @objc private func addAutoStashDirectoryClicked() {
+        let panel = NSOpenPanel()
+        panel.title = "新增自动收入监控目录"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = AutoStashService.defaultWatchDirectory
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let paths = panel.urls.map { $0.standardizedFileURL.path }
+        AppState.shared.updateSettings { $0.addAutoStashDirectories(paths) }
+        showCategory(2, preserveScroll: true)
+    }
+
+    @objc private func resetAutoStashDirectoriesClicked() {
+        AppState.shared.updateSettings { $0.autoStashDirectories = [] }
+        showCategory(2, preserveScroll: true)
     }
 
     private func scheduleCommitAIIgnorePatterns() {
@@ -1986,6 +2475,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else if raw.hasPrefix("ql:"), let id = UUID(uuidString: String(raw.dropFirst("ql:".count))) {
             AppState.shared.updateSettings { $0.quickLaunchItems.removeAll { $0.id == id } }
             showCategory(2)
+        } else if raw.hasPrefix("autostash:") {
+            let path = String(raw.dropFirst("autostash:".count))
+            AppState.shared.updateSettings { $0.removeAutoStashDirectory(path) }
+            showCategory(2, preserveScroll: true)
         }
     }
 
@@ -2140,6 +2633,37 @@ private final class FlippedSettingsDocView: NSView {
     override var isFlipped: Bool { true }
 }
 
+private final class FlippedSettingsGroupBoxView: NSView {
+    var backgroundColor: NSColor = .clear { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat = 8 { didSet { needsDisplay = true } }
+    var borderColor: NSColor = .clear { didSet { needsDisplay = true } }
+    var borderWidth: CGFloat = 0 { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if backgroundColor.alphaComponent > 0 {
+            backgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+        }
+        if borderWidth > 0 && borderColor.alphaComponent > 0 {
+            let inset = borderWidth / 2
+            let rect = bounds.insetBy(dx: inset, dy: inset)
+            let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+            path.lineWidth = borderWidth
+            borderColor.setStroke()
+            path.stroke()
+        }
+    }
+}
+
 /// 5 主题微缩配色预览按钮（绘制侧栏 + 浮动内容卡 + 强调色点）。
 @MainActor
 private final class ThemeSwatchButton: NSView {
@@ -2258,14 +2782,11 @@ private final class ThemeSwatchButton: NSView {
 
 @MainActor
 private final class PrefsSidebarCell: NSTableCellView {
-    private let iconView = NSImageView()
-    private let titleLbl = NSTextField(labelWithString: "")
+    private let iconView = GotooCenteredSymbolView(symbol: "paintbrush", pointSize: 12, weight: .medium)
+    private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(13))
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-        titleLbl.font = DesignTokens.fontBody(13)
-        titleLbl.lineBreakMode = .byTruncatingTail
         addSubview(iconView)
         addSubview(titleLbl)
     }
@@ -2275,19 +2796,16 @@ private final class PrefsSidebarCell: NSTableCellView {
     override func layout() {
         super.layout()
         let h = bounds.height
-        iconView.frame = NSRect(x: 20, y: floor((h - 14) / 2), width: 14, height: 14)
-        titleLbl.frame = NSRect(x: 42, y: floor((h - 17) / 2), width: max(60, bounds.width - 52), height: 17)
+        iconView.frame = NSRect(x: 20, y: 0, width: 14, height: h)
+        titleLbl.frame = NSRect(x: 42, y: 0, width: max(60, bounds.width - 52), height: h)
     }
 
     func configure(title: String, symbol: String, selected: Bool) {
         let theme = AppState.shared.resolvedTheme
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: selected ? .semibold : .medium)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            iconView.image = styled
-        }
-        iconView.contentTintColor = selected ? theme.accent : theme.inkSecondary
+        iconView.symbolName = symbol
+        iconView.weight = selected ? .semibold : .medium
+        iconView.accessibilityLabel = title
+        iconView.tintColor = selected ? theme.accent : theme.inkSecondary
         titleLbl.stringValue = title
         titleLbl.font = selected ? DesignTokens.fontMedium(13) : DesignTokens.fontBody(13)
         titleLbl.textColor = theme.inkPrimary
@@ -2296,17 +2814,13 @@ private final class PrefsSidebarCell: NSTableCellView {
 
 @MainActor
 private final class ShortcutRowCell: NSTableCellView {
-    private let catLabel = NSTextField(labelWithString: "")
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let catLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMicro(10), alignment: .center)
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(12.5))
     private let pillBtn = GotooPillButton(title: "", style: .neutral)
     private let dividerLine = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        catLabel.font = DesignTokens.fontMicro(10)
-        catLabel.alignment = .center
-        titleLabel.font = DesignTokens.fontBody(12.5)
-        titleLabel.lineBreakMode = .byTruncatingTail
         pillBtn.controlSize = .small
         pillBtn.font = DesignTokens.fontMonoDigits(11)
         pillBtn.horizontalPadding = 8
@@ -2318,9 +2832,10 @@ private final class ShortcutRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        catLabel.frame = NSRect(x: 8, y: 8, width: 52, height: 15)
-        pillBtn.frame = NSRect(x: w - 108, y: 5, width: 96, height: 22)
-        titleLabel.frame = NSRect(x: 66, y: 7, width: max(80, w - 182), height: 17)
+        let h = bounds.height
+        catLabel.frame = NSRect(x: 8, y: 0, width: 52, height: h)
+        pillBtn.frame = NSRect(x: w - 108, y: round(((h - 22) / 2) * 2) / 2, width: 96, height: 22)
+        titleLabel.frame = NSRect(x: 66, y: 0, width: max(80, w - 182), height: h)
         dividerLine.frame = NSRect(x: 12, y: 0, width: max(40, w - 24), height: 0.5)
     }
 

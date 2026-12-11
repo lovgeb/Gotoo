@@ -734,10 +734,12 @@ public enum FileService {
         }
     }
 
+    private static let templateDateRegex = try? NSRegularExpression(pattern: #"\$date\(([^)]+)\)"#)
+
     /// 展开新建文件模板中的日期与时间变量（`$date(yyyy-MM-dd)`、`$year`、`$month`、`$day`、`$timestamp`）。
     public static func expandTemplateVariables(_ input: String, now: Date = Date()) -> String {
         var result = input
-        if let re = try? NSRegularExpression(pattern: #"\$date\(([^)]+)\)"#) {
+        if let re = templateDateRegex {
             let fullRange = NSRange(result.startIndex..<result.endIndex, in: result)
             let matches = re.matches(in: result, range: fullRange).reversed()
             for m in matches {
@@ -1816,6 +1818,9 @@ public enum FileService {
         } catch {
             return .failure(FileOpError(message: "无法创建解压目录：\(error.localizedDescription)"))
         }
+        if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: archive.url, to: destination) {
+            return .failure(safetyErr)
+        }
 
         let nameLower = archive.name.lowercased()
         let process = Process()
@@ -2138,6 +2143,24 @@ public enum FileService {
     public static func isTrashDirectory(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
         return url.standardizedFileURL.path == defaultTrashURL().standardizedFileURL.path
+    }
+
+    /// O(1) 探测废纸篓是否含非空项目（跳过 `.` / `..` / `.DS_Store`），避免主线程菜单校验时全量遍历大废纸篓。
+    public static func hasTrashItems(in trashURL: URL? = nil) -> Bool {
+        let target = trashURL ?? defaultTrashURL()
+        guard let dir = opendir(target.path) else { return false }
+        defer { closedir(dir) }
+        while let entry = readdir(dir) {
+            let name = withUnsafePointer(to: entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) {
+                    String(cString: $0)
+                }
+            }
+            if name != "." && name != ".." && name != ".DS_Store" {
+                return true
+            }
+        }
+        return false
     }
 
     public static func trashContents(in trashURL: URL? = nil) -> [URL] {

@@ -576,4 +576,106 @@ struct GotooAIPerformanceAndReliabilityTests {
         let movedSources = autoResult.autoPlans.flatMap { $0.operations.compactMap(\.sourceURL?.lastPathComponent) }
         #expect(movedSources == ["invoice_acme_final.pdf"])
     }
+
+    // MARK: - 7. MCPServerBridge .gotooignore & Workspace Scope Enforcement + Content-Length Framing
+
+    @Test("MCPServerBridge enforces .gotooignore and workspace root scope and parses Content-Length frames")
+    func mcpServerBridgeIgnoreScopeAndFraming() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let workspace = dir.appendingPathComponent("Workspace", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        let pendingDir = dir.appendingPathComponent("PendingPlans", isDirectory: true)
+        let ctxURL = dir.appendingPathComponent("workspace-context.json")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        try Data("*.secret\n".utf8).write(to: workspace.appendingPathComponent(".gotooignore"))
+        let ignoredFile = workspace.appendingPathComponent("api.secret")
+        let outsideFile = outside.appendingPathComponent("note.txt")
+        let allowedFile = workspace.appendingPathComponent("report.txt")
+        try Data("s".utf8).write(to: ignoredFile)
+        try Data("o".utf8).write(to: outsideFile)
+        try Data("r".utf8).write(to: allowedFile)
+
+        let snap = MCPServerBridge.WorkspaceContextSnapshot(
+            activeDirectory: workspace.path,
+            selectedPaths: [],
+            stashPaths: [],
+            openDirectories: [workspace.path]
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode(snap).write(to: ctxURL)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-scope.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: AISettings())
+
+        let proposeJSON = """
+        {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ScopeTest","operations":[{"kind":"move","source_path":"\(ignoredFile.path)","destination_path":"\(workspace.path)/Archive/api.secret"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(workspace.path)/Archive/note.txt"},{"kind":"move","source_path":"\(allowedFile.path)","destination_path":"\(workspace.path)/Archive/report.txt"}]}}}
+        """
+        let resp = await bridge.handleJSONLine(proposeJSON)
+        #expect(resp?.contains(#"\"accepted_operations\":1"#) == true)
+        #expect(resp?.contains(#"\"rejected_sensitive\":1"#) == true)
+        #expect(resp?.contains(#"\"rejected_out_of_scope\":1"#) == true)
+
+        let body = #"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
+        var buf = Data("Content-Length: \(body.utf8.count)\r\n\r\n\(body)".utf8)
+        let framed = MCPServerBridge.extractNextMessage(from: &buf)
+        #expect(framed?.usesContentLength == true)
+        #expect(framed?.framingPayload == body)
+        #expect(buf.isEmpty)
+    }
+
+    // MARK: - 8. AutoInboxEngine Symlink Loop-Guard
+
+    @Test("AutoInboxEngine skips symlinked files pointing inside destination tree")
+    func autoInboxSymlinkLoopGuard() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Inbox", isDirectory: true)
+        let destDir = watchDir.appendingPathComponent("Sorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        let targetInsideDest = destDir.appendingPathComponent("already_sorted.pdf")
+        try Data("pdf".utf8).write(to: targetInsideDest)
+        let symlinkInWatch = watchDir.appendingPathComponent("alias_sorted.pdf")
+        try FileManager.default.createSymbolicLink(at: symlinkInWatch, withDestinationURL: targetInsideDest)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox-symlink.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let ast = WatchRuleAST(extensions: ["pdf"], actionKind: .moveToFolder, destinationTemplate: destDir.path)
+        let rule = WatchRule(name: "PDF Rule", naturalPrompt: "move pdf", watchDirectory: watchDir.path, ast: ast, executionMode: .reviewFirst)
+
+        let result = await engine.evaluateRule(rule)
+        #expect(result.queued.isEmpty)
+        #expect(result.autoPlans.isEmpty)
+    }
+
+    // MARK: - 9. SemanticIndexStore Bounded Embedding Cache
+
+    @Test("SemanticIndexStore bounds in-memory embeddingCache while preserving full SQLite search recall")
+    func semanticIndexBoundedEmbeddingCache() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for i in 0..<8 {
+            let f = dir.appendingPathComponent("doc_\(i).txt")
+            try Data("unique_token_\(i) quarterly report".utf8).write(to: f)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bounded-cache.sqlite"))
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+        _ = await store.indexDirectory(dir, settings: settings, recursive: false)
+
+        let hits = await store.search(query: "unique_token_0", scopeDirectory: dir, limit: 5)
+        #expect(hits.contains { $0.fileName == "doc_0.txt" })
+        let cachedCount = await store.cachedEmbeddingCount
+        #expect(cachedCount <= 3)
+    }
 }

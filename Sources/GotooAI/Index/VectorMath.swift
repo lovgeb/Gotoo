@@ -14,9 +14,10 @@ public enum VectorMath {
             return [Float](repeating: 0, count: vector.count)
         }
         var divisor = norm
-        var out = [Float](repeating: 0, count: vector.count)
-        vDSP_vsdiv(vector, 1, &divisor, &out, 1, vDSP_Length(vector.count))
-        return out
+        return Array<Float>(unsafeUninitializedCapacity: vector.count) { buffer, initializedCount in
+            vDSP_vsdiv(vector, 1, &divisor, buffer.baseAddress!, 1, vDSP_Length(vector.count))
+            initializedCount = vector.count
+        }
     }
 
     public static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
@@ -50,11 +51,11 @@ public enum VectorMath {
         let stride = MemoryLayout<Float>.stride
         guard data.count >= stride, data.count % stride == 0 else { return [] }
         let count = data.count / stride
-        var out = [Float](repeating: 0, count: count)
-        out.withUnsafeMutableBytes { dst in
+        return Array<Float>(unsafeUninitializedCapacity: count) { buffer, initializedCount in
+            let dst = UnsafeMutableRawBufferPointer(buffer)
             _ = data.copyBytes(to: dst, count: count * stride)
+            initializedCount = count
         }
-        return out
     }
 }
 

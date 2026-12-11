@@ -72,7 +72,7 @@ public final class FileHashWindowController: NSWindowController {
             let tf = GotooCapsuleTextField(frame: NSRect(x: 90, y: y, width: W - 182, height: 25))
             tf.isEditable = false
             tf.isTextSelectable = true
-            tf.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+            tf.font = DesignTokens.fontMonospace(10.5)
             tf.lineBreakMode = .byTruncatingMiddle
             content.addSubview(tf)
             valueFields.append((algo, tf))
@@ -99,7 +99,7 @@ public final class FileHashWindowController: NSWindowController {
         content.addSubview(cmpLbl)
 
         compareField.placeholderString = "粘贴期望的 MD5 / SHA / CRC32 进行自动比对"
-        compareField.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        compareField.font = DesignTokens.fontMonospace(10.5)
         compareField.lineBreakMode = .byTruncatingMiddle
         compareField.frame = NSRect(x: 90, y: 66, width: W - 182, height: 25)
         compareField.onTextChanged = { [weak self] _ in

@@ -64,19 +64,39 @@ public enum DedupeAnalyzer {
             let created: Date
         }
         var bySize: [Int64: [FileMeta]] = [:]
+        var metaByPath: [String: FileMeta] = [:]
+        metaByPath.reserveCapacity(candidateURLs.count)
         for u in candidateURLs {
             let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
             let size = Int64(vals?.fileSize ?? 0)
-            guard size > 0 else { continue }
             let created = vals?.creationDate ?? Date.distantFuture
-            bySize[size, default: []].append(FileMeta(url: u, size: size, created: created))
+            let meta = FileMeta(url: u, size: size, created: created)
+            metaByPath[u.standardizedFileURL.path] = meta
+            guard size > 0 else { continue }
+            bySize[size, default: []].append(meta)
         }
 
-        for (_, sameSize) in bySize where sameSize.count >= 2 {
+        let partialHashCutoff: Int64 = 16 * 1024
+        for (bucketSize, sameSize) in bySize where sameSize.count >= 2 {
+            let hashCandidates: [[FileMeta]]
+            if bucketSize > partialHashCutoff {
+                var byPartial: [String: [FileMeta]] = [:]
+                for item in sameSize {
+                    if let edge = partialEdgeHash(url: item.url, size: bucketSize) {
+                        byPartial[edge, default: []].append(item)
+                    }
+                }
+                hashCandidates = Array(byPartial.values.filter { $0.count >= 2 })
+            } else {
+                hashCandidates = [sameSize]
+            }
+
             var byHash: [String: [FileMeta]] = [:]
-            for item in sameSize {
-                if let digest = sha256Hex(url: item.url) {
-                    byHash[digest, default: []].append(item)
+            for candidateBucket in hashCandidates {
+                for item in candidateBucket {
+                    if let digest = sha256Hex(url: item.url) {
+                        byHash[digest, default: []].append(item)
+                    }
                 }
             }
             for (_, dups) in byHash where dups.count >= 2 {
@@ -122,13 +142,14 @@ public enum DedupeAnalyzer {
         for u in imageCandidates {
             if let ex = ContentExtractor.extractVisualFeaturePrintOnly(url: u),
                let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData) {
-                let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
+                let cachedMeta = metaByPath[u.standardizedFileURL.path]
+                let vals = cachedMeta == nil ? (try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])) : nil
                 features.append(ImgFeature(
                     url: u,
-                    size: Int64(vals?.fileSize ?? 0),
+                    size: cachedMeta?.size ?? Int64(vals?.fileSize ?? 0),
                     pw: ex.pixelWidth,
                     ph: ex.pixelHeight,
-                    created: vals?.creationDate ?? Date.distantFuture,
+                    created: cachedMeta?.created ?? vals?.creationDate ?? Date.distantFuture,
                     observation: obs
                 ))
             }
@@ -224,6 +245,28 @@ public enum DedupeAnalyzer {
                     break
                 }
                 hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        } catch {
+            return nil
+        }
+    }
+
+    /// 首尾各 4 KB 局部边缘指纹（大文件精确去重前置短路，避免不同内容同体积文件整盘读取）。
+    private static func partialEdgeHash(url: URL, size: Int64) -> String? {
+        let sampleBytes = 4096
+        do {
+            let fh = try FileHandle(forReadingFrom: url)
+            defer { try? fh.close() }
+            var hasher = SHA256()
+            if let head = try fh.read(upToCount: sampleBytes) {
+                hasher.update(data: head)
+            }
+            if size > Int64(sampleBytes) {
+                try fh.seek(toOffset: UInt64(max(0, size - Int64(sampleBytes))))
+                if let tail = try fh.read(upToCount: sampleBytes) {
+                    hasher.update(data: tail)
+                }
             }
             return hasher.finalize().map { String(format: "%02x", $0) }.joined()
         } catch {

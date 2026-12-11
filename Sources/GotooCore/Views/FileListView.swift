@@ -18,6 +18,7 @@ public final class FileListView: NSView {
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
+    public var onNavigateToSidebar: (() -> Bool)?
 
     public var currentDirectory: URL?
     public var cutPaths: Set<String> = [] {
@@ -42,6 +43,16 @@ public final class FileListView: NSView {
     private var displayRows: [DisplayRow] = []
     private var sortKey: SortKey = .name
     private var sortAscending: Bool = true
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: tier)
+        table.reloadData()
+        syncColumnsAndLayout()
+        updateBottomFadeVisibility()
+    }
     private var groupBy: GroupByKey = .none
     private var folderPlacement: FolderPlacement = .top
     private var lastInputEntries: [FileEntry] = []
@@ -130,10 +141,10 @@ public final class FileListView: NSView {
         }
         table.onBecameFirstResponder = { [weak self] in
             self?.onFocused?()
-            self?.refreshRowStates()
+            self?.refreshRowStates(focusedOverride: true)
         }
         table.onResignFirstResponder = { [weak self] in
-            self?.refreshRowStates()
+            self?.refreshRowStates(focusedOverride: false)
         }
         table.onDropEnded = { [weak self] in
             self?.dropHighlightRow = nil
@@ -316,7 +327,7 @@ public final class FileListView: NSView {
         layer?.backgroundColor = theme.canvasBackground.cgColor
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
-        table.rowHeight = AppState.shared.settings.density.listRowHeight
+        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
         syncColumnsAndLayout()
         table.reloadData()
         updateHeaderTitles()
@@ -337,7 +348,7 @@ public final class FileListView: NSView {
         emptyMessage: String? = nil
     ) {
         if hasLoadedOnce,
-           newEntries == lastInputEntries,
+           FileEntry.listContentEquals(newEntries, lastInputEntries),
            self.sortKey == sortKey,
            self.sortAscending == ascending,
            self.groupBy == groupBy,
@@ -468,8 +479,15 @@ public final class FileListView: NSView {
         refreshRowStates()
     }
 
-    public func focusTable() {
+    public func focusTable(selectFirstIfEmpty: Bool = false) {
         window?.makeFirstResponder(table)
+        if selectFirstIfEmpty && table.selectedRowIndexes.isEmpty,
+           let firstIdx = displayRows.firstIndex(where: { if case .entry = $0 { return true }; return false }) {
+            table.selectRowIndexes(IndexSet(integer: firstIdx), byExtendingSelection: false)
+            table.scrollRowToVisible(firstIdx)
+            table.marqueeController.noteSingleRowSelection(firstIdx)
+        }
+        refreshRowStates(focusedOverride: window?.firstResponder === table)
     }
 
     public func simulateClickSelection(row: Int, modifiers: NSEvent.ModifierFlags) {
@@ -521,12 +539,12 @@ public final class FileListView: NSView {
         }
     }
 
-    private func refreshRowStates() {
+    private func refreshRowStates(focusedOverride: Bool? = nil) {
         let isWindowKey: Bool = {
             guard let w = window else { return true }
             return w.isVisible ? w.isKeyWindow : true
         }()
-        let isFocused = isWindowKey && (window?.firstResponder === table)
+        let isFocused = isWindowKey && (focusedOverride ?? (window?.firstResponder === table))
         let visibleRange = table.rows(in: scrollView.contentView.bounds)
         let startRow = max(0, visibleRange.location)
         let endRow = min(table.numberOfRows, visibleRange.location + visibleRange.length)
@@ -567,8 +585,13 @@ public final class FileListView: NSView {
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
+        case 123 where mods.isEmpty: // Left arrow -> 回到左栏
+            if onNavigateToSidebar?() == true {
+                return true
+            }
         case 49 where flags.isEmpty: // Space
             onQuickLook?()
             return true
@@ -616,7 +639,11 @@ public final class FileListView: NSView {
             onGoUp?()
             return true
         case 51 where flags.contains(.command): // ⌘⌫ 废纸篓
-            onDeleteRequested?()
+            if flags.contains(.option) {
+                NSApp.sendAction(NSSelectorFromString("deleteDirectly"), to: nil, from: nil)
+            } else {
+                onDeleteRequested?()
+            }
             return true
         case 44 where flags.isEmpty: // '/' 打开行内快速筛选
             onRequestQuickFilter?()
@@ -745,8 +772,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .groupHeader = displayRows[safe: row] { return 26 }
-        return AppState.shared.settings.density.listRowHeight
+        if case .groupHeader = displayRows[safe: row] { return typographyTier == .standard ? 26 : 24 }
+        return AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -775,7 +802,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if case .groupHeader(let title, let count, _) = displayRows[safe: row] {
             let cell = Reuse.cell(tableView, FileListGroupHeaderCellView.self)
-            cell.configure(title: title, count: count)
+            cell.configure(title: title, count: count, typographyTier: typographyTier)
             return cell
         }
         guard let entry = entryAtRow(row) else { return nil }
@@ -785,7 +812,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
 
         if colID == "name" {
             let cell = Reuse.cell(tableView, FileNameCellView.self)
-            cell.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut)
+            cell.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, typographyTier: typographyTier)
             return cell
         }
 
@@ -818,7 +845,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             text = ""
             alignment = .left
         }
-        cell.configure(text: text, alignment: alignment, isHiddenFile: entry.isHidden, selected: selected, isCut: isCut)
+        cell.configure(text: text, alignment: alignment, isHiddenFile: entry.isHidden, selected: selected, isCut: isCut, typographyTier: typographyTier)
         return cell
     }
 
@@ -1058,17 +1085,23 @@ private final class FileTableView: NSTableView {
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        super.draggingExited(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
+            super.draggingExited(sender)
+        }
         onDropEnded?()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
-        super.draggingEnded(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
+            super.draggingEnded(sender)
+        }
         onDropEnded?()
     }
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        super.concludeDragOperation(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
+            super.concludeDragOperation(sender)
+        }
         onDropEnded?()
     }
 
@@ -1175,10 +1208,16 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         transferSpinner.isDisplayedWhenStopped = false
         transferSpinner.isHidden = true
 
+        let transferCell = OpticallyCenteredTextFieldCell(textCell: "")
+        transferCell.alignment = .right
+        transferLabel.cell = transferCell
         transferLabel.font = DesignTokens.fontMicro(10)
         transferLabel.alignment = .right
         transferLabel.isHidden = true
 
+        let nameCell = OpticallyCenteredTextFieldCell(textCell: "")
+        nameCell.lineBreakMode = .byTruncatingMiddle
+        nameField.cell = nameCell
         nameField.isBordered = false
         nameField.isEditable = false
         nameField.isSelectable = false
@@ -1197,14 +1236,16 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     }
 
     private var computedTagsWidth: CGFloat = 0
+    private var typographyTier: TypographyTier = .standard
 
     override func layout() {
         super.layout()
         let h = bounds.height
-        let iconSz = AppState.shared.settings.density.iconSize
+        let iconSz = AppState.shared.settings.density.effectiveIconSize(for: typographyTier)
         let rail = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        iconView.frame = NSRect(x: rail, y: (h - iconSz) / 2, width: iconSz, height: iconSz)
-        symlinkBadge.frame = NSRect(x: rail + iconSz - 8, y: (h - iconSz) / 2, width: 9, height: 9)
+        let iconY = round(((h - iconSz) / 2) * 2) / 2
+        iconView.frame = NSRect(x: rail, y: iconY, width: iconSz, height: iconSz)
+        symlinkBadge.frame = NSRect(x: rail + iconSz - 8, y: iconY, width: 9, height: 9)
 
         var rightX = bounds.width - 12
         let tagsW = computedTagsWidth
@@ -1217,32 +1258,34 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
 
         if !cloudBadgeView.isHidden {
             let badgeW: CGFloat = 14
-            cloudBadgeView.frame = NSRect(x: rightX - badgeW, y: (h - badgeW) / 2, width: badgeW, height: badgeW)
+            cloudBadgeView.frame = NSRect(x: rightX - badgeW, y: round(((h - badgeW) / 2) * 2) / 2, width: badgeW, height: badgeW)
             rightX -= (badgeW + 4)
         }
 
         if !transferLabel.isHidden {
             let lblW = min(40, max(24, ceil(transferLabel.intrinsicContentSize.width) + 2))
-            transferLabel.frame = NSRect(x: rightX - lblW, y: (h - 13) / 2, width: lblW, height: 13)
+            transferLabel.frame = NSRect(x: rightX - lblW, y: 0, width: lblW, height: h)
             rightX -= (lblW + 4)
         }
 
         if !transferSpinner.isHidden {
             let spSz: CGFloat = 12
-            transferSpinner.frame = NSRect(x: rightX - spSz, y: (h - spSz) / 2, width: spSz, height: spSz)
+            transferSpinner.frame = NSRect(x: rightX - spSz, y: round(((h - spSz) / 2) * 2) / 2, width: spSz, height: spSz)
             rightX -= (spSz + 4)
         }
 
         let textX = rail + iconSz + 8
-        let fontH = ceil(nameField.font?.boundingRectForFont.height ?? 16)
-        let fieldH = min(h - 2, max(17, fontH))
+        let fieldH = max(16, h - 4)
         nameField.frame = NSRect(x: textX, y: (h - fieldH) / 2, width: max(30, rightX - textX - 4), height: fieldH)
     }
 
-    func configure(entry: FileEntry, selected: Bool, showExtension: Bool, isCut: Bool = false) {
+    func configure(entry: FileEntry, selected: Bool, showExtension: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
+        self.typographyTier = typographyTier
         let theme = AppState.shared.resolvedTheme
         let density = AppState.shared.settings.density
-        iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: density.iconSize)
+        let scale = DesignTokens.typography(for: typographyTier)
+        iconView.image = ThumbnailService.shared.immediateIcon(for: entry, size: density.effectiveIconSize(for: typographyTier))
+        transferLabel.font = scale.microFont
         symlinkBadge.isHidden = !entry.isSymlink
 
         if let syncState = entry.cloudSyncState, syncState != .local, let sym = syncState.symbolName {
@@ -1306,7 +1349,7 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = false
         nameField.isSelectable = false
         nameField.drawsBackground = false
-        nameField.font = DesignTokens.fontBody(density.listFontSize)
+        nameField.font = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
         nameField.stringValue = entry.displayName(showExtension: showExtension)
         nameField.textColor = resolvedNameColor(selected: selected, entry: entry, theme: theme)
         alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
@@ -1440,6 +1483,9 @@ private final class FileMetaCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        let cell = OpticallyCenteredTextFieldCell(textCell: "")
+        cell.lineBreakMode = .byTruncatingTail
+        label.cell = cell
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
     }
@@ -1448,13 +1494,13 @@ private final class FileMetaCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        label.frame = NSRect(x: 10, y: (bounds.height - 15) / 2, width: max(10, bounds.width - 20), height: 15)
+        label.frame = NSRect(x: 10, y: 0, width: max(10, bounds.width - 20), height: bounds.height)
     }
 
-    func configure(text: String, alignment: NSTextAlignment, isHiddenFile: Bool, selected: Bool, isCut: Bool = false) {
+    func configure(text: String, alignment: NSTextAlignment, isHiddenFile: Bool, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
         label.stringValue = text
         label.alignment = alignment
-        label.font = DesignTokens.fontMonoDigits(11.5)
+        label.font = DesignTokens.typography(for: typographyTier).listMetaFont
         updateSelected(selected, isHiddenFile: isHiddenFile, isCut: isCut)
     }
 
@@ -1488,12 +1534,18 @@ private final class FileListGroupHeaderCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        let titleCell = OpticallyCenteredTextFieldCell(textCell: "")
+        titleCell.lineBreakMode = .byTruncatingTail
+        titleLabel.cell = titleCell
+        titleLabel.font = DesignTokens.fontSection(11.5)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.usesSingleLineMode = true
         titleLabel.maximumNumberOfLines = 1
 
         countBadge.cornerRadius = 6.5
+        let countCell = OpticallyCenteredTextFieldCell(textCell: "")
+        countCell.alignment = .center
+        countLabel.cell = countCell
         countLabel.font = DesignTokens.fontMonoDigits(10, weight: .medium)
         countLabel.alignment = .center
         countBadge.addSubview(countLabel)
@@ -1524,21 +1576,24 @@ private final class FileListGroupHeaderCellView: NSTableCellView {
         let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
             ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 16)
         let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
-        let titleH = max(15, ceil(measuredTitleSize.height))
-        titleLabel.frame = NSRect(x: left, y: floor((h - titleH) / 2), width: titleW, height: titleH)
+        titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)
 
         let badgeX = left + titleW + 6
-        countBadge.frame = NSRect(x: badgeX, y: floor((h - 15) / 2), width: cntW, height: 15)
-        countLabel.frame = NSRect(x: 0, y: 1, width: cntW, height: 13)
+        let badgeY = round(((h - 15) / 2) * 2) / 2
+        countBadge.frame = NSRect(x: badgeX, y: badgeY, width: cntW, height: 15)
+        countLabel.frame = NSRect(x: 0, y: 0, width: cntW, height: 15)
 
         let lineX = badgeX + cntW + 10
         let lineW = max(0, bounds.width - lineX - rightMargin)
         line.isHidden = lineW < 8
-        line.frame = NSRect(x: lineX, y: floor(h / 2), width: lineW, height: 0.5)
+        line.frame = NSRect(x: lineX, y: round(((h - 0.5) / 2) * 2) / 2, width: lineW, height: 0.5)
     }
 
-    func configure(title: String, count: Int) {
+    func configure(title: String, count: Int, typographyTier: TypographyTier = .standard) {
         let theme = AppState.shared.resolvedTheme
+        let scale = DesignTokens.typography(for: typographyTier)
+        titleLabel.font = scale.groupHeaderFont
+        countLabel.font = scale.microMonoFont
         titleLabel.stringValue = title
         titleLabel.toolTip = title
         titleLabel.textColor = theme.inkPrimary

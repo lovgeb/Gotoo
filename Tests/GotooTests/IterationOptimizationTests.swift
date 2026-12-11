@@ -868,4 +868,39 @@ struct IterationOptimizationTests {
         #expect(try String(contentsOf: fileA, encoding: .utf8) == "A-body")
         #expect(try String(contentsOf: fileB, encoding: .utf8) == "B-body")
     }
+
+    // MARK: - Milestone 4: FolderSync Cancellation, SplitView Narrow Clamping & TabBar Hit Target
+
+    @Test("FolderSyncService.scan and execute abort cleanly when cancelled")
+    func folderSyncCancellationAbortsCleanly() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let left = dir.appendingPathComponent("Left", isDirectory: true)
+        let right = dir.appendingPathComponent("Right", isDirectory: true)
+        try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: right, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: left.appendingPathComponent("a.txt"))
+
+        let cancelledScan = FolderSyncService.scan(leftRoot: left, rightRoot: right, options: FolderSyncOptions(), isCancelled: { true })
+        #expect(cancelledScan.isEmpty)
+
+        let items = FolderSyncService.scan(leftRoot: left, rightRoot: right, options: FolderSyncOptions())
+        #expect(items.count == 1)
+        let res = FolderSyncService.execute(items: items, leftRoot: left, rightRoot: right, isCancelled: { true })
+        #expect(res.cancelled == true)
+        #expect(res.succeeded == 0)
+        #expect(!FileManager.default.fileExists(atPath: right.appendingPathComponent("a.txt").path))
+    }
+
+    @MainActor
+    @Test("WorkspaceGridView splitView min/max coordinates never invert on narrow bounds")
+    func workspaceGridNarrowSplitClamping() {
+        let grid = WorkspaceGridView(frame: NSRect(x: 0, y: 0, width: 240, height: 240))
+        let split = NSSplitView(frame: NSRect(x: 0, y: 0, width: 240, height: 240))
+        split.isVertical = true
+        let minPos = grid.splitView(split, constrainMinCoordinate: 0, ofSubviewAt: 0)
+        let maxPos = grid.splitView(split, constrainMaxCoordinate: 240, ofSubviewAt: 0)
+        #expect(minPos <= maxPos)
+    }
 }

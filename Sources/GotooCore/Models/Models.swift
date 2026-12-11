@@ -192,18 +192,22 @@ public enum PaneLayout: String, CaseIterable, Codable, Sendable {
     case single = "单窗格"
     case vertical = "垂直双栏"
     case horizontal = "水平双栏"
+    case quartered = "四分屏"
+    case leftOneRightTwo = "三分屏（左一右二）"
+    case leftTwoRightOne = "三分屏（左二右一）"
     case topOneBottomTwo = "三分屏（上一下二）"
     case topTwoBottomOne = "三分屏（上二下一）"
-    case quartered = "四分屏"
 
     public var symbol: String {
         switch self {
-        case .single: return "rectangle"
-        case .vertical: return "rectangle.split.2x1"
-        case .horizontal: return "rectangle.split.1x2"
+        case .single: return "gotoo.pane.split.1"
+        case .vertical: return "gotoo.pane.split.2v"
+        case .horizontal: return "gotoo.pane.split.2h"
+        case .quartered: return "gotoo.pane.split.2x2"
+        case .leftOneRightTwo: return "gotoo.pane.split.1l2r"
+        case .leftTwoRightOne: return "gotoo.pane.split.2l1r"
         case .topOneBottomTwo: return "gotoo.pane.split.1t2b"
         case .topTwoBottomOne: return "gotoo.pane.split.2t1b"
-        case .quartered: return "rectangle.split.2x2"
         }
     }
 
@@ -211,14 +215,14 @@ public enum PaneLayout: String, CaseIterable, Codable, Sendable {
         switch self {
         case .single: return 1
         case .vertical, .horizontal: return 2
-        case .topOneBottomTwo, .topTwoBottomOne: return 3
+        case .leftOneRightTwo, .leftTwoRightOne, .topOneBottomTwo, .topTwoBottomOne: return 3
         case .quartered: return 4
         }
     }
 
     public var displayName: String {
         switch self {
-        case .topOneBottomTwo, .topTwoBottomOne:
+        case .leftOneRightTwo, .leftTwoRightOne, .topOneBottomTwo, .topTwoBottomOne:
             return "三分屏"
         case .single, .vertical, .horizontal, .quartered:
             return rawValue
@@ -727,6 +731,28 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         return formattedSize
     }
 
+    public func hasSameDisplayMetadata(as other: FileEntry) -> Bool {
+        id == other.id
+            && name == other.name
+            && isDirectory == other.isDirectory
+            && isPackage == other.isPackage
+            && isSymlink == other.isSymlink
+            && isHidden == other.isHidden
+            && fileSize == other.fileSize
+            && modificationDate == other.modificationDate
+            && tagNames == other.tagNames
+            && cloudSyncState == other.cloudSyncState
+            && sizeOnDisk == other.sizeOnDisk
+    }
+
+    public static func listContentEquals(_ lhs: [FileEntry], _ rhs: [FileEntry]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if !a.hasSameDisplayMetadata(as: b) { return false }
+        }
+        return true
+    }
+
     public static func == (lhs: FileEntry, rhs: FileEntry) -> Bool {
         lhs.id == rhs.id
     }
@@ -1173,6 +1199,7 @@ public struct PaneState: Identifiable, Sendable {
     public var selection: Set<URL> = []
     public var activeServerID: UUID?
     public var remotePath: String?
+    public var resolvedSelectedEntries: [FileEntry] = []
     public var activeCloudAccountID: UUID? = nil
     public var cloudFolderID: String? = nil
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
@@ -1207,7 +1234,12 @@ public struct PaneState: Identifiable, Sendable {
     }
 
     public var selectedEntries: [FileEntry] {
-        entries.filter { selection.contains($0.url) }
+        let rootMatched = entries.filter { selection.contains($0.url) }
+        if !rootMatched.isEmpty { return rootMatched }
+        if !resolvedSelectedEntries.isEmpty {
+            return resolvedSelectedEntries.filter { selection.contains($0.url) }
+        }
+        return []
     }
 
     public var canGoBack: Bool { !backStack.isEmpty }

@@ -17,6 +17,7 @@ public final class FileGalleryView: NSView {
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
+    public var onNavigateToSidebar: (() -> Bool)?
 
     public var currentDirectory: URL?
     public var cutPaths: Set<String> = [] {
@@ -45,6 +46,39 @@ public final class FileGalleryView: NSView {
     private var textPreviewToken = UUID()
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightHero: Bool = false
+    public private(set) var typographyTier: TypographyTier = .standard
+    private var effectiveGalleryTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        applyAdaptiveTypography(height: bounds.height)
+        let prevSel = stripCollection.selectionIndexPaths
+        stripCollection.reloadData()
+        if !prevSel.isEmpty {
+            stripCollection.selectionIndexPaths = prevSel
+            refreshVisibleSelections()
+        }
+        needsLayout = true
+    }
+
+    private func resolvedGalleryTier(for height: CGFloat) -> TypographyTier {
+        if height > 20 && height < 280 {
+            return .tight
+        }
+        return typographyTier
+    }
+
+    private func applyAdaptiveTypography(height: CGFloat) {
+        let target = resolvedGalleryTier(for: height)
+        effectiveGalleryTier = target
+        let scale = DesignTokens.typography(for: target)
+        heroTitleLabel.font = scale.heroTitleFont
+        heroMetaLabel.font = scale.listMetaFont
+        heroCodeLabel.font = (target == .standard)
+            ? DesignTokens.fontMonospace(11.5)
+            : scale.codeFont
+    }
 
     public var selectedEntries: [FileEntry] {
         stripCollection.selectionIndexPaths.compactMap { entries[safe: $0.item] }
@@ -66,7 +100,7 @@ public final class FileGalleryView: NSView {
         heroImageView.imageScaling = .scaleProportionallyUpOrDown
         heroCodeLabel.isEditable = false
         heroCodeLabel.isSelectable = true
-        heroCodeLabel.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        heroCodeLabel.font = DesignTokens.fontMonospace(11.5)
         heroCodeLabel.lineBreakMode = .byWordWrapping
         heroCodeDocView.addSubview(heroCodeLabel)
         heroCodeScroll.documentView = heroCodeDocView
@@ -197,6 +231,10 @@ public final class FileGalleryView: NSView {
 
     public override func layout() {
         super.layout()
+        let nextTier = resolvedGalleryTier(for: bounds.height)
+        if nextTier != effectiveGalleryTier {
+            applyAdaptiveTypography(height: bounds.height)
+        }
         let stripH: CGFloat = 104
         let pad: CGFloat = 14
         stripScroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: stripH)
@@ -245,12 +283,20 @@ public final class FileGalleryView: NSView {
         stripCollection.reloadData()
     }
 
-    public func focusStrip() {
+    public func focusStrip(selectFirstIfEmpty: Bool = false) {
         window?.makeFirstResponder(stripCollection)
+        if selectFirstIfEmpty && stripCollection.selectionIndexPaths.isEmpty && !entries.isEmpty {
+            let ip = IndexPath(item: 0, section: 0)
+            stripCollection.selectionIndexPaths = [ip]
+            stripCollection.scrollToItems(at: [ip], scrollPosition: .centeredHorizontally)
+            updateHero(index: 0)
+            refreshVisibleSelections()
+            onSelectionChanged?(selectedEntries)
+        }
     }
 
     public func setEntries(_ newEntries: [FileEntry]) {
-        if hasLoadedOnce && newEntries == entries {
+        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) {
             return
         }
         hasLoadedOnce = true
@@ -341,6 +387,11 @@ public final class FileGalleryView: NSView {
     }
 
     private func stepSelection(delta: Int, extending: Bool = false) {
+        if delta < 0 && !extending && (entries.isEmpty || activeIndex == nil || activeIndex == 0) {
+            if onNavigateToSidebar?() == true {
+                return
+            }
+        }
         guard !entries.isEmpty else { return }
         let current = activeIndex ?? 0
         let next = max(0, min(entries.count - 1, current + delta))
@@ -506,7 +557,7 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         guard let stripItem = item as? GalleryStripItem, let entry = entries[safe: indexPath.item] else { return item }
         let selected = collectionView.selectionIndexPaths.contains(indexPath)
         let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
-        stripItem.configure(entry: entry, selected: selected, isCut: isCut)
+        stripItem.configure(entry: entry, selected: selected, isCut: isCut, typographyTier: effectiveGalleryTier)
         stripItem.setDropTarget(dropHighlightIndexPath == indexPath, selected: selected, entry: entry)
         return stripItem
     }
@@ -640,17 +691,23 @@ private final class GalleryFilmstripCollectionView: NSCollectionView {
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        super.draggingExited(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
+            super.draggingExited(sender)
+        }
         onDropEnded?()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
-        super.draggingEnded(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
+            super.draggingEnded(sender)
+        }
         onDropEnded?()
     }
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        super.concludeDragOperation(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
+            super.concludeDragOperation(sender)
+        }
         onDropEnded?()
     }
 
@@ -686,24 +743,29 @@ private final class GalleryFilmstripCollectionView: NSCollectionView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 123 where flags.isEmpty: onStep?(-1, false)
-        case 124 where flags.isEmpty: onStep?(1, false)
-        case 123 where flags == .shift: onStep?(-1, true)
-        case 124 where flags == .shift: onStep?(1, true)
-        case 49 where flags.isEmpty: onQuickLook?()
-        case 36 where flags.isEmpty: onRenameSelected?()
-        case 53 where flags.isEmpty: onEscapePressed?()
-        case 115 where flags.isEmpty: onJumpBoundary?(false)
-        case 119 where flags.isEmpty: onJumpBoundary?(true)
-        case 125 where flags.contains(.command): onOpenSelected?()
-        case 126 where flags.contains(.command): onGoUp?()
-        case 51 where flags.contains(.command): onDeleteRequested?()
-        case 44 where flags.isEmpty: onRequestQuickFilter?()
+        case 123 where mods.isEmpty: onStep?(-1, false)
+        case 124 where mods.isEmpty: onStep?(1, false)
+        case 123 where mods == .shift: onStep?(-1, true)
+        case 124 where mods == .shift: onStep?(1, true)
+        case 49 where mods.isEmpty: onQuickLook?()
+        case 36 where mods.isEmpty: onRenameSelected?()
+        case 53 where mods.isEmpty: onEscapePressed?()
+        case 115 where mods.isEmpty: onJumpBoundary?(false)
+        case 119 where mods.isEmpty: onJumpBoundary?(true)
+        case 125 where mods.contains(.command): onOpenSelected?()
+        case 126 where mods.contains(.command): onGoUp?()
+        case 51 where mods.contains(.command):
+            if mods.contains(.option) {
+                NSApp.sendAction(NSSelectorFromString("deleteDirectly"), to: nil, from: nil)
+            } else {
+                onDeleteRequested?()
+            }
+        case 44 where mods.isEmpty: onRequestQuickFilter?()
         default:
-            if flags == .command && charsLower == "o" {
+            if mods == .command && charsLower == "o" {
                 onOpenSelected?()
                 return
             }
@@ -754,9 +816,10 @@ public final class GalleryStripItem: NSCollectionViewItem {
         ])
     }
 
-    public func configure(entry: FileEntry, selected: Bool, isCut: Bool = false) {
+    public func configure(entry: FileEntry, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
         currentEntryID = entry.id
         let targetID = entry.id
+        nameLabel.font = DesignTokens.fontSmall(typographyTier == .standard ? 10.5 : 10.0)
         thumb.image = ThumbnailService.shared.immediateIcon(for: entry, size: 48)
         ThumbnailService.shared.thumbnail(for: entry, size: 80) { [weak self] img in
             guard let self, self.currentEntryID == targetID else { return }

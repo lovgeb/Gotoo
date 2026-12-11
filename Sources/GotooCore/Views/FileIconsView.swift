@@ -18,6 +18,7 @@ public final class FileIconsView: NSView {
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
+    public var onNavigateToSidebar: (() -> Bool)?
 
     public var currentDirectory: URL?
     public var cutPaths: Set<String> = [] {
@@ -29,6 +30,18 @@ public final class FileIconsView: NSView {
     }
     public private(set) var iconScaleLevel: Int = 0
     public var currentItemSize: NSSize { Self.metrics(forScaleLevel: iconScaleLevel).itemSize }
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        let prevSel = collection.selectionIndexPaths
+        collection.reloadData()
+        if !prevSel.isEmpty {
+            collection.selectionIndexPaths = prevSel
+            refreshVisibleSelections()
+        }
+    }
 
     private let scrollView = GotooScrollView(frame: .zero)
     private let collection = FileIconCollectionView(frame: .zero)
@@ -247,7 +260,7 @@ public final class FileIconsView: NSView {
         emptyMessage: String? = nil
     ) {
         if hasLoadedOnce,
-           newEntries == lastInputEntries,
+           FileEntry.listContentEquals(newEntries, lastInputEntries),
            lastSortKey == sortKey,
            lastSortAscending == ascending,
            lastGroupBy == groupBy,
@@ -367,8 +380,31 @@ public final class FileIconsView: NSView {
         onSelectionChanged?(selectedEntries)
     }
 
-    public func focusCollection() {
+    public func focusCollection(selectFirstIfEmpty: Bool = false) {
         window?.makeFirstResponder(collection)
+        if selectFirstIfEmpty && collection.selectionIndexPaths.isEmpty,
+           let firstGrp = groups.firstIndex(where: { !$0.entries.isEmpty }) {
+            let ip = IndexPath(item: 0, section: firstGrp)
+            collection.selectionIndexPaths = [ip]
+            collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
+            refreshVisibleSelections()
+            onSelectionChanged?(selectedEntries)
+        }
+    }
+
+    private func isSelectionAtLeadingEdge() -> Bool {
+        if collection.selectionIndexPaths.isEmpty {
+            return true
+        }
+        guard let primary = collection.selectionIndexPaths.sorted().first else {
+            return true
+        }
+        if let frame = collection.collectionViewLayout?.layoutAttributesForItem(at: primary)?.frame,
+           frame.width > 0 {
+            let leadingInset = (collection.collectionViewLayout as? NSCollectionViewFlowLayout)?.sectionInset.left ?? 14
+            return frame.minX <= leadingInset + 2
+        }
+        return primary.item == 0
     }
 
     @discardableResult
@@ -411,8 +447,13 @@ public final class FileIconsView: NSView {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
+        case 123 where mods.isEmpty:
+            if isSelectionAtLeadingEdge(), onNavigateToSidebar?() == true {
+                return true
+            }
         case 49 where flags.isEmpty:
             onQuickLook?()
             return true
@@ -463,7 +504,12 @@ public final class FileIconsView: NSView {
         case 126 where flags.contains(.command):
             onGoUp?(); return true
         case 51 where flags.contains(.command):
-            onDeleteRequested?(); return true
+            if flags.contains(.option) {
+                NSApp.sendAction(NSSelectorFromString("deleteDirectly"), to: nil, from: nil)
+            } else {
+                onDeleteRequested?()
+            }
+            return true
         case 44 where flags.isEmpty:
             onRequestQuickFilter?(); return true
         default:
@@ -529,7 +575,7 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         let selected = collectionView.selectionIndexPaths.contains(indexPath)
         let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
         let iconExtent = Self.metrics(forScaleLevel: iconScaleLevel).iconExtent
-        gridItem.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, iconExtent: iconExtent)
+        gridItem.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, iconExtent: iconExtent, typographyTier: typographyTier)
         gridItem.setDropTarget(dropHighlightIndexPath == indexPath, selected: selected, entry: entry)
         return gridItem
     }
@@ -542,7 +588,7 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
             for: indexPath
         )
         if let header = view as? FileIconGroupHeaderView, let grp = groups[safe: indexPath.section] {
-            header.configure(title: grp.title, count: grp.entries.count)
+            header.configure(title: grp.title, count: grp.entries.count, typographyTier: typographyTier)
         }
         return view
     }
@@ -744,17 +790,23 @@ private final class FileIconCollectionView: NSCollectionView {
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        super.draggingExited(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingExited(_:))) == true {
+            super.draggingExited(sender)
+        }
         onDropEnded?()
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
-        super.draggingEnded(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))) == true {
+            super.draggingEnded(sender)
+        }
         onDropEnded?()
     }
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
-        super.concludeDragOperation(sender)
+        if (Self.superclass() as? NSObject.Type)?.instancesRespond(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) == true {
+            super.concludeDragOperation(sender)
+        }
         onDropEnded?()
     }
 
@@ -878,7 +930,8 @@ public final class FileIconGridItem: NSCollectionViewItem {
         selected: Bool,
         showExtension: Bool,
         isCut: Bool = false,
-        iconExtent: CGFloat = 52
+        iconExtent: CGFloat = 52,
+        typographyTier: TypographyTier = .standard
     ) {
         currentEntryID = entry.id
         let theme = AppState.shared.resolvedTheme
@@ -925,9 +978,11 @@ public final class FileIconGridItem: NSCollectionViewItem {
             cloudBadgeIcon.toolTip = nil
         }
 
+        let scale = DesignTokens.typography(for: typographyTier)
         titleLabel.stringValue = entry.displayName(showExtension: showExtension)
-        titleLabel.font = DesignTokens.fontSmall(11.5)
+        titleLabel.font = scale.chromeTabRegularFont
         titleLabel.textColor = theme.inkPrimary
+        subLabel.font = scale.microMonoFont
         subLabel.stringValue = entry.isDirectory ? "文件夹" : entry.formattedSize
         subLabel.textColor = theme.inkTertiary
         setCutState(isCut, entry: entry)
@@ -984,12 +1039,18 @@ private final class FileIconGroupHeaderView: NSView, NSCollectionViewElement {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        titleLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let titleCell = OpticallyCenteredTextFieldCell(textCell: "")
+        titleCell.lineBreakMode = .byTruncatingTail
+        titleLabel.cell = titleCell
+        titleLabel.font = DesignTokens.fontSection(12)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.usesSingleLineMode = true
         titleLabel.maximumNumberOfLines = 1
 
         countBadge.cornerRadius = 6.5
+        let countCell = OpticallyCenteredTextFieldCell(textCell: "")
+        countCell.alignment = .center
+        countLabel.cell = countCell
         countLabel.font = DesignTokens.fontMonoDigits(10, weight: .medium)
         countLabel.alignment = .center
         countBadge.addSubview(countLabel)
@@ -1027,21 +1088,24 @@ private final class FileIconGroupHeaderView: NSView, NSCollectionViewElement {
         let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
             ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 16)
         let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
-        let titleH = max(16, ceil(measuredTitleSize.height))
-        titleLabel.frame = NSRect(x: left, y: floor((h - titleH) / 2), width: titleW, height: titleH)
+        titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)
 
         let badgeX = left + titleW + 6
-        countBadge.frame = NSRect(x: badgeX, y: floor((h - 15) / 2), width: cntW, height: 15)
-        countLabel.frame = NSRect(x: 0, y: 1, width: cntW, height: 13)
+        let badgeY = round(((h - 15) / 2) * 2) / 2
+        countBadge.frame = NSRect(x: badgeX, y: badgeY, width: cntW, height: 15)
+        countLabel.frame = NSRect(x: 0, y: 0, width: cntW, height: 15)
 
         let lineX = badgeX + cntW + 10
         let lineW = max(0, bounds.width - lineX - rightMargin)
         line.isHidden = lineW < 8
-        line.frame = NSRect(x: lineX, y: floor(h / 2), width: lineW, height: 0.5)
+        line.frame = NSRect(x: lineX, y: round(((h - 0.5) / 2) * 2) / 2, width: lineW, height: 0.5)
     }
 
-    func configure(title: String, count: Int) {
+    func configure(title: String, count: Int, typographyTier: TypographyTier = .standard) {
         let theme = AppState.shared.resolvedTheme
+        let scale = DesignTokens.typography(for: typographyTier)
+        titleLabel.font = DesignTokens.fontSection(typographyTier == .standard ? 12 : 11)
+        countLabel.font = scale.microMonoFont
         titleLabel.stringValue = title
         titleLabel.toolTip = title
         titleLabel.textColor = theme.inkPrimary

@@ -176,14 +176,14 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
 
         case .template:
             let value = sequenceStart + index * sequenceStep
-            let fmtDate = DateFormatter()
-            fmtDate.dateFormat = dateFormat.isEmpty ? "yyyy-MM-dd" : dateFormat
+            let fmtStr = dateFormat.isEmpty ? "yyyy-MM-dd" : dateFormat
+            let formattedDate = RenamePresetStore.formatDate(referenceDate, format: fmtStr)
             var out = templateText
             out = out.replacingOccurrences(of: "$name", with: stem)
             out = out.replacingOccurrences(of: "$ext", with: ext)
-            out = out.replacingOccurrences(of: "$date", with: fmtDate.string(from: referenceDate))
+            out = out.replacingOccurrences(of: "$date", with: formattedDate)
             // 替换连续的 $n... （如 $nnn -> 001）
-            if let re = try? NSRegularExpression(pattern: #"\$(n+)"#) {
+            if let re = RenamePresetStore.templateSeqRegex {
                 let matches = re.matches(in: out, range: NSRange(out.startIndex..<out.endIndex, in: out)).reversed()
                 for m in matches {
                     if let r = Range(m.range, in: out), let nr = Range(m.range(at: 1), in: out) {
@@ -203,9 +203,8 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
             }
 
         case .date:
-            let fmt = DateFormatter()
-            fmt.dateFormat = dateFormat.isEmpty ? "yyyy-MM-dd" : dateFormat
-            target = add(fmt.string(from: referenceDate), to: target)
+            let fmtStr = dateFormat.isEmpty ? "yyyy-MM-dd" : dateFormat
+            target = add(RenamePresetStore.formatDate(referenceDate, format: fmtStr), to: target)
 
         case .aiSemantic:
             let fmt = DateFormatter()
@@ -295,16 +294,36 @@ public enum RenamePresetStore {
     @discardableResult
     public static func writeLog(lines: [String], directory: URL = logsDirectory) -> URL? {
         guard !lines.isEmpty else { return nil }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd-HHmmss"
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent("rename-\(fmt.string(from: Date())).log")
+        let file = directory.appendingPathComponent("rename-\(formatDate(Date(), format: "yyyyMMdd-HHmmss")).log")
         let header = "Gotoo 批量重命名日志\n时间：\(Date())\n变更数：\(lines.count)\n\n"
         do {
             try (header + lines.joined(separator: "\n")).write(to: file, atomically: true, encoding: .utf8)
             return file
         } catch {
             return nil
+        }
+    }
+
+    static let templateSeqRegex = try? NSRegularExpression(pattern: #"\$(n+)"#)
+    private static let dateFormatterLock = NSLock()
+    nonisolated(unsafe) private static var dateFormatterCache: [String: DateFormatter] = [:]
+
+    static func formatDate(_ date: Date, format: String) -> String {
+        dateFormatterLock.withLock {
+            let fmt: DateFormatter
+            if let cached = dateFormatterCache[format] {
+                fmt = cached
+            } else {
+                let created = DateFormatter()
+                created.dateFormat = format
+                if dateFormatterCache.count >= 32 {
+                    dateFormatterCache.removeAll()
+                }
+                dateFormatterCache[format] = created
+                fmt = created
+            }
+            return fmt.string(from: date)
         }
     }
 

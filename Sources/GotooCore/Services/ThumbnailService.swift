@@ -10,27 +10,27 @@ public final class ThumbnailService {
     public static let shared = ThumbnailService()
 
     private let cache = NSCache<NSString, NSImage>()
-    private var iconCache: [String: NSImage] = [:]
+    private let iconCache = NSCache<NSString, NSImage>()
     private var pendingCallbacks: [String: [@MainActor (NSImage) -> Void]] = [:]
 
     private init() {
         cache.countLimit = 400
         cache.totalCostLimit = 96 * 1024 * 1024
+        iconCache.countLimit = 250
     }
 
     public func immediateIcon(for entry: FileEntry, size: CGFloat) -> NSImage {
         if entry.isRemote {
             if !entry.isDirectory && !entry.isPackage && !entry.fileExtension.isEmpty {
-                let iconKey = "ext:\(entry.fileExtension)#\(Int(size))"
-                if let cached = iconCache[iconKey] {
+                let iconKey = "ext:\(entry.fileExtension)#\(Int(size))" as NSString
+                if let cached = iconCache.object(forKey: iconKey) {
                     return cached
                 }
                 if let ut = UTType(filenameExtension: entry.fileExtension) {
                     let img = NSWorkspace.shared.icon(for: ut)
                     let copy = (img.copy() as? NSImage) ?? img
                     copy.size = NSSize(width: size, height: size)
-                    if iconCache.count > 200 { iconCache.removeAll() }
-                    iconCache[iconKey] = copy
+                    iconCache.setObject(copy, forKey: iconKey)
                     return copy
                 }
             }
@@ -39,21 +39,21 @@ public final class ThumbnailService {
             img.size = NSSize(width: size, height: size)
             return img
         }
-        let iconKey: String?
+        let iconKey: NSString?
         if !entry.isDirectory && !entry.isPackage && !entry.fileExtension.isEmpty {
-            iconKey = "ext:\(entry.fileExtension)#\(Int(size))"
+            iconKey = "ext:\(entry.fileExtension)#\(Int(size))" as NSString
         } else if entry.isDirectory && !entry.isPackage {
-            iconKey = "folder#\(Int(size))"
+            iconKey = "folder#\(Int(size))" as NSString
         } else {
             iconKey = nil
         }
 
-        if let iconKey, let cached = iconCache[iconKey] {
+        if let iconKey, let cached = iconCache.object(forKey: iconKey) {
             return cached
         }
 
         let img: NSImage
-        if let iconKey, iconKey.hasPrefix("ext:"), let ut = UTType(filenameExtension: entry.fileExtension) {
+        if let iconKey, (iconKey as String).hasPrefix("ext:"), let ut = UTType(filenameExtension: entry.fileExtension) {
             img = NSWorkspace.shared.icon(for: ut)
         } else {
             img = NSWorkspace.shared.icon(forFile: entry.url.path)
@@ -61,8 +61,7 @@ public final class ThumbnailService {
         let copy = (img.copy() as? NSImage) ?? img
         copy.size = NSSize(width: size, height: size)
         if let iconKey {
-            if iconCache.count > 200 { iconCache.removeAll() }
-            iconCache[iconKey] = copy
+            iconCache.setObject(copy, forKey: iconKey)
         }
         return copy
     }
@@ -132,5 +131,6 @@ public final class ThumbnailService {
 
     public func clearCache() {
         cache.removeAllObjects()
+        iconCache.removeAllObjects()
     }
 }

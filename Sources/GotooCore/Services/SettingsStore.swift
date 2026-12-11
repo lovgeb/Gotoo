@@ -17,6 +17,11 @@ public enum ConflictPolicyOption: String, CaseIterable, Codable, Sendable {
     }
 }
 
+public enum StashClassifyScope: String, CaseIterable, Codable, Sendable {
+    case systemFolders = "系统常用目录"
+    case activeFolder = "当前目录子文件夹"
+}
+
 /// 用户配置持久化（JSON 原子写入 ~/Library/Application Support/Gotoo/settings.json）。
 /// 远程服务器密码仅存系统 Keychain，不写入本文件。
 public struct UserSettings: Codable, Sendable {
@@ -24,6 +29,8 @@ public struct UserSettings: Codable, Sendable {
     public var appearanceMode: AppearanceMode = .system
     public var density: DensityMode = .comfortable
     public var motionSpeed: MotionSpeed = .snappy
+    public var uiFontFamily: String = ""
+    public var terminalFontFamily: String = ""
 
     public var showHiddenFiles: Bool = false
     public var defaultSortKey: SortKey = .name
@@ -59,6 +66,8 @@ public struct UserSettings: Codable, Sendable {
     public var showSidebar: Bool = true
     public var showPreview: Bool = true
     public var alwaysShowPaneHeaders: Bool = false
+    public var bottomAIPanelHeight: Double = 236
+    public var bottomAIPanelMode: BottomAIPanelMode = .inbox
 
     public var bookmarks: [SavedBookmark] = []
     public var workspaces: [SavedWorkspace] = []
@@ -87,20 +96,31 @@ public struct UserSettings: Codable, Sendable {
     public var fileColoringIgnoreSelected: Bool = true
     public var fileColorRules: [FileColorRule] = FileColoringService.defaultPresetRules
 
+    public var autoInstallAppPackages: Bool = false
+    public var autoEjectAfterAppInstall: Bool = true
+    public var autoStashNewItems: Bool = true
+    public var autoStashDirectories: [String] = []
+    public var stashAutoHideSeconds: Int = 5
+    public var stashAutoExpireMinutes: Int = 30
+    public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
+
     private enum CodingKeys: String, CodingKey {
-        case themePreset, appearanceMode, density, motionSpeed
+        case themePreset, appearanceMode, density, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
         case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, rememberFolderSort, folderSortPreferences
         case showFileExtensions, confirmDelete, sameVolumeMove
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
-        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders
+        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight, bottomAIPanelMode
         case bookmarks, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case visibleListColumns, autoCloseListColumns
         case newFileTemplates, customEditorApp, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
+        case autoInstallAppPackages, autoEjectAfterAppInstall
+        case autoStashNewItems, autoStashDirectories
+        case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -116,6 +136,10 @@ public struct UserSettings: Codable, Sendable {
         appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
         density = try c.decodeIfPresent(DensityMode.self, forKey: .density) ?? .comfortable
         motionSpeed = try c.decodeIfPresent(MotionSpeed.self, forKey: .motionSpeed) ?? .snappy
+        uiFontFamily = (try c.decodeIfPresent(String.self, forKey: .uiFontFamily) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        terminalFontFamily = (try c.decodeIfPresent(String.self, forKey: .terminalFontFamily) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         showHiddenFiles = try c.decodeIfPresent(Bool.self, forKey: .showHiddenFiles) ?? false
         let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .name
@@ -153,6 +177,9 @@ public struct UserSettings: Codable, Sendable {
         showSidebar = try c.decodeIfPresent(Bool.self, forKey: .showSidebar) ?? true
         showPreview = try c.decodeIfPresent(Bool.self, forKey: .showPreview) ?? true
         alwaysShowPaneHeaders = try c.decodeIfPresent(Bool.self, forKey: .alwaysShowPaneHeaders) ?? false
+        let decodedBottomH = try c.decodeIfPresent(Double.self, forKey: .bottomAIPanelHeight) ?? 236
+        bottomAIPanelHeight = min(540, max(172, decodedBottomH))
+        bottomAIPanelMode = try c.decodeIfPresent(BottomAIPanelMode.self, forKey: .bottomAIPanelMode) ?? .inbox
 
         bookmarks = try c.decodeIfPresent([SavedBookmark].self, forKey: .bookmarks) ?? []
         workspaces = try c.decodeIfPresent([SavedWorkspace].self, forKey: .workspaces) ?? []
@@ -181,6 +208,15 @@ public struct UserSettings: Codable, Sendable {
         fileColoringEnabled = try c.decodeIfPresent(Bool.self, forKey: .fileColoringEnabled) ?? false
         fileColoringIgnoreSelected = try c.decodeIfPresent(Bool.self, forKey: .fileColoringIgnoreSelected) ?? true
         fileColorRules = try c.decodeIfPresent([FileColorRule].self, forKey: .fileColorRules) ?? FileColoringService.defaultPresetRules
+        autoInstallAppPackages = try c.decodeIfPresent(Bool.self, forKey: .autoInstallAppPackages) ?? false
+        autoEjectAfterAppInstall = try c.decodeIfPresent(Bool.self, forKey: .autoEjectAfterAppInstall) ?? true
+        autoStashNewItems = try c.decodeIfPresent(Bool.self, forKey: .autoStashNewItems) ?? true
+        autoStashDirectories = try c.decodeIfPresent([String].self, forKey: .autoStashDirectories) ?? []
+        let decodedHideSec = try c.decodeIfPresent(Int.self, forKey: .stashAutoHideSeconds) ?? 5
+        stashAutoHideSeconds = max(0, min(60, decodedHideSec))
+        let decodedExpireMin = try c.decodeIfPresent(Int.self, forKey: .stashAutoExpireMinutes) ?? 30
+        stashAutoExpireMinutes = max(0, min(1440, decodedExpireMin))
+        stashSmartClassifyScope = try c.decodeIfPresent(StashClassifyScope.self, forKey: .stashSmartClassifyScope) ?? .systemFolders
     }
 
     public mutating func recordRecent(path: String, maxCount: Int = 12) {
@@ -189,6 +225,54 @@ public struct UserSettings: Codable, Sendable {
         recentLocations.insert(standardized, at: 0)
         if recentLocations.count > maxCount {
             recentLocations = Array(recentLocations.prefix(maxCount))
+        }
+    }
+
+    public mutating func addAutoStashDirectories(
+        _ newPaths: [String],
+        defaultDownloadsPath: String = AutoStashService.defaultWatchDirectory.standardizedFileURL.path
+    ) {
+        let stdDefault = URL(fileURLWithPath: (defaultDownloadsPath as NSString).expandingTildeInPath).standardizedFileURL.path
+        var normalized: [String] = []
+        var seen = Set<String>()
+
+        let initial = autoStashDirectories.isEmpty ? [stdDefault] : autoStashDirectories
+        for raw in initial {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let std = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL.path
+            if seen.insert(std).inserted {
+                normalized.append(std)
+            }
+        }
+        for raw in newPaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let std = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL.path
+            if seen.insert(std).inserted {
+                normalized.append(std)
+            }
+        }
+        if normalized == [stdDefault] {
+            autoStashDirectories = []
+        } else {
+            autoStashDirectories = normalized
+        }
+    }
+
+    public mutating func removeAutoStashDirectory(
+        _ path: String,
+        defaultDownloadsPath: String = AutoStashService.defaultWatchDirectory.standardizedFileURL.path
+    ) {
+        let stdTarget = URL(fileURLWithPath: (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath).standardizedFileURL.path
+        let stdDefault = URL(fileURLWithPath: (defaultDownloadsPath as NSString).expandingTildeInPath).standardizedFileURL.path
+        autoStashDirectories.removeAll { raw in
+            URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path == stdTarget
+        }
+        if autoStashDirectories.isEmpty || autoStashDirectories.map({
+            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL.path
+        }) == [stdDefault] {
+            autoStashDirectories = []
         }
     }
 

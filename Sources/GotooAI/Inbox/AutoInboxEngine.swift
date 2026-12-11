@@ -152,38 +152,56 @@ public final class AutoInboxEngine: Sendable {
     public func evaluateRule(_ rule: WatchRule, settings: AISettings = AISettings()) async -> (queued: [PendingInboxItem], autoPlans: [AIActionPlan]) {
         guard rule.isEnabled else { return ([], []) }
         let fm = FileManager.default
-        let watchURL = URL(fileURLWithPath: rule.watchDirectory).standardizedFileURL
+        let watchURL = URL(fileURLWithPath: rule.watchDirectory).resolvingSymlinksInPath().standardizedFileURL
         guard let children = try? fm.contentsOfDirectory(
             at: watchURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else {
             return ([], [])
         }
 
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: watchURL)
+        let destRoot = expandDestinationPrefix(rule.ast.destinationTemplate)
+        let watchLower = watchURL.path.lowercased()
+        let destRootLower = destRoot.lowercased()
+        let destRootPrefixLower = destRootLower.hasSuffix("/") ? destRootLower : destRootLower + "/"
         let enc = makeEncoder()
         var queued: [PendingInboxItem] = []
         var autoPlans: [AIActionPlan] = []
 
         for fileURL in children {
+            if Task.isCancelled { break }
             let std = fileURL.standardizedFileURL
-            if Self.transientDownloadExtensions.contains(std.pathExtension.lowercased()) {
+            let resolved = fileURL.resolvingSymlinksInPath().standardizedFileURL
+            if Self.transientDownloadExtensions.contains(std.pathExtension.lowercased()) ||
+                Self.transientDownloadExtensions.contains(resolved.pathExtension.lowercased()) {
                 continue
             }
-            let vals = try? std.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+            let vals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
             let isDir = vals?.isDirectory ?? false
             guard !isDir else { continue }
-            guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignorePatterns) else { continue }
 
-            // 死循环保护：如果规则目标目录树位于监听目录下且与监听目录不同，跳过已在目标树里的文件
-            let destRoot = expandDestinationPrefix(rule.ast.destinationTemplate)
-            if destRoot.lowercased() != watchURL.path.lowercased(),
-               std.path.lowercased().hasPrefix(destRoot.lowercased() + "/") {
+            var effectiveIgnore = ignorePatterns
+            if resolved.deletingLastPathComponent().path != watchURL.path {
+                effectiveIgnore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: resolved.deletingLastPathComponent()))
+            }
+            guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: effectiveIgnore),
+                  !PrivacyGuard.isSensitive(url: resolved, customPatterns: settings.customIgnorePatterns, ignorePatterns: effectiveIgnore) else {
                 continue
             }
 
-            guard await matchesFile(std, values: vals, ast: rule.ast) else { continue }
+            // 死循环保护：解析符号链接后，若文件本身或目标位于规则目标目录树内（且与监听目录不同），跳过
+            if destRootLower != watchLower {
+                let stdLower = std.path.lowercased()
+                let resLower = resolved.path.lowercased()
+                if stdLower == destRootLower || stdLower.hasPrefix(destRootPrefixLower) ||
+                    resLower == destRootLower || resLower.hasPrefix(destRootPrefixLower) {
+                    continue
+                }
+            }
+
+            guard await matchesFile(resolved, values: vals, ast: rule.ast) else { continue }
             let plan = await buildPlan(for: std, rule: rule, modDate: vals?.contentModificationDate ?? Date(), settings: settings)
             guard !plan.operations.isEmpty else { continue }
 
@@ -269,18 +287,11 @@ public final class AutoInboxEngine: Sendable {
     }
 
     private func buildPlan(for fileURL: URL, rule: WatchRule, modDate: Date, settings: AISettings) async -> AIActionPlan {
-        let yFmt = DateFormatter()
-        yFmt.locale = Locale(identifier: "en_US_POSIX")
-        yFmt.calendar = Calendar(identifier: .gregorian)
-        yFmt.dateFormat = "yyyy"
-        let mFmt = DateFormatter()
-        mFmt.locale = Locale(identifier: "en_US_POSIX")
-        mFmt.calendar = Calendar(identifier: .gregorian)
-        mFmt.dateFormat = "MM"
-
-        let year = yFmt.string(from: modDate)
-        let month = mFmt.string(from: modDate)
-
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = .current
+        let dateComps = gregorian.dateComponents([.year, .month], from: modDate)
+        let year = String(format: "%04d", dateComps.year ?? 1970)
+        let month = String(format: "%02d", dateComps.month ?? 1)
         if rule.ast.actionKind == .addFinderTag {
             let tag = rule.ast.tagName ?? "蓝色"
             let existingTags = (try? fileURL.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
@@ -373,8 +384,8 @@ public final class AutoInboxEngine: Sendable {
             let prefix = String(template[..<braceIdx])
             let url = URL(fileURLWithPath: (prefix as NSString).expandingTildeInPath)
             let dirURL = prefix.hasSuffix("/") ? url : url.deletingLastPathComponent()
-            return dirURL.standardizedFileURL.path
+            return dirURL.resolvingSymlinksInPath().standardizedFileURL.path
         }
-        return URL(fileURLWithPath: (template as NSString).expandingTildeInPath).standardizedFileURL.path
+        return URL(fileURLWithPath: (template as NSString).expandingTildeInPath).resolvingSymlinksInPath().standardizedFileURL.path
     }
 }
