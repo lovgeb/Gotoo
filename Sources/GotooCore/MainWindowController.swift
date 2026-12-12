@@ -56,8 +56,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var isCompactWindowMode: Bool = false
     public private(set) var currentTypographyTier: TypographyTier = .standard
     private var workspacePopover: WorkspacePopoverController?
-    private var stashItemsPopover: NSPopover?
-    private var stashSmartClassifyPopover: NSPopover?
+    private var stashSmartClassifyRequestGeneration: Int = 0
     nonisolated(unsafe) private var stashExpiryTask: Task<Void, Never>?
     private var stashOpenedByAutoDetect = false
     private var sessionBaselineTabs: [SavedWorkspaceTab] = []
@@ -80,6 +79,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var archiveInspectorWindow: ArchiveInspectorWindowController?
     private var compressWindow: CompressOptionsWindowController?
     private var serverWindow: ConnectServerWindowController?
+    private var sshQuickConnectWindow: SSHQuickConnectWindowController?
+    private var transientRemoteServers: [UUID: ServerConnectionConfig] = [:]
     private var cloudDriveController: CloudDriveWindowController?
     private var preferencesWindow: PreferencesWindowController?
     private var preferencesDockedToMainWindow = true
@@ -324,8 +325,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
-        stashItemsPopover?.performClose(nil)
-        stashSmartClassifyPopover?.performClose(nil)
+        stashSmartClassifyRequestGeneration += 1
+        stashShelf.dismissAllHoverPanels()
     }
 
     private func trafficLightsTrailingX() -> CGFloat {
@@ -895,7 +896,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.state.setStatus("已将默认终端设为：\(TerminalService.displayNameForApp(at: path))", severity: .success)
         }
         toolbarView.onBrowseCustomTerminalApp = { [weak self] in self?.browseCustomTerminalApp() }
-        toolbarView.onOpenTerminalPreferences = { [weak self] in self?.showPreferences(category: 2) }
+        toolbarView.onOpenTerminalPreferences = { [weak self] in self?.showPreferences(page: .terminal) }
+        toolbarView.onSSHQuickConnect = { [weak self] in self?.showSSHQuickConnectDialog() }
+        toolbarView.onConnectTailscaleNode = { [weak self] node in
+            self?.openEmbeddedSSHSession(
+                target: .tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
+            )
+        }
+        toolbarView.onOpenTailscaleApp = { [weak self] in
+            self?.showPreferences(page: .remoteHosts)
+        }
+        toolbarView.onRefreshTailscale = { [weak self] in
+            self?.refreshTailscaleServers()
+        }
         toolbarView.onToggleDarkMode = { [weak self] in self?.state.toggleDarkMode() }
         toolbarView.onSelectAppearance = { [weak self] mode in self?.state.applyTheme(appearance: mode) }
         toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
@@ -958,6 +971,81 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
         sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
         sidebarView.onConnectServer = { [weak self] id in self?.connectSavedServer(id: id) }
+        sidebarView.onConnectServerSFTP = { [weak self] id in
+            guard let self, var cfg = self.resolveServerConfig(id: id) else { return }
+            cfg.kind = .sftp
+            if cfg.basePath.isEmpty { cfg.basePath = "/" }
+            self.openSFTPFromSSH(config: cfg)
+        }
+        sidebarView.onConnectServerSSH = { [weak self] id in
+            guard let self, let cfg = self.resolveServerConfig(id: id) else { return }
+            self.openEmbeddedSSHSession(target: .savedServer(cfg))
+        }
+        sidebarView.onOpenExternalSSHForServer = { [weak self] id in
+            guard let self, let cfg = self.resolveServerConfig(id: id) else { return }
+            self.launchExternalSSH(target: .savedServer(cfg))
+        }
+        sidebarView.onConnectSSHConfigHost = { [weak self] entry in
+            self?.openEmbeddedSSHSession(target: .sshConfigHost(entry))
+        }
+        sidebarView.onOpenSFTPForSSHConfigHost = { [weak self] entry in
+            if let cfg = SSHLaunchTarget.sshConfigHost(entry).sftpEquivalentConfig {
+                self?.openSFTPFromSSH(config: cfg)
+            }
+        }
+        sidebarView.onConnectTailscaleNode = { [weak self] node, useTS, openSFTP in
+            guard let self else { return }
+            if openSFTP {
+                let target = SSHLaunchTarget.tailscaleNode(node, username: nil, useTailscaleSSH: useTS)
+                if let cfg = target.sftpEquivalentConfig {
+                    self.openSFTPFromSSH(config: cfg)
+                }
+            } else {
+                self.openEmbeddedSSHSession(target: .tailscaleNode(node, username: nil, useTailscaleSSH: useTS))
+            }
+        }
+        sidebarView.onOpenLocalForTailscaleNode = { [weak self] node in
+            guard let self else { return }
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            self.navigate(to: home)
+            self.state.setStatus("「\(node.hostName)」为本机节点，已打开本地主目录", severity: .info)
+        }
+        sidebarView.onForceSSHTailscaleNode = { [weak self] node, useTS in
+            self?.openEmbeddedSSHSession(
+                target: .tailscaleNode(node, username: nil, useTailscaleSSH: useTS),
+                forceRemoteSSH: true
+            )
+        }
+        sidebarView.onConnectTailscaleSMB = { [weak self] node in
+            guard let self else { return }
+            let cfg = ServerConnectionConfig(
+                name: node.hostName,
+                kind: .smb,
+                host: node.preferredConnectHost,
+                port: 445
+            )
+            switch NetworkService.openNativeMount(config: cfg) {
+            case .success:
+                self.state.setStatus("已发起 SMB 挂载：\(node.hostName)", severity: .info)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+        sidebarView.onSaveTailscaleAsServer = { [weak self] node in
+            self?.showConnectServer(prefillingTailscaleNode: node)
+        }
+        sidebarView.onRefreshTailscale = { [weak self] in
+            self?.refreshTailscaleServers()
+        }
+        sidebarView.onOpenTailscaleApp = { [weak self] in
+            _ = TailscaleService.openTailscaleApp()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self?.state.refreshTailscaleAndSSHAsync(force: true)
+            }
+        }
+        sidebarView.onOpenTailscaleSettings = { [weak self] in
+            self?.showPreferences(page: .remoteHosts)
+        }
         sidebarView.onDeleteServer = { [weak self] id in self?.state.deleteServer(id: id) }
         sidebarView.onDropFiles = { [weak self] urls, node, isCopy in self?.handleSidebarDrop(urls: urls, node: node, forceCopy: isCopy) }
         sidebarView.onAddCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
@@ -1039,7 +1127,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onDirectoryChangedExternally = { [weak self] pid in self?.reloadPane(pid) }
         paneProxy.onOrganizeFolder = { [weak self] _ in self?.promptAIOrganizeActiveFolder() }
         paneProxy.onDedupeFolder = { [weak self] _ in self?.showDedupeStudio() }
-        paneProxy.onStashEntries = { [weak self] ents in self?.state.addToStash(ents) }
+        paneProxy.onStashEntries = { [weak self] ents in
+            self?.recordStashUserInteraction()
+            self?.state.addToStash(ents)
+        }
         paneProxy.onMaterializeCluster = { [weak self] _, cl, dir in self?.materializeCluster(cl, in: dir) }
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
@@ -1064,8 +1155,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         terminalPanel.onOpenInExternalTerminal = { [weak self] dir in
             self?.openExternalTerminal(in: dir)
         }
+        terminalPanel.onOpenExternalSSH = { [weak self] spec in
+            self?.launchExternalSSH(spec: spec)
+        }
+        terminalPanel.onOpenSFTPForSSH = { [weak self] cfg in
+            self?.openSFTPFromSSH(config: cfg)
+        }
+        terminalPanel.onRequestQuickConnectSSH = { [weak self] in
+            self?.showSSHQuickConnectDialog()
+        }
+        terminalPanel.onRefreshTailscale = { [weak self] in
+            self?.refreshTailscaleServers()
+        }
         terminalPanel.onFontSizeChanged = { [weak self] size in
             self?.state.updateSettings { $0.embeddedTerminalFontSize = Double(size) }
+        }
+        terminalPanel.onCloseTabRequested = { [weak self] in
+            self?.closeCurrentEmbeddedTerminalTab()
+        }
+        terminalPanel.canvasView.onPerformKeyEquivalent = { [weak self] event in
+            self?.handleTerminalPerformKeyEquivalent(event) ?? false
         }
 
         stashShelf.onCopyHere = { [weak self] in self?.transferStashHere(isMove: false) }
@@ -1090,8 +1199,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self?.state.setStatus("暂存架中没有可分享的本地文件", severity: .info)
                 return
             }
+            let preferredEdge: NSRectEdge
+            if let win = anchorView.window {
+                let winRect = anchorView.convert(anchorView.bounds, to: nil)
+                let screenRect = win.convertToScreen(winRect)
+                let visible = (win.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                preferredEdge = screenRect.midY < visible.midY ? .maxY : .minY
+            } else {
+                preferredEdge = .maxY
+            }
             let picker = NSSharingServicePicker(items: urls)
-            picker.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: .minY)
+            picker.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
         }
         stashShelf.onPasteClipboard = { [weak self] in
             self?.pasteClipboardIntoStash()
@@ -1107,7 +1225,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.setAutoStashNewItems(enabled)
         }
         stashShelf.onAutoHideTriggered = { [weak self] in
-            self?.setStashVisible(false)
+            guard let self, self.stashOpenedByAutoDetect else { return }
+            self.stashOpenedByAutoDetect = false
+            self.setStashVisible(false)
         }
         stashShelf.onUserInteraction = { [weak self] in
             self?.stashOpenedByAutoDetect = false
@@ -1118,6 +1238,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         stashShelf.onSmartClassify = { [weak self] anchor in
             self?.presentSmartClassifyStash(anchoredTo: anchor)
+        }
+        stashShelf.onOpenPreferencesForStash = { [weak self] in
+            self?.showPreferences(page: .general, scrollToSection: "暂存架自动化")
+        }
+        stashShelf.onBuildFilesHoverController = { [weak self] in
+            self?.buildStashFilesHoverController()
+        }
+        stashShelf.onRequestSmartClassifyHover = { [weak self] anchor, pinned, onReady in
+            self?.loadSmartClassifyHoverController(anchoredTo: anchor, pinned: pinned, onReady: onReady)
         }
 
         statusBar.onToggleHidden = { [weak self] in self?.state.toggleShowHiddenFiles() }
@@ -1651,6 +1780,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        if let parsedRemote = RemoteLocationURL.parse(url),
+           let cfg = resolveServerConfig(id: parsedRemote.serverID) {
+            loadRemoteDirectory(config: cfg, path: parsedRemote.remotePath, into: paneID, recordHistory: recordHistory)
+            return
+        }
+
         let std = url.isFileURL ? url.standardizedFileURL : url
         if std.isFileURL {
             var isDir: ObjCBool = false
@@ -1757,7 +1892,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let srvID = pane.activeServerID,
-           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+           let cfg = resolveServerConfig(id: srvID) {
             loadRemoteDirectory(config: cfg, path: pane.remotePath ?? cfg.basePath, into: paneID)
             return
         }
@@ -1912,7 +2047,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let srvID = pane.activeServerID,
-           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+           let cfg = resolveServerConfig(id: srvID) {
             let curRemote = pane.remotePath ?? "/"
             let trimmed = curRemote == "/" ? "/" : (curRemote as NSString).deletingLastPathComponent
             let parentRemote = trimmed.isEmpty ? "/" : trimmed
@@ -1942,7 +2077,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if entry.isRemote {
             guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
                   let srvID = pane.activeServerID,
-                  let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) else { return }
+                  let cfg = resolveServerConfig(id: srvID) else { return }
             if entry.isDirectory {
                 let remotePath = entry.url.path.isEmpty ? "/" : entry.url.path
                 loadRemoteDirectory(config: cfg, path: remotePath, into: paneID)
@@ -2616,13 +2751,46 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
+    func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
         guard window?.attachedSheet == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
         let isNonCommandShortcut = !mods.contains(.command)
         let isNonASCIIGraveKey = (event.keyCode == 50 && chars != "`" && chars != "~")
         guard isNonCommandShortcut || isNonASCIIGraveKey else { return false }
+
+        if previewVisible && rightPanelMode == .terminal && !terminalPanel.completionPopup.isHidden && terminalPanel.completionPopup.mode == .historySearch {
+            if mods == [.control] && chars == "r" {
+                if !event.isARepeat {
+                    terminalPanel.completionPopup.toggleScopeFromKeyboard()
+                }
+                return true
+            }
+        }
+
+        let isTerminalFocus: Bool = {
+            guard previewVisible && rightPanelMode == .terminal,
+                  let responder = window?.firstResponder as? NSView else { return false }
+            return responder === terminalPanel || responder.isDescendant(of: terminalPanel)
+        }()
+
+        if isTerminalFocus && terminalPanel.activeSessionCount >= 2 && event.keyCode == 48 && (mods == [.control] || mods == [.control, .shift]) {
+            if !event.isARepeat {
+                if mods.contains(.shift) {
+                    terminalPanel.selectPreviousSession()
+                } else {
+                    terminalPanel.selectNextSession()
+                }
+            }
+            return true
+        }
+
+        if canCloseEmbeddedTerminalTab && state.binding(for: .closeTerminalSession).matches(event: event) {
+            if !event.isARepeat {
+                closeCurrentEmbeddedTerminalTab()
+            }
+            return true
+        }
 
         if state.binding(for: .openTerminal).matches(event: event) {
             if !event.isARepeat {
@@ -2633,6 +2801,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if state.binding(for: .toggleRightTerminal).matches(event: event) {
             if !event.isARepeat {
                 toggleRightTerminal()
+            }
+            return true
+        }
+        if state.binding(for: .newTerminalSession).matches(event: event) {
+            if !event.isARepeat {
+                openNewEmbeddedTerminalTab()
+            }
+            return true
+        }
+        if state.binding(for: .sshQuickConnect).matches(event: event) {
+            if !event.isARepeat {
+                showSSHQuickConnectDialog()
+            }
+            return true
+        }
+        return false
+    }
+
+    private func handleTerminalPerformKeyEquivalent(_ event: NSEvent) -> Bool {
+        guard previewVisible && rightPanelMode == .terminal else { return false }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if terminalPanel.activeSessionCount >= 2,
+           event.keyCode == 48,
+           mods == [.control] || mods == [.control, .shift] {
+            if !event.isARepeat {
+                if mods.contains(.shift) {
+                    terminalPanel.selectPreviousSession()
+                } else {
+                    terminalPanel.selectNextSession()
+                }
+            }
+            return true
+        }
+        if state.binding(for: .newTerminalSession).matches(event: event) {
+            if !event.isARepeat {
+                openNewEmbeddedTerminalTab()
+            }
+            return true
+        }
+        if canCloseEmbeddedTerminalTab && state.binding(for: .closeTerminalSession).matches(event: event) {
+            if !event.isARepeat {
+                closeCurrentEmbeddedTerminalTab()
             }
             return true
         }
@@ -2650,10 +2860,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func setStashVisible(_ visible: Bool) {
+        if !visible {
+            stashOpenedByAutoDetect = false
+            stashShelf.cancelAutoHideCountdown()
+            stashSmartClassifyRequestGeneration += 1
+            stashShelf.dismissAllHoverPanels()
+        }
         stashVisible = visible
         layoutWindowSubtree()
         if visible {
             stashShelf.layoutSubtreeIfNeeded()
+            stashShelf.refreshHoverTrackingAfterReveal()
         }
         syncToolbarAndStatus()
     }
@@ -2921,7 +3138,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let srvID = pane.activeServerID,
-           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+           let cfg = resolveServerConfig(id: srvID) {
             createRemoteDirectory(name: name, config: cfg, parentRemotePath: pane.remotePath ?? "/", paneID: pane.id)
             return
         }
@@ -3414,18 +3631,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func transferStashHere(isMove: Bool) {
+        transferStashEntries(state.stashEntries, isMove: isMove)
+    }
+
+    public func transferStashEntries(_ entries: [FileEntry], isMove: Bool) {
         guard let pane = state.activePane else { return }
-        let items = state.stashEntries
-        guard !items.isEmpty else { return }
+        guard !entries.isEmpty else { return }
         if let cloudID = pane.activeCloudAccountID,
            let account = state.cloudAccount(id: cloudID) {
-            let localURLs = items.map(\.url).filter { $0.isFileURL }
+            let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+            let localURLs = localEntries.map(\.url)
             guard !localURLs.isEmpty else {
                 state.setStatus("暂存架中没有可上传的本地文件", severity: .info)
                 return
             }
             uploadLocalURLsToCloud(localURLs, account: account, folderID: pane.cloudFolderID ?? account.rootFolderID, paneID: pane.id)
-            if isMove { state.clearStash() }
+            if isMove {
+                for entry in localEntries {
+                    state.removeFromStash(id: entry.id)
+                }
+            }
             return
         }
         guard pane.activeServerID == nil, pane.currentURL.isFileURL else {
@@ -3433,16 +3658,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         let dir = pane.currentURL
-        let cloudURLs = items.map(\.url).filter { CloudLocationURL.parse($0) != nil }
-        let localItems = items.filter { $0.url.isFileURL && !$0.isRemote }
+        let cloudURLs = entries.map(\.url).filter { CloudLocationURL.parse($0) != nil }
+        let localItems = entries.filter { $0.url.isFileURL && !$0.isRemote }
         if !cloudURLs.isEmpty {
             downloadCloudURLs(cloudURLs, toLocalDirectory: dir)
         }
         if !localItems.isEmpty {
             enqueueTransferWithConflictCheck(entries: localItems, isMove: isMove, destination: dir)
         }
-        if isMove { state.clearStash() }
-        state.setStatus("暂存架 \(items.count) 项已加入任务队列", severity: .info)
+        if isMove {
+            for entry in entries {
+                state.removeFromStash(id: entry.id)
+            }
+        }
+        state.setStatus("暂存架 \(entries.count) 项已加入任务队列", severity: .info)
     }
 
     public func pasteClipboardIntoStash() {
@@ -3451,6 +3680,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
            !urls.isEmpty {
             let entries = urls.filter { FileManager.default.fileExists(atPath: $0.path) }.map { FileService.makeEntry(for: $0) }
             if !entries.isEmpty {
+                recordStashUserInteraction()
                 state.addToStash(entries)
                 state.setStatus("已从剪贴板添加 \(entries.count) 个文件到暂存架", severity: .success)
                 return
@@ -3468,6 +3698,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let url = FileService.uniqueTarget(dir, "剪贴板图片_\(df.string(from: Date())).png")
             do {
                 try png.write(to: url, options: .atomic)
+                recordStashUserInteraction()
                 state.addToStash([FileService.makeEntry(for: url)])
                 state.setStatus("已捕获剪贴板图片至暂存架：\(url.lastPathComponent)", severity: .success)
                 return
@@ -3717,8 +3948,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         case .server:
             if let sid = node.serverID {
-                connectSavedServer(id: sid)
+                if let cfg = resolveServerConfig(id: sid), cfg.kind == .ssh {
+                    openEmbeddedSSHSession(target: .savedServer(cfg))
+                } else {
+                    connectSavedServer(id: sid)
+                }
             }
+        case .sshConfigHost:
+            if let alias = node.sshConfigAlias,
+               let entry = state.sshConfigHosts.first(where: { $0.alias == alias }) {
+                openEmbeddedSSHSession(target: .sshConfigHost(entry))
+            }
+        case .tailscaleNode:
+            if let tid = node.tailscaleNodeID,
+               let tsNode = state.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+                let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
+                if node.isLocalMachine || localIdentity.classify(tailscaleNode: tsNode).isLocal {
+                    openEmbeddedSSHSession(
+                        target: .tailscaleNode(tsNode, username: nil, useTailscaleSSH: tsNode.supportsTailscaleSSH)
+                    )
+                } else if tsNode.isOnline {
+                    openEmbeddedSSHSession(
+                        target: .tailscaleNode(tsNode, username: nil, useTailscaleSSH: tsNode.supportsTailscaleSSH)
+                    )
+                } else {
+                    state.setStatus("Tailscale 设备「\(tsNode.hostName)」当前离线", severity: .info)
+                }
+            }
+        case .tailscaleStatus:
+            showPreferences(page: .remoteHosts)
         case .cloudAccount:
             if let accID = node.cloudAccountID {
                 selectCloudAccount(id: accID)
@@ -3736,17 +3994,57 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func resolveServerConfig(id: UUID) -> ServerConnectionConfig? {
+        state.settings.savedServers.first(where: { $0.id == id }) ?? transientRemoteServers[id]
+    }
+
     private func connectSavedServer(id: UUID) {
-        guard let cfg = state.settings.savedServers.first(where: { $0.id == id }),
+        guard let cfg = resolveServerConfig(id: id),
               let pid = state.activePane?.id else { return }
+        if cfg.kind == .ssh {
+            openEmbeddedSSHSession(target: .savedServer(cfg))
+            return
+        }
         loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
     }
 
-    private func loadRemoteDirectory(config: ServerConnectionConfig, path: String, into paneID: UUID) {
+    private func loadRemoteDirectory(
+        config: ServerConnectionConfig,
+        path: String,
+        into paneID: UUID,
+        recordHistory: Bool = true,
+        forceRemote: Bool = false
+    ) {
+        let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
+        if !forceRemote,
+           (config.kind == .sftp || config.kind == .smb),
+           case .local(let reason) = localIdentity.classify(serverConfig: config) {
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            let localURL: URL
+            if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
+                localURL = FileManager.default.homeDirectoryForCurrentUser
+            } else {
+                let expanded = (trimmed as NSString).expandingTildeInPath
+                localURL = URL(fileURLWithPath: expanded)
+            }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDir), isDir.boolValue {
+                navigatePane(paneID, to: localURL, recordHistory: recordHistory)
+                state.setStatus("「\(config.name)」为本机地址（\(reason.displayDescription)），已直接打开本地目录", severity: .info)
+                return
+            }
+        }
+
         let reqToken = UUID()
         remoteLoadTokenByPane[paneID] = reqToken
+        transientRemoteServers[config.id] = config
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
 
         switch config.kind {
+        case .ssh:
+            openEmbeddedSSHSession(target: .savedServer(config), initialRemotePath: path == "/" ? nil : path)
+            return
+
         case .smb, .ftp:
             let res = NetworkService.openNativeMount(config: config)
             if case .failure(let err) = res { state.setStatus(err.message, severity: .error) }
@@ -3754,22 +4052,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         case .webdav:
             let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
             state.setStatus("正在连接 WebDAV：\(config.name)…", severity: .info)
             Task { [weak self] in
-                let res = await NetworkService.listWebDAV(config: config, remotePath: path, password: pwd)
+                let res = await NetworkService.listWebDAV(
+                    config: config,
+                    remotePath: effectivePath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
                 switch res {
                 case .success(let items):
-                    let url = NetworkService.buildWebDAVURL(config: config, remotePath: path)
-                        ?? URL(string: config.displayURL)
-                        ?? FileManager.default.homeDirectoryForCurrentUser
+                    let url = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
                     var resultCount = 0
                     self.state.updatePane(id: paneID) { p in
+                        if recordHistory && p.currentURL.absoluteString != url.absoluteString {
+                            p.backStack.append(p.currentURL)
+                            p.forwardStack.removeAll()
+                        }
                         p.currentURL = url
+                        p.isSearching = false
+                        p.searchQuery = ""
                         p.selection = []
                         p.resolvedSelectedEntries = []
                         p.activeServerID = config.id
-                        p.remotePath = path
+                        p.remotePath = effectivePath
                         p.activeCloudAccountID = nil
                         p.cloudFolderID = nil
                         p.cloudBreadcrumbs = []
@@ -3798,19 +4106,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
 
         case .sftp:
+            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
             state.setStatus("正在读取 SFTP 目录…", severity: .info)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.listSFTP(config: config, remotePath: path)
+                let res = NetworkService.listSFTPWithResolvedPath(
+                    config: config,
+                    remotePath: path,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
                     switch res {
-                    case .success(let items):
-                        let url = URL(string: config.displayURL) ?? FileManager.default.homeDirectoryForCurrentUser
+                    case .success(let payload):
+                        let resolvedPath = payload.resolvedPath
+                        let url = RemoteLocationURL.make(serverID: config.id, remotePath: resolvedPath)
                         var resultCount = 0
                         self.state.updatePane(id: paneID) { p in
+                            if recordHistory && p.currentURL.absoluteString != url.absoluteString {
+                                p.backStack.append(p.currentURL)
+                                p.forwardStack.removeAll()
+                            }
                             p.currentURL = url
+                            p.isSearching = false
+                            p.searchQuery = ""
+                            p.selection = []
+                            p.resolvedSelectedEntries = []
                             p.activeServerID = config.id
-                            p.remotePath = path
+                            p.remotePath = resolvedPath
                             p.activeCloudAccountID = nil
                             p.cloudFolderID = nil
                             p.cloudBreadcrumbs = []
@@ -3822,7 +4145,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                                 p.groupBy = pref.groupBy
                             }
                             let sorted = FileService.sortEntries(
-                                items,
+                                payload.entries,
                                 by: p.sortKey,
                                 ascending: p.sortAscending,
                                 folderPlacement: self.state.settings.folderPlacement
@@ -3846,7 +4169,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func activeRemoteContext() -> (pane: PaneState, config: ServerConnectionConfig)? {
         guard let pane = state.activePane,
               let srvID = pane.activeServerID,
-              let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) else { return nil }
+              let cfg = resolveServerConfig(id: srvID) else { return nil }
         return (pane, cfg)
     }
 
@@ -3915,6 +4238,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         title: String,
         onComplete: @MainActor @Sendable @escaping (OpResult) -> Void
     ) {
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         _ = TaskQueue.shared.enqueueRemoteTransfer(
             kind: .download,
             title: title,
@@ -3928,6 +4252,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     remotePath: remotePath,
                     password: password,
                     to: destination,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress,
                     onTaskCreated: { urlTask in
                         taskItem.cancelHook = { urlTask.cancel() }
@@ -3939,6 +4264,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     to: destination,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress,
                     onProcessCreated: { proc in
                         taskItem.activeProcess = proc
@@ -3968,6 +4295,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let parentPath = pane.remotePath ?? "/"
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
         let urls = panel.urls
         let targets = urls.map { ($0, joinedRemotePath(parent: parentPath, child: $0.lastPathComponent)) }
@@ -4001,6 +4329,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         config: cfg,
                         remotePath: remoteTarget,
                         password: pwd,
+                        tailscaleRoute: tailscaleRoute,
                         onProgress: itemProgress,
                         onTaskCreated: { urlTask in
                             taskItem.cancelHook = { urlTask.cancel() }
@@ -4012,6 +4341,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         localURL: localURL,
                         config: cfg,
                         remotePath: remoteTarget,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute,
                         onProgress: itemProgress,
                         onProcessCreated: { proc in
                             taskItem.activeProcess = proc
@@ -4043,9 +4374,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func createRemoteDirectory(name: String, config: ServerConnectionConfig, parentRemotePath: String, paneID: UUID) {
         let remoteTarget = joinedRemotePath(parent: parentRemotePath, child: name)
         let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         if config.kind == .webdav {
             Task { [weak self] in
-                let res = await NetworkService.createWebDAVDirectory(config: config, remotePath: remoteTarget, password: pwd)
+                let res = await NetworkService.createWebDAVDirectory(
+                    config: config,
+                    remotePath: remoteTarget,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 guard let self else { return }
                 switch res {
                 case .success: self.state.setStatus("已创建远程文件夹：\(name)", severity: .success); self.reloadPane(paneID)
@@ -4054,7 +4391,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         } else if config.kind == .sftp {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.createSFTPDirectory(config: config, remotePath: remoteTarget)
+                let res = NetworkService.createSFTPDirectory(
+                    config: config,
+                    remotePath: remoteTarget,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     switch res {
@@ -4073,11 +4415,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let fromPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
         let toPath = joinedRemotePath(parent: parentPath, child: newName)
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
 
         if cfg.kind == .webdav {
             Task { [weak self] in
-                let res = await NetworkService.moveWebDAV(config: cfg, fromPath: fromPath, toPath: toPath, password: pwd)
+                let res = await NetworkService.moveWebDAV(
+                    config: cfg,
+                    fromPath: fromPath,
+                    toPath: toPath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 guard let self else { return }
                 switch res {
                 case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
@@ -4086,7 +4435,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         } else if cfg.kind == .sftp {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.renameSFTP(config: cfg, fromPath: fromPath, toPath: toPath)
+                let res = NetworkService.renameSFTP(
+                    config: cfg,
+                    fromPath: fromPath,
+                    toPath: toPath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     switch res {
@@ -4111,12 +4466,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let parentPath = pane.remotePath ?? "/"
         let targetPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
         let isDir = entry.isDirectory
 
         if cfg.kind == .webdav {
             Task { [weak self] in
-                let res = await NetworkService.deleteWebDAV(config: cfg, remotePath: targetPath, password: pwd)
+                let res = await NetworkService.deleteWebDAV(
+                    config: cfg,
+                    remotePath: targetPath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 guard let self else { return }
                 switch res {
                 case .success: self.state.setStatus("已删除远程项目：\(entry.name)", severity: .success); self.reloadPane(pid)
@@ -4125,7 +4486,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         } else if cfg.kind == .sftp {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.deleteSFTP(config: cfg, remotePath: targetPath, isDirectory: isDir)
+                let res = NetworkService.deleteSFTP(
+                    config: cfg,
+                    remotePath: targetPath,
+                    isDirectory: isDir,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     switch res {
@@ -4243,7 +4610,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .newFile: newFile()
         case .newFileFromTemplate(let id): newFileFromTemplate(id: id)
         case .newFolderWithSelection: newFolderWithSelection()
-        case .addToStash: state.addToStash(sel)
+        case .addToStash:
+            recordStashUserInteraction()
+            state.addToStash(sel)
         case .mergeFolders:
             let dirs = sel.filter(\.isDirectory)
             guard let target = dirs.first?.url else { return }
@@ -4384,6 +4753,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openEmbeddedTerminal(in directory: URL? = nil, toggleIfAlreadyActive: Bool = false) {
+        if directory == nil,
+           let pane = state.activePane,
+           let srvID = pane.activeServerID,
+           let cfg = resolveServerConfig(id: srvID),
+           (cfg.kind == .sftp || cfg.kind == .ssh) {
+            if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
+                setRightPanelVisible(false)
+                return
+            }
+            openEmbeddedSSHSession(target: .savedServer(cfg), initialRemotePath: pane.remotePath)
+            return
+        }
+
         let resolvedDir: URL
         if let local = activeLocalDirectoryForTerminal(override: directory) {
             resolvedDir = local
@@ -4418,6 +4800,136 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             forceChangeDirectory: true
         )
         terminalPanel.focusTerminal()
+    }
+
+    public var canCloseEmbeddedTerminalTab: Bool {
+        previewVisible && rightPanelMode == .terminal && terminalPanel.activeSessionCount >= 1
+    }
+
+    public func closeCurrentEmbeddedTerminalTab() {
+        guard canCloseEmbeddedTerminalTab else { return }
+        if terminalPanel.activeSessionCount > 1 {
+            terminalPanel.closeActiveSession()
+            terminalPanel.focusTerminal()
+        } else {
+            terminalPanel.terminateSession()
+            setRightPanelVisible(false)
+        }
+    }
+
+    public func openNewEmbeddedTerminalTab() {
+        let dir = activeLocalDirectoryForTerminal(override: nil) ?? FileManager.default.homeDirectoryForCurrentUser
+        rightPanelMode = .terminal
+        rightPanelContainer.setMode(.terminal, notify: false)
+        setRightPanelVisible(true, preferredMinWidth: 340)
+        terminalPanel.applyFont(familyName: state.settings.terminalFontFamily, size: CGFloat(state.settings.embeddedTerminalFontSize))
+        terminalPanel.openNewLocalSession(in: dir, shell: state.settings.embeddedTerminalShell)
+        terminalPanel.focusTerminal()
+    }
+
+    @discardableResult
+    public func openEmbeddedSSHSession(
+        target: SSHLaunchTarget,
+        initialRemotePath: String? = nil,
+        forceRemoteSSH: Bool = false
+    ) -> Bool {
+        let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
+        if !forceRemoteSSH, case .local(let reason) = localIdentity.classify(target: target) {
+            let dir: URL
+            if let initialRemotePath, !initialRemotePath.isEmpty, initialRemotePath != "~", initialRemotePath != "~/" {
+                let expanded = (initialRemotePath as NSString).expandingTildeInPath
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                    dir = URL(fileURLWithPath: expanded)
+                } else {
+                    dir = FileManager.default.homeDirectoryForCurrentUser
+                }
+            } else {
+                dir = FileManager.default.homeDirectoryForCurrentUser
+            }
+            openEmbeddedTerminal(in: dir, toggleIfAlreadyActive: false)
+            state.setStatus("「\(target.displayName)」为本机地址（\(reason.displayDescription)），已打开本地终端", severity: .info)
+            return true
+        }
+
+        let wasRightVisible = previewVisible
+        let previousRightMode = rightPanelMode
+        let hadSessionsBefore = terminalPanel.activeSessionCount > 0
+
+        rightPanelMode = .terminal
+        rightPanelContainer.setMode(.terminal, notify: false)
+        setRightPanelVisible(true, preferredMinWidth: 360)
+        terminalPanel.applyFont(familyName: state.settings.terminalFontFamily, size: CGFloat(state.settings.embeddedTerminalFontSize))
+        let started = terminalPanel.openSSHSession(target: target, initialRemotePath: initialRemotePath)
+        if started {
+            terminalPanel.focusTerminal()
+            state.setStatus("已连接 SSH 会话：\(target.displayName)", severity: .info)
+        } else if !hadSessionsBefore && terminalPanel.activeSessionCount == 0 {
+            rightPanelMode = previousRightMode
+            rightPanelContainer.setMode(previousRightMode, notify: false)
+            if !wasRightVisible {
+                setRightPanelVisible(false)
+            } else {
+                syncToolbarAndStatus()
+            }
+        }
+        return started
+    }
+
+    public func launchExternalSSH(target: SSHLaunchTarget, initialRemotePath: String? = nil) {
+        let preferredUser = state.settings.sshPreferredUsernames[target.hostKey] ?? state.settings.sshDefaultUsername
+        let dialRoute = TailscaleService.resolveDialRoute(forHost: target.effectiveHost, snapshot: state.tailscaleStatus)
+        switch SSHConnectionService.buildLaunchSpec(
+            for: target,
+            initialRemotePath: initialRemotePath,
+            tailscaleCLIPath: state.settings.customTailscaleCLIPath.isEmpty ? nil : state.settings.customTailscaleCLIPath,
+            fallbackUsername: preferredUser,
+            tailscaleDialRoute: dialRoute
+        ) {
+        case .success(let spec):
+            launchExternalSSH(spec: spec)
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func launchExternalSSH(spec: SSHProcessSpec) {
+        switch TerminalService.launchExternalSSH(spec: spec, settings: state.settings) {
+        case .success(let msg):
+            state.setStatus(msg, severity: .success)
+        case .failure(let err):
+            state.setStatus(err.message, severity: .error)
+        }
+    }
+
+    public func openSFTPFromSSH(config: ServerConnectionConfig) {
+        guard let pid = state.activePane?.id else { return }
+        var sftpConfig = config
+        sftpConfig.kind = .sftp
+        if state.settings.savedServers.contains(where: { $0.id == sftpConfig.id }) == false {
+            transientRemoteServers[sftpConfig.id] = sftpConfig
+        }
+        loadRemoteDirectory(config: sftpConfig, path: sftpConfig.basePath.isEmpty ? "/" : sftpConfig.basePath, into: pid)
+    }
+
+    public func refreshTailscaleServers() {
+        state.refreshTailscaleAndSSHAsync(force: true)
+        state.setStatus("正在刷新 Tailscale 与 SSH 主机状态…", severity: .info)
+    }
+
+    public func showSSHQuickConnectDialog() {
+        sshQuickConnectWindow?.close()
+        let ctrl = SSHQuickConnectWindowController()
+        ctrl.onConnectEmbedded = { [weak self] target, remotePath in
+            self?.openEmbeddedSSHSession(target: target, initialRemotePath: remotePath)
+        }
+        ctrl.onConnectExternal = { [weak self] spec in
+            self?.launchExternalSSH(spec: spec)
+        }
+        sshQuickConnectWindow = ctrl
+        positionDockedWindow(ctrl.window)
+        ctrl.showWindow(nil)
+        ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
     public func toggleRightTerminal() {
@@ -4698,8 +5210,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
             case "saveWorkspace": promptSaveWorkspace()
             case "openPrefs": showPreferences()
-            case "openDefaultFileManagerPrefs": showPreferences(category: 2)
+            case "openDefaultFileManagerPrefs": showPreferences(page: .general)
+            case "openPluginPrefs": showPreferences(page: .plugins)
+            case "openNotificationPrefs": showPreferences(page: .notifications)
+            case "openDeveloperPrefs": showPreferences(page: .developer)
+            case "openServiceHubPrefs": showPreferences(page: .serviceHub)
             case "openTerminal": invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true)
+            case "newTerminalSession": openNewEmbeddedTerminalTab()
+            case "closeTerminalSession": closeCurrentEmbeddedTerminalTab()
+            case "sshQuickConnect": showSSHQuickConnectDialog()
+            case "terminalHistorySearch":
+                if !previewVisible || rightPanelMode != .terminal {
+                    openEmbeddedTerminal(toggleIfAlreadyActive: false)
+                }
+                terminalPanel.openHistorySearch()
+            case "refreshTailscale": refreshTailscaleServers()
             case "toggleRightTerminal": toggleRightTerminal()
             case "openExternalTerminal": openExternalTerminal()
             case "openEditor": openActiveOrSelectionInEditor()
@@ -4718,6 +5243,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 } else if key.hasPrefix("newTemplate:"),
                           let id = UUID(uuidString: String(key.dropFirst("newTemplate:".count))) {
                     newFileFromTemplate(id: id)
+                } else if key.hasPrefix("tailscaleSSH:") {
+                    let tid = String(key.dropFirst("tailscaleSSH:".count))
+                    if let node = state.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+                        openEmbeddedSSHSession(
+                            target: .tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
+                        )
+                    }
+                } else if key.hasPrefix("sshSavedServer:"),
+                          let id = UUID(uuidString: String(key.dropFirst("sshSavedServer:".count))),
+                          let srv = resolveServerConfig(id: id) {
+                    openEmbeddedSSHSession(target: .savedServer(srv))
+                } else if key.hasPrefix("sshConfig:") {
+                    let alias = String(key.dropFirst("sshConfig:".count))
+                    if let entry = state.sshConfigHosts.first(where: { $0.alias == alias }) {
+                        openEmbeddedSSHSession(target: .sshConfigHost(entry))
+                    }
                 }
             }
         }
@@ -4816,12 +5357,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
-    public func showConnectServer() {
+    public func showConnectServer(prefillingTailscaleNode: TailscaleNode? = nil) {
         serverWindow?.close()
         let ctrl = ConnectServerWindowController()
+        if let prefillingTailscaleNode {
+            ctrl.prefill(from: prefillingTailscaleNode)
+        }
         ctrl.onConnect = { [weak self] cfg, _ in
             guard let self, let pid = self.state.activePane?.id else { return }
             self.loadRemoteDirectory(config: cfg, path: cfg.basePath, into: pid)
+        }
+        ctrl.onOpenTailscaleSettings = { [weak self] in
+            self?.showPreferences(page: .remoteHosts)
         }
         ctrl.onUserDidMove = { [weak self] in
             guard let self, !self.isRepositioningDockedDialog else { return }
@@ -4887,7 +5434,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    public func showPreferences(category: Int? = nil) {
+    public func showPreferences(category: Int?) {
+        let page = category.flatMap { PreferencesPageID.allCases[safe: $0] }
+        showPreferences(page: page)
+    }
+
+    public func showPreferences(page: PreferencesPageID? = nil, scrollToSection: String? = nil) {
         if preferencesWindow == nil {
             let ctrl = PreferencesWindowController()
             ctrl.onOpenCloudDriveManager = { [weak self] in
@@ -4895,6 +5447,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             ctrl.onOpenConnectServer = { [weak self] in
                 self?.showConnectServer()
+            }
+            ctrl.onOpenSSHQuickConnect = { [weak self] in
+                self?.showSSHQuickConnectDialog()
             }
             ctrl.onRebuildSemanticIndex = { [weak self] in
                 guard let self, let url = self.state.activePane?.currentURL, url.isFileURL else { return }
@@ -4906,8 +5461,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             preferencesWindow = ctrl
         }
-        if let category {
-            preferencesWindow?.selectCategory(category)
+        if let page {
+            if let scrollToSection {
+                preferencesWindow?.showPage(page, scrollToSection: scrollToSection)
+            } else {
+                preferencesWindow?.selectPage(page)
+            }
         }
         preferencesDockedToMainWindow = true
         positionDockedWindow(preferencesWindow?.window)
@@ -5468,6 +6027,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         previewVisible = layout.showPreview
         rightPanelMode = layout.rightPanelMode
         stashVisible = layout.showStash
+        stashOpenedByAutoDetect = false
+        stashShelf.cancelAutoHideCountdown()
 
         state.updateSettings { s in
             s.showSidebar = layout.showSidebar
@@ -6100,7 +6661,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if entry.isRemote,
            let pane = state.activePane,
            let srvID = pane.activeServerID,
-           let cfg = state.settings.savedServers.first(where: { $0.id == srvID }) {
+           let cfg = resolveServerConfig(id: srvID) {
             guard (entry.fileSize ?? 0) <= maxPreviewBytes else {
                 state.setStatus("远程文件超过 8 MB 预览限制，请下载到本地后查看", severity: .info)
                 return
@@ -6572,7 +7133,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @discardableResult
     public func pruneExpiredStashAndHideIfEmpty(now: Date = Date(), maxAge: TimeInterval? = nil) -> Int {
         let removed = state.pruneExpiredStashItems(now: now, maxAge: maxAge)
-        if state.stashItems.isEmpty && stashVisible {
+        if state.stashItems.isEmpty && stashVisible && stashOpenedByAutoDetect {
             stashOpenedByAutoDetect = false
             stashShelf.cancelAutoHideCountdown()
             setStashVisible(false)
@@ -6580,40 +7141,71 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return removed
     }
 
-    public func presentStashItemsPopover(anchoredTo anchorView: NSView? = nil) {
+    private func recordStashUserInteraction() {
+        stashOpenedByAutoDetect = false
+        stashShelf.cancelAutoHideCountdown()
+        state.touchStashInteraction()
+    }
+
+    public func buildStashFilesHoverController() -> NSViewController? {
         let items = state.stashItems
-        guard !items.isEmpty else {
-            state.setStatus("暂存架为空", severity: .info)
-            return
-        }
-        stashItemsPopover?.performClose(nil)
-        let pop = NSPopover()
-        pop.behavior = .transient
-        let vc = StashItemsPopoverController(
+        guard !items.isEmpty else { return nil }
+        return StashItemsPopoverController(
             items: items,
             expireMinutes: state.settings.stashAutoExpireMinutes,
             onRemoveItem: { [weak self] id in
+                self?.recordStashUserInteraction()
                 self?.state.removeFromStash(id: id)
             },
             onRevealItem: { [weak self] entry in
                 guard let self else { return }
+                self.recordStashUserInteraction()
                 let dir = entry.isDirectory && !entry.isPackage ? entry.url : entry.url.deletingLastPathComponent()
                 self.navigate(to: dir)
                 if let pid = self.state.activePane?.id {
                     self.reloadAndSelect(urls: [entry.url], inPane: pid, directory: dir)
                 }
             },
+            onMoveItem: { [weak self] entry in
+                self?.recordStashUserInteraction()
+                self?.transferStashEntries([entry], isMove: true)
+            },
+            onCopyItem: { [weak self] entry in
+                self?.recordStashUserInteraction()
+                self?.transferStashEntries([entry], isMove: false)
+            },
+            onBeginItemDrag: { [weak self] in
+                self?.recordStashUserInteraction()
+                self?.stashShelf.dismissAllHoverPanels()
+            },
             onClearAll: { [weak self] in
+                self?.recordStashUserInteraction()
                 self?.state.clearStash()
             },
-            onClose: { [weak pop] in
-                pop?.performClose(nil)
+            onClose: { [weak self] in
+                self?.stashShelf.dismissAllHoverPanels()
             }
         )
-        pop.contentViewController = vc
-        stashItemsPopover = pop
-        let targetView = anchorView ?? stashShelf
-        pop.show(relativeTo: targetView.bounds, of: targetView, preferredEdge: .maxY)
+    }
+
+    public func presentStashItemsPopover(anchoredTo anchorView: NSView? = nil) {
+        guard let vc = buildStashFilesHoverController() else {
+            state.setStatus("暂存架为空", severity: .info)
+            return
+        }
+        recordStashUserInteraction()
+        if !stashVisible {
+            setStashVisible(true)
+        }
+        let targetView = anchorView ?? stashShelf.stackSummaryViewForTesting
+        stashShelf.hoverCoordinator.presentContent(
+            vc,
+            for: .files,
+            anchor: targetView,
+            alignment: .leading,
+            pinned: true,
+            isHoverOpen: false
+        )
     }
 
     public func presentSmartClassifyStash(anchoredTo anchorView: NSView? = nil) {
@@ -6629,10 +7221,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             setStashVisible(true)
         }
 
+        let targetView = anchorView ?? stashShelf
+        let loadingVC = StashHoverLoadingController(message: "正在分析智能归类建议…", symbol: "wand.and.stars")
+        stashShelf.hoverCoordinator.presentContent(
+            loadingVC,
+            for: .smartClassify,
+            anchor: targetView,
+            alignment: .trailing,
+            pinned: true,
+            isHoverOpen: false
+        )
+        loadSmartClassifyHoverController(anchoredTo: targetView, pinned: true) { [weak self] readyVC in
+            self?.stashShelf.hoverCoordinator.replaceActiveContent(with: readyVC, for: .smartClassify)
+        }
+    }
+
+    private func loadSmartClassifyHoverController(
+        anchoredTo anchorView: NSView,
+        pinned: Bool,
+        onReady: @escaping @MainActor (NSViewController) -> Void
+    ) {
+        let entries = state.stashEntries
+        guard !entries.isEmpty else { return }
+        stashSmartClassifyRequestGeneration += 1
+        let requestGen = stashSmartClassifyRequestGeneration
+
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.stashSmartClassifyRequestGeneration == requestGen else { return }
             let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
             let summaries = await self.state.aiCoordinator.buildContextSummaries(urls: localURLs)
+            guard self.stashSmartClassifyRequestGeneration == requestGen else { return }
+
             var ocrByPath: [String: String] = [:]
             for s in summaries {
                 if let snippet = s.ocrSnippet, !snippet.isEmpty {
@@ -6641,32 +7260,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             let watchRules = (try? self.state.aiCoordinator.inboxEngine?.listRules()) ?? []
             let activeDir = (self.state.activePane?.currentURL.isFileURL == true) ? self.state.activePane?.currentURL : nil
+            let bookmarks = self.state.settings.bookmarks
+            let initialScope = self.state.settings.stashSmartClassifyScope
             let suggestions = self.stashSmartClassifier.suggestDestinations(
                 for: entries,
-                scope: self.state.settings.stashSmartClassifyScope,
+                scope: initialScope,
                 activeDirectory: activeDir,
-                bookmarks: self.state.settings.bookmarks,
+                bookmarks: bookmarks,
                 watchRules: watchRules,
                 ocrSnippetsByPath: ocrByPath
             )
             guard !suggestions.isEmpty else {
+                if self.stashShelf.hoverCoordinator.activeTrigger == .smartClassify {
+                    self.stashShelf.dismissAllHoverPanels()
+                }
                 self.state.setStatus("暂存架中没有可移动的本地文件", severity: .info)
                 return
             }
 
-            self.stashSmartClassifyPopover?.performClose(nil)
-            let pop = NSPopover()
-            pop.behavior = .transient
+            weak var weakVC: StashSmartClassifyPopoverController?
             let vc = StashSmartClassifyPopoverController(
                 suggestions: suggestions,
-                onConfirm: { [weak self, weak pop] chosen in
-                    pop?.performClose(nil)
+                currentScope: initialScope,
+                onConfirm: { [weak self] chosen in
+                    self?.recordStashUserInteraction()
+                    self?.stashShelf.dismissAllHoverPanels()
                     Task { @MainActor in
                         await self?.executeSmartClassifySuggestions(chosen)
                     }
                 },
-                onOpenGhostDiff: { [weak self, weak pop] chosen in
-                    pop?.performClose(nil)
+                onOpenGhostDiff: { [weak self] chosen in
+                    self?.recordStashUserInteraction()
+                    self?.stashShelf.dismissAllHoverPanels()
                     guard let self else { return }
                     let plan = self.stashSmartClassifier.buildActionPlan(from: chosen)
                     self.presentGhostDiff(for: plan) { [weak self] in
@@ -6677,14 +7302,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                     }
                 },
-                onCancel: { [weak pop] in
-                    pop?.performClose(nil)
+                onCancel: { [weak self] in
+                    self?.stashShelf.dismissAllHoverPanels()
+                },
+                onScopeChanged: { [weak self] nextScope in
+                    guard let self else { return }
+                    self.state.updateSettings { $0.stashSmartClassifyScope = nextScope }
+                    let updated = self.stashSmartClassifier.suggestDestinations(
+                        for: entries,
+                        scope: nextScope,
+                        activeDirectory: activeDir,
+                        bookmarks: bookmarks,
+                        watchRules: watchRules,
+                        ocrSnippetsByPath: ocrByPath
+                    )
+                    weakVC?.updateSuggestions(updated, scope: nextScope)
+                },
+                onInteractionPin: { [weak self] in
+                    self?.recordStashUserInteraction()
+                    self?.stashShelf.hoverCoordinator.pinActivePanel()
+                },
+                onModalPickerStateChanged: { [weak self] isActive in
+                    self?.stashShelf.hoverCoordinator.setModalChildActive(isActive)
                 }
             )
-            pop.contentViewController = vc
-            self.stashSmartClassifyPopover = pop
-            let targetView = anchorView ?? self.stashShelf
-            pop.show(relativeTo: targetView.bounds, of: targetView, preferredEdge: .maxY)
+            weakVC = vc
+            _ = anchorView
+            _ = pinned
+            onReady(vc)
         }
     }
 
@@ -6729,7 +7374,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
-        if state.stashItems.isEmpty && stashVisible {
+        if state.stashItems.isEmpty && stashVisible && stashOpenedByAutoDetect {
             stashOpenedByAutoDetect = false
             stashShelf.cancelAutoHideCountdown()
             setStashVisible(false)

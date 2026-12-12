@@ -167,6 +167,8 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             if !raw.isEmpty {
                 if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
                     onNavigate?(cloudURL)
+                } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
+                    onNavigate?(remoteURL)
                 } else {
                     let expanded = (raw as NSString).expandingTildeInPath
                     if !expanded.isEmpty {
@@ -330,6 +332,47 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
                         self.onNavigate?(target)
                     }
                 }
+                scrollContainer.addSubview(btn)
+                segmentViews.append(btn)
+            }
+            layoutSegments()
+            return
+        }
+
+        if let parsedRemote = RemoteLocationURL.parse(url) {
+            let server = AppState.shared.settings.savedServers.first(where: { $0.id == parsedRemote.serverID })
+            let serverTitle = server?.name.isEmpty == false ? server!.name : "远程服务器"
+            let iconView = NSImageView(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+            iconView.imageScaling = .scaleProportionallyUpOrDown
+            if let img = NSImage(systemSymbolName: "server.rack", accessibilityDescription: serverTitle) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+                let styled = img.withSymbolConfiguration(cfg) ?? img
+                styled.isTemplate = true
+                iconView.image = styled
+            }
+            iconView.contentTintColor = AppState.shared.resolvedTheme.accent
+            scrollContainer.addSubview(iconView)
+            segmentViews.append(iconView)
+
+            var chain: [(title: String, url: URL)] = [
+                (serverTitle, RemoteLocationURL.make(serverID: parsedRemote.serverID, remotePath: "/"))
+            ]
+            let cleanPath = parsedRemote.remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !cleanPath.isEmpty {
+                var running = ""
+                for comp in cleanPath.split(separator: "/") {
+                    running += "/\(comp)"
+                    chain.append((String(comp), RemoteLocationURL.make(serverID: parsedRemote.serverID, remotePath: running)))
+                }
+            }
+            if chain.count > 5 {
+                chain = [chain[0]] + Array(chain.suffix(4))
+            }
+            for (i, item) in chain.enumerated() {
+                let isLast = (i == chain.count - 1)
+                let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: false)
+                btn.typographyTier = typographyTier
+                btn.onClick = { [weak self] target in self?.onNavigate?(target) }
                 scrollContainer.addSubview(btn)
                 segmentViews.append(btn)
             }

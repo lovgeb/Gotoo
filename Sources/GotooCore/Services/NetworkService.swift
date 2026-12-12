@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import Security
 
@@ -62,13 +63,23 @@ public enum NetworkService {
 
     // MARK: - WebDAV HTTP 请求与解析
 
-    public static func buildWebDAVURL(config: ServerConnectionConfig, remotePath: String) -> URL? {
+    public static func buildWebDAVURL(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        ensureTrailingSlash: Bool = false
+    ) -> URL? {
         let scheme = config.useTLS ? "https" : "http"
-        let normalized = remotePath.hasPrefix("/") ? remotePath : "/\(remotePath)"
+        var normalized = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.isEmpty { normalized = "/" }
+        if !normalized.hasPrefix("/") { normalized = "/\(normalized)" }
+        if ensureTrailingSlash && !normalized.hasSuffix("/") {
+            normalized += "/"
+        }
         var comps = URLComponents()
         comps.scheme = scheme
         comps.host = config.host
-        comps.port = config.port
+        let isDefaultPort = (config.useTLS && config.port == 443) || (!config.useTLS && config.port == 80)
+        comps.port = isDefaultPort ? nil : config.port
         comps.path = normalized
         return comps.url
     }
@@ -80,9 +91,10 @@ public enum NetworkService {
         password: String?,
         headers: [String: String] = [:],
         body: Data? = nil,
-        timeoutInterval: TimeInterval = 20
+        timeoutInterval: TimeInterval = 20,
+        ensureTrailingSlash: Bool = false
     ) -> URLRequest? {
-        guard let url = buildWebDAVURL(config: config, remotePath: remotePath) else {
+        guard let url = buildWebDAVURL(config: config, remotePath: remotePath, ensureTrailingSlash: ensureTrailingSlash) else {
             return nil
         }
         var request = URLRequest(url: url, timeoutInterval: timeoutInterval)
@@ -98,10 +110,45 @@ public enum NetworkService {
         return request
     }
 
+    private static func makeWebDAVConfiguration(
+        tailscaleRoute: TailscaleDialRoute?,
+        timeoutInterval: TimeInterval
+    ) -> URLSessionConfiguration {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeoutInterval
+        cfg.timeoutIntervalForResource = max(60, timeoutInterval * 4)
+        if let route = tailscaleRoute,
+           let proxyHost = route.httpProxyHost,
+           let proxyPort = route.httpProxyPort {
+            cfg.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: 1,
+                kCFNetworkProxiesHTTPProxy as String: proxyHost,
+                kCFNetworkProxiesHTTPPort as String: proxyPort,
+                kCFNetworkProxiesHTTPSEnable as String: 1,
+                kCFNetworkProxiesHTTPSProxy as String: proxyHost,
+                kCFNetworkProxiesHTTPSPort as String: proxyPort,
+            ]
+        }
+        return cfg
+    }
+
+    private static func performWebDAVDataRequest(
+        _ request: URLRequest,
+        config: ServerConnectionConfig,
+        tailscaleRoute: TailscaleDialRoute?
+    ) async throws -> (Data, URLResponse) {
+        let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: request.timeoutInterval)
+        let delegate = WebDAVSessionDelegate(host: config.host, allowInsecureTLS: config.allowInsecureTLS)
+        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await session.data(for: request)
+    }
+
     public static func listWebDAV(
         config: ServerConnectionConfig,
         remotePath: String,
-        password: String?
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> Result<[FileEntry], FileOpError> {
         let propBody = Data("""
         <?xml version="1.0" encoding="utf-8" ?>
@@ -123,13 +170,14 @@ public enum NetworkService {
                 "Depth": "1",
                 "Content-Type": "application/xml; charset=utf-8",
             ],
-            body: propBody
+            body: propBody,
+            ensureTrailingSlash: true
         ), let url = request.url else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
             if let http = response as? HTTPURLResponse {
                 if !(200...299).contains(http.statusCode) {
                     return .failure(FileOpError(message: "WebDAV 响应错误：HTTP \(http.statusCode)"))
@@ -153,11 +201,18 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String?,
-        to localURL: URL
+        to localURL: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let res = downloadWebDAVStreaming(config: config, remotePath: remotePath, password: password, to: localURL)
+                let res = downloadWebDAVStreaming(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: localURL,
+                    tailscaleRoute: tailscaleRoute
+                )
                 continuation.resume(returning: res)
             }
         }
@@ -168,16 +223,23 @@ public enum NetworkService {
         remotePath: String,
         password: String?,
         to localURL: URL,
+        tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) -> OpResult {
         guard let request = makeWebDAVRequest(method: "GET", config: config, remotePath: remotePath, password: password, timeoutInterval: 120) else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
-        let delegate = StreamingTransferDelegate(destinationURL: localURL, onProgress: onProgress)
+        let delegate = StreamingTransferDelegate(
+            destinationURL: localURL,
+            host: config.host,
+            allowInsecureTLS: config.allowInsecureTLS,
+            onProgress: onProgress
+        )
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: queue)
+        let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: 120)
+        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: queue)
         defer { session.finishTasksAndInvalidate() }
         let task = session.downloadTask(with: request)
         onTaskCreated?(task)
@@ -189,11 +251,18 @@ public enum NetworkService {
         localURL: URL,
         config: ServerConnectionConfig,
         remotePath: String,
-        password: String?
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let res = uploadWebDAVStreaming(localURL: localURL, config: config, remotePath: remotePath, password: password)
+                let res = uploadWebDAVStreaming(
+                    localURL: localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
                 continuation.resume(returning: res)
             }
         }
@@ -204,6 +273,7 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         remotePath: String,
         password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onTaskCreated: (@Sendable (URLSessionTask) -> Void)? = nil
     ) -> OpResult {
@@ -221,10 +291,16 @@ public enum NetworkService {
         ) else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
-        let delegate = StreamingTransferDelegate(destinationURL: nil, onProgress: onProgress)
+        let delegate = StreamingTransferDelegate(
+            destinationURL: nil,
+            host: config.host,
+            allowInsecureTLS: config.allowInsecureTLS,
+            onProgress: onProgress
+        )
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: queue)
+        let sessionCfg = makeWebDAVConfiguration(tailscaleRoute: tailscaleRoute, timeoutInterval: 120)
+        let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: queue)
         defer { session.finishTasksAndInvalidate() }
         let task = session.uploadTask(with: request, fromFile: localURL)
         onTaskCreated?(task)
@@ -235,13 +311,20 @@ public enum NetworkService {
     public static func createWebDAVDirectory(
         config: ServerConnectionConfig,
         remotePath: String,
-        password: String?
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        guard let request = makeWebDAVRequest(method: "MKCOL", config: config, remotePath: remotePath, password: password) else {
+        guard let request = makeWebDAVRequest(
+            method: "MKCOL",
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            ensureTrailingSlash: true
+        ) else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return .failure(FileOpError(message: "新建远程目录失败：HTTP \(http.statusCode)"))
             }
@@ -254,13 +337,14 @@ public enum NetworkService {
     public static func deleteWebDAV(
         config: ServerConnectionConfig,
         remotePath: String,
-        password: String?
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
         guard let request = makeWebDAVRequest(method: "DELETE", config: config, remotePath: remotePath, password: password) else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return .failure(FileOpError(message: "删除远程项目失败：HTTP \(http.statusCode)"))
             }
@@ -274,7 +358,8 @@ public enum NetworkService {
         config: ServerConnectionConfig,
         fromPath: String,
         toPath: String,
-        password: String?
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
         guard let destURL = buildWebDAVURL(config: config, remotePath: toPath),
               let request = makeWebDAVRequest(
@@ -287,7 +372,7 @@ public enum NetworkService {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await performWebDAVDataRequest(request, config: config, tailscaleRoute: tailscaleRoute)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 return .failure(FileOpError(message: "移动/重命名失败：HTTP \(http.statusCode)"))
             }
@@ -385,22 +470,53 @@ public enum NetworkService {
               !host.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" }) else {
             return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
         }
+        if (host.contains("[") || host.contains("]")) && !(host.hasPrefix("[") && host.hasSuffix("]")) {
+            return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
+        }
         guard (1...65535).contains(config.port) else {
             return .failure(FileOpError(message: "无效的 SFTP 端口号：\(config.port)"))
         }
-        let targetUser = config.username.isEmpty ? NSUserName() : config.username
+        let cleanUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetUser = cleanUser.isEmpty ? NSUserName() : cleanUser
         guard !targetUser.hasPrefix("-"),
               !targetUser.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" || $0 == "@" }) else {
             return .failure(FileOpError(message: "无效的 SFTP 用户名"))
         }
-        return .success("\(targetUser)@\(host)")
+        let formattedHost: String
+        if host.contains(":") && !(host.hasPrefix("[") && host.hasSuffix("]")) {
+            formattedHost = "[\(host)]"
+        } else {
+            formattedHost = host
+        }
+        if targetUser.isEmpty {
+            return .success(formattedHost)
+        }
+        return .success("\(targetUser)@\(formattedHost)")
     }
 
-    private static func runSFTPBatch(
-        config: ServerConnectionConfig,
-        commands: [String],
-        onProcessCreated: (@Sendable (Process) -> Void)? = nil
-    ) -> Result<String, FileOpError> {
+    public static func buildSFTPURL(config: ServerConnectionConfig, remotePath: String) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = "sftp"
+        let cleanHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        comps.host = cleanHost
+        comps.port = config.port
+        var path = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while path.contains("//") {
+            path = path.replacingOccurrences(of: "//", with: "/")
+        }
+        if !path.hasPrefix("/") {
+            path = "/\(path)"
+        }
+        comps.path = path
+        return comps.url
+    }
+
+    public static func buildSFTPArguments(
+        for config: ServerConnectionConfig,
+        usePasswordAuth: Bool = false,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> Result<[String], FileOpError> {
         let targetSpec: String
         switch validateSSHHostAndUser(config: config) {
         case .success(let spec): targetSpec = spec
@@ -409,22 +525,109 @@ public enum NetworkService {
 
         var args = [
             "-P", "\(config.port)",
-            "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ConnectTimeout=8",
         ]
+        if usePasswordAuth {
+            args.append(contentsOf: [
+                "-o", "PreferredAuthentications=publickey,keyboard-interactive,password",
+                "-o", "NumberOfPasswordPrompts=1",
+            ])
+        } else {
+            args.append(contentsOf: ["-o", "BatchMode=yes"])
+        }
         if let rawKey = config.sshIdentityFile?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawKey.isEmpty {
-            guard !rawKey.hasPrefix("-"), !rawKey.contains(where: { $0.isNewline || $0 == "\0" }) else {
+            let expandedKey = (rawKey as NSString).expandingTildeInPath
+            guard !expandedKey.hasPrefix("-"),
+                  !expandedKey.contains(where: { $0.isNewline || $0 == "\0" }) else {
                 return .failure(FileOpError(message: "无效的 SSH 私钥文件路径"))
             }
-            args.append(contentsOf: ["-i", rawKey, "-o", "IdentitiesOnly=yes"])
+            args.append(contentsOf: ["-i", expandedKey, "-o", "IdentitiesOnly=yes"])
+        }
+        if let rawJump = config.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawJump.isEmpty {
+            switch SSHConnectionService.validateToken(rawJump, fieldName: "ProxyJump 跳板机", allowAt: true) {
+            case .success(let jump):
+                args.append(contentsOf: ["-J", jump])
+            case .failure(let err):
+                return .failure(err)
+            }
+        } else if let tailscaleRoute {
+            args.append(contentsOf: ["-o", "ProxyCommand=\(tailscaleRoute.openSSHProxyCommand)"])
         }
         args.append(contentsOf: ["--", targetSpec])
+        return .success(args)
+    }
+
+    public static func friendlySSHErrorMessage(from rawError: String, fallback: String) -> String {
+        let trimmed = rawError.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        let lower = trimmed.lowercased()
+        if lower.contains("unprotected private key file") {
+            return "SSH 私钥文件权限过宽，OpenSSH 已拒绝（请在连接弹窗中修复为 0600）"
+        }
+        if lower.contains("permission denied") {
+            return "SSH/SFTP 认证失败：请检查用户名、密码或私钥（\(trimmed)）"
+        }
+        if lower.contains("connection refused") {
+            return "远程主机拒绝连接（端口未开放或 SSH 服务未启动）"
+        }
+        if lower.contains("could not resolve hostname") || lower.contains("nodename nor servname provided") {
+            return "无法解析主机地址（若使用 Tailscale MagicDNS，请确认 Tailscale 已连接）"
+        }
+        if lower.contains("operation timed out") || lower.contains("connection timed out") {
+            return "连接远程主机超时（请检查网络、防火墙或 Tailscale 连通性）"
+        }
+        if lower.contains("host key verification failed") {
+            return "主机指纹校验失败（~/.ssh/known_hosts 存在旧记录）"
+        }
+        if lower.contains("no such file or directory") {
+            return "远程路径不存在"
+        }
+        return trimmed
+    }
+
+    private static func runSFTPBatch(
+        config: ServerConnectionConfig,
+        commands: [String],
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        timeoutSeconds: TimeInterval = 25,
+        onProcessCreated: (@Sendable (Process) -> Void)? = nil
+    ) -> Result<String, FileOpError> {
+        let hasPassword = (password?.isEmpty == false)
+        let args: [String]
+        switch buildSFTPArguments(for: config, usePasswordAuth: hasPassword, tailscaleRoute: tailscaleRoute) {
+        case .success(let built): args = built
+        case .failure(let err): return .failure(err)
+        }
+
+        var askpassDir: URL?
+        var env = ProcessInfo.processInfo.environment
+        if hasPassword, let pwd = password {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-askpass-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let scriptURL = dir.appendingPathComponent("askpass.sh")
+                let scriptContent = "#!/bin/sh\nprintf '%s\\n' \"$GOTOO_SFTP_PASSWORD\"\n"
+                try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+                askpassDir = dir
+                env["GOTOO_SFTP_PASSWORD"] = pwd
+                env["SSH_ASKPASS"] = scriptURL.path
+                env["SSH_ASKPASS_REQUIRE"] = "force"
+                env["DISPLAY"] = env["DISPLAY"] ?? "gotoo:0"
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
         process.arguments = args
+        process.environment = env
         let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -444,12 +647,20 @@ public enum NetworkService {
             if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
         }
 
+        let finishSem = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            finishSem.signal()
+        }
+
         defer {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             try? outPipe.fileHandleForReading.close()
             try? errPipe.fileHandleForReading.close()
             try? inPipe.fileHandleForWriting.close()
+            if let askpassDir {
+                try? FileManager.default.removeItem(at: askpassDir)
+            }
         }
         do {
             onProcessCreated?(process)
@@ -457,7 +668,18 @@ public enum NetworkService {
             let script = (commands + ["bye", ""]).joined(separator: "\n")
             try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
             try? inPipe.fileHandleForWriting.close()
-            process.waitUntilExit()
+
+            if finishSem.wait(timeout: .now() + max(5.0, timeoutSeconds)) == .timedOut {
+                process.terminate()
+                if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
+                    let pid = process.processIdentifier
+                    if pid > 0 {
+                        _ = kill(pid, SIGKILL)
+                        _ = finishSem.wait(timeout: .now() + 0.5)
+                    }
+                }
+                return .failure(FileOpError(message: "SFTP 操作超时，请检查网络连接或服务器响应"))
+            }
 
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
@@ -469,8 +691,12 @@ public enum NetworkService {
             let output = String(data: fullOut, encoding: .utf8) ?? ""
             let errOut = String(data: fullErr, encoding: .utf8) ?? ""
             if process.terminationStatus != 0 {
-                let msg = errOut.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "SFTP 操作失败（请确认已配置 SSH 私钥或公钥免密）" : msg))
+                return .failure(FileOpError(
+                    message: friendlySSHErrorMessage(
+                        from: errOut,
+                        fallback: "SFTP 操作失败（请确认密码、SSH 私钥或免密配置）"
+                    )
+                ))
             }
             return .success(output)
         } catch {
@@ -482,22 +708,91 @@ public enum NetworkService {
 
     public static func listSFTP(
         config: ServerConnectionConfig,
-        remotePath: String
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
     ) -> Result<[FileEntry], FileOpError> {
-        let normalized = remotePath.isEmpty ? "/" : remotePath
+        listSFTPWithResolvedPath(
+            config: config,
+            remotePath: remotePath,
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map(\.entries)
+    }
+
+    public static func listSFTPWithResolvedPath(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> Result<(entries: [FileEntry], resolvedPath: String), FileOpError> {
+        let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
+            return runSFTPBatch(
+                config: config,
+                commands: ["pwd", "ls -la"],
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            ).map { output in
+                let resolved = parseSFTPWorkingDirectory(output) ?? "/"
+                let entries = parseSFTPLongListing(output, config: config, parentPath: resolved)
+                return (entries, resolved)
+            }
+        }
+        if trimmed.hasPrefix("~/") {
+            let rel = String(trimmed.dropFirst(2))
+            switch validatedSFTPPath(rel) {
+            case .failure(let err): return .failure(err)
+            case .success(let escapedRel):
+                return runSFTPBatch(
+                    config: config,
+                    commands: ["pwd", "ls -la \(escapedRel)"],
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                ).map { output in
+                    let home = parseSFTPWorkingDirectory(output) ?? "/"
+                    let base = home == "/" ? "" : (home.hasSuffix("/") ? String(home.dropLast()) : home)
+                    let resolved = "\(base)/\(rel)"
+                    let entries = parseSFTPLongListing(output, config: config, parentPath: resolved)
+                    return (entries, resolved)
+                }
+            }
+        }
+        let normalized = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
         switch validatedSFTPPath(normalized) {
         case .failure(let err): return .failure(err)
         case .success(let escaped):
-            return runSFTPBatch(config: config, commands: ["ls -la \(escaped)"]).map { output in
-                parseSFTPLongListing(output, config: config, parentPath: normalized)
+            return runSFTPBatch(
+                config: config,
+                commands: ["ls -la \(escaped)"],
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            ).map { output in
+                let entries = parseSFTPLongListing(output, config: config, parentPath: normalized)
+                return (entries, normalized)
             }
         }
+    }
+
+    private static func parseSFTPWorkingDirectory(_ output: String) -> String? {
+        for line in output.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let range = trimmed.range(of: "Remote working directory:", options: .caseInsensitive) {
+                let path = trimmed[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !path.isEmpty {
+                    return path
+                }
+            }
+        }
+        return nil
     }
 
     public static func downloadSFTP(
         config: ServerConnectionConfig,
         remotePath: String,
         to localURL: URL,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -511,7 +806,14 @@ public enum NetworkService {
             return .failure(FileOpError(message: error.localizedDescription))
         }
         onProgress?(0.05, 0, 0)
-        let res = runSFTPBatch(config: config, commands: ["get -r \(escRemote) \(escLocal)"], onProcessCreated: onProcessCreated).map { _ in () }
+        let res = runSFTPBatch(
+            config: config,
+            commands: ["get -r \(escRemote) \(escLocal)"],
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: 300,
+            onProcessCreated: onProcessCreated
+        ).map { _ in () }
         if case .success = res {
             let finalSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
             onProgress?(1.0, finalSize, finalSize)
@@ -523,6 +825,8 @@ public enum NetworkService {
         localURL: URL,
         config: ServerConnectionConfig,
         remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil,
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)? = nil,
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
@@ -532,34 +836,73 @@ public enum NetworkService {
         }
         let total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
         onProgress?(0.05, 0, total)
-        let res = runSFTPBatch(config: config, commands: ["put -r \(escLocal) \(escRemote)"], onProcessCreated: onProcessCreated).map { _ in () }
+        let res = runSFTPBatch(
+            config: config,
+            commands: ["put -r \(escLocal) \(escRemote)"],
+            password: password,
+            tailscaleRoute: tailscaleRoute,
+            timeoutSeconds: 300,
+            onProcessCreated: onProcessCreated
+        ).map { _ in () }
         if case .success = res {
             onProgress?(1.0, total, total)
         }
         return res
     }
 
-    public static func createSFTPDirectory(config: ServerConnectionConfig, remotePath: String) -> OpResult {
+    public static func createSFTPDirectory(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
         guard case .success(let escRemote) = validatedSFTPPath(remotePath) else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
-        return runSFTPBatch(config: config, commands: ["mkdir \(escRemote)"]).map { _ in () }
+        return runSFTPBatch(
+            config: config,
+            commands: ["mkdir \(escRemote)"],
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map { _ in () }
     }
 
-    public static func deleteSFTP(config: ServerConnectionConfig, remotePath: String, isDirectory: Bool) -> OpResult {
+    public static func deleteSFTP(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        isDirectory: Bool,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
         guard case .success(let escRemote) = validatedSFTPPath(remotePath) else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
         let cmd = isDirectory ? "rmdir \(escRemote)" : "rm \(escRemote)"
-        return runSFTPBatch(config: config, commands: [cmd]).map { _ in () }
+        return runSFTPBatch(
+            config: config,
+            commands: [cmd],
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map { _ in () }
     }
 
-    public static func renameSFTP(config: ServerConnectionConfig, fromPath: String, toPath: String) -> OpResult {
+    public static func renameSFTP(
+        config: ServerConnectionConfig,
+        fromPath: String,
+        toPath: String,
+        password: String? = nil,
+        tailscaleRoute: TailscaleDialRoute? = nil
+    ) -> OpResult {
         guard case .success(let escFrom) = validatedSFTPPath(fromPath),
               case .success(let escTo) = validatedSFTPPath(toPath) else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
-        return runSFTPBatch(config: config, commands: ["rename \(escFrom) \(escTo)"]).map { _ in () }
+        return runSFTPBatch(
+            config: config,
+            commands: ["rename \(escFrom) \(escTo)"],
+            password: password,
+            tailscaleRoute: tailscaleRoute
+        ).map { _ in () }
     }
 
     public static func parseSFTPLongListing(
@@ -568,7 +911,20 @@ public enum NetworkService {
         parentPath: String
     ) -> [FileEntry] {
         var entries: [FileEntry] = []
-        let base = parentPath.hasSuffix("/") ? String(parentPath.dropLast()) : parentPath
+        var base = parentPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.contains("//") {
+            base = base.replacingOccurrences(of: "//", with: "/")
+        }
+        if base == "/" {
+            base = ""
+        } else {
+            if !base.isEmpty && !base.hasPrefix("/") {
+                base = "/\(base)"
+            }
+            if base.hasSuffix("/") {
+                base = String(base.dropLast())
+            }
+        }
         for line in output.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty,
@@ -586,19 +942,16 @@ public enum NetworkService {
             if name == "." || name == ".." || name.isEmpty { continue }
             let isDir = trimmed.hasPrefix("d")
             let sizeVal = Int64(parts[4])
+            let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
             let fullRemote = "\(base)/\(name)"
-            var comps = URLComponents()
-            comps.scheme = "sftp"
-            comps.host = config.host
-            comps.port = config.port
-            comps.path = fullRemote
-            if let url = comps.url {
+            if let url = buildSFTPURL(config: config, remotePath: fullRemote) {
                 entries.append(FileEntry(
                     url: url,
                     name: name,
                     isDirectory: isDir,
                     isSymlink: isSymlink,
                     fileSize: isDir ? nil : sizeVal,
+                    modificationDate: modDate,
                     isRemote: true
                 ))
             }
@@ -609,13 +962,36 @@ public enum NetworkService {
         }
     }
 
-    // MARK: - SMB / FTP 挂载
+    private static let sftpDateWithTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy MMM d HH:mm"
+        return f
+    }()
+
+    private static let sftpDateWithYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy MMM d"
+        return f
+    }()
+
+    private static func parseSFTPDate(month: String, day: String, timeOrYear: String) -> Date? {
+        if timeOrYear.contains(":") {
+            let year = Calendar.current.component(.year, from: Date())
+            return sftpDateWithTimeFormatter.date(from: "\(year) \(month) \(day) \(timeOrYear)")
+        }
+        return sftpDateWithYearFormatter.date(from: "\(timeOrYear) \(month) \(day)")
+    }
+
+    // MARK: - SMB / FTP 挂载与连接测试
 
     public static func openNativeMount(config: ServerConnectionConfig) -> OpResult {
         var comps = URLComponents()
         comps.scheme = config.kind == .smb ? "smb" : (config.kind == .ftp ? "ftp" : (config.kind == .sftp ? "sftp" : (config.useTLS ? "https" : "http")))
         comps.host = config.host
-        comps.port = config.port
+        let isDefaultSMB = (config.kind == .smb && config.port == 445)
+        comps.port = isDefaultSMB ? nil : config.port
         if !config.username.isEmpty { comps.user = config.username }
         let p = config.basePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !p.isEmpty && p != "/" {
@@ -627,7 +1003,205 @@ public enum NetworkService {
         if NSWorkspace.shared.open(url) {
             return .success(())
         }
+        if config.kind == .ftp {
+            return .failure(FileOpError(message: "当前 macOS 访达不支持直接挂载 FTP，请改用 SFTP 或 WebDAV"))
+        }
         return .failure(FileOpError(message: "系统无法打开连接：\(config.displayURL)"))
+    }
+
+    public static func testConnection(
+        config: ServerConnectionConfig,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        localIdentity: LocalMachineIdentitySnapshot? = nil
+    ) async -> Result<String, FileOpError> {
+        let identity = localIdentity ?? LocalHostIdentity.current()
+        if case .local(let reason) = identity.classify(serverConfig: config),
+           (config.kind == .ssh || config.kind == .sftp || config.kind == .smb) {
+            return .success("检测到本机地址（\(reason.displayDescription)），将直接打开本地目录或终端")
+        }
+
+        switch config.kind {
+        case .webdav:
+            let res = await listWebDAV(config: config, remotePath: config.basePath, password: password, tailscaleRoute: tailscaleRoute)
+            return res.map { "WebDAV 连接成功 · 找到 \($0.count) 项" }
+
+        case .sftp:
+            return await Task.detached(priority: .userInitiated) {
+                let res = listSFTPWithResolvedPath(
+                    config: config,
+                    remotePath: config.basePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                return res.map { "SFTP 连接成功 · 目录 \($0.resolvedPath)（\($0.entries.count) 项）" }
+            }.value
+
+        case .ssh:
+            return await Task.detached(priority: .userInitiated) {
+                testSSHConnectionSync(config: config, tailscaleRoute: tailscaleRoute)
+            }.value
+
+        case .smb, .ftp:
+            return await Task.detached(priority: .userInitiated) {
+                testTCPReachability(host: config.host, port: config.port, timeoutSeconds: 5.0)
+                    .map { "\(config.kind.rawValue) 端口 \(config.port) 可达，可以挂载连接" }
+            }.value
+        }
+    }
+
+    private static func testSSHConnectionSync(
+        config: ServerConnectionConfig,
+        tailscaleRoute: TailscaleDialRoute?
+    ) -> Result<String, FileOpError> {
+        let target = SSHLaunchTarget.savedServer(config)
+        let built = SSHConnectionService.buildLaunchSpec(
+            for: target,
+            initialRemotePath: nil,
+            tailscaleCLIPath: nil,
+            fallbackUsername: "",
+            tailscaleDialRoute: tailscaleRoute
+        )
+        guard case .success(let spec) = built else {
+            if case .failure(let err) = built { return .failure(err) }
+            return .failure(FileOpError(message: "无法构建 SSH 连接参数"))
+        }
+
+        if spec.executable != "/usr/bin/ssh" {
+            return .success("将使用 Tailscale SSH 连接 \(config.host)")
+        }
+
+        var probeArgs = [
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=6",
+        ]
+        probeArgs.append(contentsOf: spec.arguments)
+        probeArgs.append("exit")
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.arguments = probeArgs
+        let errPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errPipe
+
+        let sem = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in sem.signal() }
+        do {
+            try process.run()
+        } catch {
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+        if sem.wait(timeout: .now() + 8.0) == .timedOut {
+            process.terminate()
+            return .failure(FileOpError(message: "SSH 连接测试超时"))
+        }
+        let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if process.terminationStatus == 0 {
+            return .success("SSH 免密连接就绪")
+        }
+        if errText.localizedCaseInsensitiveContains("permission denied") {
+            return .success("SSH 主机可达（连接时将提示输入密码或私钥口令）")
+        }
+        return .failure(FileOpError(message: friendlySSHErrorMessage(from: errText, fallback: "SSH 连接测试失败")))
+    }
+
+    public static func testTCPReachability(host: String, port: Int, timeoutSeconds: TimeInterval = 5.0) -> Result<Void, FileOpError> {
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !cleanHost.isEmpty, (1...65535).contains(port) else {
+            return .failure(FileOpError(message: "主机地址或端口无效"))
+        }
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var resultList: UnsafeMutablePointer<addrinfo>?
+        let gai = getaddrinfo(cleanHost, "\(port)", &hints, &resultList)
+        guard gai == 0, let head = resultList else {
+            let msg = String(cString: gai_strerror(gai))
+            return .failure(FileOpError(message: "无法解析地址 \(cleanHost)：\(msg)"))
+        }
+        defer { freeaddrinfo(head) }
+
+        var lastErrno: Int32 = ETIMEDOUT
+        var ptr: UnsafeMutablePointer<addrinfo>? = head
+        while let info = ptr {
+            defer { ptr = info.pointee.ai_next }
+            let fd = Darwin.socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
+            guard fd >= 0 else {
+                lastErrno = errno
+                continue
+            }
+            defer { Darwin.close(fd) }
+
+            let flags = Darwin.fcntl(fd, F_GETFL, 0)
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            let conn = Darwin.connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen)
+            if conn == 0 {
+                return .success(())
+            }
+            if errno == EINPROGRESS {
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, Int32(max(1, Int(timeoutSeconds * 1000))))
+                if ready > 0 {
+                    var soErr: Int32 = 0
+                    var soLen = socklen_t(MemoryLayout<Int32>.size)
+                    _ = Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen)
+                    if soErr == 0 {
+                        return .success(())
+                    }
+                    lastErrno = soErr
+                } else if ready == 0 {
+                    lastErrno = ETIMEDOUT
+                } else {
+                    lastErrno = errno
+                }
+            } else {
+                lastErrno = errno
+            }
+        }
+        return .failure(FileOpError(message: "连接 \(cleanHost):\(port) 失败：\(String(cString: strerror(lastErrno)))"))
+    }
+}
+
+private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let host: String
+    private let allowInsecureTLS: Bool
+
+    init(host: String, allowInsecureTLS: Bool) {
+        self.host = host
+        self.allowInsecureTLS = allowInsecureTLS
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           allowInsecureTLS,
+           challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
+           let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if let auth = task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
+           redirected.value(forHTTPHeaderField: "Authorization") == nil,
+           redirected.url?.host?.caseInsensitiveCompare(host) == .orderedSame {
+            redirected.setValue(auth, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(redirected)
     }
 }
 
@@ -757,14 +1331,54 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
 
 private final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL?
+    private let host: String
+    private let allowInsecureTLS: Bool
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var result: OpResult = .failure(FileOpError(message: "传输未完成"))
 
-    init(destinationURL: URL?, onProgress: (@Sendable (Double, Int64, Int64) -> Void)?) {
+    init(
+        destinationURL: URL?,
+        host: String,
+        allowInsecureTLS: Bool,
+        onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
+    ) {
         self.destinationURL = destinationURL
+        self.host = host
+        self.allowInsecureTLS = allowInsecureTLS
         self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           allowInsecureTLS,
+           challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
+           let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        if let auth = task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
+           redirected.value(forHTTPHeaderField: "Authorization") == nil,
+           redirected.url?.host?.caseInsensitiveCompare(host) == .orderedSame {
+            redirected.setValue(auth, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(redirected)
     }
 
     func wait() -> OpResult {

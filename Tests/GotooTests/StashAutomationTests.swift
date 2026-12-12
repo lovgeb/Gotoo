@@ -335,4 +335,370 @@ struct StashAutomationTests {
         #expect(controller.stashShelf.isHidden == false)
         #expect(controller.stashShelf.countdownState == .inactive)
     }
+
+    @Test("StashHoverPanelPlacement chooses above near bottom, flips below near top, and clamps bounds")
+    func stashHoverPlacementSmartAboveAndBelow() {
+        let screen = NSRect(x: 0, y: 0, width: 1280, height: 800)
+
+        // 1. 底部栏锚点 -> 向上弹出且右对齐贴屏幕内边距
+        let bottomAnchor = NSRect(x: 1180, y: 36, width: 80, height: 24)
+        let above = StashHoverPanelPlacement.compute(
+            contentSize: NSSize(width: 268, height: 220),
+            anchorScreenRect: bottomAnchor,
+            visibleScreenFrame: screen,
+            horizontalAlignment: .trailing
+        )
+        #expect(above.direction == .above)
+        #expect(above.frame.minY == bottomAnchor.maxY + 6)
+        #expect(above.frame.maxX <= screen.maxX - 8)
+        #expect(above.frame.height == 220)
+
+        // 2. 顶部靠近屏幕上边缘且上方空间不足 -> 自动向下翻转弹出
+        let topAnchor = NSRect(x: 420, y: 740, width: 80, height: 24)
+        let below = StashHoverPanelPlacement.compute(
+            contentSize: NSSize(width: 268, height: 220),
+            anchorScreenRect: topAnchor,
+            visibleScreenFrame: screen,
+            horizontalAlignment: .center
+        )
+        #expect(below.direction == .below)
+        #expect(below.frame.maxY == topAnchor.minY - 6)
+        #expect(below.frame.height == 220)
+
+        // 3. 极窄屏幕高度受限 -> 按可用高度收敛而不越界
+        let tightScreen = NSRect(x: 0, y: 0, width: 320, height: 260)
+        let midAnchor = NSRect(x: 10, y: 20, width: 60, height: 24)
+        let clamped = StashHoverPanelPlacement.compute(
+            contentSize: NSSize(width: 412, height: 320),
+            anchorScreenRect: midAnchor,
+            visibleScreenFrame: tightScreen,
+            horizontalAlignment: .leading
+        )
+        #expect(clamped.direction == .above)
+        #expect(clamped.frame.width <= tightScreen.width - 16)
+        #expect(clamped.frame.maxY <= tightScreen.maxY - 8)
+        #expect(clamped.frame.minX >= tightScreen.minX + 8)
+    }
+
+    @MainActor
+    @Test("StashShelfView consolidates to 3 buttons, groups all actions into hover menus, and syncs live shortcuts")
+    func stashShelfConsolidatedButtonsAndGroupedMenus() throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+        let sample = dir.appendingPathComponent("note.md")
+        try Data("hi".utf8).write(to: sample)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        defer { state.updateSettings { $0 = origSettings } }
+        state.setShortcut(KeyBinding(key: "v", modifiers: [.command, .option]), for: .moveHere)
+        state.setShortcut(KeyBinding(key: "r", modifiers: [.command, .option]), for: .batchRename)
+        state.setShortcut(KeyBinding(key: "h", modifiers: [.command, .option]), for: .calcHash)
+
+        let shelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
+        shelf.layoutSubtreeIfNeeded()
+        #expect(shelf.visibleActionButtonTitlesForTesting == ["智能归类", "放入此处", "更多"])
+
+        // 窄屏宽度（460pt）下仍全部保留 3 个触发器，仅将「更多」收敛为紧凑图标
+        shelf.frame = NSRect(x: 0, y: 0, width: 460, height: 56)
+        shelf.layoutSubtreeIfNeeded()
+        #expect(shelf.visibleActionButtonTitlesForTesting.count == 3)
+        #expect(shelf.visibleActionButtonTitlesForTesting == ["智能归类", "放入此处", ""])
+
+        // 恢复宽屏检查空态与有文件态菜单项
+        shelf.frame = NSRect(x: 0, y: 0, width: 920, height: 56)
+        shelf.layoutSubtreeIfNeeded()
+
+        shelf.setAutoStashEnabled(false)
+        #expect(shelf.autoStashIndicatorViewForTesting.isHidden == true)
+
+        let emptyMore = shelf.moreMenuItemsForTesting
+        #expect(emptyMore.first(where: { $0.id == "stash.pasteClipboard" })?.isEnabled == true)
+        #expect(emptyMore.first(where: { $0.id == "stash.autoStash" })?.isEnabled == true)
+        #expect(emptyMore.first(where: { $0.id == "stash.autoStash" })?.badgeText == "已关闭")
+        #expect(emptyMore.first(where: { $0.id == "stash.preferences" })?.isEnabled == true)
+        #expect(emptyMore.first(where: { $0.id == "stash.clear" })?.isEnabled == false)
+        #expect(emptyMore.first(where: { $0.id == "stash.batchRename" })?.isEnabled == false)
+
+        shelf.setAutoStashEnabled(true)
+        shelf.layoutSubtreeIfNeeded()
+        #expect(shelf.autoStashIndicatorViewForTesting.isHidden == false)
+        #expect(shelf.moreMenuItemsForTesting.first(where: { $0.id == "stash.autoStash" })?.badgeText == "已开启")
+
+        // 加入文件后检查「放入此处」和「更多」分组与动态快捷键
+        shelf.setEntries([FileService.makeEntry(for: sample)])
+        let putItems = shelf.putHereMenuItemsForTesting
+        #expect(putItems.map(\.id) == ["stash.moveHere", "stash.copyHere", "stash.compress"])
+        #expect(putItems.allSatisfy { $0.isEnabled })
+        #expect(putItems.first(where: { $0.id == "stash.moveHere" })?.shortcut == state.binding(for: .moveHere).displayString)
+
+        let filledMore = shelf.moreMenuItemsForTesting
+        #expect(filledMore.first(where: { $0.id == "stash.batchRename" })?.isEnabled == true)
+        #expect(filledMore.first(where: { $0.id == "stash.batchRename" })?.shortcut == state.binding(for: .batchRename).displayString)
+        #expect(filledMore.first(where: { $0.id == "stash.calcHash" })?.shortcut == state.binding(for: .calcHash).displayString)
+        #expect(filledMore.first(where: { $0.id == "stash.clear" })?.isDestructive == true)
+        #expect(filledMore.first(where: { $0.id == "stash.clear" })?.isEnabled == true)
+    }
+
+    @MainActor
+    @Test("StashShelfView hover list pauses countdown across shelf exit, switches triggers cleanly, and resumes on dismiss")
+    func stashShelfHoverListKeepsCountdownPausedAndSwitchesTriggers() throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+        let sample = dir.appendingPathComponent("hover-sample.pdf")
+        try Data("pdf".utf8).write(to: sample)
+
+        let shelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
+        shelf.setEntries([FileService.makeEntry(for: sample)])
+        shelf.layoutSubtreeIfNeeded()
+        defer { shelf.dismissAllHoverPanels() }
+
+        var autoHideCount = 0
+        shelf.onAutoHideTriggered = { autoHideCount += 1 }
+        shelf.startAutoHideCountdown(seconds: 5.0)
+        shelf.advanceCountdownForTesting(by: 1.5)
+
+        // 鼠标悬停文件摘要区 -> 立即弹出列表，并暂停 5 秒倒计时
+        shelf.simulateHoverTriggerForTesting(.files, hovered: true, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .files)
+        #expect(shelf.hoverCoordinator.isPanelVisible == true)
+        guard case .paused = shelf.countdownState else {
+            Issue.record("Expected countdown paused while hover files list is open")
+            return
+        }
+
+        // 模拟鼠标离开暂存架条进入悬浮面板 -> 倒计时保持暂停不触发隐藏
+        shelf.handleHoverChangedForTesting(isHovered: false)
+        shelf.advanceCountdownForTesting(by: 6.0)
+        #expect(autoHideCount == 0)
+        guard case .paused = shelf.countdownState else {
+            Issue.record("Expected countdown to remain paused while floating hover panel is open")
+            return
+        }
+
+        // 滑切换到「放入此处」和「更多」 -> 始终仅存在单个激活面板
+        shelf.simulateHoverTriggerForTesting(.putHere, hovered: true, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .putHere)
+        shelf.simulateHoverTriggerForTesting(.more, hovered: true, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .more)
+
+        // 关闭悬浮面板后恢复倒计时
+        shelf.dismissAllHoverPanels()
+        #expect(shelf.hoverCoordinator.isPanelVisible == false)
+        guard case .running = shelf.countdownState else {
+            Issue.record("Expected countdown to resume once hover panel closes while pointer outside shelf")
+            return
+        }
+
+        // 钉住「智能归类」时，鼠标路过「更多」不会意外覆盖当前正在编辑的归类面板
+        shelf.onRequestSmartClassifyHover = { _, _, _ in }
+        shelf.simulateHoverTriggerForTesting(.smartClassify, hovered: true, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .smartClassify)
+        shelf.hoverCoordinator.pinActivePanel()
+        shelf.simulateHoverTriggerForTesting(.more, hovered: true, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .smartClassify)
+    }
+
+    @MainActor
+    @Test("MainWindowController single-item stash move removes only the transferred item while copy retains all items")
+    func mainWindowSingleItemTransferRemovesOnlyMovedItem() throws {
+        let srcDir = try makeTempDir()
+        let dstDir = try makeTempDir()
+        defer {
+            cleanup(srcDir)
+            cleanup(dstDir)
+        }
+
+        let fileA = srcDir.appendingPathComponent("keep_me.txt")
+        let fileB = srcDir.appendingPathComponent("move_me.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origItems = state.stashItems
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        state.clearStash()
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showPreview = false
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.autoStashService.stop()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.clearStash()
+            if !origItems.isEmpty {
+                state.addToStash(origItems.map(\.entry), silent: true)
+            }
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        controller.bootstrap()
+        controller.navigate(to: dstDir)
+
+        let entryA = FileService.makeEntry(for: fileA)
+        let entryB = FileService.makeEntry(for: fileB)
+        state.addToStash([entryA, entryB], silent: true)
+        #expect(state.stashItems.count == 2)
+
+        // 单条复制：暂存架保留全部 2 项
+        controller.transferStashEntries([entryB], isMove: false)
+        #expect(state.stashItems.count == 2)
+
+        // 单条移动：仅移除被移动项 entryB，保留 entryA
+        controller.transferStashEntries([entryB], isMove: true)
+        #expect(state.stashItems.map(\.id) == [entryA.id])
+    }
+
+    @MainActor
+    @Test("Manual stash open via click or shortcut never triggers auto-hide on empty sweep, expiry, or later auto-detect")
+    func mainWindowManualOpenNeverAutoHides() throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+
+        let trackedFile = dir.appendingPathComponent("ManualStay.pdf")
+        try Data("pdf".utf8).write(to: trackedFile)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origItems = state.stashItems
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        state.clearStash()
+        state.updateSettings {
+            $0.activeWorkspaceID = nil
+            $0.showPreview = false
+            $0.autoStashNewItems = true
+            $0.autoInstallAppPackages = false
+            $0.stashAutoHideSeconds = 5
+            $0.stashAutoExpireMinutes = 30
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.autoStashService.stop()
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+            state.clearStash()
+            if !origItems.isEmpty {
+                state.addToStash(origItems.map(\.entry), silent: true)
+            }
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+        controller.bootstrap()
+        #expect(controller.stashShelf.isHidden == true)
+
+        // 1. 用户通过点击或快捷键手动调出暂存架（空状态）-> 不开启倒计时，定时空清理也不会隐藏
+        controller.toggleStashShelf()
+        #expect(controller.stashShelf.isHidden == false)
+        #expect(controller.stashShelf.countdownState == .inactive)
+
+        _ = controller.pruneExpiredStashAndHideIfEmpty()
+        #expect(controller.stashShelf.isHidden == false)
+
+        // 2. 手动打开期间若自动收入跟踪到新文件 -> 加入文件但不触发自动隐藏倒计时
+        controller.syncAutoStashService(forceStartInTests: true)
+        controller.autoStashService.onNewEntriesReady?([FileService.makeEntry(for: trackedFile)])
+        #expect(state.stashItems.count == 1)
+        #expect(controller.stashShelf.isHidden == false)
+        #expect(controller.stashShelf.countdownState == .inactive)
+
+        // 3. 31 分钟后该条目过期移出 -> 因暂存架为手动打开，清空后依然保持可见不自动隐藏
+        _ = controller.pruneExpiredStashAndHideIfEmpty(now: Date().addingTimeInterval(31 * 60))
+        #expect(state.stashItems.isEmpty)
+        #expect(controller.stashShelf.isHidden == false)
+
+        // 4. 用户手动关闭暂存架后，再次自动跟踪到新文件 -> 正常弹出并倒计时 5 秒后自动隐藏
+        controller.toggleStashShelf()
+        #expect(controller.stashShelf.isHidden == true)
+
+        let secondTracked = dir.appendingPathComponent("AutoHideLater.pdf")
+        try Data("pdf2".utf8).write(to: secondTracked)
+        controller.autoStashService.onNewEntriesReady?([FileService.makeEntry(for: secondTracked)])
+        #expect(controller.stashShelf.isHidden == false)
+        #expect(controller.stashShelf.countdownState != .inactive)
+
+        controller.stashShelf.advanceCountdownForTesting(by: 5.1)
+        #expect(controller.stashShelf.isHidden == true)
+        #expect(state.stashItems.count == 1)
+    }
+
+    @MainActor
+    @Test("Stash hover auto-opens on unoccluded inactive window, blocks occluded window, and recovers after new items arrive")
+    func stashHoverWorksWhenInactiveVisibleAndAfterNewItems() throws {
+        let dir = try makeTempDir()
+        defer { cleanup(dir) }
+        let sample = dir.appendingPathComponent("fresh-item.png")
+        try Data("png".utf8).write(to: sample)
+
+        let shelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
+        let win = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 920, height: 56),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentView = shelf
+        win.orderBack(nil)
+        shelf.layoutSubtreeIfNeeded()
+        defer {
+            shelf.dismissAllHoverPanels()
+            win.orderOut(nil)
+        }
+
+        shelf.hoverCoordinator.bypassAppActiveCheckForTesting = false
+
+        // 1. 应用非激活但窗口可见且未被遮挡 -> 无需点击即可直接悬停弹出，且 floating panel 不随失活隐藏
+        shelf.setEntries([FileService.makeEntry(for: sample)])
+        shelf.hoverCoordinator.inactiveWindowTopmostCheckerForTesting = { _ in true }
+        let putHerePt = shelf.triggerCenterPointForTesting(.putHere)
+        shelf.reconcileHoverAtLocalPointForTesting(putHerePt, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .putHere)
+        #expect(shelf.hoverCoordinator.panelForTesting?.hidesOnDeactivate == false)
+        shelf.dismissAllHoverPanels()
+
+        // 2. 应用非激活且当前光标下窗口被其他应用遮挡 -> 不应穿透弹出
+        shelf.hoverCoordinator.inactiveWindowTopmostCheckerForTesting = { _ in false }
+        let morePt = shelf.triggerCenterPointForTesting(.more)
+        shelf.reconcileHoverAtLocalPointForTesting(morePt, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == nil)
+
+        // 3. 空态悬停禁用按钮不弹出 -> 新内容到达并刷新后无需点击即可直接触发弹出
+        shelf.hoverCoordinator.inactiveWindowTopmostCheckerForTesting = { _ in true }
+        shelf.setItems([])
+        shelf.reconcileHoverAtLocalPointForTesting(putHerePt, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == nil)
+
+        shelf.setEntries([FileService.makeEntry(for: sample)])
+        shelf.reconcileHoverAtLocalPointForTesting(putHerePt, immediate: true)
+        #expect(shelf.activeHoverTriggerForTesting == .putHere)
+        shelf.dismissAllHoverPanels()
+
+        // 4. 重复同一触发器的 hover-true 对齐不会清除或重置待弹出状态
+        shelf.hoverCoordinator.openDelay = 0.25
+        shelf.reconcileHoverAtLocalPointForTesting(morePt, immediate: false)
+        #expect(shelf.hoverCoordinator.pendingOpenTriggerForTesting == .more)
+        shelf.hoverCoordinator.handleTriggerHoverChanged(
+            trigger: .more,
+            anchor: shelf,
+            alignment: .trailing,
+            isHovered: true
+        ) {
+            StashHoverLoadingController()
+        }
+        #expect(shelf.hoverCoordinator.pendingOpenTriggerForTesting == .more)
+    }
 }

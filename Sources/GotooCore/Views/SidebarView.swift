@@ -10,6 +10,19 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onRemoveBookmark: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
     public var onConnectServer: ((UUID) -> Void)?
+    public var onConnectServerSFTP: ((UUID) -> Void)?
+    public var onConnectServerSSH: ((UUID) -> Void)?
+    public var onOpenExternalSSHForServer: ((UUID) -> Void)?
+    public var onConnectSSHConfigHost: ((SSHConfigHostEntry) -> Void)?
+    public var onOpenSFTPForSSHConfigHost: ((SSHConfigHostEntry) -> Void)?
+    public var onConnectTailscaleNode: ((TailscaleNode, Bool, Bool) -> Void)?
+    public var onOpenLocalForTailscaleNode: ((TailscaleNode) -> Void)?
+    public var onForceSSHTailscaleNode: ((TailscaleNode, Bool) -> Void)?
+    public var onConnectTailscaleSMB: ((TailscaleNode) -> Void)?
+    public var onSaveTailscaleAsServer: ((TailscaleNode) -> Void)?
+    public var onRefreshTailscale: (() -> Void)?
+    public var onOpenTailscaleApp: (() -> Void)?
+    public var onOpenTailscaleSettings: (() -> Void)?
     public var onAddServer: (() -> Void)?
     public var onDeleteServer: ((UUID) -> Void)?
     public var onDropFiles: (([URL], SidebarNode, Bool) -> Void)?
@@ -1089,6 +1102,8 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 self?.onAddCloudDrive?()
             case "sec-srv", "sec-loc":
                 self?.onAddServer?()
+            case "sec-tailscale":
+                self?.onRefreshTailscale?()
             case "sec-vol":
                 self?.onEjectAllAppDiskImages?()
             default:
@@ -1318,10 +1333,40 @@ extension SidebarView: NSMenuDelegate {
 
         case .server:
             if let sid = node.serverID {
-                let conn = NSMenuItem(title: "连接服务器", action: #selector(ctxConnectServer(_:)), keyEquivalent: "")
-                conn.target = self
-                conn.representedObject = sid
-                menu.addItem(conn)
+                let srv = AppState.shared.settings.savedServers.first(where: { $0.id == sid })
+                if srv?.kind == .ssh {
+                    let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectServerSSH(_:)), keyEquivalent: "")
+                    sshItem.target = self
+                    sshItem.representedObject = sid
+                    menu.addItem(sshItem)
+
+                    let extItem = NSMenuItem(title: "在外部终端中 SSH 连接", action: #selector(ctxOpenExternalSSHForServer(_:)), keyEquivalent: "")
+                    extItem.target = self
+                    extItem.representedObject = sid
+                    menu.addItem(extItem)
+
+                    let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxConnectServerSFTP(_:)), keyEquivalent: "")
+                    sftpItem.target = self
+                    sftpItem.representedObject = sid
+                    menu.addItem(sftpItem)
+                } else {
+                    let conn = NSMenuItem(title: "连接服务器", action: #selector(ctxConnectServer(_:)), keyEquivalent: "")
+                    conn.target = self
+                    conn.representedObject = sid
+                    menu.addItem(conn)
+
+                    if srv?.kind == .sftp {
+                        let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectServerSSH(_:)), keyEquivalent: "")
+                        sshItem.target = self
+                        sshItem.representedObject = sid
+                        menu.addItem(sshItem)
+
+                        let extItem = NSMenuItem(title: "在外部终端中 SSH 连接", action: #selector(ctxOpenExternalSSHForServer(_:)), keyEquivalent: "")
+                        extItem.target = self
+                        extItem.representedObject = sid
+                        menu.addItem(extItem)
+                    }
+                }
 
                 let locKey = node.locationKey ?? "server:\(sid.uuidString)"
                 menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
@@ -1331,6 +1376,111 @@ extension SidebarView: NSMenuDelegate {
                 del.target = self
                 del.representedObject = sid
                 menu.addItem(del)
+            }
+        case .sshConfigHost:
+            if let alias = node.sshConfigAlias {
+                let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectSSHConfig(_:)), keyEquivalent: "")
+                sshItem.target = self
+                sshItem.representedObject = alias
+                menu.addItem(sshItem)
+
+                let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxOpenSFTPForSSHConfig(_:)), keyEquivalent: "")
+                sftpItem.target = self
+                sftpItem.representedObject = alias
+                menu.addItem(sftpItem)
+
+                menu.addItem(.separator())
+                let copyItem = NSMenuItem(title: "复制主机别名", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                copyItem.target = self
+                copyItem.representedObject = alias
+                menu.addItem(copyItem)
+            }
+        case .tailscaleNode:
+            if let tid = node.tailscaleNodeID,
+               let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+                if node.isLocalMachine {
+                    let openHome = NSMenuItem(title: "打开本地主目录", action: #selector(ctxOpenLocalForTailscaleNode(_:)), keyEquivalent: "")
+                    openHome.target = self
+                    openHome.representedObject = tid
+                    menu.addItem(openHome)
+
+                    let openTerm = NSMenuItem(title: "打开本地终端", action: #selector(ctxConnectTailscalePrimary(_:)), keyEquivalent: "")
+                    openTerm.target = self
+                    openTerm.representedObject = tid
+                    menu.addItem(openTerm)
+
+                    let forceSSH = NSMenuItem(title: "仍通过 SSH 连接本机（调试）", action: #selector(ctxForceSSHTailscaleNode(_:)), keyEquivalent: "")
+                    forceSSH.target = self
+                    forceSSH.representedObject = tid
+                    forceSSH.isEnabled = tsNode.isOnline
+                    menu.addItem(forceSSH)
+                } else {
+                    let primaryTitle = tsNode.supportsTailscaleSSH ? "Tailscale SSH 终端连接" : "在内置终端中 SSH 连接"
+                    let primaryItem = NSMenuItem(title: primaryTitle, action: #selector(ctxConnectTailscalePrimary(_:)), keyEquivalent: "")
+                    primaryItem.target = self
+                    primaryItem.representedObject = tid
+                    primaryItem.isEnabled = tsNode.isOnline
+                    menu.addItem(primaryItem)
+
+                    if tsNode.supportsTailscaleSSH {
+                        let stdSSH = NSMenuItem(title: "使用标准 OpenSSH 连接", action: #selector(ctxConnectTailscaleOpenSSH(_:)), keyEquivalent: "")
+                        stdSSH.target = self
+                        stdSSH.representedObject = tid
+                        stdSSH.isEnabled = tsNode.isOnline
+                        menu.addItem(stdSSH)
+                    }
+
+                    let sftpItem = NSMenuItem(title: "以 SFTP 浏览文件", action: #selector(ctxConnectTailscaleSFTP(_:)), keyEquivalent: "")
+                    sftpItem.target = self
+                    sftpItem.representedObject = tid
+                    sftpItem.isEnabled = tsNode.isOnline
+                    menu.addItem(sftpItem)
+
+                    let osLower = tsNode.os.lowercased()
+                    if osLower.contains("mac") || osLower.contains("darwin") || osLower.contains("windows") {
+                        let smbItem = NSMenuItem(title: "以 SMB 挂载共享", action: #selector(ctxConnectTailscaleSMB(_:)), keyEquivalent: "")
+                        smbItem.target = self
+                        smbItem.representedObject = tid
+                        smbItem.isEnabled = tsNode.isOnline
+                        menu.addItem(smbItem)
+                    }
+                }
+
+                if let locKey = node.locationKey {
+                    menu.addItem(makeLocationColorMenuItem(locationKey: locKey, currentHex: node.locationColorHex))
+                }
+
+                menu.addItem(.separator())
+                if let ip = tsNode.ipv4, !ip.isEmpty {
+                    let copyIP = NSMenuItem(title: "复制 Tailscale IP (\(ip))", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                    copyIP.target = self
+                    copyIP.representedObject = ip
+                    menu.addItem(copyIP)
+                }
+                if !tsNode.dnsName.isEmpty {
+                    let copyDNS = NSMenuItem(title: "复制 MagicDNS 域名", action: #selector(ctxCopyString(_:)), keyEquivalent: "")
+                    copyDNS.target = self
+                    copyDNS.representedObject = tsNode.dnsName
+                    menu.addItem(copyDNS)
+                }
+                if !node.isLocalMachine {
+                    let saveItem = NSMenuItem(title: "保存为服务器配置…", action: #selector(ctxSaveTailscaleAsServer(_:)), keyEquivalent: "")
+                    saveItem.target = self
+                    saveItem.representedObject = tid
+                    menu.addItem(saveItem)
+                }
+            }
+        case .tailscaleStatus:
+            let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
+            cfgTS.target = self
+            menu.addItem(cfgTS)
+            let refreshTS = NSMenuItem(title: "刷新 Tailscale 状态", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
+            refreshTS.target = self
+            menu.addItem(refreshTS)
+            if TailscaleService.discoverCLIPath(customPath: AppState.shared.settings.customTailscaleCLIPath.isEmpty ? nil : AppState.shared.settings.customTailscaleCLIPath) != nil {
+                let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
+                openTS.target = self
+                menu.addItem(openTS)
             }
         case .trash:
             let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
@@ -1363,6 +1513,16 @@ extension SidebarView: NSMenuDelegate {
                 ejectAllItem.target = self
                 ejectAllItem.applyShortcut(.ejectAllAppDiskImages)
                 menu.addItem(ejectAllItem)
+            } else if node.id == "sec-tailscale" {
+                let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
+                cfgTS.target = self
+                menu.addItem(cfgTS)
+                let refreshTS = NSMenuItem(title: "刷新 Tailscale 节点", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
+                refreshTS.target = self
+                menu.addItem(refreshTS)
+                let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
+                openTS.target = self
+                menu.addItem(openTS)
             }
         default:
             break
@@ -1413,7 +1573,84 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
     @objc private func ctxConnectServer(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServer?(id) } }
+    @objc private func ctxConnectServerSFTP(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServerSFTP?(id) } }
+    @objc private func ctxConnectServerSSH(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServerSSH?(id) } }
+    @objc private func ctxOpenExternalSSHForServer(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onOpenExternalSSHForServer?(id) } }
     @objc private func ctxDeleteServer(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteServer?(id) } }
+
+    @objc private func ctxConnectSSHConfig(_ s: NSMenuItem) {
+        if let alias = s.representedObject as? String,
+           let entry = AppState.shared.sshConfigHosts.first(where: { $0.alias == alias }) {
+            onConnectSSHConfigHost?(entry)
+        }
+    }
+
+    @objc private func ctxOpenSFTPForSSHConfig(_ s: NSMenuItem) {
+        if let alias = s.representedObject as? String,
+           let entry = AppState.shared.sshConfigHosts.first(where: { $0.alias == alias }) {
+            onOpenSFTPForSSHConfigHost?(entry)
+        }
+    }
+
+    @objc private func ctxConnectTailscalePrimary(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onConnectTailscaleNode?(tsNode, tsNode.supportsTailscaleSSH, false)
+        }
+    }
+
+    @objc private func ctxConnectTailscaleOpenSSH(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onConnectTailscaleNode?(tsNode, false, false)
+        }
+    }
+
+    @objc private func ctxConnectTailscaleSFTP(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onConnectTailscaleNode?(tsNode, false, true)
+        }
+    }
+
+    @objc private func ctxOpenLocalForTailscaleNode(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onOpenLocalForTailscaleNode?(tsNode)
+        }
+    }
+
+    @objc private func ctxForceSSHTailscaleNode(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onForceSSHTailscaleNode?(tsNode, tsNode.supportsTailscaleSSH)
+        }
+    }
+
+    @objc private func ctxConnectTailscaleSMB(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onConnectTailscaleSMB?(tsNode)
+        }
+    }
+
+    @objc private func ctxSaveTailscaleAsServer(_ s: NSMenuItem) {
+        if let tid = s.representedObject as? String,
+           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            onSaveTailscaleAsServer?(tsNode)
+        }
+    }
+
+    @objc private func ctxRefreshTailscale() { onRefreshTailscale?() }
+    @objc private func ctxOpenTailscaleApp() { onOpenTailscaleApp?() }
+    @objc private func ctxOpenTailscaleSettings() { onOpenTailscaleSettings?() }
+
+    @objc private func ctxCopyString(_ s: NSMenuItem) {
+        if let text = s.representedObject as? String, !text.isEmpty {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+    }
 
     @objc private func ctxOpenNode(_ s: NSMenuItem) {
         if let node = s.representedObject as? SidebarNode {
@@ -1701,7 +1938,7 @@ public final class SidebarCellView: NSTableCellView {
     }
 
     public static func isActionableSectionID(_ id: String) -> Bool {
-        id == "sec-ws" || id == "sec-cloud" || id == "sec-srv" || id == "sec-loc"
+        id == "sec-ws" || id == "sec-cloud" || id == "sec-srv" || id == "sec-loc" || id == "sec-tailscale"
     }
 
     public var compactSectionTooltip: String? {
@@ -1720,6 +1957,7 @@ public final class SidebarCellView: NSTableCellView {
         case "sec-cloud": return "icloud.fill"
         case "sec-vol": return "internaldrive.fill"
         case "sec-srv", "sec-loc": return "server.rack"
+        case "sec-tailscale": return "bolt.horizontal.circle.fill"
         case "sec-recent": return "clock.arrow.circlepath"
         default: return node.children.first?.iconName ?? "folder.fill"
         }
@@ -1967,7 +2205,7 @@ public final class SidebarCellView: NSTableCellView {
             titleLabel.stringValue = node.title
             titleLabel.font = DesignTokens.typography(for: typographyTier).sectionFont
             titleLabel.textColor = theme.sidebarSectionTitle
-            let showAction = (node.id == "sec-ws" || node.id == "sec-cloud" || node.id == "sec-srv" || node.id == "sec-loc" || node.id == "sec-vol")
+            let showAction = (node.id == "sec-ws" || node.id == "sec-cloud" || node.id == "sec-srv" || node.id == "sec-loc" || node.id == "sec-vol" || node.id == "sec-tailscale")
             actionBtn.isHidden = !showAction
             actionBtn.contentTintColor = theme.inkTertiary
             switch node.id {
@@ -1998,6 +2236,15 @@ public final class SidebarCellView: NSTableCellView {
                     accessibilityDescription: "推出临时磁盘"
                 )
                 actionBtn.toolTip = GotooTooltipController.tooltipText("推出临时磁盘", action: .ejectAllAppDiskImages)
+            case "sec-tailscale":
+                actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
+                    "arrow.clockwise",
+                    pointSize: 10.0,
+                    weight: .medium,
+                    canvasSize: NSSize(width: 14, height: 14),
+                    accessibilityDescription: "刷新 Tailscale 节点"
+                )
+                actionBtn.toolTip = "刷新 Tailscale 节点"
             default:
                 actionBtn.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
                     "plus",
@@ -2029,6 +2276,8 @@ public final class SidebarCellView: NSTableCellView {
                 iconView.contentTintColor = locationColor
             } else if let tagCol = node.tagColor {
                 iconView.contentTintColor = tagCol
+            } else if node.kind == .tailscaleNode {
+                iconView.contentTintColor = (node.isOnline == true) ? theme.success : theme.inkTertiary
             } else if selected {
                 iconView.contentTintColor = theme.accent
             } else {
@@ -2037,7 +2286,7 @@ public final class SidebarCellView: NSTableCellView {
 
             titleLabel.stringValue = node.title
             titleLabel.font = DesignTokens.typography(for: typographyTier).sidebarItemFont
-            titleLabel.textColor = theme.inkPrimary
+            titleLabel.textColor = (node.kind == .tailscaleNode && node.isOnline == false) ? theme.inkTertiary : theme.inkPrimary
 
             let isEject = (node.kind == .volume && node.isEjectable)
             ejectBtn.isHidden = !isEject

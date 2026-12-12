@@ -22,6 +22,153 @@ public enum StashClassifyScope: String, CaseIterable, Codable, Sendable {
     case activeFolder = "当前目录子文件夹"
 }
 
+public enum TailscaleConnectionMode: String, CaseIterable, Codable, Sendable {
+    case auto = "自动（优先内置，回退系统）"
+    case embedded = "内置 Tailscale 服务"
+    case systemApp = "系统 Tailscale 客户端"
+}
+
+public enum ReminderDeliveryStyle: String, CaseIterable, Codable, Sendable {
+    case bubbleAndSystem = "角色气泡 + 系统通知"
+    case bubbleOnly = "仅角色气泡"
+    case systemOnly = "仅系统通知"
+    case badgeOnly = "静默仅角标"
+}
+
+public struct NotificationSettings: Codable, Sendable, Equatable {
+    public var notifyOnTaskCompletion: Bool = true
+    public var notifyOnAutoInstall: Bool = true
+    public var allowPluginReminders: Bool = true
+    public var reminderDeliveryStyle: ReminderDeliveryStyle = .bubbleAndSystem
+    public var quietHoursEnabled: Bool = false
+    public var quietHoursStartHour: Int = 22
+    public var quietHoursEndHour: Int = 8
+
+    public init(
+        notifyOnTaskCompletion: Bool = true,
+        notifyOnAutoInstall: Bool = true,
+        allowPluginReminders: Bool = true,
+        reminderDeliveryStyle: ReminderDeliveryStyle = .bubbleAndSystem,
+        quietHoursEnabled: Bool = false,
+        quietHoursStartHour: Int = 22,
+        quietHoursEndHour: Int = 8
+    ) {
+        self.notifyOnTaskCompletion = notifyOnTaskCompletion
+        self.notifyOnAutoInstall = notifyOnAutoInstall
+        self.allowPluginReminders = allowPluginReminders
+        self.reminderDeliveryStyle = reminderDeliveryStyle
+        self.quietHoursEnabled = quietHoursEnabled
+        self.quietHoursStartHour = min(23, max(0, quietHoursStartHour))
+        self.quietHoursEndHour = min(23, max(0, quietHoursEndHour))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case notifyOnTaskCompletion
+        case notifyOnAutoInstall
+        case allowPluginReminders
+        case reminderDeliveryStyle
+        case quietHoursEnabled
+        case quietHoursStartHour
+        case quietHoursEndHour
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notifyOnTaskCompletion = try c.decodeIfPresent(Bool.self, forKey: .notifyOnTaskCompletion) ?? true
+        notifyOnAutoInstall = try c.decodeIfPresent(Bool.self, forKey: .notifyOnAutoInstall) ?? true
+        allowPluginReminders = try c.decodeIfPresent(Bool.self, forKey: .allowPluginReminders) ?? true
+        reminderDeliveryStyle = (try? c.decodeIfPresent(ReminderDeliveryStyle.self, forKey: .reminderDeliveryStyle)) ?? .bubbleAndSystem
+        quietHoursEnabled = try c.decodeIfPresent(Bool.self, forKey: .quietHoursEnabled) ?? false
+        let rawStart = try c.decodeIfPresent(Int.self, forKey: .quietHoursStartHour) ?? 22
+        let rawEnd = try c.decodeIfPresent(Int.self, forKey: .quietHoursEndHour) ?? 8
+        quietHoursStartHour = min(23, max(0, rawStart))
+        quietHoursEndHour = min(23, max(0, rawEnd))
+    }
+}
+
+public struct PluginSystemSettings: Codable, Sendable, Equatable {
+    public static let defaultRegistryURL = "https://raw.githubusercontent.com/gotoo-app/gotoo-plugins/main/registry.json"
+
+    public var enabled: Bool = true
+    public var allowCommunityPlugins: Bool = true
+    public var registryURL: String = PluginSystemSettings.defaultRegistryURL
+    public var developerModeEnabled: Bool = false
+    public var enableWebViewInspector: Bool = false
+    public var verbosePluginLogging: Bool = false
+    public var localDevPluginPaths: [String] = []
+
+    public init(
+        enabled: Bool = true,
+        allowCommunityPlugins: Bool = true,
+        registryURL: String = PluginSystemSettings.defaultRegistryURL,
+        developerModeEnabled: Bool = false,
+        enableWebViewInspector: Bool = false,
+        verbosePluginLogging: Bool = false,
+        localDevPluginPaths: [String] = []
+    ) {
+        self.enabled = enabled
+        self.allowCommunityPlugins = allowCommunityPlugins
+        let cleanURL = registryURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.registryURL = cleanURL.isEmpty ? Self.defaultRegistryURL : cleanURL
+        self.developerModeEnabled = developerModeEnabled
+        self.enableWebViewInspector = enableWebViewInspector
+        self.verbosePluginLogging = verbosePluginLogging
+        self.localDevPluginPaths = Self.normalizedPaths(localDevPluginPaths)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case allowCommunityPlugins
+        case registryURL
+        case developerModeEnabled
+        case enableWebViewInspector
+        case verbosePluginLogging
+        case localDevPluginPaths
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        allowCommunityPlugins = try c.decodeIfPresent(Bool.self, forKey: .allowCommunityPlugins) ?? true
+        let rawURL = (try c.decodeIfPresent(String.self, forKey: .registryURL) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        registryURL = rawURL.isEmpty ? Self.defaultRegistryURL : rawURL
+        developerModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .developerModeEnabled) ?? false
+        enableWebViewInspector = try c.decodeIfPresent(Bool.self, forKey: .enableWebViewInspector) ?? false
+        verbosePluginLogging = try c.decodeIfPresent(Bool.self, forKey: .verbosePluginLogging) ?? false
+        let rawPaths = try c.decodeIfPresent([String].self, forKey: .localDevPluginPaths) ?? []
+        localDevPluginPaths = Self.normalizedPaths(rawPaths)
+    }
+
+    public mutating func addLocalDevPluginPaths(_ newPaths: [String]) {
+        localDevPluginPaths = Self.normalizedPaths(localDevPluginPaths + newPaths)
+    }
+
+    public mutating func removeLocalDevPluginPath(_ path: String) {
+        let target = Self.normalizePath(path)
+        localDevPluginPaths.removeAll { Self.normalizePath($0) == target }
+    }
+
+    private static func normalizePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded).standardizedFileURL.path
+    }
+
+    private static func normalizedPaths(_ paths: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in paths {
+            let std = normalizePath(raw)
+            if !std.isEmpty, seen.insert(std).inserted {
+                result.append(std)
+            }
+        }
+        return result
+    }
+}
+
 /// 用户配置持久化（JSON 原子写入 ~/Library/Application Support/Gotoo/settings.json）。
 /// 远程服务器密码仅存系统 Keychain，不写入本文件。
 public struct UserSettings: Codable, Sendable {
@@ -58,6 +205,20 @@ public struct UserSettings: Codable, Sendable {
     public var embeddedTerminalShell: String = ""
     public var embeddedTerminalFollowFolder: Bool = true
     public var embeddedTerminalFontSize: Double = 12.0
+    public var embeddedTerminalAutocompleteEnabled: Bool = true
+    public var embeddedTerminalShowSuggestionPopup: Bool = true
+    public var embeddedTerminalImportShellHistory: Bool = true
+    public var showTailscaleInSidebar: Bool = true
+    public var showSSHConfigHosts: Bool = true
+    public var sshDefaultUsername: String = ""
+    public var sshPreferredUsernames: [String: String] = [:]
+    public var customTailscaleCLIPath: String = ""
+    public var tailscaleConnectionMode: TailscaleConnectionMode = .auto
+    public var tailscaleEmbeddedEnabled: Bool = false
+    public var tailscaleEmbeddedHostname: String = ""
+    public var tailscaleEmbeddedControlURL: String = ""
+    public var tailscaleEmbeddedTags: String = ""
+    public var tailscaleEmbeddedOutbound: Bool = true
 
     public var defaultViewMode: ViewMode = .list
     public var sidebarWidth: Double = Double(DesignTokens.sidebarDefaultWidth)
@@ -103,6 +264,8 @@ public struct UserSettings: Codable, Sendable {
     public var stashAutoHideSeconds: Int = 5
     public var stashAutoExpireMinutes: Int = 30
     public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
+    public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
+    public var notifications: NotificationSettings = NotificationSettings()
 
     private enum CodingKeys: String, CodingKey {
         case themePreset, appearanceMode, density, motionSpeed, uiFontFamily, terminalFontFamily
@@ -111,6 +274,9 @@ public struct UserSettings: Codable, Sendable {
         case showFileExtensions, confirmDelete, sameVolumeMove
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
+        case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory
+        case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
+        case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags, tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight, bottomAIPanelMode
         case bookmarks, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
@@ -121,6 +287,7 @@ public struct UserSettings: Codable, Sendable {
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
+        case pluginSystem, notifications
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -169,6 +336,25 @@ public struct UserSettings: Codable, Sendable {
         embeddedTerminalFollowFolder = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalFollowFolder) ?? true
         let decodedTermFont = try c.decodeIfPresent(Double.self, forKey: .embeddedTerminalFontSize) ?? 12.0
         embeddedTerminalFontSize = min(20, max(10, decodedTermFont))
+        embeddedTerminalAutocompleteEnabled = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalAutocompleteEnabled) ?? true
+        embeddedTerminalShowSuggestionPopup = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalShowSuggestionPopup) ?? true
+        embeddedTerminalImportShellHistory = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalImportShellHistory) ?? true
+        showTailscaleInSidebar = try c.decodeIfPresent(Bool.self, forKey: .showTailscaleInSidebar) ?? true
+        showSSHConfigHosts = try c.decodeIfPresent(Bool.self, forKey: .showSSHConfigHosts) ?? true
+        sshDefaultUsername = (try c.decodeIfPresent(String.self, forKey: .sshDefaultUsername) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        sshPreferredUsernames = try c.decodeIfPresent([String: String].self, forKey: .sshPreferredUsernames) ?? [:]
+        customTailscaleCLIPath = (try c.decodeIfPresent(String.self, forKey: .customTailscaleCLIPath) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        tailscaleConnectionMode = try c.decodeIfPresent(TailscaleConnectionMode.self, forKey: .tailscaleConnectionMode) ?? .auto
+        tailscaleEmbeddedEnabled = try c.decodeIfPresent(Bool.self, forKey: .tailscaleEmbeddedEnabled) ?? false
+        tailscaleEmbeddedHostname = (try c.decodeIfPresent(String.self, forKey: .tailscaleEmbeddedHostname) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        tailscaleEmbeddedControlURL = (try c.decodeIfPresent(String.self, forKey: .tailscaleEmbeddedControlURL) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        tailscaleEmbeddedTags = (try c.decodeIfPresent(String.self, forKey: .tailscaleEmbeddedTags) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        tailscaleEmbeddedOutbound = try c.decodeIfPresent(Bool.self, forKey: .tailscaleEmbeddedOutbound) ?? true
 
         defaultViewMode = try c.decodeIfPresent(ViewMode.self, forKey: .defaultViewMode) ?? .list
         sidebarWidth = try c.decodeIfPresent(Double.self, forKey: .sidebarWidth) ?? Double(DesignTokens.sidebarDefaultWidth)
@@ -217,6 +403,8 @@ public struct UserSettings: Codable, Sendable {
         let decodedExpireMin = try c.decodeIfPresent(Int.self, forKey: .stashAutoExpireMinutes) ?? 30
         stashAutoExpireMinutes = max(0, min(1440, decodedExpireMin))
         stashSmartClassifyScope = try c.decodeIfPresent(StashClassifyScope.self, forKey: .stashSmartClassifyScope) ?? .systemFolders
+        pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
+        notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
     }
 
     public mutating func recordRecent(path: String, maxCount: Int = 12) {
@@ -317,6 +505,19 @@ public struct UserSettings: Codable, Sendable {
         folderSortPreferences.removeValue(forKey: Self.sortLocationKey(for: url))
     }
 
+    public mutating func rememberSSHUsername(_ username: String, forHostKey key: String, maxCount: Int = 128) {
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUser.isEmpty, !cleanKey.isEmpty else { return }
+        sshPreferredUsernames[cleanKey] = cleanUser
+        if sshPreferredUsernames.count > maxCount {
+            let overflow = sshPreferredUsernames.count - maxCount
+            for stale in sshPreferredUsernames.keys.sorted().prefix(overflow) where stale != cleanKey {
+                sshPreferredUsernames.removeValue(forKey: stale)
+            }
+        }
+    }
+
     public mutating func setPanePath(_ path: String, at index: Int) {
         guard index >= 0 && index < 4 else { return }
         while lastPanePaths.count <= index {
@@ -346,6 +547,10 @@ public enum SettingsStore {
 
     public static var defaultFileURL: URL {
         defaultDirectory.appendingPathComponent("settings.json")
+    }
+
+    public static var defaultPluginsDirectory: URL {
+        defaultDirectory.appendingPathComponent("Plugins", isDirectory: true)
     }
 
     public static func load(from url: URL = defaultFileURL) -> UserSettings {

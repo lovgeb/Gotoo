@@ -1,9 +1,9 @@
 import AppKit
 
 /// 底部暂存架（Stash Shelf）：
-/// - 支持 5 秒自动隐藏倒计时（鼠标悬停暂停，任意交互取消并固定展示）；
-/// - 30 分钟内内容以缩略图堆叠 +「最新文件名 等」紧凑呈现，支持整叠拖拽与展开明细；
-/// - 支持「智能归类」一键分类并移动到建议路径。
+/// - 精简为「智能归类 / 放入此处 / 更多」3 枚主按钮 + 中央堆叠文件摘要，释放横向空间；
+/// - 文件列表、智能归类、「放入此处」与「更多」均支持鼠标悬停智能（上/下）弹出交互面板；
+/// - 支持 5 秒自动隐藏倒计时（鼠标悬停在暂存条或任一悬浮面板内均保持暂停，任意交互取消并固定展示）。
 @MainActor
 public final class StashShelfView: NSView {
 
@@ -26,26 +26,19 @@ public final class StashShelfView: NSView {
     public var onToggleAutoStash: ((Bool) -> Void)?
     public var onSmartClassify: ((NSView) -> Void)?
     public var onOpenStackPopover: ((NSView) -> Void)?
+    public var onOpenPreferencesForStash: (() -> Void)?
+    public var onBuildFilesHoverController: (() -> NSViewController?)?
+    public var onRequestSmartClassifyHover: ((NSView, Bool, @escaping @MainActor (NSViewController) -> Void) -> Void)?
     public var onAutoHideTriggered: (() -> Void)?
     public var onUserInteraction: (() -> Void)?
 
     public private(set) var isAutoStashEnabled: Bool = false
     public private(set) var countdownState: AutoHideCountdownState = .inactive
+    public let hoverCoordinator = StashHoverCoordinator()
 
     private let cardContainer = BackgroundView(frame: .zero)
     private let titleLabel = GotooCenteredLabel(string: "暂存架", font: DesignTokens.fontSection(11))
-    private let autoStashBtn = GotooPillButton(
-        title: "自动收入",
-        symbol: "tray.and.arrow.down",
-        style: .neutral,
-        tooltip: "开启后，监控目录（默认下载）的新增文件会自动进入暂存架"
-    )
-    private let smartClassifyBtn = GotooPillButton(
-        title: "智能归类",
-        symbol: "wand.and.stars",
-        style: .accent,
-        tooltip: "智能分类暂存内容并移动到建议路径"
-    )
+    private let autoStashIndicator = StashAutoIndicatorView(frame: .zero)
     private let countdownBadge = StashCountdownBadgeView(frame: .zero)
     private let stackSummaryView = StashStackSummaryView(frame: .zero)
     private let emptyHint = GotooCenteredLabel(
@@ -53,18 +46,14 @@ public final class StashShelfView: NSView {
         font: DesignTokens.fontSmall(11)
     )
 
-    private let pasteClipBtn = GotooPillButton(title: "", symbol: "doc.on.clipboard", style: .neutral, compactIconOnly: true, tooltip: "粘贴剪贴板文件或图片到暂存架")
-    private let renameBtn = GotooPillButton(title: "", symbol: "textformat.abc", style: .neutral, compactIconOnly: true, tooltip: "批量重命名暂存项目")
-    private let hashBtn = GotooPillButton(title: "", symbol: "number.square", style: .neutral, compactIconOnly: true, tooltip: "计算首个暂存文件哈希值")
-    private let shareBtn = GotooPillButton(title: "", symbol: "square.and.arrow.up", style: .neutral, compactIconOnly: true, tooltip: "通过系统共享菜单发送暂存项目")
-    private let copyHereBtn = GotooPillButton(title: "复制到此处", symbol: "doc.on.doc", style: .neutral)
-    private let moveHereBtn = GotooPillButton(title: "移动到此处", symbol: "arrow.right.doc.on.clipboard", style: .neutral)
-    private let compressBtn = GotooPillButton(title: "打包", symbol: "archivebox", style: .neutral)
-    private let clearBtn = GotooPillButton(title: "清空", style: .ghost)
+    private let smartClassifyBtn = GotooPillButton(title: "智能归类", symbol: "wand.and.stars", style: .accent)
+    private let putHereBtn = GotooPillButton(title: "放入此处", symbol: "tray.and.arrow.up", style: .neutral)
+    private let moreBtn = GotooPillButton(title: "更多", symbol: "ellipsis.circle", style: .neutral)
 
     private var items: [StashItem] = []
     private var isDropHighlighted = false
     private var isMouseInsideShelf = false
+    private var lastReconciledTrigger: StashHoverTrigger?
     nonisolated(unsafe) private var countdownTask: Task<Void, Never>?
     public private(set) var typographyTier: TypographyTier = .standard
 
@@ -76,7 +65,7 @@ public final class StashShelfView: NSView {
         titleLabel.font = titleFont
         emptyHint.font = scale.metaFont
         let btnFont = DesignTokens.fontMedium(scale.metaSize)
-        for btn in [autoStashBtn, smartClassifyBtn, copyHereBtn, moveHereBtn, compressBtn, clearBtn, renameBtn, hashBtn, shareBtn, pasteClipBtn] {
+        for btn in [smartClassifyBtn, putHereBtn, moreBtn] {
             btn.font = btnFont
             btn.needsDisplay = true
         }
@@ -88,6 +77,18 @@ public final class StashShelfView: NSView {
     public var stackSummaryTitleForTesting: String { stackSummaryView.summaryTitleForTesting }
     public var countdownBadgeViewForTesting: NSView { countdownBadge }
     public var stackSummaryViewForTesting: NSView { stackSummaryView }
+    public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
+    public var activeHoverTriggerForTesting: StashHoverTrigger? { hoverCoordinator.activeTrigger }
+    public var activeHoverDirectionForTesting: StashHoverDirection? { hoverCoordinator.activeDirection }
+    public var visibleActionButtonTitlesForTesting: [String] {
+        [smartClassifyBtn, putHereBtn, moreBtn].filter { !$0.isHidden }.map(\.title)
+    }
+    public var putHereMenuItemsForTesting: [StashMenuActionItem] {
+        buildPutHereMenuSections().flatMap(\.items)
+    }
+    public var moreMenuItemsForTesting: [StashMenuActionItem] {
+        buildMoreMenuSections().flatMap(\.items)
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -95,6 +96,8 @@ public final class StashShelfView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     deinit {
         countdownTask?.cancel()
@@ -112,43 +115,114 @@ public final class StashShelfView: NSView {
         titleLabel.font = DesignTokens.fontSection(11)
         emptyHint.font = DesignTokens.fontSmall(11)
 
+        autoStashIndicator.isHidden = true
         countdownBadge.isHidden = true
         countdownBadge.toolTip = "将鼠标停留在暂存架可暂停自动隐藏，任意操作后固定显示"
 
         stackSummaryView.isHidden = true
+        stackSummaryView.onHoverChanged = { [weak self] hovered in
+            guard let self, !self.items.isEmpty else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .files,
+                anchor: self.stackSummaryView,
+                alignment: .leading,
+                isHovered: hovered
+            ) { [weak self] in
+                self?.makeFilesHoverController()
+            }
+        }
         stackSummaryView.onClick = { [weak self] anchor in
             guard let self else { return }
             self.recordUserAction()
-            self.onOpenStackPopover?(anchor)
+            if self.onBuildFilesHoverController != nil {
+                self.hoverCoordinator.handleTriggerClicked(
+                    trigger: .files,
+                    anchor: anchor,
+                    alignment: .leading
+                ) { [weak self] in
+                    self?.makeFilesHoverController()
+                }
+            } else {
+                self.onOpenStackPopover?(anchor)
+            }
         }
         stackSummaryView.onDragStarted = { [weak self] in
             self?.recordUserAction()
+            self?.dismissAllHoverPanels()
         }
 
-        for btn in [autoStashBtn, smartClassifyBtn, copyHereBtn, moveHereBtn, compressBtn, clearBtn, renameBtn, hashBtn, shareBtn, pasteClipBtn] {
+        for btn in [smartClassifyBtn, putHereBtn, moreBtn] {
             btn.font = DesignTokens.fontMedium(11)
             btn.cornerRadius = 6
-            let isCompact = (btn === pasteClipBtn || btn === renameBtn || btn === hashBtn || btn === shareBtn)
-            btn.horizontalPadding = isCompact ? 5 : ((btn === autoStashBtn || btn === smartClassifyBtn) ? 7 : 8)
+            btn.horizontalPadding = 7
             btn.verticalPadding = 3
-            btn.symbolPointSize = isCompact ? 11 : 10.5
+            btn.symbolPointSize = 10.5
+            btn.suppressesHoverTooltip = true
+            btn.tracksHoverWhenInactive = true
             btn.target = self
         }
-        autoStashBtn.action = #selector(actToggleAutoStash)
+
         smartClassifyBtn.action = #selector(actSmartClassify)
-        copyHereBtn.action = #selector(actCopyHere)
-        moveHereBtn.action = #selector(actMoveHere)
-        compressBtn.action = #selector(actCompress)
-        clearBtn.action = #selector(actClear)
-        pasteClipBtn.action = #selector(actPasteClipboard)
-        renameBtn.action = #selector(actRename)
-        hashBtn.action = #selector(actHash)
-        shareBtn.action = #selector(actShare)
+        smartClassifyBtn.onHoverChanged = { [weak self] hovered in
+            guard let self else { return }
+            if hovered && self.items.isEmpty { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .smartClassify,
+                anchor: self.smartClassifyBtn,
+                alignment: .trailing,
+                isHovered: hovered
+            ) { [weak self] in
+                self?.makeSmartClassifyHoverController(pinned: false)
+            }
+        }
+
+        putHereBtn.action = #selector(actPutHereClicked)
+        putHereBtn.onHoverChanged = { [weak self] hovered in
+            guard let self else { return }
+            if hovered && self.items.isEmpty { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .putHere,
+                anchor: self.putHereBtn,
+                alignment: .trailing,
+                isHovered: hovered
+            ) { [weak self] in
+                self?.makePutHereMenuController()
+            }
+        }
+
+        moreBtn.action = #selector(actMoreClicked)
+        moreBtn.onHoverChanged = { [weak self] hovered in
+            guard let self else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .more,
+                anchor: self.moreBtn,
+                alignment: .trailing,
+                isHovered: hovered
+            ) { [weak self] in
+                self?.makeMoreMenuController()
+            }
+        }
+
+        hoverCoordinator.registerTriggerView(stackSummaryView)
+        hoverCoordinator.registerTriggerView(smartClassifyBtn)
+        hoverCoordinator.registerTriggerView(putHereBtn)
+        hoverCoordinator.registerTriggerView(moreBtn)
+        hoverCoordinator.onActiveTriggerChanged = { [weak self] active in
+            guard let self else { return }
+            self.stackSummaryView.isHoverMenuOpen = (active == .files)
+            self.smartClassifyBtn.isToggledOn = (active == .smartClassify)
+            self.putHereBtn.isToggledOn = (active == .putHere)
+            self.moreBtn.isToggledOn = (active == .more)
+            if active != nil {
+                self.pauseCountdownIfRunning()
+            } else if !self.isMouseInsideShelf && !self.isPointerCurrentlyInsideShelf() {
+                self.resumeCountdownIfPaused()
+            }
+        }
 
         for v: NSView in [
-            titleLabel, autoStashBtn, countdownBadge, stackSummaryView, emptyHint,
-            pasteClipBtn, renameBtn, hashBtn, shareBtn,
-            smartClassifyBtn, copyHereBtn, moveHereBtn, compressBtn, clearBtn
+            titleLabel, autoStashIndicator, countdownBadge, stackSummaryView, emptyHint,
+            smartClassifyBtn, putHereBtn, moreBtn,
         ] {
             cardContainer.addSubview(v)
         }
@@ -163,7 +237,7 @@ public final class StashShelfView: NSView {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         ))
@@ -172,11 +246,131 @@ public final class StashShelfView: NSView {
     public override func mouseEntered(with event: NSEvent) {
         isMouseInsideShelf = true
         pauseCountdownIfRunning()
+        let pt = convert(event.locationInWindow, from: nil)
+        reconcileHoverTrigger(atLocalPoint: pt, immediateForTesting: false)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        reconcileHoverTrigger(atLocalPoint: pt, immediateForTesting: false)
     }
 
     public override func mouseExited(with event: NSEvent) {
         isMouseInsideShelf = false
-        resumeCountdownIfPaused()
+        if let prev = lastReconciledTrigger {
+            lastReconciledTrigger = nil
+            notifyTriggerHoverChanged(prev, hovered: false, immediateForTesting: false)
+        }
+        if !hoverCoordinator.isPanelVisible {
+            resumeCountdownIfPaused()
+        }
+    }
+
+    public func refreshHoverTrackingAfterReveal() {
+        lastReconciledTrigger = nil
+        refreshTriggerTrackingAreas()
+        reconcileCurrentPointerIfInsideWindow(immediateForTesting: false)
+    }
+
+    public func triggerCenterPointForTesting(_ trigger: StashHoverTrigger) -> NSPoint {
+        let target: NSView
+        switch trigger {
+        case .files: target = stackSummaryView
+        case .smartClassify: target = smartClassifyBtn
+        case .putHere: target = putHereBtn
+        case .more: target = moreBtn
+        }
+        return convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), from: target)
+    }
+
+    public func reconcileHoverAtLocalPointForTesting(_ pt: NSPoint, immediate: Bool = true) {
+        reconcileHoverTrigger(atLocalPoint: pt, immediateForTesting: immediate)
+    }
+
+    private func refreshTriggerTrackingAreas() {
+        updateTrackingAreas()
+        stackSummaryView.updateTrackingAreas()
+        smartClassifyBtn.updateTrackingAreas()
+        putHereBtn.updateTrackingAreas()
+        moreBtn.updateTrackingAreas()
+    }
+
+    private func reconcileCurrentPointerIfInsideWindow(immediateForTesting: Bool) {
+        guard !isHidden, let win = window, win.isVisible else { return }
+        let screenPt = NSEvent.mouseLocation
+        let winPt = win.convertPoint(fromScreen: screenPt)
+        let localPt = convert(winPt, from: nil)
+        if bounds.contains(localPt) {
+            lastReconciledTrigger = nil
+            reconcileHoverTrigger(atLocalPoint: localPt, immediateForTesting: immediateForTesting)
+        }
+    }
+
+    private func trigger(atLocalPoint pt: NSPoint) -> StashHoverTrigger? {
+        guard bounds.contains(pt) else { return nil }
+        let cardPt = convert(pt, to: cardContainer)
+        if !items.isEmpty && !stackSummaryView.isHidden && stackSummaryView.frame.contains(cardPt) {
+            return .files
+        }
+        if !items.isEmpty && !smartClassifyBtn.isHidden && smartClassifyBtn.isEnabled && smartClassifyBtn.frame.contains(cardPt) {
+            return .smartClassify
+        }
+        if !items.isEmpty && !putHereBtn.isHidden && putHereBtn.isEnabled && putHereBtn.frame.contains(cardPt) {
+            return .putHere
+        }
+        if !moreBtn.isHidden && moreBtn.isEnabled && moreBtn.frame.contains(cardPt) {
+            return .more
+        }
+        return nil
+    }
+
+    private func reconcileHoverTrigger(atLocalPoint pt: NSPoint, immediateForTesting: Bool) {
+        let nextTrigger = trigger(atLocalPoint: pt)
+        guard nextTrigger != lastReconciledTrigger else { return }
+        if let prev = lastReconciledTrigger {
+            notifyTriggerHoverChanged(prev, hovered: false, immediateForTesting: immediateForTesting)
+        }
+        lastReconciledTrigger = nextTrigger
+        if let next = nextTrigger {
+            notifyTriggerHoverChanged(next, hovered: true, immediateForTesting: immediateForTesting)
+        }
+    }
+
+    private func notifyTriggerHoverChanged(_ trigger: StashHoverTrigger, hovered: Bool, immediateForTesting: Bool) {
+        let anchor: NSView
+        let alignment: StashHoverHorizontalAlignment
+        let provider: @MainActor () -> NSViewController?
+
+        switch trigger {
+        case .files:
+            if hovered && items.isEmpty { return }
+            anchor = stackSummaryView
+            alignment = .leading
+            provider = { [weak self] in self?.makeFilesHoverController() }
+        case .smartClassify:
+            if hovered && items.isEmpty { return }
+            anchor = smartClassifyBtn
+            alignment = .trailing
+            provider = { [weak self] in self?.makeSmartClassifyHoverController(pinned: false) }
+        case .putHere:
+            if hovered && items.isEmpty { return }
+            anchor = putHereBtn
+            alignment = .trailing
+            provider = { [weak self] in self?.makePutHereMenuController() }
+        case .more:
+            anchor = moreBtn
+            alignment = .trailing
+            provider = { [weak self] in self?.makeMoreMenuController() }
+        }
+
+        hoverCoordinator.handleTriggerHoverChanged(
+            trigger: trigger,
+            anchor: anchor,
+            alignment: alignment,
+            isHovered: hovered,
+            immediateForTesting: immediateForTesting,
+            contentProvider: provider
+        )
     }
 
     // MARK: - 5 秒倒计时控制（悬停暂停 / 任意操作取消）
@@ -191,8 +385,8 @@ public final class StashShelfView: NSView {
             return
         }
 
-        if isPointerCurrentlyInsideShelf() {
-            isMouseInsideShelf = true
+        if isPointerCurrentlyInsideShelf() || hoverCoordinator.isPanelVisible {
+            isMouseInsideShelf = isPointerCurrentlyInsideShelf()
             countdownState = .paused(remaining: seconds, total: seconds)
             updateCountdownBadgePresentation()
         } else {
@@ -210,13 +404,22 @@ public final class StashShelfView: NSView {
         updateCountdownBadgePresentation()
     }
 
+    public func dismissAllHoverPanels() {
+        hoverCoordinator.dismiss()
+    }
+
     public func handleHoverChangedForTesting(isHovered: Bool) {
         isMouseInsideShelf = isHovered
         if isHovered {
             pauseCountdownIfRunning()
-        } else {
+        } else if !hoverCoordinator.isPanelVisible {
             resumeCountdownIfPaused()
         }
+    }
+
+    public func simulateHoverTriggerForTesting(_ trigger: StashHoverTrigger, hovered: Bool, immediate: Bool = true) {
+        hoverCoordinator.bypassAppActiveCheckForTesting = true
+        notifyTriggerHoverChanged(trigger, hovered: hovered, immediateForTesting: immediate)
     }
 
     public func advanceCountdownForTesting(by delta: TimeInterval) {
@@ -241,7 +444,17 @@ public final class StashShelfView: NSView {
 
     public func triggerOpenStackPopoverForTesting() {
         recordUserAction()
-        onOpenStackPopover?(stackSummaryView)
+        if onBuildFilesHoverController != nil {
+            hoverCoordinator.handleTriggerClicked(
+                trigger: .files,
+                anchor: stackSummaryView,
+                alignment: .leading
+            ) { [weak self] in
+                self?.makeFilesHoverController()
+            }
+        } else {
+            onOpenStackPopover?(stackSummaryView)
+        }
     }
 
     private func isPointerCurrentlyInsideShelf() -> Bool {
@@ -294,6 +507,7 @@ public final class StashShelfView: NSView {
         countdownTask = nil
         countdownState = .inactive
         updateCountdownBadgePresentation()
+        hoverCoordinator.dismiss()
         onAutoHideTriggered?()
     }
 
@@ -314,15 +528,219 @@ public final class StashShelfView: NSView {
         onUserInteraction?()
     }
 
+    // MARK: - 悬浮面板内容构建
+
+    private func makeFilesHoverController() -> NSViewController? {
+        guard !items.isEmpty else { return nil }
+        if let custom = onBuildFilesHoverController?() {
+            return custom
+        }
+        return StashItemsPopoverController(
+            items: items,
+            expireMinutes: AppState.shared.settings.stashAutoExpireMinutes,
+            onRemoveItem: { [weak self] id in
+                self?.recordUserAction()
+                self?.onRemoveItem?(id)
+            },
+            onRevealItem: { [weak self] _ in
+                guard let self else { return }
+                self.recordUserAction()
+                self.onOpenStackPopover?(self.stackSummaryView)
+            },
+            onBeginItemDrag: { [weak self] in
+                self?.recordUserAction()
+                self?.dismissAllHoverPanels()
+            },
+            onClearAll: { [weak self] in
+                self?.recordUserAction()
+                self?.onClear?()
+            },
+            onClose: { [weak self] in
+                self?.dismissAllHoverPanels()
+            }
+        )
+    }
+
+    private func makeSmartClassifyHoverController(pinned: Bool) -> NSViewController? {
+        guard !items.isEmpty else { return nil }
+        if let requester = onRequestSmartClassifyHover {
+            let loadingVC = StashHoverLoadingController(message: "正在分析智能归类建议…", symbol: "wand.and.stars")
+            requester(smartClassifyBtn, pinned) { [weak self] readyController in
+                self?.hoverCoordinator.replaceActiveContent(with: readyController, for: .smartClassify)
+            }
+            return loadingVC
+        }
+        return nil
+    }
+
+    private func makePutHereMenuController() -> NSViewController? {
+        guard !items.isEmpty else { return nil }
+        return StashHoverActionMenuController(
+            sections: buildPutHereMenuSections(),
+            width: 248,
+            footerHint: "↑↓ 选择 · ↵ 执行 · Esc 关闭",
+            onDismissRequested: { [weak self] in
+                self?.dismissAllHoverPanels()
+            }
+        )
+    }
+
+    private func makeMoreMenuController() -> NSViewController {
+        StashHoverActionMenuController(
+            sections: buildMoreMenuSections(),
+            width: 268,
+            footerHint: "↑↓ 选择 · ↵ 执行 · Esc 关闭",
+            onDismissRequested: { [weak self] in
+                self?.dismissAllHoverPanels()
+            }
+        )
+    }
+
+    private func buildPutHereMenuSections() -> [StashMenuActionSection] {
+        let hasItems = !items.isEmpty
+        let moveShortcut = AppState.shared.binding(for: .moveHere).displayString
+        return [
+            StashMenuActionSection(items: [
+                StashMenuActionItem(
+                    id: "stash.moveHere",
+                    title: "移动到此处",
+                    symbol: "arrow.right.doc.on.clipboard",
+                    shortcut: moveShortcut.isEmpty ? nil : moveShortcut,
+                    isEnabled: hasItems,
+                    action: { [weak self] in
+                        self?.actMoveHere()
+                    }
+                ),
+                StashMenuActionItem(
+                    id: "stash.copyHere",
+                    title: "复制到此处",
+                    symbol: "doc.on.doc",
+                    isEnabled: hasItems,
+                    action: { [weak self] in
+                        self?.actCopyHere()
+                    }
+                ),
+                StashMenuActionItem(
+                    id: "stash.compress",
+                    title: "打包为压缩包",
+                    symbol: "archivebox",
+                    isEnabled: hasItems,
+                    action: { [weak self] in
+                        self?.actCompress()
+                    }
+                ),
+            ])
+        ]
+    }
+
+    private func buildMoreMenuSections() -> [StashMenuActionSection] {
+        let hasItems = !items.isEmpty
+        let renameShortcut = AppState.shared.binding(for: .batchRename).displayString
+        let hashShortcut = AppState.shared.binding(for: .calcHash).displayString
+        return [
+            StashMenuActionSection(items: [
+                StashMenuActionItem(
+                    id: "stash.pasteClipboard",
+                    title: "从剪贴板收入",
+                    symbol: "doc.on.clipboard",
+                    isEnabled: true,
+                    action: { [weak self] in
+                        self?.actPasteClipboard()
+                    }
+                ),
+                StashMenuActionItem(
+                    id: "stash.autoStash",
+                    title: "自动收入新文件",
+                    symbol: "tray.and.arrow.down",
+                    badgeText: isAutoStashEnabled ? "已开启" : "已关闭",
+                    isToggledOn: isAutoStashEnabled,
+                    isEnabled: true,
+                    keepsOpenOnTrigger: true,
+                    action: { [weak self] in
+                        guard let self else { return }
+                        self.actToggleAutoStash()
+                        if self.hoverCoordinator.activeTrigger == .more,
+                           let menuVC = self.hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+                            menuVC.updateSections(self.buildMoreMenuSections())
+                        }
+                    }
+                ),
+            ]),
+            StashMenuActionSection(items: [
+                StashMenuActionItem(
+                    id: "stash.batchRename",
+                    title: "批量重命名…",
+                    symbol: "textformat.abc",
+                    shortcut: renameShortcut.isEmpty ? nil : renameShortcut,
+                    isEnabled: hasItems,
+                    action: { [weak self] in
+                        self?.actRename()
+                    }
+                ),
+                StashMenuActionItem(
+                    id: "stash.calcHash",
+                    title: "计算文件哈希值…",
+                    symbol: "number.square",
+                    shortcut: hashShortcut.isEmpty ? nil : hashShortcut,
+                    isEnabled: hasItems,
+                    action: { [weak self] in
+                        self?.actHash()
+                    }
+                ),
+                StashMenuActionItem(
+                    id: "stash.share",
+                    title: "系统共享…",
+                    symbol: "square.and.arrow.up",
+                    isEnabled: hasItems,
+                    keepsOpenOnTrigger: true,
+                    action: { [weak self] in
+                        guard let self else { return }
+                        self.dismissAllHoverPanels()
+                        self.actShare()
+                    }
+                ),
+            ]),
+            StashMenuActionSection(items: [
+                StashMenuActionItem(
+                    id: "stash.clear",
+                    title: "清空暂存架",
+                    symbol: "trash",
+                    isEnabled: hasItems,
+                    isDestructive: true,
+                    action: { [weak self] in
+                        self?.actClear()
+                    }
+                ),
+                StashMenuActionItem(
+                    id: "stash.preferences",
+                    title: "暂存架设置…",
+                    symbol: "gearshape",
+                    isEnabled: true,
+                    action: { [weak self] in
+                        self?.recordUserAction()
+                        self?.onOpenPreferencesForStash?()
+                    }
+                ),
+            ]),
+        ]
+    }
+
     // MARK: - 外观与状态同步
 
     public func setAutoStashEnabled(_ enabled: Bool) {
         isAutoStashEnabled = enabled
-        autoStashBtn.isToggledOn = enabled
-        autoStashBtn.toolTip = enabled
-            ? "已开启自动收入：监控目录（默认下载）的新增文件会自动进入暂存架（点击关闭）"
-            : "开启后，监控目录（默认下载）的新增文件会自动进入暂存架"
-        autoStashBtn.needsDisplay = true
+        autoStashIndicator.toolTip = enabled
+            ? "已开启自动收入：监控目录（默认下载）的新增文件会自动进入暂存架（可在「更多」中切换）"
+            : nil
+        needsLayout = true
+        if !isHidden && bounds.width > 0 {
+            layout()
+        }
+        autoStashIndicator.needsDisplay = true
+        if hoverCoordinator.activeTrigger == .more,
+           let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            menuVC.updateSections(buildMoreMenuSections())
+        }
     }
 
     public func triggerAutoStashToggleForTesting() {
@@ -330,12 +748,13 @@ public final class StashShelfView: NSView {
     }
 
     public func refreshShortcutTooltips() {
-        renameBtn.toolTip = GotooTooltipController.tooltipText("批量重命名暂存项目", action: .batchRename)
-        hashBtn.toolTip = GotooTooltipController.tooltipText("计算首个暂存文件哈希值", action: .calcHash)
-        moveHereBtn.toolTip = GotooTooltipController.tooltipText("移动到此处", action: .moveHere)
-        copyHereBtn.toolTip = "复制到此处"
-        compressBtn.toolTip = "打包暂存项目"
-        clearBtn.toolTip = "清空暂存架"
+        if hoverCoordinator.activeTrigger == .putHere,
+           let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            menuVC.updateSections(buildPutHereMenuSections())
+        } else if hoverCoordinator.activeTrigger == .more,
+                  let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            menuVC.updateSections(buildMoreMenuSections())
+        }
     }
 
     public func applyTheme() {
@@ -348,11 +767,13 @@ public final class StashShelfView: NSView {
         cardContainer.borderWidth = isDropHighlighted ? 1.8 : 0.75
         titleLabel.textColor = theme.inkSecondary
         emptyHint.textColor = theme.inkTertiary
+        autoStashIndicator.needsDisplay = true
         countdownBadge.needsDisplay = true
         stackSummaryView.needsDisplay = true
-        for btn in [autoStashBtn, smartClassifyBtn, copyHereBtn, moveHereBtn, compressBtn, clearBtn, pasteClipBtn, renameBtn, hashBtn, shareBtn] {
+        for btn in [smartClassifyBtn, putHereBtn, moreBtn] {
             btn.needsDisplay = true
         }
+        hoverCoordinator.applyTheme()
         needsDisplay = true
     }
 
@@ -365,17 +786,16 @@ public final class StashShelfView: NSView {
         let btnY = floor((h - 24) / 2)
         titleLabel.frame = NSRect(x: 12, y: btnY, width: 42, height: 24)
 
-        let showExpandedControls = w >= 520
-        autoStashBtn.isHidden = !showExpandedControls
-        smartClassifyBtn.isHidden = !showExpandedControls
-
-        var leftCursorX: CGFloat = 58
-        if showExpandedControls {
-            autoStashBtn.frame = NSRect(x: leftCursorX, y: btnY, width: 74, height: 24)
-            leftCursorX = autoStashBtn.frame.maxX + 6
+        var leftCursorX: CGFloat = 56
+        if isAutoStashEnabled {
+            autoStashIndicator.isHidden = false
+            autoStashIndicator.frame = NSRect(x: leftCursorX, y: floor((h - 14) / 2), width: 12, height: 14)
+            leftCursorX = autoStashIndicator.frame.maxX + 4
+        } else {
+            autoStashIndicator.isHidden = true
         }
 
-        if countdownState != .inactive && w >= 420 {
+        if countdownState != .inactive && w >= 380 {
             countdownBadge.isHidden = false
             countdownBadge.frame = NSRect(x: leftCursorX, y: floor((h - 22) / 2), width: 46, height: 22)
             leftCursorX = countdownBadge.frame.maxX + 6
@@ -383,47 +803,60 @@ public final class StashShelfView: NSView {
             countdownBadge.isHidden = true
         }
 
-        let secondaryButtons: [GotooPillButton] = [shareBtn, hashBtn, renameBtn, pasteClipBtn]
-        let showSecondary = w >= 820
-        for btn in secondaryButtons {
-            btn.isHidden = !showSecondary
+        let buttonSpecs: [(GotooPillButton, CGFloat)]
+        if w >= 500 {
+            smartClassifyBtn.compactIconOnly = false
+            smartClassifyBtn.title = "智能归类"
+            smartClassifyBtn.symbolName = "wand.and.stars"
+            putHereBtn.compactIconOnly = false
+            putHereBtn.title = "放入此处"
+            putHereBtn.symbolName = "tray.and.arrow.up"
+            moreBtn.compactIconOnly = false
+            moreBtn.title = "更多"
+            moreBtn.symbolName = "ellipsis.circle"
+            buttonSpecs = [
+                (moreBtn, 56),
+                (putHereBtn, 78),
+                (smartClassifyBtn, 78),
+            ]
+        } else if w >= 380 {
+            smartClassifyBtn.compactIconOnly = false
+            smartClassifyBtn.title = "智能归类"
+            smartClassifyBtn.symbolName = "wand.and.stars"
+            putHereBtn.compactIconOnly = false
+            putHereBtn.title = "放入此处"
+            putHereBtn.symbolName = "tray.and.arrow.up"
+            moreBtn.compactIconOnly = true
+            moreBtn.title = ""
+            moreBtn.symbolName = "ellipsis"
+            buttonSpecs = [
+                (moreBtn, 28),
+                (putHereBtn, 76),
+                (smartClassifyBtn, 76),
+            ]
+        } else {
+            smartClassifyBtn.compactIconOnly = true
+            smartClassifyBtn.title = ""
+            smartClassifyBtn.symbolName = "wand.and.stars"
+            putHereBtn.compactIconOnly = true
+            putHereBtn.title = ""
+            putHereBtn.symbolName = "tray.and.arrow.up"
+            moreBtn.compactIconOnly = true
+            moreBtn.title = ""
+            moreBtn.symbolName = "ellipsis"
+            buttonSpecs = [
+                (moreBtn, 28),
+                (putHereBtn, 28),
+                (smartClassifyBtn, 28),
+            ]
         }
 
         var rx = w - 10
-        var buttons: [(GotooPillButton, CGFloat)] = []
-        if showSecondary {
-            buttons = [
-                (clearBtn, 44),
-                (shareBtn, 26),
-                (hashBtn, 26),
-                (renameBtn, 32),
-                (compressBtn, 54),
-                (moveHereBtn, 86),
-                (copyHereBtn, 86),
-                (smartClassifyBtn, 78),
-                (pasteClipBtn, 26),
-            ]
-        } else if showExpandedControls {
-            buttons = [
-                (clearBtn, 44),
-                (compressBtn, 54),
-                (moveHereBtn, 86),
-                (copyHereBtn, 86),
-                (smartClassifyBtn, 78),
-            ]
-        } else {
-            buttons = [
-                (clearBtn, 46),
-                (compressBtn, 56),
-                (moveHereBtn, 90),
-                (copyHereBtn, 90),
-            ]
-        }
-
-        for (btn, bw) in buttons {
+        for (btn, bw) in buttonSpecs {
             rx -= bw
+            btn.isHidden = false
             btn.frame = NSRect(x: rx, y: btnY, width: bw, height: 24)
-            rx -= 5
+            rx -= 6
         }
 
         let contentX = leftCursorX + 2
@@ -441,22 +874,35 @@ public final class StashShelfView: NSView {
     }
 
     public func setItems(_ newItems: [StashItem]) {
+        let wasEmpty = items.isEmpty
         items = newItems
         let hasItems = !newItems.isEmpty
         smartClassifyBtn.isEnabled = hasItems
-        copyHereBtn.isEnabled = hasItems
-        moveHereBtn.isEnabled = hasItems
-        compressBtn.isEnabled = hasItems
-        renameBtn.isEnabled = hasItems
-        hashBtn.isEnabled = hasItems
-        shareBtn.isEnabled = hasItems
-        clearBtn.isEnabled = hasItems
-        pasteClipBtn.isEnabled = true
+        putHereBtn.isEnabled = hasItems
+        moreBtn.isEnabled = true
+
+        if !hasItems {
+            if let active = hoverCoordinator.activeTrigger,
+               active == .files || active == .putHere || active == .smartClassify {
+                hoverCoordinator.dismiss()
+            }
+        }
+        if hoverCoordinator.activeTrigger == .putHere,
+           let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            menuVC.updateSections(buildPutHereMenuSections())
+        } else if hoverCoordinator.activeTrigger == .more,
+                  let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            menuVC.updateSections(buildMoreMenuSections())
+        }
 
         stackSummaryView.setItems(newItems)
         needsLayout = true
         if !isHidden && bounds.width > 0 {
             layout()
+        }
+        refreshTriggerTrackingAreas()
+        if wasEmpty && hasItems && !isHidden {
+            reconcileCurrentPointerIfInsideWindow(immediateForTesting: false)
         }
     }
 
@@ -513,16 +959,49 @@ public final class StashShelfView: NSView {
 
     // MARK: - 按钮动作
 
+    @objc private func actSmartClassify() {
+        recordUserAction()
+        if onRequestSmartClassifyHover != nil {
+            hoverCoordinator.handleTriggerClicked(
+                trigger: .smartClassify,
+                anchor: smartClassifyBtn,
+                alignment: .trailing
+            ) { [weak self] in
+                self?.makeSmartClassifyHoverController(pinned: true)
+            }
+        } else {
+            onSmartClassify?(smartClassifyBtn)
+        }
+    }
+
+    @objc private func actPutHereClicked() {
+        guard !items.isEmpty else { return }
+        recordUserAction()
+        hoverCoordinator.handleTriggerClicked(
+            trigger: .putHere,
+            anchor: putHereBtn,
+            alignment: .trailing
+        ) { [weak self] in
+            self?.makePutHereMenuController()
+        }
+    }
+
+    @objc private func actMoreClicked() {
+        recordUserAction()
+        hoverCoordinator.handleTriggerClicked(
+            trigger: .more,
+            anchor: moreBtn,
+            alignment: .trailing
+        ) { [weak self] in
+            self?.makeMoreMenuController()
+        }
+    }
+
     @objc private func actToggleAutoStash() {
         recordUserAction()
         let next = !isAutoStashEnabled
         setAutoStashEnabled(next)
         onToggleAutoStash?(next)
-    }
-
-    @objc private func actSmartClassify() {
-        recordUserAction()
-        onSmartClassify?(smartClassifyBtn)
     }
 
     @objc private func actCopyHere() {
@@ -562,7 +1041,26 @@ public final class StashShelfView: NSView {
 
     @objc private func actShare() {
         recordUserAction()
-        onShare?(shareBtn)
+        onShare?(moreBtn)
+    }
+}
+
+// MARK: - 自动收入微状态圆点
+
+@MainActor
+private final class StashAutoIndicatorView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let dotSize: CGFloat = 6
+        let dotRect = NSRect(
+            x: round((bounds.midX - dotSize / 2.0) * 2) / 2,
+            y: round((bounds.midY - dotSize / 2.0) * 2) / 2,
+            width: dotSize,
+            height: dotSize
+        )
+        let path = NSBezierPath(ovalIn: dotRect)
+        theme.accent.setFill()
+        path.fill()
     }
 }
 
@@ -656,13 +1154,21 @@ private final class StashCountdownBadgeView: NSView {
     }
 }
 
-// MARK: - 缩略图堆叠 +「最新文件名 + 等」视图
+// MARK: - 缩略图堆叠 +「最新文件名 + 等」视图（支持悬停展开清单、整叠拖拽）
 
 @MainActor
 private final class StashStackSummaryView: NSView, NSDraggingSource {
 
     var onClick: ((NSView) -> Void)?
     var onDragStarted: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+    var isHoverMenuOpen: Bool = false {
+        didSet {
+            if isHoverMenuOpen != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
 
     private var items: [StashItem] = []
     private var thumbnailsByID: [String: NSImage] = [:]
@@ -682,6 +1188,8 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     func setItems(_ newItems: [StashItem]) {
         items = newItems
         let visibleSlice = Array(newItems.prefix(3))
@@ -691,10 +1199,6 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
                 ?? ThumbnailService.shared.immediateIcon(for: item.entry, size: 22)
         }
         thumbnailsByID = nextThumbs
-
-        let namesList = newItems.prefix(5).map(\.entry.name).joined(separator: "、")
-        let suffix = newItems.count > 5 ? " 等 \(newItems.count) 项" : ""
-        toolTip = newItems.isEmpty ? nil : "暂存架（30 分钟内有效）：\(namesList)\(suffix)\n点击查看清单，拖拽可整批移出"
 
         for item in visibleSlice {
             let itemID = item.id
@@ -721,11 +1225,22 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
         needsDisplay = true
+        onHoverChanged?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         needsDisplay = true
+        onHoverChanged?(false)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isHovered {
+            isHovered = false
+            needsDisplay = true
+            onHoverChanged?(false)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -735,9 +1250,10 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
         let cardRect = bounds.insetBy(dx: 0.5, dy: 2.5)
         let bgPath = NSBezierPath(roundedRect: cardRect, xRadius: 7, yRadius: 7)
-        (isHovered ? theme.controlHover : theme.surfaceRaised).setFill()
+        let activeHighlight = isHovered || isHoverMenuOpen
+        (isHoverMenuOpen ? theme.accentSoft.withAlphaComponent(theme.isDark ? 0.45 : 0.35) : (activeHighlight ? theme.controlHover : theme.surfaceRaised)).setFill()
         bgPath.fill()
-        theme.hairline.scalingAlpha(by: isHovered ? 1.0 : 0.75).setStroke()
+        (isHoverMenuOpen ? theme.accent.withAlphaComponent(0.45) : theme.hairline.scalingAlpha(by: activeHighlight ? 1.0 : 0.75)).setStroke()
         bgPath.lineWidth = 0.6
         bgPath.stroke()
 
@@ -759,8 +1275,11 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
             countPillW = cw + 12
         }
 
+        let chevronAreaW: CGFloat = 14
+        let chevronRightInset: CGFloat = 8
+        let chevronMinX = bounds.width - chevronRightInset - 12
         let textX = stackStartX + stackTotalW + 8
-        let trailingReserve: CGFloat = countPillW > 0 ? (countPillW + 14) : 10
+        let trailingReserve: CGFloat = chevronAreaW + chevronRightInset + (countPillW > 0 ? (countPillW + 8) : 4)
         let textW = max(36, bounds.width - textX - trailingReserve)
         let titlePara = NSMutableParagraphStyle()
         titlePara.lineBreakMode = .byTruncatingMiddle
@@ -781,7 +1300,7 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
 
         if let countBadgeText {
             let pillRect = NSRect(
-                x: bounds.width - countPillW - 8,
+                x: chevronMinX - 6 - countPillW,
                 y: round((textMidY - 9.0) * scale) / scale,
                 width: countPillW,
                 height: 18
@@ -798,6 +1317,18 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
                 backingScale: scale
             )
         }
+
+        let chevronTint = isHoverMenuOpen ? theme.accent : (isHovered ? theme.inkSecondary : theme.inkTertiary)
+        GotooSymbolMetrics.drawCenteredSymbol(
+            "chevron.up.chevron.down",
+            pointSize: 8.5,
+            weight: .semibold,
+            tint: chevronTint,
+            in: NSRect(x: chevronMinX, y: textMidY - 7, width: 12, height: 14),
+            accessibilityDescription: "悬停展开暂存架文件列表",
+            backingScale: scale,
+            isFlipped: isFlipped
+        )
 
         // 由旧到新绘制堆叠缩略图，使最新一项（index 0）居最顶层与最前方
         let thumbY = round((textMidY - thumbSize / 2.0) * scale) / scale

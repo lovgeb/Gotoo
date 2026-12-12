@@ -1,0 +1,684 @@
+import AppKit
+
+/// 终端命令记忆与历史检索浮层：支持输入中轻量候选（不抢焦）和 `⌃R` 历史模糊搜索（获取焦点）。
+@MainActor
+public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
+
+    public enum Mode: Equatable, Sendable {
+        case inlineSuggestions
+        case historySearch
+    }
+
+    public var onSelectSuggestion: ((TerminalCommandSuggestion, Bool) -> Void)?
+    public var onDeleteSuggestion: ((TerminalCommandSuggestion) -> Void)?
+    public var onQueryChanged: ((String, Bool) -> Void)?
+    public var onDismissRequested: ((Bool) -> Void)?
+
+    public private(set) var mode: Mode = .inlineSuggestions
+    public private(set) var suggestions: [TerminalCommandSuggestion] = []
+    public private(set) var selectedIndex: Int = 0
+    public private(set) var limitToCurrentScope: Bool = true
+    public var scopeDisplayLabel: String = "当前位置" {
+        didSet {
+            updateScopeButtonTitle()
+        }
+    }
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    private let shadowHost = ShadowCardHostView(frame: .zero)
+    private let cardContainer = InnerRimCardView(frame: .zero)
+    private let contentHost = FlippedPopupContainerView(frame: .zero)
+
+    private let searchHeader = FlippedPopupContainerView(frame: .zero)
+    let searchField = GotooCapsuleSearchField(frame: .zero)
+    let scopeButton = GotooPillButton(title: "当前位置", style: .neutral, tooltip: "切换搜索作用域 (Tab / ⌃R)")
+    private let headerHairline = HairlineView(frame: .zero)
+
+    private let listView = CompletionSuggestionListView(frame: .zero)
+    private let scrollView = GotooScrollView(frame: .zero)
+
+    private let footerHairline = HairlineView(frame: .zero)
+    private let footerView = CompletionFooterBarView(frame: .zero)
+
+    public var currentSuggestion: TerminalCommandSuggestion? {
+        suggestions[safe: selectedIndex]
+    }
+
+    public var searchQuery: String {
+        searchField.stringValue
+    }
+
+    public override var isFlipped: Bool { true }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = false
+
+        shadowHost.cornerRadius = DesignTokens.radiusPanel
+        shadowHost.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(shadowHost)
+
+        cardContainer.cornerRadius = DesignTokens.radiusPanel
+        cardContainer.translatesAutoresizingMaskIntoConstraints = false
+        shadowHost.addSubview(cardContainer)
+
+        contentHost.translatesAutoresizingMaskIntoConstraints = false
+        cardContainer.addSubview(contentHost)
+
+        searchHeader.wantsLayer = true
+        let searchCell = HistorySearchTextFieldCell(textCell: "")
+        searchCell.customEditor.onControlShortcut = { [weak self] event in
+            self?.handleControlShortcutEvent(event) ?? false
+        }
+        searchField.textField.cell = searchCell
+        searchField.textField.font = DesignTokens.fontSmall(12)
+        searchField.textField.maximumNumberOfLines = 1
+        searchField.placeholderString = "搜索终端命令历史…"
+        searchField.textField.delegate = self
+        searchField.onTextChanged = { [weak self] text in
+            guard let self else { return }
+            self.onQueryChanged?(text, self.limitToCurrentScope)
+        }
+
+        scopeButton.font = DesignTokens.fontMicro(10)
+        scopeButton.cornerRadius = 6
+        scopeButton.horizontalPadding = 7
+        scopeButton.verticalPadding = 2
+        scopeButton.target = self
+        scopeButton.action = #selector(toggleScopeClicked)
+
+        headerHairline.lineColor = AppState.shared.resolvedTheme.hairline
+
+        searchHeader.addSubview(searchField)
+        searchHeader.addSubview(scopeButton)
+        searchHeader.addSubview(headerHairline)
+
+        listView.onSelectRow = { [weak self] idx in
+            guard let self, let item = self.suggestions[safe: idx] else { return }
+            self.selectedIndex = idx
+            self.listView.selectedIndex = idx
+            self.onSelectSuggestion?(item, false)
+        }
+        listView.onDeleteRow = { [weak self] idx in
+            guard let self, let item = self.suggestions[safe: idx] else { return }
+            self.onDeleteSuggestion?(item)
+        }
+
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.documentView = listView
+
+        contentHost.addSubview(searchHeader)
+        contentHost.addSubview(scrollView)
+        contentHost.addSubview(footerHairline)
+        contentHost.addSubview(footerView)
+
+        NSLayoutConstraint.activate([
+            shadowHost.topAnchor.constraint(equalTo: topAnchor),
+            shadowHost.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shadowHost.trailingAnchor.constraint(equalTo: trailingAnchor),
+            shadowHost.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            cardContainer.topAnchor.constraint(equalTo: shadowHost.topAnchor),
+            cardContainer.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
+            cardContainer.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
+            cardContainer.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
+
+            contentHost.topAnchor.constraint(equalTo: cardContainer.topAnchor),
+            contentHost.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+        ])
+
+        applyTheme()
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        listView.typographyTier = tier
+        footerView.typographyTier = tier
+        listView.needsDisplay = true
+        footerView.needsDisplay = true
+        needsLayout = true
+    }
+
+    public func configure(
+        mode: Mode,
+        suggestions: [TerminalCommandSuggestion],
+        selectedIndex: Int = 0,
+        limitToCurrentScope: Bool = true,
+        scopeLabel: String? = nil
+    ) {
+        self.mode = mode
+        self.suggestions = suggestions
+        self.selectedIndex = suggestions.isEmpty ? 0 : max(0, min(suggestions.count - 1, selectedIndex))
+        self.limitToCurrentScope = limitToCurrentScope
+        if let scopeLabel {
+            self.scopeDisplayLabel = scopeLabel
+        }
+        updateScopeButtonTitle()
+
+        searchHeader.isHidden = (mode != .historySearch)
+        listView.mode = mode
+        listView.suggestions = suggestions
+        listView.selectedIndex = self.selectedIndex
+        footerView.mode = mode
+        footerView.needsDisplay = true
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        listView.needsDisplay = true
+        scrollSelectedRowIntoView()
+    }
+
+    public func beginHistorySearch(initialQuery: String = "", scopeLabel: String, limitToCurrentScope: Bool) {
+        self.limitToCurrentScope = limitToCurrentScope
+        self.scopeDisplayLabel = scopeLabel
+        searchField.stringValue = initialQuery
+        configure(
+            mode: .historySearch,
+            suggestions: suggestions,
+            selectedIndex: 0,
+            limitToCurrentScope: limitToCurrentScope,
+            scopeLabel: scopeLabel
+        )
+        window?.makeFirstResponder(searchField.textField)
+    }
+
+    public func moveSelection(delta: Int) {
+        guard !suggestions.isEmpty else { return }
+        let count = suggestions.count
+        selectedIndex = (selectedIndex + delta + count) % count
+        listView.selectedIndex = selectedIndex
+        listView.needsDisplay = true
+        scrollSelectedRowIntoView()
+    }
+
+    public func preferredHeight() -> CGFloat {
+        let rowH = listView.rowHeight
+        let maxVisible = (mode == .historySearch) ? 8 : 5
+        let visibleRows = max(1, min(maxVisible, suggestions.count))
+        let headerH: CGFloat = (mode == .historySearch) ? 38 : 0
+        let footerH: CGFloat = 22
+        let listPad: CGFloat = 6
+        return headerH + CGFloat(visibleRows) * rowH + listPad + footerH
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = NSColor.clear.cgColor
+        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.42 : 0.20
+        shadowHost.layer?.shadowRadius = 10
+        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        cardContainer.layer?.backgroundColor = theme.surfaceRaised.cgColor
+        cardContainer.layer?.borderWidth = 0.75
+        cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
+        cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
+
+        headerHairline.lineColor = theme.hairline
+        footerHairline.lineColor = theme.hairline
+        searchField.applyTheme()
+        scopeButton.needsDisplay = true
+        listView.needsDisplay = true
+        footerView.needsDisplay = true
+    }
+
+    private func updateScopeButtonTitle() {
+        scopeButton.title = limitToCurrentScope ? scopeDisplayLabel : "全部位置"
+        scopeButton.isToggledOn = limitToCurrentScope
+        needsLayout = true
+    }
+
+    @objc private func toggleScopeClicked() {
+        limitToCurrentScope.toggle()
+        updateScopeButtonTitle()
+        onQueryChanged?(searchField.stringValue, limitToCurrentScope)
+    }
+
+    func toggleScopeFromKeyboard() {
+        guard mode == .historySearch, !isHidden else { return }
+        toggleScopeClicked()
+    }
+
+    private func handleControlShortcutEvent(_ event: NSEvent) -> Bool {
+        guard mode == .historySearch, !isHidden else { return false }
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if mods == [.control] && chars == "r" {
+            if !event.isARepeat {
+                toggleScopeClicked()
+            }
+            return true
+        }
+        if mods == [.control] && chars == "n" {
+            moveSelection(delta: 1)
+            return true
+        }
+        if mods == [.control] && chars == "p" {
+            moveSelection(delta: -1)
+            return true
+        }
+        return false
+    }
+
+    private func scrollSelectedRowIntoView() {
+        guard !suggestions.isEmpty else { return }
+        let y = CGFloat(selectedIndex) * listView.rowHeight + 3
+        let rect = NSRect(x: 0, y: y, width: listView.bounds.width, height: listView.rowHeight)
+        listView.scrollToVisible(rect)
+    }
+
+    public override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        shadowHost.frame = bounds
+        cardContainer.frame = bounds
+        contentHost.frame = bounds
+        let footerH: CGFloat = 22
+        let headerH: CGFloat = (mode == .historySearch) ? 38 : 0
+
+        if mode == .historySearch {
+            searchHeader.frame = NSRect(x: 0, y: 0, width: w, height: headerH)
+            let scopeW = min(110, max(66, scopeButton.intrinsicContentSize.width))
+            scopeButton.frame = NSRect(x: w - 8 - scopeW, y: 7, width: scopeW, height: 24)
+            searchField.frame = NSRect(x: 8, y: 6, width: max(80, scopeButton.frame.minX - 14), height: 26)
+            headerHairline.frame = NSRect(x: 0, y: headerH - DesignTokens.strokeHairline, width: w, height: DesignTokens.strokeHairline)
+        } else {
+            searchHeader.frame = .zero
+        }
+
+        let listTop = headerH
+        let listH = max(24, h - headerH - footerH)
+        scrollView.frame = NSRect(x: 0, y: listTop, width: w, height: listH)
+
+        let docW = max(80, w)
+        let contentH = max(listH, CGFloat(max(1, suggestions.count)) * listView.rowHeight + 6)
+        listView.frame = NSRect(x: 0, y: 0, width: docW, height: contentH)
+
+        footerHairline.frame = NSRect(x: 0, y: h - footerH, width: w, height: DesignTokens.strokeHairline)
+        footerView.frame = NSRect(x: 0, y: h - footerH, width: w, height: footerH)
+    }
+
+    // MARK: - NSTextFieldDelegate (⌃R 搜索框键盘交互)
+
+    public func controlTextDidChange(_ obj: Notification) {
+        onQueryChanged?(searchField.stringValue, limitToCurrentScope)
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            moveSelection(delta: -1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            moveSelection(delta: 1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if let item = currentSuggestion {
+                let executeNow = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
+                onSelectSuggestion?(item, executeNow)
+            } else {
+                onDismissRequested?(true)
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            onDismissRequested?(true)
+            return true
+        }
+        if mode == .historySearch && (commandSelector == #selector(NSResponder.insertTab(_:)) || commandSelector == #selector(NSResponder.insertBacktab(_:))) {
+            toggleScopeClicked()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.deleteBackward(_:)) {
+            if searchField.stringValue.isEmpty, let item = currentSuggestion {
+                onDeleteSuggestion?(item)
+                return true
+            }
+            return false
+        }
+        return false
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleControlShortcutEvent(event) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+// MARK: - 搜索输入框自定义 FieldEditor（拦截 ⌃R / ⌃N / ⌃P，保持 @2x 垂直居中）
+
+@MainActor
+private final class HistorySearchFieldEditor: NSTextView {
+    var onControlShortcut: ((NSEvent) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        if onControlShortcut?(event) == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+@MainActor
+private final class HistorySearchTextFieldCell: NSTextFieldCell {
+    private var isEditingOrSelecting = false
+    lazy var customEditor: HistorySearchFieldEditor = {
+        let editor = HistorySearchFieldEditor(frame: .zero)
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    override var usesSingleLineMode: Bool {
+        get { false }
+        set {}
+    }
+
+    override init(textCell string: String) {
+        super.init(textCell: string)
+        configureDefaults()
+    }
+
+    required init(coder: NSCoder) {
+        super.init(coder: coder)
+        configureDefaults()
+    }
+
+    private func configureDefaults() {
+        isEditable = true
+        isSelectable = true
+        isBordered = false
+        drawsBackground = false
+        usesSingleLineMode = false
+        wraps = false
+        isScrollable = true
+        lineBreakMode = .byTruncatingTail
+    }
+
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        customEditor
+    }
+
+    private func lineHeight(forWidth width: CGFloat) -> CGFloat {
+        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
+    }
+
+    private func shiftedRect(for rect: NSRect, forEditor: Bool) -> NSRect {
+        let activeFont = font ?? DesignTokens.fontSmall(12)
+        let offset = forEditor
+            ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
+            : GotooTextMetrics.inputCellOpticalCenterOffsetFromTop(for: activeFont)
+        let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
+        let topY = forEditor ? max(rect.origin.y, rawTop) : rawTop
+        return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineHeight(forWidth: rect.width), rect.maxY - topY))
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let targetFrame = isEditingOrSelecting
+            ? cellFrame
+            : shiftedRect(for: cellFrame, forEditor: false)
+        super.drawInterior(withFrame: targetFrame, in: controlView)
+    }
+
+    override func select(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        start selStart: Int,
+        length selLength: Int
+    ) {
+        let centered = shiftedRect(for: super.drawingRect(forBounds: rect), forEditor: true)
+        isEditingOrSelecting = true
+        super.select(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        isEditingOrSelecting = false
+    }
+
+    override func edit(
+        withFrame rect: NSRect,
+        in controlView: NSView,
+        editor textObj: NSText,
+        delegate: Any?,
+        event: NSEvent?
+    ) {
+        let centered = shiftedRect(for: super.drawingRect(forBounds: rect), forEditor: true)
+        isEditingOrSelecting = true
+        super.edit(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, event: event)
+        isEditingOrSelecting = false
+    }
+}
+
+// MARK: - 候选列表与提示底栏自绘视图（严格遵循 @2x 光学居中）
+
+@MainActor
+private final class FlippedPopupContainerView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+private final class CompletionSuggestionListView: NSView {
+
+    var mode: TerminalCompletionPopupView.Mode = .inlineSuggestions
+    var suggestions: [TerminalCommandSuggestion] = []
+    var selectedIndex: Int = 0
+    var typographyTier: TypographyTier = .standard
+    var onSelectRow: ((Int) -> Void)?
+    var onDeleteRow: ((Int) -> Void)?
+
+    private var hoveredRow: Int?
+    private var hoveredDeleteRow: Int?
+
+    let rowHeight: CGFloat = 24
+    override var isFlipped: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let idx = rowIndex(at: pt)
+        let delIdx: Int? = (mode == .historySearch && idx != nil && deleteRect(forRow: idx!).contains(pt)) ? idx : nil
+        if idx != hoveredRow || delIdx != hoveredDeleteRow {
+            hoveredRow = idx
+            hoveredDeleteRow = delIdx
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredRow = nil
+        hoveredDeleteRow = nil
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let idx = rowIndex(at: pt) else { return }
+        if mode == .historySearch && deleteRect(forRow: idx).contains(pt) {
+            onDeleteRow?(idx)
+        } else {
+            onSelectRow?(idx)
+        }
+    }
+
+    private func rowIndex(at pt: NSPoint) -> Int? {
+        let idx = Int(floor((pt.y - 3) / rowHeight))
+        guard idx >= 0, idx < suggestions.count else { return nil }
+        return idx
+    }
+
+    private func deleteRect(forRow row: Int) -> NSRect {
+        let y = 3 + CGFloat(row) * rowHeight
+        return NSRect(x: bounds.width - 26, y: y + 3, width: 18, height: rowHeight - 6)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+
+        if suggestions.isEmpty {
+            let emptyFont = DesignTokens.fontSmall(11)
+            GotooTextMetrics.drawOpticallyCenteredText(
+                "暂无匹配的命令记忆",
+                attributes: [.font: emptyFont, .foregroundColor: theme.inkTertiary],
+                in: bounds,
+                alignment: .center,
+                isFlipped: true,
+                backingScale: scale
+            )
+            return
+        }
+
+        let cmdFont = DesignTokens.fontMonospace(typographyTier == .standard ? 11.5 : 10.5)
+        let metaFont = DesignTokens.fontMonoDigits(10)
+
+        for (idx, item) in suggestions.enumerated() {
+            let y = 3 + CGFloat(idx) * rowHeight
+            let rowRect = NSRect(x: 4, y: y, width: max(40, bounds.width - 8), height: rowHeight)
+            let isSelected = (idx == selectedIndex)
+            let isHovered = (idx == hoveredRow)
+
+            if isSelected {
+                theme.accentSoft.setFill()
+                NSBezierPath(roundedRect: rowRect, xRadius: 5, yRadius: 5).fill()
+            } else if isHovered {
+                theme.controlHover.setFill()
+                NSBezierPath(roundedRect: rowRect, xRadius: 5, yRadius: 5).fill()
+            }
+
+            let showDel = (mode == .historySearch) && (isSelected || isHovered)
+            let rightEdge = showDel ? (deleteRect(forRow: idx).minX - 4) : (rowRect.maxX - 8)
+            let countText = item.count > 1 ? "×\(item.count)" : ""
+            let metaReserve: CGFloat = countText.isEmpty ? 14 : 42
+            let textMaxW = max(40, rightEdge - (rowRect.minX + 24) - metaReserve)
+
+            let attrCmd = NSMutableAttributedString(
+                string: item.command,
+                attributes: [
+                    .font: cmdFont,
+                    .foregroundColor: isSelected ? theme.inkPrimary : theme.inkSecondary,
+                ]
+            )
+            for range in item.matchedRanges {
+                let nsRange = NSRange(range, in: item.command)
+                if nsRange.location != NSNotFound && nsRange.upperBound <= item.command.utf16.count {
+                    attrCmd.addAttribute(.foregroundColor, value: theme.accent, range: nsRange)
+                    attrCmd.addAttribute(.font, value: DesignTokens.fontMonospace(typographyTier == .standard ? 11.5 : 10.5, weight: .semibold), range: nsRange)
+                }
+            }
+
+            // 锚定命令文本的光学中线，再把图标和右侧频次对齐到同一 midY
+            let optOff = GotooTextMetrics.opticalCenterOffsetFromTop(for: cmdFont, text: item.command)
+            let cmdSize = (item.command as NSString).size(withAttributes: [.font: cmdFont])
+            let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
+            let topFromTop = align(rowRect.height / 2 - optOff)
+            let topY = align(rowRect.minY) + topFromTop
+            let renderedMidY = topY + optOff
+
+            let symbolName = item.scopeMatched ? "scope" : "clock.arrow.circlepath"
+            let symbolTint = item.scopeMatched ? theme.accent : theme.inkTertiary
+            GotooSymbolMetrics.drawCenteredSymbol(
+                symbolName,
+                pointSize: 10,
+                weight: .medium,
+                tint: symbolTint,
+                in: NSRect(x: rowRect.minX + 6, y: renderedMidY - rowRect.height / 2, width: 14, height: rowRect.height),
+                accessibilityDescription: nil,
+                backingScale: scale,
+                isFlipped: true
+            )
+
+            let p = NSMutableParagraphStyle()
+            p.lineBreakMode = .byTruncatingMiddle
+            attrCmd.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: attrCmd.length))
+            attrCmd.draw(
+                with: NSRect(x: rowRect.minX + 24, y: topY, width: textMaxW, height: cmdSize.height + 1),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            )
+
+            if !countText.isEmpty {
+                GotooTextMetrics.drawOpticallyCenteredText(
+                    countText,
+                    attributes: [.font: metaFont, .foregroundColor: theme.inkTertiary],
+                    in: NSRect(x: rightEdge - 36, y: rowRect.minY, width: 36, height: rowRect.height),
+                    alignment: .right,
+                    isFlipped: true,
+                    backingScale: scale
+                )
+            }
+
+            if showDel {
+                let dRect = deleteRect(forRow: idx)
+                let delHover = (hoveredDeleteRow == idx)
+                if delHover {
+                    theme.danger.withAlphaComponent(0.15).setFill()
+                    NSBezierPath(ovalIn: dRect).fill()
+                }
+                GotooSymbolMetrics.drawCenteredSymbol(
+                    "trash",
+                    pointSize: 9.5,
+                    weight: .medium,
+                    tint: delHover ? theme.danger : theme.inkTertiary,
+                    in: NSRect(x: dRect.minX, y: renderedMidY - rowRect.height / 2, width: dRect.width, height: rowRect.height),
+                    accessibilityDescription: "删除该命令记忆",
+                    backingScale: scale,
+                    isFlipped: true
+                )
+            }
+        }
+    }
+}
+
+@MainActor
+private final class CompletionFooterBarView: NSView {
+    var mode: TerminalCompletionPopupView.Mode = .inlineSuggestions
+    var typographyTier: TypographyTier = .standard
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let text: String
+        switch mode {
+        case .inlineSuggestions:
+            text = "→ 补全 · ⌥→ 逐词 · ⌃N/P 切换 · ⌥↵ 执行 · Esc 隐藏"
+        case .historySearch:
+            text = "Tab 切换范围 · ↑↓ 选择 · ↵ 写入 · ⇧↵ 执行 · Esc 关闭"
+        }
+        let font = DesignTokens.fontMicro(typographyTier == .standard ? 9.5 : 9.0)
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        GotooTextMetrics.drawOpticallyCenteredText(
+            text,
+            attributes: [.font: font, .foregroundColor: theme.inkTertiary, .paragraphStyle: p],
+            in: NSRect(x: 8, y: 0, width: max(20, bounds.width - 16), height: bounds.height),
+            alignment: .left,
+            isFlipped: true,
+            backingScale: scale
+        )
+    }
+}

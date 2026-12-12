@@ -231,4 +231,75 @@ public enum TerminalService {
             }
         }
     }
+
+    @MainActor
+    public static func launchExternalSSH(
+        spec: SSHProcessSpec,
+        settings: UserSettings,
+        forceAppPath: String? = nil
+    ) -> Result<String, FileOpError> {
+        let fm = FileManager.default
+        let resolvedAppPath: String
+        if let forceAppPath {
+            let expanded = (forceAppPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            resolvedAppPath = fm.fileExists(atPath: expanded) ? expanded : systemDefaultTerminalPath
+        } else {
+            let expanded = (settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            resolvedAppPath = (!expanded.isEmpty && fm.fileExists(atPath: expanded)) ? expanded : systemDefaultTerminalPath
+        }
+
+        let appURL = URL(fileURLWithPath: resolvedAppPath)
+        let lowerName = appURL.lastPathComponent.lowercased()
+        let displayName = displayNameForApp(at: resolvedAppPath)
+        let homeDir = fm.homeDirectoryForCurrentUser
+
+        if lowerName.contains("alacritty") {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-na", resolvedAppPath, "--args", "-e", spec.executable] + spec.arguments
+            process.currentDirectoryURL = homeDir
+            try? process.run()
+            return .success("已在 \(displayName) 中启动 SSH：\(spec.displayTitle)")
+        }
+
+        if lowerName.contains("kitty") {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-na", resolvedAppPath, "--args", spec.executable] + spec.arguments
+            process.currentDirectoryURL = homeDir
+            try? process.run()
+            return .success("已在 \(displayName) 中启动 SSH：\(spec.displayTitle)")
+        }
+
+        if lowerName.contains("wezterm") {
+            let cliURL = appURL.appendingPathComponent("Contents/MacOS/wezterm")
+            if fm.isExecutableFile(atPath: cliURL.path) {
+                let process = Process()
+                process.executableURL = cliURL
+                process.arguments = ["start", "--", spec.executable] + spec.arguments
+                process.currentDirectoryURL = homeDir
+                try? process.run()
+                return .success("已在 \(displayName) 中启动 SSH：\(spec.displayTitle)")
+            }
+        }
+
+        // 通用可靠方案：生成独立 0700 .command 引导脚本交由目标终端应用打开，无 AppleScript 权限阻塞
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("GotooSSHLaunch", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let scriptURL = tmpDir.appendingPathComponent("ssh-\(UUID().uuidString.prefix(8)).command")
+            let content = """
+            #!/bin/zsh
+            clear
+            exec \(spec.externalCommandLine)
+            """
+            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+            let cfg = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.open([scriptURL], withApplicationAt: appURL, configuration: cfg)
+            return .success("已在 \(displayName) 中打开 SSH：\(spec.displayTitle)")
+        } catch {
+            return .failure(FileOpError(message: "外部终端启动 SSH 失败：\(error.localizedDescription)"))
+        }
+    }
 }

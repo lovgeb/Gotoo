@@ -997,13 +997,11 @@ struct ComprehensiveOptimizationTests {
             Issue.record("Expected checkmark and text ink clusters in GotooCheckBox")
         }
 
-        // 6. StashShelfView action buttons, countdown badge, and composite full-row @2x optical centering
+        // 6. StashShelfView consolidated action buttons, countdown badge, hover menu rows, and composite full-row @2x optical centering
         for (title, sym, style, pad, w) in [
-            ("自动收入", "tray.and.arrow.down", GotooPillButton.Style.neutral, CGFloat(7), CGFloat(74)),
             ("智能归类", "wand.and.stars", GotooPillButton.Style.accent, CGFloat(7), CGFloat(78)),
-            ("复制到此处", "doc.on.doc", GotooPillButton.Style.neutral, CGFloat(8), CGFloat(86)),
-            ("移动到此处", "arrow.right.doc.on.clipboard", GotooPillButton.Style.neutral, CGFloat(8), CGFloat(86)),
-            ("打包", "archivebox", GotooPillButton.Style.neutral, CGFloat(8), CGFloat(54)),
+            ("放入此处", "tray.and.arrow.up", GotooPillButton.Style.neutral, CGFloat(7), CGFloat(78)),
+            ("更多", "ellipsis.circle", GotooPillButton.Style.neutral, CGFloat(7), CGFloat(56)),
         ] {
             let stashBtn = GotooPillButton(title: title, symbol: sym, style: style)
             stashBtn.font = DesignTokens.fontMedium(11)
@@ -1014,6 +1012,64 @@ struct ComprehensiveOptimizationTests {
             stashBtn.frame = NSRect(x: 0, y: 0, width: w, height: 24)
             stashBtn.layoutSubtreeIfNeeded()
             try assertPillButtonAligned(stashBtn)
+        }
+
+        // StashHoverActionRowView @2x icon-text & shortcut optical centering <= 0.5px
+        for rowItem in [
+            StashMenuActionItem(id: "t1", title: "移动到此处", symbol: "arrow.right.doc.on.clipboard", shortcut: "⌥⌘V", action: {}),
+            StashMenuActionItem(id: "t2", title: "自动收入新文件", symbol: "tray.and.arrow.down", badgeText: "已开启", isToggledOn: true, action: {}),
+            StashMenuActionItem(id: "t3", title: "清空暂存架", symbol: "trash", isDestructive: true, action: {}),
+        ] {
+            let row = StashHoverActionRowView(item: rowItem)
+            row.frame = NSRect(x: 0, y: 0, width: 268, height: StashHoverActionRowView.rowHeight)
+            row.layoutSubtreeIfNeeded()
+            let rowRep = try renderComposite2x(row)
+            let bgPt = (10, rowRep.pixelsHigh / 2)
+            let iconReg = try analyzeRegion(in: rowRep, minX: 20, maxX: 64, xInset: 0, yPad: 10, bgSamplePoint: bgPt)
+            let titleReg = try analyzeRegion(in: rowRep, minX: 66, maxX: 340, xInset: 0, yPad: 10, bgSamplePoint: bgPt)
+            if let iconBox = iconReg.clusters.first, let titleBox = mergeTextClusters(titleReg.clusters) {
+                let iconMidY = Double(iconBox.minY + iconBox.maxY) / 2.0
+                let titleMidY = Double(titleBox.minY + titleBox.maxY) / 2.0
+                #expect(abs(iconMidY - titleMidY) <= 0.5)
+                if rowItem.shortcut != nil {
+                    let scReg = try analyzeRegion(in: rowRep, minX: 380, maxX: 520, xInset: 0, yPad: 10, bgSamplePoint: bgPt)
+                    if let scBox = mergeTextClusters(scReg.clusters) {
+                        let scMidY = Double(scBox.minY + scBox.maxY) / 2.0
+                        #expect(abs(scMidY - titleMidY) <= 0.5)
+                    } else {
+                        Issue.record("Expected shortcut ink clusters in StashHoverActionRowView")
+                    }
+                }
+            } else {
+                Issue.record("Expected icon and title ink clusters in StashHoverActionRowView for \(rowItem.id)")
+            }
+        }
+
+        // StashStackSummaryView @2x title + trailing chevron optical centering <= 0.5px
+        let summaryDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-summary-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: summaryDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: summaryDir) }
+        let sf1 = summaryDir.appendingPathComponent("first.txt")
+        let sf2 = summaryDir.appendingPathComponent("second.pdf")
+        try Data("1".utf8).write(to: sf1)
+        try Data("2".utf8).write(to: sf2)
+        let summaryShelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
+        summaryShelf.setEntries([FileService.makeEntry(for: sf1), FileService.makeEntry(for: sf2)])
+        summaryShelf.layoutSubtreeIfNeeded()
+        let summaryView = summaryShelf.stackSummaryViewForTesting
+        summaryView.layoutSubtreeIfNeeded()
+        let summaryRep = try renderComposite2x(summaryView)
+        let sBgPt = (Int(summaryView.bounds.width), summaryRep.pixelsHigh / 2)
+        let chevMinX = Int(round((summaryView.bounds.width - 22) * 2))
+        let chevMaxX = Int(round((summaryView.bounds.width - 6) * 2))
+        let sumTitleReg = try analyzeRegion(in: summaryRep, minX: 80, maxX: 520, xInset: 0, yPad: 12, bgSamplePoint: sBgPt)
+        let sumChevReg = try analyzeRegion(in: summaryRep, minX: chevMinX, maxX: chevMaxX, xInset: 0, yPad: 12, bgSamplePoint: sBgPt)
+        if let stBox = mergeTextClusters(sumTitleReg.clusters), let scvBox = sumChevReg.clusters.first {
+            let stMidY = Double(stBox.minY + stBox.maxY) / 2.0
+            let scvMidY = Double(scvBox.minY + scvBox.maxY) / 2.0
+            #expect(abs(scvMidY - stMidY) <= 0.5)
+        } else {
+            Issue.record("Expected title and chevron ink clusters in StashStackSummaryView")
         }
 
         let shelfForCountdown = StashShelfView(frame: NSRect(x: 0, y: 0, width: 920, height: 56))
@@ -1060,7 +1116,7 @@ struct ComprehensiveOptimizationTests {
                     shelfMids.append(Double(merged.minY + merged.maxY) / 2.0)
                 }
             }
-            #expect(shelfMids.count >= 6)
+            #expect(shelfMids.count >= 5)
             if let lo = shelfMids.min(), let hi = shelfMids.max() {
                 #expect((hi - lo) <= 1.0)
             }
@@ -2202,5 +2258,694 @@ struct ComprehensiveOptimizationTests {
         #expect(abs(scIcon.midY - scLiveTxt.midY) <= 1.0)
 
         _ = scOrigin
+    }
+
+    @MainActor
+    @Test("TerminalSessionTabBarView and TerminalCompletionPopupView preserve Retina 2x optical alignment")
+    func terminalTabBarAndCompletionPopupOpticalAlignment2x() throws {
+        func renderComposite2x(_ root: NSView, bgColor: NSColor) throws -> NSBitmapImageRep {
+            let size = root.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+
+            func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
+                guard !view.isHidden, view.bounds.width > 0, view.bounds.height > 0 else { return }
+                cg.saveGState()
+                let f = view.frame
+                let topY = parentFlipped ? f.origin.y : (parentH - f.maxY)
+                cg.translateBy(x: f.origin.x, y: topY)
+
+                cg.saveGState()
+                if !view.isFlipped {
+                    cg.translateBy(x: 0, y: f.height)
+                    cg.scaleBy(x: 1, y: -1)
+                }
+                let prevCtx = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: view.isFlipped)
+                view.draw(view.bounds)
+                NSGraphicsContext.current = prevCtx
+                cg.restoreGState()
+
+                for sub in view.subviews {
+                    drawNode(sub, in: cg, parentFlipped: view.isFlipped, parentH: view.bounds.height)
+                }
+                cg.restoreGState()
+            }
+
+            NSGraphicsContext.saveGraphicsState()
+            let ctx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = ctx.cgContext
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            bgColor.setFill()
+            root.bounds.fill()
+            for sub in root.subviews {
+                drawNode(sub, in: cg, parentFlipped: root.isFlipped, parentH: root.bounds.height)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (minY: Double, maxY: Double, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var lo = Int.max
+            var hi = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 90 && data[off + 3] > 60 {
+                        lo = min(lo, y)
+                        hi = max(hi, y)
+                    }
+                }
+            }
+            #expect(lo <= hi)
+            return (Double(lo), Double(hi), Double(lo + hi) / 2.0)
+        }
+
+        // 1. TerminalSessionTabBarView @2x (340pt 窄宽度：本地标签 + SSH 标签 + 新增按钮)
+        let tabBar = TerminalSessionTabBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        let id1 = UUID()
+        let id2 = UUID()
+        tabBar.updateSessions([
+            TerminalSessionTabItem(id: id1, title: "Gotoo", symbolName: "terminal", isRunning: true, isRemote: false),
+            TerminalSessionTabItem(id: id2, title: "prod-gpu", symbolName: "bolt.horizontal.circle", isRunning: true, isRemote: true),
+        ], activeID: id1)
+        tabBar.layoutSubtreeIfNeeded()
+        #expect(tabBar.subviews.allSatisfy { $0.frame.maxX <= 340.5 })
+
+        let theme = AppState.shared.resolvedTheme
+        let tabRep = try renderComposite2x(tabBar, bgColor: theme.surfaceBackground)
+        // 验证 "+" 按钮图标与第一枚标签处于同一水平光学中线 (<= 1.5px)
+        let firstChip = try #require(tabBar.subviews.first { $0.frame.width > 40 && $0.frame.height >= 18 })
+        let addBtn = try #require(tabBar.subviews.compactMap { $0 as? IconToolButton }.first)
+        let chipContent = try span2x(
+            in: tabRep,
+            xMinPt: firstChip.frame.minX + 10,
+            xMaxPt: firstChip.frame.maxX - 20,
+            yMinPt: 6,
+            yMaxPt: 20,
+            bgPt: NSPoint(x: firstChip.frame.minX + 4, y: 13)
+        )
+        let addIcon = try span2x(
+            in: tabRep,
+            xMinPt: addBtn.frame.minX + 2,
+            xMaxPt: addBtn.frame.maxX - 2,
+            yMinPt: 5,
+            yMaxPt: 21,
+            bgPt: NSPoint(x: addBtn.frame.minX - 2, y: 13)
+        )
+        #expect(abs(chipContent.midY - addIcon.midY) <= 1.5)
+
+        // 2. TerminalCompletionPopupView (.inlineSuggestions) @2x 光学居中与底栏提示文本渲染
+        let popup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 340, height: 120))
+        let suggestion = TerminalCommandSuggestion(
+            command: "swift test --filter TerminalEnhancedTests",
+            ghostSuffix: "test --filter TerminalEnhancedTests",
+            score: 120,
+            count: 8,
+            lastUsedAt: Date(),
+            scopeMatched: true,
+            source: .gotoo,
+            matchedRanges: []
+        )
+        popup.configure(mode: .inlineSuggestions, suggestions: [suggestion], selectedIndex: 0)
+        popup.frame = NSRect(x: 0, y: 0, width: 340, height: popup.preferredHeight())
+        popup.layoutSubtreeIfNeeded()
+        let popRep = try renderComposite2x(popup, bgColor: theme.surfaceRaised)
+        // 首行（y 3..27）左侧图标与命令文字的垂直光学中线对齐 <= 1.0px
+        let rowIcon = try span2x(in: popRep, xMinPt: 8, xMaxPt: 24, yMinPt: 5, yMaxPt: 25, bgPt: NSPoint(x: 2, y: 2))
+        let rowText = try span2x(in: popRep, xMinPt: 26, xMaxPt: 260, yMinPt: 5, yMaxPt: 25, bgPt: NSPoint(x: 2, y: 2))
+        #expect(abs(rowIcon.midY - rowText.midY) <= 1.0)
+    }
+
+    @MainActor
+    @Test("TerminalCompletionPopupView historySearch, SSHQuickConnectWindowController form rows, and terminal dynamic tooltips preserve Retina 2x alignment")
+    func terminalHistorySearchQuickConnectAndTooltipsRetina2x() throws {
+        func makeExact2xRep(for view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (minX: Double, maxX: Double, minY: Double, maxY: Double, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var loX = Int.max
+            var hiX = Int.min
+            var loY = Int.max
+            var hiY = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 80 && data[off + 3] > 60 {
+                        loX = min(loX, x)
+                        hiX = max(hiX, x)
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+            }
+            #expect(loY <= hiY)
+            return (Double(loX), Double(hiX), Double(loY), Double(hiY), Double(loY + hiY) / 2.0)
+        }
+
+        // 1. TerminalCompletionPopupView (.historySearch) @2x: searchField + scopeButton row alignment & result row icon/text alignment
+        let popup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 340, height: 140))
+        let historySuggestion = TerminalCommandSuggestion(
+            command: "swift test --filter TerminalEnhancedTests",
+            ghostSuffix: "",
+            score: 140,
+            count: 8,
+            lastUsedAt: Date(),
+            scopeMatched: true,
+            source: .gotoo,
+            matchedRanges: []
+        )
+        popup.configure(
+            mode: .historySearch,
+            suggestions: [historySuggestion],
+            selectedIndex: 0,
+            limitToCurrentScope: true,
+            scopeLabel: "Gotoo"
+        )
+        popup.searchField.stringValue = "swift"
+        popup.frame = NSRect(x: 0, y: 0, width: 340, height: popup.preferredHeight())
+
+        let popHost = BackgroundView(frame: popup.bounds)
+        popHost.backgroundColor = AppState.shared.resolvedTheme.surfaceRaised
+        popHost.addSubview(popup)
+        let popWin = NSWindow(contentRect: popHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        popWin.contentView = popHost
+        popHost.layoutSubtreeIfNeeded()
+        popup.layoutSubtreeIfNeeded()
+
+        let popRep = try makeExact2xRep(for: popHost)
+        let sfFrame = popup.convert(popup.searchField.bounds, from: popup.searchField)
+        let sbFrame = popup.convert(popup.scopeButton.bounds, from: popup.scopeButton)
+
+        // Header row must sit at the top of popup (y < 38pt) and search icon / text / scope button share horizontal optical midline <= 1.0px (0.5pt)
+        #expect(sfFrame.minY < 20)
+        #expect(sbFrame.minY < 20)
+        let sfIcon = try span2x(
+            in: popRep,
+            xMinPt: sfFrame.minX + 7,
+            xMaxPt: sfFrame.minX + 24,
+            yMinPt: sfFrame.minY + 4,
+            yMaxPt: sfFrame.maxY - 4,
+            bgPt: NSPoint(x: sfFrame.minX + 4, y: sfFrame.midY)
+        )
+        let sfText = try span2x(
+            in: popRep,
+            xMinPt: sfFrame.minX + 27,
+            xMaxPt: sfFrame.maxX - 28,
+            yMinPt: sfFrame.minY + 4,
+            yMaxPt: sfFrame.maxY - 4,
+            bgPt: NSPoint(x: sfFrame.minX + 26, y: sfFrame.midY)
+        )
+        let sbText = try span2x(
+            in: popRep,
+            xMinPt: sbFrame.minX + 4,
+            xMaxPt: sbFrame.maxX - 4,
+            yMinPt: sbFrame.minY + 4,
+            yMaxPt: sbFrame.maxY - 4,
+            bgPt: NSPoint(x: sbFrame.minX + 3, y: sbFrame.midY)
+        )
+        #expect(abs(sfIcon.midY - sfText.midY) <= 1.0)
+        #expect(abs(sfText.midY - sbText.midY) <= 1.0)
+
+        // Scope button horizontal symmetry <= 2px
+        let sbLeftMargin = sbText.minX - Double(sbFrame.minX * 2)
+        let sbRightMargin = Double(sbFrame.maxX * 2 - 1) - sbText.maxX
+        #expect(abs(sbLeftMargin - sbRightMargin) <= 2.0)
+
+        // History result row (header 38pt + 3pt top pad .. +24pt): icon vs command text <= 0.5px
+        let rowIcon = try span2x(
+            in: popRep,
+            xMinPt: 8,
+            xMaxPt: 25,
+            yMinPt: 43,
+            yMaxPt: 63,
+            bgPt: NSPoint(x: 6, y: 53)
+        )
+        let rowText = try span2x(
+            in: popRep,
+            xMinPt: 27,
+            xMaxPt: 250,
+            yMinPt: 43,
+            yMaxPt: 63,
+            bgPt: NSPoint(x: 6, y: 53)
+        )
+        #expect(abs(rowIcon.midY - rowText.midY) <= 0.5)
+
+        // 2. SSHQuickConnectWindowController @2x: form row labels vs GotooCapsuleTextField text <= 1.0px & button shortcut tooltips
+        let wc = SSHQuickConnectWindowController()
+        defer { wc.window?.orderOut(nil) }
+        wc.targetField.stringValue = "ProdH0"
+        wc.portField.stringValue = "2222"
+        wc.jumpField.stringValue = "GateH0"
+        wc.remotePathField.stringValue = "PathH0"
+
+        let qcContent = try #require(wc.window?.contentView)
+        qcContent.layoutSubtreeIfNeeded()
+        let qcRep = try makeExact2xRep(for: qcContent)
+        let qcH = qcContent.bounds.height
+
+        for (label, control) in wc.formRowViews where control is GotooCapsuleTextField {
+            let lblTop = qcH - label.frame.maxY
+            let lblBot = qcH - label.frame.minY
+            let ctlTop = qcH - control.frame.maxY
+            let ctlBot = qcH - control.frame.minY
+
+            let lblSpan = try span2x(
+                in: qcRep,
+                xMinPt: label.frame.minX + 2,
+                xMaxPt: label.frame.maxX - 2,
+                yMinPt: lblTop + 4,
+                yMaxPt: lblBot - 4,
+                bgPt: NSPoint(x: label.frame.minX + 1, y: (lblTop + lblBot) / 2)
+            )
+            let ctlSpan = try span2x(
+                in: qcRep,
+                xMinPt: control.frame.minX + 8,
+                xMaxPt: control.frame.maxX - 8,
+                yMinPt: ctlTop + 4,
+                yMaxPt: ctlBot - 4,
+                bgPt: NSPoint(x: control.frame.maxX - 5, y: (ctlTop + ctlBot) / 2)
+            )
+            #expect(abs(lblSpan.midY - ctlSpan.midY) <= 1.0)
+        }
+
+        #expect((wc.cancelBtn.toolTip ?? "").contains("Esc"))
+        #expect((wc.extBtn.toolTip ?? "").isEmpty == false)
+        #expect((wc.embBtn.toolTip ?? "").contains("↵"))
+
+        // 3. Dynamic ShortcutRegistry bindings propagate to TerminalSessionTabBarView & EmbeddedTerminalPanelView tooltips and menus
+        let state = AppState.shared
+        let origShortcuts = state.settings.customShortcuts
+        defer {
+            state.updateSettings { $0.customShortcuts = origShortcuts }
+        }
+        state.setShortcut(KeyBinding(key: "n", modifiers: [.control, .option]), for: .newTerminalSession)
+        state.setShortcut(KeyBinding(key: "w", modifiers: [.control, .option]), for: .closeTerminalSession)
+        state.setShortcut(KeyBinding(key: "s", modifiers: [.control, .option]), for: .sshQuickConnect)
+
+        let tabBar = TerminalSessionTabBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        let id1 = UUID()
+        let id2 = UUID()
+        tabBar.updateSessions([
+            TerminalSessionTabItem(id: id1, title: "Gotoo", symbolName: "terminal", isRunning: true, isRemote: false, tooltipDetail: "/tmp/Gotoo"),
+            TerminalSessionTabItem(id: id2, title: "prod-gpu", symbolName: "network", isRunning: true, isRemote: true, tooltipDetail: "prod-gpu · /srv/app"),
+        ], activeID: id1)
+        tabBar.refreshShortcutTooltips()
+        tabBar.layoutSubtreeIfNeeded()
+
+        let addBtn = try #require(tabBar.subviews.compactMap { $0 as? IconToolButton }.first)
+        #expect((addBtn.toolTip ?? "").contains("⌃⌥N"))
+
+        let chipViews = tabBar.subviews.filter { !($0 is IconToolButton) && !($0 is HairlineView) && $0.frame.width > 30 }
+        #expect(chipViews.count == 2)
+        #expect(chipViews.allSatisfy { ($0.toolTip ?? "").contains("⌃⌥W") })
+        #expect((chipViews[0].toolTip ?? "").contains("/tmp/Gotoo"))
+        #expect((chipViews[1].toolTip ?? "").contains("/srv/app"))
+
+        let dummyEvent = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let chipMenu = try #require(chipViews[0].menu(for: dummyEvent))
+        let newTabMenuItem = try #require(chipMenu.items.first { $0.title == "新建终端标签" })
+        #expect(newTabMenuItem.keyEquivalent == "n")
+        #expect(newTabMenuItem.keyEquivalentModifierMask == [.control, .option])
+        let closeTabMenuItem = try #require(chipMenu.items.first { $0.title == "关闭标签" })
+        #expect(closeTabMenuItem.keyEquivalent == "w")
+        #expect(closeTabMenuItem.keyEquivalentModifierMask == [.control, .option])
+
+        let panel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 380, height: 520))
+        defer { panel.terminateSession() }
+        panel.refreshShortcutTooltips()
+
+        func allPillButtons(in root: NSView) -> [GotooPillButton] {
+            var out: [GotooPillButton] = []
+            if let btn = root as? GotooPillButton { out.append(btn) }
+            for sub in root.subviews { out.append(contentsOf: allPillButtons(in: sub)) }
+            return out
+        }
+        let shellBadge = try #require(allPillButtons(in: panel).first { ($0.toolTip ?? "").contains("新建") })
+        #expect((shellBadge.toolTip ?? "").contains("⌃⌥N"))
+        #expect((shellBadge.toolTip ?? "").contains("⌃⌥S"))
+
+        let canvasMenu = try #require(panel.canvasView.menu(for: dummyEvent))
+        let canvasCloseItem = try #require(canvasMenu.items.first { $0.title == "关闭终端标签" })
+        #expect(canvasCloseItem.keyEquivalent == "w")
+        #expect(canvasCloseItem.keyEquivalentModifierMask == [.control, .option])
+    }
+
+    @MainActor
+    @Test("Rex-style Preferences SF Symbol sidebar cells, search field, and service hub card preserve Retina 2x optical centering")
+    func preferencesRexSidebarRetina2xOpticalAlignment() throws {
+        func makeExact2xRep(for view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func span2x(
+            in rep: NSBitmapImageRep,
+            xMinPt: CGFloat,
+            xMaxPt: CGFloat,
+            yMinPt: CGFloat,
+            yMaxPt: CGFloat,
+            bgPt: NSPoint,
+            threshold: Int = 60
+        ) throws -> (minX: Double, maxX: Double, minY: Double, maxY: Double, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var loX = Int.max
+            var hiX = Int.min
+            var loY = Int.max
+            var hiY = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > threshold && data[off + 3] > 60 {
+                        loX = min(loX, x)
+                        hiX = max(hiX, x)
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+            }
+            #expect(loY <= hiY)
+            return (Double(loX), Double(hiX), Double(loY), Double(hiY), Double(loY + hiY) / 2.0)
+        }
+
+        func findViews<T: NSView>(in root: NSView, as type: T.Type = T.self) -> [T] {
+            var out: [T] = []
+            if let m = root as? T { out.append(m) }
+            for sub in root.subviews { out.append(contentsOf: findViews(in: sub, as: type)) }
+            return out
+        }
+
+        // Verify all 12 Settings page descriptors resolve valid SF Symbols
+        for page in PreferencesPageID.allCases {
+            #expect(
+                NSImage(systemSymbolName: page.symbolName, accessibilityDescription: nil) != nil,
+                "Invalid SF Symbol '\(page.symbolName)' for PreferencesPageID.\(page.rawValue)"
+            )
+        }
+
+        let state = AppState.shared
+        let origPreset = state.settings.themePreset
+        let origAppearance = state.settings.appearanceMode
+        defer {
+            state.applyTheme(preset: origPreset, appearance: origAppearance)
+        }
+
+        for mode: AppearanceMode in [.light, .dark] {
+            state.applyTheme(preset: .nordic, appearance: mode)
+            let prefs = PreferencesWindowController(restoreLastCategory: false)
+            defer { prefs.close() }
+            prefs.showPage(.general)
+            prefs.settingsSearchFieldForTesting.stringValue = "插件"
+
+            let content = try #require(prefs.window?.contentView)
+            content.layoutSubtreeIfNeeded()
+            let contentH = content.bounds.height
+            let rep = try makeExact2xRep(for: content)
+
+            // 1. Top search field: magnifier icon vs text ink midline <= 1.0px (0.5pt)
+            let sf = prefs.settingsSearchFieldForTesting
+            let sfRect = sf.convert(sf.bounds, to: content)
+            let sfTop = contentH - sfRect.maxY
+            let sfBot = contentH - sfRect.minY
+            let sfIcon = try span2x(
+                in: rep,
+                xMinPt: sfRect.minX + 7,
+                xMaxPt: sfRect.minX + 24,
+                yMinPt: sfTop + 4,
+                yMaxPt: sfBot - 4,
+                bgPt: NSPoint(x: sfRect.minX + 4, y: (sfTop + sfBot) / 2),
+                threshold: 45
+            )
+            let sfText = try span2x(
+                in: rep,
+                xMinPt: sfRect.minX + 26,
+                xMaxPt: sfRect.maxX - 26,
+                yMinPt: sfTop + 4,
+                yMaxPt: sfBot - 4,
+                bgPt: NSPoint(x: sfRect.minX + 25, y: (sfTop + sfBot) / 2),
+                threshold: 45
+            )
+            let sfDelta = abs(sfIcon.midY - sfText.midY)
+            #expect(sfDelta <= 1.0)
+
+            // 2. Service status card: SF Symbol icon + status indicator + title/status text render cleanly inside bounds
+            let card = prefs.serviceStatusCardForTesting
+            let cardRect = card.convert(card.bounds, to: content)
+            #expect(cardRect.minX >= 0 && cardRect.maxY <= contentH)
+            let cardTop = contentH - cardRect.maxY
+            let cardBot = contentH - cardRect.minY
+
+            let cardIcon = card.iconView
+            let cardIconRect = cardIcon.convert(cardIcon.bounds, to: content)
+            let cardIconTop = contentH - cardIconRect.maxY
+            let cardIconBot = contentH - cardIconRect.minY
+            #expect(cardIconRect.minX >= cardRect.minX && cardIconRect.maxX <= cardRect.maxX)
+            #expect(cardIconRect.minY >= cardRect.minY && cardIconRect.maxY <= cardRect.maxY)
+            let cardIconSpan = try span2x(
+                in: rep,
+                xMinPt: cardIconRect.minX,
+                xMaxPt: cardIconRect.maxX,
+                yMinPt: cardIconTop + 4,
+                yMaxPt: cardIconBot - 4,
+                bgPt: NSPoint(x: cardRect.minX + 2, y: cardTop + 4),
+                threshold: 30
+            )
+            #expect(cardIconSpan.maxX > cardIconSpan.minX)
+            #expect(cardIconSpan.maxY > cardIconSpan.minY)
+            #expect(cardIconSpan.minX >= Double(cardIconRect.minX * 2) && cardIconSpan.maxX <= Double(cardIconRect.maxX * 2))
+            #expect(cardIconSpan.minY >= Double(cardTop * 2) && cardIconSpan.maxY <= Double(cardBot * 2))
+
+            let statusDot = card.statusIndicatorView
+            let statusDotRect = statusDot.convert(statusDot.bounds, to: content)
+            let statusDotTop = contentH - statusDotRect.maxY
+            let statusDotBot = contentH - statusDotRect.minY
+            let statusDotSpan = try span2x(
+                in: rep,
+                xMinPt: statusDotRect.minX,
+                xMaxPt: statusDotRect.maxX,
+                yMinPt: statusDotTop + 1,
+                yMaxPt: statusDotBot - 1,
+                bgPt: NSPoint(x: cardRect.minX + 2, y: cardTop + 4),
+                threshold: 30
+            )
+            #expect(statusDotSpan.maxX > statusDotSpan.minX)
+            #expect(statusDotSpan.maxY > statusDotSpan.minY)
+
+            let cardLabels: [NSTextField] = findViews(in: card)
+            #expect(cardLabels.count == 2)
+            var statusLblMidY: Double?
+            for lbl in cardLabels {
+                let lblRect = lbl.convert(lbl.bounds, to: content)
+                let lblTop = contentH - lblRect.maxY
+                let lblBot = contentH - lblRect.minY
+                #expect(lblRect.minX >= cardRect.minX && lblRect.maxX <= cardRect.maxX)
+                #expect(lblRect.minY >= cardRect.minY && lblRect.maxY <= cardRect.maxY)
+                let lblSpan = try span2x(
+                    in: rep,
+                    xMinPt: lblRect.minX,
+                    xMaxPt: lblRect.maxX - 2,
+                    yMinPt: lblTop + 1,
+                    yMaxPt: lblBot - 1,
+                    bgPt: NSPoint(x: cardRect.minX + 2, y: cardTop + 4),
+                    threshold: 30
+                )
+                #expect(lblSpan.maxX > lblSpan.minX)
+                #expect(lblSpan.maxY > lblSpan.minY)
+                #expect(lblSpan.minY >= Double(cardTop * 2) && lblSpan.maxY <= Double(cardBot * 2))
+                if lbl.stringValue == card.statusSummaryText {
+                    statusLblMidY = lblSpan.midY
+                }
+            }
+            let statusMidY = try #require(statusLblMidY)
+            #expect(abs(statusDotSpan.midY - statusMidY) <= 1.0)
+
+            // 3. Sidebar SF Symbol cells: GotooCenteredSymbolView ink center vs title text ink center <= 0.5px (0.25pt)
+            let sidebarTable = prefs.sidebarTableForTesting
+            let sidebarSymbols: [GotooCenteredSymbolView] = findViews(in: sidebarTable)
+            #expect(sidebarSymbols.count >= 8)
+            var checkedCells = 0
+            for sym in sidebarSymbols {
+                guard let cell = sym.superview else { continue }
+                guard let titleLbl = cell.subviews.compactMap({ $0 as? NSTextField }).first else { continue }
+                let symRect = sym.convert(sym.bounds, to: content)
+                let lblRect = titleLbl.convert(titleLbl.bounds, to: content)
+                guard symRect.minY >= 0 && symRect.maxY <= contentH else { continue }
+                let symTop = contentH - symRect.maxY
+                let symBot = contentH - symRect.minY
+                let lblTop = contentH - lblRect.maxY
+                let lblBot = contentH - lblRect.minY
+
+                let symInkSpan = try span2x(
+                    in: rep,
+                    xMinPt: symRect.minX,
+                    xMaxPt: symRect.maxX,
+                    yMinPt: symTop + 4,
+                    yMaxPt: symBot - 4,
+                    bgPt: NSPoint(x: max(1, symRect.minX - 3), y: (symTop + symBot) / 2),
+                    threshold: 30
+                )
+                let lblInkSpan = try span2x(
+                    in: rep,
+                    xMinPt: lblRect.minX + 1,
+                    xMaxPt: lblRect.maxX - 4,
+                    yMinPt: lblTop + 4,
+                    yMaxPt: lblBot - 4,
+                    bgPt: NSPoint(x: max(1, lblRect.minX - 2), y: (lblTop + lblBot) / 2),
+                    threshold: 35
+                )
+                let delta = abs(symInkSpan.midY - lblInkSpan.midY)
+                #expect(
+                    delta <= 0.5,
+                    "Sidebar SF Symbol '\(sym.symbolName)' (\(mode)) midY=\(symInkSpan.midY) vs title '\(titleLbl.stringValue)' midY=\(lblInkSpan.midY), delta=\(delta)px"
+                )
+                checkedCells += 1
+            }
+            #expect(checkedCells >= 8)
+
+            // 4. Verify search hit cells render crisp SF Symbols inside bounds
+            prefs.applySettingsSearchForTesting("插件")
+            content.layoutSubtreeIfNeeded()
+            let searchRep = try makeExact2xRep(for: content)
+            let searchSymbols: [GotooCenteredSymbolView] = findViews(in: sidebarTable)
+            #expect(!searchSymbols.isEmpty)
+            for sym in searchSymbols.prefix(4) {
+                let symRect = sym.convert(sym.bounds, to: content)
+                guard symRect.minY >= 0 && symRect.maxY <= contentH else { continue }
+                let symTop = contentH - symRect.maxY
+                let symBot = contentH - symRect.minY
+                let symSpan = try span2x(
+                    in: searchRep,
+                    xMinPt: symRect.minX,
+                    xMaxPt: symRect.maxX,
+                    yMinPt: symTop + 4,
+                    yMaxPt: symBot - 4,
+                    bgPt: NSPoint(x: max(1, symRect.minX - 3), y: (symTop + symBot) / 2),
+                    threshold: 30
+                )
+                #expect(symSpan.maxX > symSpan.minX && symSpan.maxY > symSpan.minY)
+            }
+            prefs.applySettingsSearchForTesting("")
+
+            // 5. Verify PrefsServiceStatusCard selected & unhealthy state symbols
+            prefs.showPage(.serviceHub)
+            #expect(card.isSelected == true)
+            card.isServiceHealthy = false
+            #expect(card.statusIndicatorView.symbolName == "exclamationmark.circle.fill")
+            content.layoutSubtreeIfNeeded()
+            let unhealthyRep = try makeExact2xRep(for: content)
+            let unhealthySpan = try span2x(
+                in: unhealthyRep,
+                xMinPt: cardIconRect.minX,
+                xMaxPt: cardIconRect.maxX,
+                yMinPt: cardIconTop + 4,
+                yMaxPt: cardIconBot - 4,
+                bgPt: NSPoint(x: cardRect.minX + 2, y: cardTop + 4),
+                threshold: 30
+            )
+            #expect(unhealthySpan.maxX > unhealthySpan.minX && unhealthySpan.maxY > unhealthySpan.minY)
+        }
     }
 }

@@ -1570,6 +1570,22 @@ public final class GotooPillButton: NSButton {
         needsDisplay = true
     }
 
+    public var suppressesHoverTooltip: Bool = false {
+        didSet {
+            if suppressesHoverTooltip {
+                GotooTooltipController.shared.hide(for: self)
+            }
+        }
+    }
+    public var tracksHoverWhenInactive: Bool = false {
+        didSet {
+            if tracksHoverWhenInactive != oldValue {
+                updateTrackingAreas()
+            }
+        }
+    }
+    public var onHoverChanged: ((Bool) -> Void)?
+
     private var isHovered = false
     private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
@@ -1579,7 +1595,9 @@ public final class GotooPillButton: NSButton {
         set {
             customTooltipText = newValue
             super.toolTip = nil
-            GotooTooltipController.shared.updateIfShowing(text: resolvedHoverTooltip, for: self)
+            if !suppressesHoverTooltip {
+                GotooTooltipController.shared.updateIfShowing(text: resolvedHoverTooltip, for: self)
+            }
         }
     }
 
@@ -1662,9 +1680,10 @@ public final class GotooPillButton: NSButton {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
+        let activeOption: NSTrackingArea.Options = tracksHoverWhenInactive ? .activeAlways : .activeInKeyWindow
         addTrackingArea(NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseEnteredAndExited, activeOption, .inVisibleRect],
             owner: self,
             userInfo: nil
         ))
@@ -1673,12 +1692,16 @@ public final class GotooPillButton: NSButton {
     public override func mouseEntered(with event: NSEvent) {
         isHovered = true
         needsDisplay = true
-        GotooTooltipController.shared.schedule(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
+        onHoverChanged?(true)
+        if !suppressesHoverTooltip {
+            GotooTooltipController.shared.schedule(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
+        }
     }
 
     public override func mouseExited(with event: NSEvent) {
         isHovered = false
         needsDisplay = true
+        onHoverChanged?(false)
         GotooTooltipController.shared.hide(for: self)
     }
 
@@ -1688,9 +1711,18 @@ public final class GotooPillButton: NSButton {
         super.mouseDown(with: event)
     }
 
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        tracksHoverWhenInactive || (window is NSPanel)
+    }
+
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            if isHovered {
+                isHovered = false
+                needsDisplay = true
+                onHoverChanged?(false)
+            }
             GotooTooltipController.shared.hide(for: self)
         }
     }

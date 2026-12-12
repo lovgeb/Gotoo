@@ -2,12 +2,19 @@ import AppKit
 import CoreText
 import Foundation
 
-// MARK: - 内置交互式终端画布（渲染 + 键盘 + 中文 IME + 选区拷贝粘贴 + 文件拖入）
+// MARK: - 内置交互式终端画布（渲染 + 幽灵补全 + 键盘 + 中文 IME + 选区拷贝粘贴 + 文件拖入）
 
 @MainActor
 public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValidation {
 
-    public let buffer = TerminalScreenBuffer(cols: 80, rows: 24)
+    public var buffer = TerminalScreenBuffer(cols: 80, rows: 24) {
+        didSet {
+            scrollOffset = 0
+            clearSelection()
+            resizeGridToFit()
+            needsDisplay = true
+        }
+    }
 
     public var onSendBytes: ((String) -> Void)?
     public var onGridSizeChanged: ((Int, Int) -> Void)?
@@ -15,6 +22,23 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     public var onOpenExternalRequested: (() -> Void)?
     public var onRestartRequested: (() -> Void)?
     public var onEnterWhenExited: (() -> Void)?
+    public var onHistorySearchRequested: (() -> Void)?
+    public var onNewTabRequested: (() -> Void)?
+    public var onCloseTabRequested: (() -> Void)?
+    public var canCloseTabProvider: (() -> Bool)?
+    public var onKeyIntercept: ((NSEvent) -> Bool)?
+    public var onPerformKeyEquivalent: ((NSEvent) -> Bool)?
+    public var onConfirmMultilinePaste: ((Int) -> Bool)?
+    public var onInputCommittedText: ((String) -> Void)?
+    public var onInputControlEvent: ((TerminalInputControlEvent) -> Void)?
+
+    public var ghostText: String = "" {
+        didSet {
+            if oldValue != ghostText {
+                needsDisplay = true
+            }
+        }
+    }
 
     public var isSessionExited: Bool = false {
         didSet { needsDisplay = true }
@@ -130,6 +154,12 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         resizeGridToFit()
     }
 
+    public func cursorScreenRect() -> NSRect {
+        let cx = insetX + CGFloat(min(max(0, buffer.cols - 1), buffer.cursorCol)) * cellWidth
+        let cy = insetY + CGFloat(min(max(0, buffer.rows - 1), buffer.cursorRow)) * cellHeight
+        return NSRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
+    }
+
     public func feedOutput(_ data: Data) {
         let wasAtBottom = (scrollOffset == 0)
         buffer.feed(data)
@@ -146,12 +176,27 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         scrollOffset = 0
         clearSelection()
         hasPendingUserInput = false
+        ghostText = ""
         needsDisplay = true
     }
 
     public func scrollToBottom() {
         if scrollOffset != 0 {
             scrollOffset = 0
+            needsDisplay = true
+        }
+    }
+
+    public func resizeGridToFit() {
+        guard bounds.width > 40 && bounds.height > 40 else { return }
+        let availW = max(80, bounds.width - insetX * 2)
+        let availH = max(50, bounds.height - insetY * 2)
+        let newCols = max(10, Int(floor(availW / cellWidth)))
+        let newRows = max(4, Int(floor(availH / cellHeight)))
+        if newCols != buffer.cols || newRows != buffer.rows {
+            buffer.resize(cols: newCols, rows: newRows)
+            scrollOffset = min(scrollOffset, maxScrollOffset)
+            onGridSizeChanged?(newCols, newRows)
             needsDisplay = true
         }
     }
@@ -216,20 +261,6 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         cellHeight = max(12.0, lineHeight + 3)
         fontAscent = ceil(ascent)
         glyphDrawOffsetY = max(1.0, floor((cellHeight - lineHeight) / 2.0))
-    }
-
-    private func resizeGridToFit() {
-        guard bounds.width > 40 && bounds.height > 40 else { return }
-        let availW = max(80, bounds.width - insetX * 2)
-        let availH = max(50, bounds.height - insetY * 2)
-        let newCols = max(10, Int(floor(availW / cellWidth)))
-        let newRows = max(4, Int(floor(availH / cellHeight)))
-        if newCols != buffer.cols || newRows != buffer.rows {
-            buffer.resize(cols: newCols, rows: newRows)
-            scrollOffset = min(scrollOffset, maxScrollOffset)
-            onGridSizeChanged?(newCols, newRows)
-            needsDisplay = true
-        }
     }
 
     // MARK: - 颜色解析
@@ -352,7 +383,27 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             }
         }
 
-        // 2. 绘制输入法组合候选文本（IME markedText）
+        // 2. 绘制行内幽灵自动补全（仅在无全屏交互、无选区、无 IME 组合输入时展示）
+        if scrollOffset == 0 && !hasMarkedText() && !buffer.usingAlternateScreen && !isSessionExited && !ghostText.isEmpty {
+            let ghostAttrs: [NSAttributedString.Key: Any] = [
+                .font: regularFont,
+                .foregroundColor: theme.inkTertiary.withAlphaComponent(theme.isDark ? 0.55 : 0.62),
+            ]
+            var col = buffer.cursorCol
+            let rowY = insetY + CGFloat(min(max(0, buffer.rows - 1), buffer.cursorRow)) * cellHeight
+            for ch in ghostText {
+                let scalarWidth = ch.unicodeScalars.first.map { TerminalScreenBuffer.displayWidth(of: $0) } ?? 1
+                let stepCols = max(1, scalarWidth)
+                guard col + stepCols <= buffer.cols else { break }
+                if ch != " " {
+                    let gx = insetX + CGFloat(col) * cellWidth
+                    (String(ch) as NSString).draw(at: NSPoint(x: gx, y: rowY + glyphDrawOffsetY), withAttributes: ghostAttrs)
+                }
+                col += stepCols
+            }
+        }
+
+        // 3. 绘制输入法组合候选文本（IME markedText）
         if hasMarkedText(), scrollOffset == 0 {
             let cx = insetX + CGFloat(buffer.cursorCol) * cellWidth
             let cy = insetY + CGFloat(buffer.cursorRow) * cellHeight
@@ -369,7 +420,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             text.draw(at: NSPoint(x: cx + 2, y: cy + glyphDrawOffsetY), withAttributes: attrs)
         }
 
-        // 3. 绘制光标
+        // 4. 绘制光标
         if scrollOffset == 0 && buffer.cursorVisible && !isSessionExited {
             let cx = insetX + CGFloat(min(buffer.cols - 1, buffer.cursorCol)) * cellWidth
             let cy = insetY + CGFloat(min(buffer.rows - 1, buffer.cursorRow)) * cellHeight
@@ -389,7 +440,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             }
         }
 
-        // 4. 历史回看指示条
+        // 5. 历史回看指示条
         if scrollOffset > 0 && maxScrollOffset > 0 {
             let trackH = max(20, bounds.height - 12)
             let thumbH = max(24, trackH * CGFloat(buffer.rows) / CGFloat(max(1, totalLines)))
@@ -408,59 +459,58 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 
     private func normalizedSelectionRange() -> (start: TerminalPosition, end: TerminalPosition)? {
-        guard let a = selectionAnchor, let b = selectionEnd else { return nil }
+        guard let a = selectionAnchor, let b = selectionEnd, a != b else { return nil }
         return a <= b ? (a, b) : (b, a)
     }
 
-    private func position(atWindowPoint point: NSPoint) -> TerminalPosition {
-        let local = convert(point, from: nil)
-        let visualRow = max(0, min(buffer.rows - 1, Int(floor((local.y - insetY) / cellHeight))))
-        let col = max(0, min(buffer.cols - 1, Int(floor((local.x - insetX) / cellWidth))))
-        let startLine = max(0, buffer.totalLineCount - buffer.rows - scrollOffset)
-        let combinedRow = max(0, min(max(0, buffer.totalLineCount - 1), startLine + visualRow))
-        return TerminalPosition(row: combinedRow, col: col)
+    private func position(at point: NSPoint) -> TerminalPosition {
+        let total = max(1, buffer.totalLineCount)
+        let startLine = max(0, total - buffer.rows - scrollOffset)
+        let visualRow = max(0, min(buffer.rows - 1, Int(floor((point.y - insetY) / cellHeight))))
+        let lineIdx = max(0, min(total - 1, startLine + visualRow))
+        let col = max(0, min(buffer.cols - 1, Int(floor((point.x - insetX) / cellWidth))))
+        return TerminalPosition(row: lineIdx, col: col)
     }
 
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        let pos = position(atWindowPoint: event.locationInWindow)
-        if event.clickCount >= 3 {
+        let pt = convert(event.locationInWindow, from: nil)
+        let pos = position(at: pt)
+
+        if event.clickCount == 2 {
+            let rowCells = buffer.rowCells(atCombinedIndex: pos.row)
+            if pos.col < rowCells.count {
+                var s = pos.col
+                var e = pos.col
+                let isWordChar: (Character) -> Bool = { $0 != " " && $0 != "\t" }
+                if isWordChar(rowCells[pos.col].character) {
+                    while s > 0 && isWordChar(rowCells[s - 1].character) { s -= 1 }
+                    while e + 1 < rowCells.count && isWordChar(rowCells[e + 1].character) { e += 1 }
+                    selectionAnchor = TerminalPosition(row: pos.row, col: s)
+                    selectionEnd = TerminalPosition(row: pos.row, col: e)
+                    isDraggingSelection = false
+                    needsDisplay = true
+                    return
+                }
+            }
+        } else if event.clickCount >= 3 {
             selectionAnchor = TerminalPosition(row: pos.row, col: 0)
             selectionEnd = TerminalPosition(row: pos.row, col: max(0, buffer.cols - 1))
             isDraggingSelection = false
             needsDisplay = true
             return
         }
-        if event.clickCount == 2 {
-            let row = buffer.rowCells(atCombinedIndex: pos.row)
-            if !row.isEmpty {
-                var left = pos.col
-                var right = pos.col
-                let isWordChar: (TerminalCell) -> Bool = { cell in
-                    if cell.isWideContinuation { return true }
-                    let ch = cell.character
-                    return ch.isLetter || ch.isNumber || ch == "_" || ch == "-" || ch == "." || ch == "/"
-                }
-                if isWordChar(row[pos.col]) {
-                    while left > 0 && isWordChar(row[left - 1]) { left -= 1 }
-                    while right + 1 < row.count && isWordChar(row[right + 1]) { right += 1 }
-                    selectionAnchor = TerminalPosition(row: pos.row, col: left)
-                    selectionEnd = TerminalPosition(row: pos.row, col: right)
-                    isDraggingSelection = false
-                    needsDisplay = true
-                    return
-                }
-            }
-        }
+
         selectionAnchor = pos
-        selectionEnd = nil
+        selectionEnd = pos
         isDraggingSelection = true
         needsDisplay = true
     }
 
     public override func mouseDragged(with event: NSEvent) {
         guard isDraggingSelection else { return }
-        selectionEnd = position(atWindowPoint: event.locationInWindow)
+        let pt = convert(event.locationInWindow, from: nil)
+        selectionEnd = position(at: pt)
         needsDisplay = true
     }
 
@@ -470,21 +520,19 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public override func scrollWheel(with event: NSEvent) {
         guard !buffer.usingAlternateScreen else { return }
-        if event.hasPreciseScrollingDeltas {
-            scrollRemainderY += event.scrollingDeltaY
-            let step = cellHeight
-            let deltaLines = Int(scrollRemainderY / step)
-            if deltaLines != 0 {
-                scrollRemainderY -= CGFloat(deltaLines) * step
-                scrollOffset = max(0, min(maxScrollOffset, scrollOffset + deltaLines))
+        scrollRemainderY += event.scrollingDeltaY
+        let stepThreshold: CGFloat = event.hasPreciseScrollingDeltas ? max(8, cellHeight * 0.65) : 1.0
+        let steps = Int(scrollRemainderY / stepThreshold)
+        if steps != 0 {
+            scrollRemainderY -= CGFloat(steps) * stepThreshold
+            let next = max(0, min(maxScrollOffset, scrollOffset + steps))
+            if next != scrollOffset {
+                scrollOffset = next
                 needsDisplay = true
             }
-        } else {
-            let delta = event.scrollingDeltaY > 0 ? 3 : (event.scrollingDeltaY < 0 ? -3 : 0)
-            if delta != 0 {
-                scrollOffset = max(0, min(maxScrollOffset, scrollOffset + delta))
-                needsDisplay = true
-            }
+        }
+        if event.phase == .ended || event.momentumPhase == .ended {
+            scrollRemainderY = 0
         }
     }
 
@@ -500,6 +548,9 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         }
         if menuItem.action == #selector(paste(_:)) {
             return NSPasteboard.general.string(forType: .string)?.isEmpty == false
+        }
+        if menuItem.action == #selector(menuCloseTab) {
+            return canCloseTabProvider?() ?? true
         }
         return true
     }
@@ -529,12 +580,24 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         clearTerminal()
     }
 
+    @objc private func menuSearchHistory() {
+        onHistorySearchRequested?()
+    }
+
     @objc private func menuOpenExternal() {
         onOpenExternalRequested?()
     }
 
     @objc private func menuRestartSession() {
         onRestartRequested?()
+    }
+
+    @objc private func menuNewTab() {
+        onNewTabRequested?()
+    }
+
+    @objc private func menuCloseTab() {
+        onCloseTabRequested?()
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
@@ -552,11 +615,28 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         menu.addItem(selAllItem)
 
         menu.addItem(.separator())
+        let histItem = NSMenuItem(title: "搜索命令历史…", action: #selector(menuSearchHistory), keyEquivalent: "r")
+        histItem.keyEquivalentModifierMask = [.control]
+        histItem.target = self
+        menu.addItem(histItem)
+
         let clearItem = NSMenuItem(title: "清屏", action: #selector(menuClearTerminal), keyEquivalent: "k")
         clearItem.target = self
         menu.addItem(clearItem)
 
-        let extItem = NSMenuItem(title: "在外部终端中打开当前目录", action: #selector(menuOpenExternal), keyEquivalent: "")
+        menu.addItem(.separator())
+        let newTabItem = NSMenuItem(title: "新建终端标签", action: #selector(menuNewTab), keyEquivalent: "")
+        newTabItem.target = self
+        newTabItem.applyShortcut(.newTerminalSession)
+        menu.addItem(newTabItem)
+
+        let closeTabItem = NSMenuItem(title: "关闭终端标签", action: #selector(menuCloseTab), keyEquivalent: "")
+        closeTabItem.target = self
+        closeTabItem.applyShortcut(.closeTerminalSession)
+        menu.addItem(closeTabItem)
+
+        menu.addItem(.separator())
+        let extItem = NSMenuItem(title: "在外部终端中打开", action: #selector(menuOpenExternal), keyEquivalent: "")
         extItem.target = self
         menu.addItem(extItem)
 
@@ -566,11 +646,40 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         return menu
     }
 
-    private func sendPastedString(_ raw: String) {
+    func sendPastedString(_ raw: String) {
+        let sanitized = raw
+            .replacingOccurrences(of: "\u{1b}[200~", with: "")
+            .replacingOccurrences(of: "\u{1b}[201~", with: "")
+        guard !sanitized.isEmpty else { return }
+
+        let normalized = sanitized.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        if !buffer.bracketedPasteMode && normalized.contains("\r") {
+            let lineCount = normalized.components(separatedBy: "\r").count
+            let confirmed: Bool
+            if let onConfirmMultilinePaste {
+                confirmed = onConfirmMultilinePaste(lineCount)
+            } else if window != nil {
+                let alert = NSAlert()
+                alert.messageText = "确认粘贴多行文本"
+                alert.informativeText = "当前终端未启用 Bracketed Paste 模式，粘贴包含 \(lineCount) 行的文本可能会立即逐行执行命令。是否继续粘贴？"
+                alert.alertStyle = .warning
+                alert.addButton(withTitle: "继续粘贴")
+                alert.addButton(withTitle: "取消")
+                confirmed = (alert.runModal() == .alertFirstButtonReturn)
+            } else {
+                confirmed = true
+            }
+            guard confirmed else { return }
+        }
+
         clearSelection()
         scrollToBottom()
-        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
         hasPendingUserInput = true
+        if !normalized.contains("\r") {
+            onInputCommittedText?(normalized)
+        } else {
+            onInputControlEvent?(.arrowUpOrDown)
+        }
         if buffer.bracketedPasteMode {
             sendInput("\u{1b}[200~\(normalized)\u{1b}[201~")
         } else {
@@ -597,6 +706,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         window?.makeFirstResponder(self)
         scrollToBottom()
         hasPendingUserInput = true
+        onInputCommittedText?(quoted)
         sendInput(quoted)
         return true
     }
@@ -608,11 +718,23 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         onSendBytes?(str)
     }
 
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self,
+           onPerformKeyEquivalent?(event) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
         if isSessionExited && (event.keyCode == 36 || event.keyCode == 76) {
             onEnterWhenExited?()
+            return
+        }
+
+        if !hasMarkedText(), onKeyIntercept?(event) == true {
             return
         }
 
@@ -622,7 +744,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                 clearTerminal()
                 return
             }
-            if (chars == "=" || chars == "+") {
+            if chars == "=" || chars == "+" {
                 onFontSizeDelta?(1)
                 return
             }
@@ -637,6 +759,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             if event.keyCode == 51 { // ⌘⌫ 清行
                 scrollToBottom()
                 hasPendingUserInput = false
+                onInputControlEvent?(.clearLine)
                 sendInput("\u{15}")
                 return
             }
@@ -673,6 +796,9 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                 scrollToBottom()
                 if event.keyCode == 36 || event.keyCode == 76 {
                     hasPendingUserInput = false
+                    onInputControlEvent?(.newline)
+                } else {
+                    emitControlEventForSpecialKey(event: event, mods: mods)
                 }
                 sendInput(special)
                 return
@@ -684,6 +810,15 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                     scrollToBottom()
                     if ctrlSeq == "\u{03}" || ctrlSeq == "\u{04}" || ctrlSeq == "\u{15}" {
                         hasPendingUserInput = false
+                        onInputControlEvent?(.interruptOrEOF)
+                    } else if ctrlSeq == "\u{0b}" {
+                        onInputControlEvent?(.killToEnd)
+                    } else if ctrlSeq == "\u{17}" {
+                        onInputControlEvent?(.deleteWordBackward)
+                    } else if ctrlSeq == "\u{01}" {
+                        onInputControlEvent?(.moveStart)
+                    } else if ctrlSeq == "\u{05}" {
+                        onInputControlEvent?(.moveEnd)
                     }
                     sendInput(ctrlSeq)
                     return
@@ -697,12 +832,36 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                 clearSelection()
                 scrollToBottom()
                 hasPendingUserInput = true
+                onInputControlEvent?(.arrowUpOrDown)
                 sendInput("\u{1b}" + chars)
                 return
             }
         }
 
         interpretKeyEvents([event])
+    }
+
+    private func emitControlEventForSpecialKey(event: NSEvent, mods: NSEvent.ModifierFlags) {
+        switch event.keyCode {
+        case 48:
+            onInputControlEvent?(.tab)
+        case 51:
+            onInputControlEvent?(mods.contains(.option) ? .deleteWordBackward : .backspace)
+        case 117:
+            onInputControlEvent?(.deleteForward)
+        case 126, 125:
+            onInputControlEvent?(.arrowUpOrDown)
+        case 123:
+            onInputControlEvent?(mods == [.option] ? .moveWordLeft : .moveLeft)
+        case 124:
+            onInputControlEvent?(mods == [.option] ? .moveWordRight : .moveRight)
+        case 115:
+            onInputControlEvent?(.moveStart)
+        case 119:
+            onInputControlEvent?(.moveEnd)
+        default:
+            break
+        }
     }
 
     private func mapControlKey(event: NSEvent) -> String? {
@@ -734,8 +893,16 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         case 117: return "\u{1b}[3~"
         case 126: return appCursor ? "\u{1b}OA" : "\u{1b}[A" // Up
         case 125: return appCursor ? "\u{1b}OB" : "\u{1b}[B" // Down
-        case 124: return appCursor ? "\u{1b}OC" : "\u{1b}[C" // Right
-        case 123: return appCursor ? "\u{1b}OD" : "\u{1b}[D" // Left
+        case 124:
+            if mods == [.option] {
+                return buffer.usingAlternateScreen ? "\u{1b}[1;3C" : "\u{1b}f"
+            }
+            return appCursor ? "\u{1b}OC" : "\u{1b}[C" // Right
+        case 123:
+            if mods == [.option] {
+                return buffer.usingAlternateScreen ? "\u{1b}[1;3D" : "\u{1b}b"
+            }
+            return appCursor ? "\u{1b}OD" : "\u{1b}[D" // Left
         case 115: return appCursor ? "\u{1b}OH" : "\u{1b}[H" // Home
         case 119: return appCursor ? "\u{1b}OF" : "\u{1b}[F" // End
         case 116: return "\u{1b}[5~" // PageUp
@@ -775,8 +942,10 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         if !plain.isEmpty {
             if plain.contains("\r") || plain.contains("\n") {
                 hasPendingUserInput = false
+                onInputControlEvent?(.newline)
             } else {
                 hasPendingUserInput = true
+                onInputCommittedText?(plain)
             }
             sendInput(plain)
         }
@@ -820,9 +989,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 
     public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        let cx = insetX + CGFloat(min(buffer.cols - 1, buffer.cursorCol)) * cellWidth
-        let cy = insetY + CGFloat(min(buffer.rows - 1, buffer.cursorRow)) * cellHeight
-        let localRect = NSRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
+        let localRect = cursorScreenRect()
         let winRect = convert(localRect, to: nil)
         return window?.convertToScreen(winRect) ?? winRect
     }
@@ -834,8 +1001,10 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     public override func doCommand(by selector: Selector) {
         if selector == #selector(NSResponder.insertNewline(_:)) {
             hasPendingUserInput = false
+            onInputControlEvent?(.newline)
             sendInput("\r")
         } else if selector == #selector(NSResponder.deleteBackward(_:)) {
+            onInputControlEvent?(.backspace)
             sendInput("\u{7f}")
         } else if selector == #selector(NSResponder.cancelOperation(_:)) {
             sendInput("\u{1b}")
@@ -843,41 +1012,11 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 }
 
-// MARK: - 右栏内置终端面板（与 PreviewPanelView 统一悬浮卡片外壳）
+// MARK: - 右栏内置终端面板（多标签本地 + SSH / Tailscale 会话 + 智能命令记忆补全）
 
 @MainActor
 public final class EmbeddedTerminalPanelView: NSView {
 
-    public var onOpenInExternalTerminal: ((URL) -> Void)?
-    public var onFontSizeChanged: ((CGFloat) -> Void)?
-
-    private let shadowHost = ShadowCardHostView(frame: .zero)
-    private let cardContainer = InnerRimCardView(frame: .zero)
-
-    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
-    public var cardContainerBounds: NSRect { cardContainer.bounds }
-
-    private let headerBar = NSView(frame: .zero)
-    private let headerHairline = HairlineView(frame: .zero)
-    private let statusDot = BackgroundView(frame: .zero)
-    private let folderLabel = NSTextField(labelWithString: "内置终端")
-    private let shellBadge = GotooPillButton(title: "zsh", style: .neutral, tooltip: "当前 Shell")
-
-    private let syncDirBtn = IconToolButton(symbol: "arrow.turn.down.right", tooltip: "同步目录")
-    private let clearBtn = IconToolButton(symbol: "eraser", tooltip: "清屏 (⌘K)")
-    private let restartBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重启终端")
-    private let externalBtn = IconToolButton(symbol: "arrow.up.forward.app", tooltip: "外部终端打开")
-
-    public let canvasView = TerminalCanvasView(frame: .zero)
-
-    private let exitedBanner = BackgroundView(frame: .zero)
-    private let exitedLabel = NSTextField(labelWithString: "终端会话已结束 · 按回车或点击重启")
-    private let exitedRestartBtn = GotooPillButton(title: "重启会话", style: .accent)
-
-    private var session: TerminalPTYSession?
-    private var currentTerminalDirectory: URL?
-    private var targetActiveDirectory: URL?
-    private var currentShellPath: String = "/bin/zsh"
     private final class PTYOutputCoalescer: @unchecked Sendable {
         private let lock = NSLock()
         private var buffer = Data()
@@ -918,8 +1057,153 @@ public final class EmbeddedTerminalPanelView: NSView {
             }
         }
     }
-    private var outputCoalescer: PTYOutputCoalescer?
+
+    @MainActor
+    private final class TerminalTabSession {
+        enum Kind {
+            case local(shellPath: String)
+            case ssh(spec: SSHProcessSpec, initialRemotePath: String?)
+        }
+
+        let id = UUID()
+        var kind: Kind
+        var title: String
+        var badgeText: String
+        var symbolName: String
+        var currentDirectory: URL
+        let buffer: TerminalScreenBuffer
+        var pty: TerminalPTYSession?
+        var coalescer: PTYOutputCoalescer?
+        var tracker = TerminalInputLineTracker()
+        var remoteCurrentDirectory: String?
+        var lastExecutedCommand: (command: String, scopeKey: String)?
+        var hasPendingUserInput = false
+        var isExited = false
+        var exitCode: Int32 = 0
+
+        init(
+            kind: Kind,
+            title: String,
+            badgeText: String,
+            symbolName: String,
+            currentDirectory: URL,
+            cols: Int,
+            rows: Int
+        ) {
+            self.kind = kind
+            self.title = title
+            self.badgeText = badgeText
+            self.symbolName = symbolName
+            self.currentDirectory = currentDirectory
+            self.buffer = TerminalScreenBuffer(cols: cols, rows: rows)
+        }
+
+        var isRemote: Bool {
+            if case .ssh = kind { return true }
+            return false
+        }
+
+        var isRunning: Bool {
+            pty?.isRunning == true
+        }
+
+        var scopeKey: String {
+            switch kind {
+            case .local:
+                return "local:\(currentDirectory.standardizedFileURL.path)"
+            case .ssh(let spec, _):
+                return spec.scopeKey
+            }
+        }
+
+        var scopeDisplayLabel: String {
+            switch kind {
+            case .local:
+                let name = currentDirectory.lastPathComponent
+                return name.isEmpty ? "当前目录" : name
+            case .ssh(let spec, _):
+                return spec.displayTitle
+            }
+        }
+
+        var sftpConfig: ServerConnectionConfig? {
+            if case .ssh(let spec, _) = kind {
+                return spec.sftpConfig
+            }
+            return nil
+        }
+
+        var sshSpec: SSHProcessSpec? {
+            if case .ssh(let spec, _) = kind {
+                return spec
+            }
+            return nil
+        }
+    }
+
+    public var onOpenInExternalTerminal: ((URL) -> Void)?
+    public var onOpenExternalSSH: ((SSHProcessSpec) -> Void)?
+    public var onOpenSFTPForSSH: ((ServerConnectionConfig) -> Void)?
+    public var onRequestQuickConnectSSH: (() -> Void)?
+    public var onRefreshTailscale: (() -> Void)?
+    public var onFontSizeChanged: ((CGFloat) -> Void)?
+    public var onCloseTabRequested: (() -> Void)?
+
+    private let shadowHost = ShadowCardHostView(frame: .zero)
+    private let cardContainer = InnerRimCardView(frame: .zero)
+
+    public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
+    public var cardContainerBounds: NSRect { cardContainer.bounds }
+
+    private let headerBar = NSView(frame: .zero)
+    private let headerHairline = HairlineView(frame: .zero)
+    private let statusDot = BackgroundView(frame: .zero)
+    private let folderLabel = NSTextField(labelWithString: "内置终端")
+    private let shellBadge = GotooPillButton(title: "zsh", symbol: "chevron.down", style: .neutral, tooltip: "切换或新建本地 / SSH / Tailscale 会话")
+
+    private let historyBtn = IconToolButton(symbol: "clock.arrow.circlepath", tooltip: "命令历史搜索 (⌃R)")
+    private let syncDirBtn = IconToolButton(symbol: "arrow.turn.down.right", tooltip: "同步目录")
+    private let sftpJumpBtn = IconToolButton(symbol: "folder.badge.gearshape", tooltip: "在文件窗格打开 SFTP 目录")
+    private let clearBtn = IconToolButton(symbol: "eraser", tooltip: "清屏 (⌘K)")
+    private let restartBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重启终端")
+    private let externalBtn = IconToolButton(symbol: "arrow.up.forward.app", tooltip: "外部终端打开")
+
+    private let tabBarView = TerminalSessionTabBarView(frame: .zero)
+    private var tabBarHeightConstraint: NSLayoutConstraint?
+
+    public let canvasView = TerminalCanvasView(frame: .zero)
+    public let completionPopup = TerminalCompletionPopupView(frame: .zero)
+
+    private let exitedBanner = BackgroundView(frame: .zero)
+    private let exitedLabel = NSTextField(labelWithString: "终端会话已结束 · 按回车或点击重启")
+    private let exitedRestartBtn = GotooPillButton(title: "重启会话", style: .accent)
+
+    private var sessions: [TerminalTabSession] = []
+    private var activeSessionID: UUID?
+    private var targetActiveDirectory: URL?
+
+    private var currentSuggestions: [TerminalCommandSuggestion] = []
+    private var selectedSuggestionIndex: Int = 0
+    private var isHistoryPopupOpen: Bool = false
+    private var historyLimitToScope: Bool = true
+    private var menuActionTargets: [MenuActionTrampoline] = []
+
     public private(set) var typographyTier: TypographyTier = .standard
+
+    private var activeSession: TerminalTabSession? {
+        guard let activeSessionID else { return sessions.first }
+        return sessions.first(where: { $0.id == activeSessionID }) ?? sessions.first
+    }
+
+    public var activeSessionCount: Int { sessions.count }
+
+    public var isSessionRunning: Bool {
+        activeSession?.isRunning == true
+    }
+
+    public var currentDirectoryPath: String? {
+        activeSession?.currentDirectory.standardizedFileURL.path
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -929,6 +1213,8 @@ public final class EmbeddedTerminalPanelView: NSView {
         shellBadge.font = scale.microFont
         exitedLabel.font = scale.metaFont
         exitedRestartBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
+        tabBarView.setTypographyTier(tier)
+        completionPopup.setTypographyTier(tier)
         shellBadge.needsDisplay = true
         exitedRestartBtn.needsDisplay = true
         needsLayout = true
@@ -967,59 +1253,63 @@ public final class EmbeddedTerminalPanelView: NSView {
         folderLabel.translatesAutoresizingMaskIntoConstraints = false
 
         shellBadge.font = DesignTokens.fontMicro(10)
+        shellBadge.symbolPointSize = 8.5
+        shellBadge.symbolPosition = .trailing
         shellBadge.cornerRadius = 6
-        shellBadge.horizontalPadding = 6
+        shellBadge.horizontalPadding = 7
         shellBadge.verticalPadding = 1.5
-        shellBadge.isEnabled = false
+        shellBadge.isEnabled = true
+        shellBadge.target = self
+        shellBadge.action = #selector(connectorBadgeClicked)
         shellBadge.translatesAutoresizingMaskIntoConstraints = false
 
+        historyBtn.symbolPointSize = 11.0
         syncDirBtn.symbolPointSize = 11.5
+        sftpJumpBtn.symbolPointSize = 11.5
         clearBtn.symbolPointSize = 11.5
         restartBtn.symbolPointSize = 11.5
         externalBtn.symbolPointSize = 11.5
 
+        historyBtn.onClick = { [weak self] in self?.openHistorySearch() }
         syncDirBtn.onClick = { [weak self] in self?.syncToTargetDirectory() }
-        clearBtn.onClick = { [weak self] in self?.canvasView.clearTerminal() }
-        restartBtn.onClick = { [weak self] in self?.restartSession() }
-        externalBtn.onClick = { [weak self] in
-            guard let self else { return }
-            let dir = self.targetActiveDirectory ?? self.currentTerminalDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-            self.onOpenInExternalTerminal?(dir)
+        sftpJumpBtn.onClick = { [weak self] in self?.jumpToSFTPFromActiveSession() }
+        clearBtn.onClick = { [weak self] in
+            self?.dismissCompletionPopup(restoreFocus: false)
+            self?.canvasView.clearTerminal()
         }
+        restartBtn.onClick = { [weak self] in self?.restartSession() }
+        externalBtn.onClick = { [weak self] in self?.openActiveInExternalTerminal() }
 
-        for v: NSView in [statusDot, folderLabel, shellBadge, syncDirBtn, clearBtn, restartBtn, externalBtn, headerHairline] {
+        sftpJumpBtn.isHidden = true
+
+        for v: NSView in [statusDot, folderLabel, shellBadge, historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn, headerHairline] {
             v.translatesAutoresizingMaskIntoConstraints = false
             headerBar.addSubview(v)
         }
 
-        canvasView.translatesAutoresizingMaskIntoConstraints = false
-        canvasView.onSendBytes = { [weak self] str in
-            self?.session?.write(str)
-        }
-        canvasView.onGridSizeChanged = { [weak self] cols, rows in
-            self?.session?.resize(cols: cols, rows: rows)
-        }
-        canvasView.onFontSizeDelta = { [weak self] delta in
-            guard let self else { return }
-            let next = (delta == 0) ? 12.0 : min(20, max(10, self.canvasView.fontSize + delta))
-            self.canvasView.fontSize = next
-            self.onFontSizeChanged?(next)
-        }
-        canvasView.onOpenExternalRequested = { [weak self] in
-            guard let self else { return }
-            let dir = self.targetActiveDirectory ?? self.currentTerminalDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-            self.onOpenInExternalTerminal?(dir)
-        }
-        canvasView.onRestartRequested = { [weak self] in self?.restartSession() }
-        canvasView.onEnterWhenExited = { [weak self] in self?.restartSession() }
+        tabBarView.translatesAutoresizingMaskIntoConstraints = false
+        tabBarView.isHidden = true
+        tabBarView.onSelectSession = { [weak self] id in self?.selectSession(id: id) }
+        tabBarView.onCloseSession = { [weak self] id in self?.closeSession(id: id) }
+        tabBarView.onCloseOtherSessions = { [weak self] id in self?.closeOtherSessions(keeping: id) }
+        tabBarView.onNewLocalSession = { [weak self] in self?.openNewLocalSession() }
+        tabBarView.onRequestSessionMenu = { [weak self] anchor in self?.showConnectorMenu(anchoredTo: anchor) }
 
-        canvasView.buffer.onResponse = { [weak self] resp in
-            self?.session?.write(resp)
+        canvasView.translatesAutoresizingMaskIntoConstraints = false
+        wireCanvasCallbacks()
+
+        completionPopup.isHidden = true
+        completionPopup.onSelectSuggestion = { [weak self] item, executeNow in
+            self?.applySelectedSuggestion(item, executeNow: executeNow)
         }
-        canvasView.buffer.onDirectoryChanged = { [weak self] url in
-            guard let self else { return }
-            self.currentTerminalDirectory = url
-            self.refreshHeaderState()
+        completionPopup.onDeleteSuggestion = { [weak self] item in
+            self?.deleteSuggestionFromMemory(item)
+        }
+        completionPopup.onQueryChanged = { [weak self] query, limitToScope in
+            self?.refreshHistorySearchResults(query: query, limitToScope: limitToScope)
+        }
+        completionPopup.onDismissRequested = { [weak self] restoreFocus in
+            self?.dismissCompletionPopup(restoreFocus: restoreFocus)
         }
 
         exitedBanner.cornerRadius = 7
@@ -1044,8 +1334,13 @@ public final class EmbeddedTerminalPanelView: NSView {
         exitedBanner.addSubview(exitedRestartBtn)
 
         cardContainer.addSubview(headerBar)
+        cardContainer.addSubview(tabBarView)
         cardContainer.addSubview(canvasView)
         cardContainer.addSubview(exitedBanner)
+        cardContainer.addSubview(completionPopup)
+
+        let tabH = tabBarView.heightAnchor.constraint(equalToConstant: 0)
+        self.tabBarHeightConstraint = tabH
 
         NSLayoutConstraint.activate([
             shadowHost.topAnchor.constraint(equalTo: topAnchor, constant: 2),
@@ -1071,11 +1366,11 @@ public final class EmbeddedTerminalPanelView: NSView {
             folderLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
             folderLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             folderLabel.heightAnchor.constraint(equalToConstant: 22),
-            folderLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            folderLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
 
             shellBadge.leadingAnchor.constraint(equalTo: folderLabel.trailingAnchor, constant: 6),
             shellBadge.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            shellBadge.trailingAnchor.constraint(lessThanOrEqualTo: syncDirBtn.leadingAnchor, constant: -6),
+            shellBadge.trailingAnchor.constraint(lessThanOrEqualTo: historyBtn.leadingAnchor, constant: -6),
 
             externalBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             externalBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
@@ -1097,12 +1392,27 @@ public final class EmbeddedTerminalPanelView: NSView {
             syncDirBtn.widthAnchor.constraint(equalToConstant: 24),
             syncDirBtn.heightAnchor.constraint(equalToConstant: 24),
 
+            sftpJumpBtn.trailingAnchor.constraint(equalTo: clearBtn.leadingAnchor, constant: -2),
+            sftpJumpBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            sftpJumpBtn.widthAnchor.constraint(equalToConstant: 24),
+            sftpJumpBtn.heightAnchor.constraint(equalToConstant: 24),
+
+            historyBtn.trailingAnchor.constraint(equalTo: syncDirBtn.leadingAnchor, constant: -2),
+            historyBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            historyBtn.widthAnchor.constraint(equalToConstant: 24),
+            historyBtn.heightAnchor.constraint(equalToConstant: 24),
+
             headerHairline.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
             headerHairline.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
             headerHairline.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
             headerHairline.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
 
-            canvasView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            tabBarView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            tabBarView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
+            tabBarView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+            tabH,
+
+            canvasView.topAnchor.constraint(equalTo: tabBarView.bottomAnchor),
             canvasView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
             canvasView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
             canvasView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
@@ -1123,14 +1433,77 @@ public final class EmbeddedTerminalPanelView: NSView {
 
         folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         shellBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        TerminalCommandMemoryStore.shared.loadAsync(importShellHistory: AppState.shared.settings.embeddedTerminalImportShellHistory)
         applyTheme()
         refreshShortcutTooltips()
     }
 
+    private func wireCanvasCallbacks() {
+        canvasView.onSendBytes = { [weak self] str in
+            self?.activeSession?.pty?.write(str)
+        }
+        canvasView.onGridSizeChanged = { [weak self] cols, rows in
+            self?.activeSession?.pty?.resize(cols: cols, rows: rows)
+            self?.positionCompletionPopup()
+        }
+        canvasView.onFontSizeDelta = { [weak self] delta in
+            guard let self else { return }
+            let next = (delta == 0) ? 12.0 : min(20, max(10, self.canvasView.fontSize + delta))
+            self.canvasView.fontSize = next
+            self.onFontSizeChanged?(next)
+            self.positionCompletionPopup()
+        }
+        canvasView.onOpenExternalRequested = { [weak self] in
+            self?.openActiveInExternalTerminal()
+        }
+        canvasView.onRestartRequested = { [weak self] in
+            self?.restartSession()
+        }
+        canvasView.onEnterWhenExited = { [weak self] in
+            self?.restartSession()
+        }
+        canvasView.onHistorySearchRequested = { [weak self] in
+            self?.openHistorySearch()
+        }
+        canvasView.onNewTabRequested = { [weak self] in
+            self?.openNewLocalSession()
+        }
+        canvasView.onCloseTabRequested = { [weak self] in
+            guard let self else { return }
+            if let onCloseTabRequested = self.onCloseTabRequested {
+                onCloseTabRequested()
+            } else {
+                self.closeActiveSession()
+            }
+        }
+        canvasView.canCloseTabProvider = { [weak self] in
+            (self?.sessions.count ?? 0) >= 1
+        }
+        canvasView.onKeyIntercept = { [weak self] event in
+            self?.interceptTerminalKeyDown(event) ?? false
+        }
+        canvasView.onInputCommittedText = { [weak self] text in
+            self?.handleTerminalCommittedText(text)
+        }
+        canvasView.onInputControlEvent = { [weak self] control in
+            self?.handleTerminalControlEvent(control)
+        }
+    }
+
     public func refreshShortcutTooltips() {
         clearBtn.toolTip = "清屏 (⌘K)"
+        historyBtn.toolTip = "命令历史搜索 (⌃R)"
         restartBtn.toolTip = "重启终端"
         externalBtn.toolTip = "外部终端打开"
+        let newSC = AppState.shared.binding(for: .newTerminalSession).displayString
+        let sshSC = AppState.shared.binding(for: .sshQuickConnect).displayString
+        let hints = [
+            newSC.isEmpty ? nil : "新建 \(newSC)",
+            sshSC.isEmpty ? nil : "SSH \(sshSC)",
+        ].compactMap { $0 }.joined(separator: " · ")
+        shellBadge.toolTip = hints.isEmpty ? "切换或新建本地 / SSH / Tailscale 会话" : "切换或新建会话 (\(hints))"
+        tabBarView.refreshShortcutTooltips()
         refreshHeaderState()
     }
 
@@ -1150,23 +1523,17 @@ public final class EmbeddedTerminalPanelView: NSView {
         headerHairline.lineColor = theme.hairline
         folderLabel.textColor = theme.inkPrimary
         shellBadge.needsDisplay = true
+        tabBarView.applyTheme()
+        completionPopup.applyTheme()
         exitedBanner.backgroundColor = theme.surfaceRaised
         exitedBanner.borderColor = theme.hairline
         exitedLabel.textColor = theme.inkSecondary
         exitedRestartBtn.needsDisplay = true
-        for btn in [syncDirBtn, clearBtn, restartBtn, externalBtn] {
+        for btn in [historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn] {
             btn.needsDisplay = true
         }
         refreshHeaderState()
         canvasView.needsDisplay = true
-    }
-
-    public var isSessionRunning: Bool {
-        session?.isRunning == true
-    }
-
-    public var currentDirectoryPath: String? {
-        currentTerminalDirectory?.standardizedFileURL.path
     }
 
     public func applyFontSize(_ size: CGFloat) {
@@ -1186,6 +1553,13 @@ public final class EmbeddedTerminalPanelView: NSView {
         window?.makeFirstResponder(canvasView)
     }
 
+    public override func layout() {
+        super.layout()
+        positionCompletionPopup()
+    }
+
+    // MARK: - 公共会话调度 API
+
     public func activate(
         for directory: URL,
         shell configuredShell: String,
@@ -1199,10 +1573,25 @@ public final class EmbeddedTerminalPanelView: NSView {
         canvasView.fontSize = fontSize
         let resolvedShell = TerminalService.resolvedShellPath(configured: configuredShell)
 
-        if session?.isRunning != true || resolvedShell != currentShellPath && session == nil {
-            startSession(in: stdDir, shell: resolvedShell)
-        } else if forceChangeDirectory {
-            changeDirectoryIfSafe(to: stdDir)
+        if let active = activeSession {
+            if case .local = active.kind {
+                if !active.isRunning {
+                    startLocalSession(session: active, in: stdDir, shell: resolvedShell)
+                } else if forceChangeDirectory {
+                    changeDirectoryIfSafe(session: active, to: stdDir)
+                }
+            } else if let local = sessions.first(where: { if case .local = $0.kind { return true }; return false }) {
+                selectSession(id: local.id)
+                if !local.isRunning {
+                    startLocalSession(session: local, in: stdDir, shell: resolvedShell)
+                } else if forceChangeDirectory {
+                    changeDirectoryIfSafe(session: local, to: stdDir)
+                }
+            } else {
+                openNewLocalSession(in: stdDir, shell: resolvedShell)
+            }
+        } else {
+            openNewLocalSession(in: stdDir, shell: resolvedShell)
         }
         refreshHeaderState()
     }
@@ -1211,77 +1600,423 @@ public final class EmbeddedTerminalPanelView: NSView {
         guard directory.isFileURL else { return }
         let stdDir = directory.standardizedFileURL
         targetActiveDirectory = stdDir
-        if autoFollow && !isHidden && window != nil {
-            changeDirectoryIfSafe(to: stdDir)
+        if autoFollow && !isHidden && window != nil,
+           let active = activeSession,
+           case .local = active.kind {
+            changeDirectoryIfSafe(session: active, to: stdDir)
         }
         refreshHeaderState()
     }
 
-    public func terminateSession() {
-        outputCoalescer?.cancel()
-        outputCoalescer = nil
-        session?.terminate()
-        session = nil
+    public func openNewLocalSession(in directory: URL? = nil, shell: String? = nil) {
+        let dir = (directory?.isFileURL == true ? directory?.standardizedFileURL : nil)
+            ?? targetActiveDirectory
+            ?? activeSession?.currentDirectory
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let resolvedShell = TerminalService.resolvedShellPath(configured: shell ?? AppState.shared.settings.embeddedTerminalShell)
+        let shellName = URL(fileURLWithPath: resolvedShell).lastPathComponent
+        let title = dir.lastPathComponent.isEmpty ? dir.path : dir.lastPathComponent
+
+        let tab = TerminalTabSession(
+            kind: .local(shellPath: resolvedShell),
+            title: title,
+            badgeText: shellName,
+            symbolName: "terminal",
+            currentDirectory: dir,
+            cols: canvasView.buffer.cols,
+            rows: canvasView.buffer.rows
+        )
+        sessions.append(tab)
+        bindSessionBufferCallbacks(tab)
+        switchToSession(tab)
+        startLocalSession(session: tab, in: dir, shell: resolvedShell)
+        focusTerminal()
     }
 
-    private func startSession(in directory: URL, shell: String) {
-        terminateSession()
-        currentShellPath = shell
-        currentTerminalDirectory = directory
-        canvasView.isSessionExited = false
-        canvasView.hasPendingUserInput = false
-        exitedBanner.isHidden = true
-
-        let shellName = URL(fileURLWithPath: shell).lastPathComponent
-        shellBadge.title = shellName
-
-        let coalescer = PTYOutputCoalescer()
-        self.outputCoalescer = coalescer
-        let newSession = TerminalPTYSession()
-        newSession.onOutput = { [weak self, weak coalescer] data in
-            coalescer?.enqueue(data) { [weak self] chunk in
-                self?.canvasView.feedOutput(chunk)
+    @discardableResult
+    public func openSSHSession(target: SSHLaunchTarget, initialRemotePath: String? = nil, reuseExisting: Bool = true) -> Bool {
+        let settings = AppState.shared.settings
+        let tsStatus = AppState.shared.tailscaleStatus
+        let preferredUser = settings.sshPreferredUsernames[target.hostKey] ?? settings.sshDefaultUsername
+        let dialRoute = TailscaleService.resolveDialRoute(forHost: target.effectiveHost, snapshot: tsStatus)
+        switch SSHConnectionService.buildLaunchSpec(
+            for: target,
+            initialRemotePath: initialRemotePath,
+            tailscaleCLIPath: settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath,
+            fallbackUsername: preferredUser,
+            tailscaleDialRoute: dialRoute
+        ) {
+        case .failure(let err):
+            AppState.shared.setStatus(err.message, severity: .error)
+            return false
+        case .success(let spec):
+            if reuseExisting,
+               let existing = sessions.first(where: {
+                   if case .ssh(let s, let p) = $0.kind {
+                       return s.scopeKey == spec.scopeKey && (initialRemotePath == nil || p == initialRemotePath)
+                   }
+                   return false
+               }) {
+                switchToSession(existing)
+                var ok = existing.isRunning
+                if !existing.isRunning {
+                    ok = startSSHSession(session: existing, spec: spec)
+                }
+                focusTerminal()
+                return ok
             }
-        }
-        newSession.onExit = { [weak self, weak newSession] code in
-            Task { @MainActor [weak self] in
-                guard let self, self.session === newSession else { return }
-                self.canvasView.isSessionExited = true
-                self.exitedLabel.stringValue = code == 0
-                    ? "终端会话已结束 · 按回车或点击重启"
-                    : "终端已退出 (code \(code)) · 按回车或点击重启"
-                self.exitedBanner.isHidden = false
-                self.refreshHeaderState()
-            }
-        }
 
-        self.session = newSession
-        do {
-            try newSession.start(
-                shell: shell,
-                workingDirectory: directory,
+            let isTS = spec.badgeText == "TS-SSH"
+            let tab = TerminalTabSession(
+                kind: .ssh(spec: spec, initialRemotePath: initialRemotePath),
+                title: spec.displayTitle,
+                badgeText: spec.badgeText,
+                symbolName: isTS ? "bolt.horizontal.circle" : "network",
+                currentDirectory: FileManager.default.homeDirectoryForCurrentUser,
                 cols: canvasView.buffer.cols,
                 rows: canvasView.buffer.rows
             )
-        } catch {
-            canvasView.feedOutput(Data("\r\n[Gotoo Terminal] 启动失败: \(error.localizedDescription)\r\n".utf8))
-            canvasView.isSessionExited = true
-            exitedBanner.isHidden = false
+            tab.remoteCurrentDirectory = initialRemotePath
+            sessions.append(tab)
+            bindSessionBufferCallbacks(tab)
+            switchToSession(tab)
+            let ok = startSSHSession(session: tab, spec: spec)
+            focusTerminal()
+            return ok
         }
+    }
+
+    public func selectSession(id: UUID) {
+        guard let target = sessions.first(where: { $0.id == id }) else { return }
+        switchToSession(target)
+        focusTerminal()
+    }
+
+    public func selectNextSession() {
+        guard sessions.count > 1,
+              let curID = activeSession?.id,
+              let idx = sessions.firstIndex(where: { $0.id == curID }) else { return }
+        let next = sessions[(idx + 1) % sessions.count]
+        selectSession(id: next.id)
+    }
+
+    public func selectPreviousSession() {
+        guard sessions.count > 1,
+              let curID = activeSession?.id,
+              let idx = sessions.firstIndex(where: { $0.id == curID }) else { return }
+        let prev = sessions[(idx - 1 + sessions.count) % sessions.count]
+        selectSession(id: prev.id)
+    }
+
+    public func closeActiveSession() {
+        guard let id = activeSession?.id else { return }
+        closeSession(id: id)
+    }
+
+    public func closeOtherSessions(keeping id: UUID) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        for s in sessions where s.id != id {
+            s.coalescer?.cancel()
+            s.coalescer = nil
+            s.pty?.terminate()
+            s.pty = nil
+        }
+        sessions.removeAll { $0.id != id }
+        if let kept = sessions.first {
+            switchToSession(kept)
+        } else {
+            syncTabBar()
+        }
+    }
+
+    public func closeSession(id: UUID) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let removed = sessions.remove(at: idx)
+        removed.coalescer?.cancel()
+        removed.coalescer = nil
+        removed.pty?.terminate()
+        removed.pty = nil
+
+        if sessions.isEmpty {
+            openNewLocalSession()
+            return
+        }
+        if activeSessionID == id {
+            let nextIdx = min(idx, sessions.count - 1)
+            switchToSession(sessions[nextIdx])
+        } else {
+            syncTabBar()
+        }
+    }
+
+    public func terminateSession() {
+        dismissCompletionPopup(restoreFocus: false)
+        for s in sessions {
+            s.coalescer?.cancel()
+            s.coalescer = nil
+            s.pty?.terminate()
+            s.pty = nil
+        }
+        sessions.removeAll()
+        activeSessionID = nil
+        syncTabBar()
+    }
+
+    // MARK: - 内部会话生命周期
+
+    private static func isLocalHostName(_ rawHost: String) -> Bool {
+        LocalHostIdentity.current(tailscale: AppState.shared.tailscaleStatus).isLocalHost(rawHost)
+    }
+
+    private func bindSessionBufferCallbacks(_ tab: TerminalTabSession) {
+        tab.buffer.onResponse = { [weak tab] resp in
+            tab?.pty?.write(resp)
+        }
+        tab.buffer.onDirectoryChanged = { [weak self, weak tab] url in
+            guard let self, let tab else { return }
+            switch tab.kind {
+            case .local:
+                if let host = tab.buffer.reportedDirectoryHost,
+                   !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !Self.isLocalHostName(host) {
+                    return
+                }
+                tab.currentDirectory = url
+                let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+                tab.title = name
+                if self.activeSession?.id == tab.id {
+                    self.refreshHeaderState()
+                }
+                self.syncTabBar()
+            case .ssh:
+                let remotePath = url.path
+                if !remotePath.isEmpty {
+                    tab.remoteCurrentDirectory = remotePath
+                    if self.activeSession?.id == tab.id {
+                        self.refreshHeaderState()
+                    }
+                    self.syncTabBar()
+                }
+            }
+        }
+        tab.buffer.onPromptStateChanged = { [weak self, weak tab] inPromptInput in
+            guard let self, let tab else { return }
+            if !inPromptInput && !tab.buffer.osc133CommandRunning {
+                tab.lastExecutedCommand = nil
+            }
+            if self.activeSession?.id == tab.id {
+                if tab.buffer.osc133CommandRunning {
+                    self.clearInlineSuggestions()
+                } else if inPromptInput {
+                    self.refreshInlineSuggestions()
+                }
+            }
+        }
+        tab.buffer.onCommandFinished = { [weak self, weak tab] exitCode in
+            guard let self, let tab else { return }
+            if let pending = tab.lastExecutedCommand {
+                tab.lastExecutedCommand = nil
+                if let exitCode {
+                    TerminalCommandMemoryStore.shared.updateLastCommandExitCode(
+                        command: pending.command,
+                        scopeKey: pending.scopeKey,
+                        exitCode: exitCode
+                    )
+                }
+            }
+            if self.activeSession?.id == tab.id {
+                self.refreshInlineSuggestions()
+            }
+        }
+    }
+
+    private func switchToSession(_ tab: TerminalTabSession) {
+        dismissCompletionPopup(restoreFocus: false)
+        if let prev = activeSession, prev.id != tab.id {
+            prev.hasPendingUserInput = canvasView.hasPendingUserInput
+        }
+        activeSessionID = tab.id
+        canvasView.buffer = tab.buffer
+        canvasView.isSessionExited = tab.isExited
+        canvasView.hasPendingUserInput = tab.hasPendingUserInput
+        canvasView.ghostText = ""
+        canvasView.resizeGridToFit()
+
+        if tab.isExited {
+            exitedLabel.stringValue = tab.exitCode == 0
+                ? "终端会话已结束 · 按回车或点击重启"
+                : "终端已退出 (code \(tab.exitCode)) · 按回车或点击重启"
+            exitedBanner.isHidden = false
+        } else {
+            exitedBanner.isHidden = true
+        }
+
+        syncTabBar()
         refreshHeaderState()
     }
 
-    private func changeDirectoryIfSafe(to directory: URL) {
-        guard let session, session.isRunning else { return }
-        if currentTerminalDirectory?.standardizedFileURL.path == directory.standardizedFileURL.path {
+    private func startLocalSession(session: TerminalTabSession, in directory: URL, shell: String) {
+        stopSessionProcess(session)
+        session.kind = .local(shellPath: shell)
+        session.currentDirectory = directory
+        session.badgeText = URL(fileURLWithPath: shell).lastPathComponent
+        session.symbolName = "terminal"
+        session.title = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
+        session.isExited = false
+        session.hasPendingUserInput = false
+        session.lastExecutedCommand = nil
+        session.remoteCurrentDirectory = nil
+        session.tracker.reset()
+        session.buffer.feed(Data("\u{1b}\u{07}\u{1b}c".utf8))
+        session.buffer.clearScreenAndScrollback()
+
+        if activeSession?.id == session.id {
+            canvasView.isSessionExited = false
+            canvasView.hasPendingUserInput = false
+            canvasView.ghostText = ""
+            exitedBanner.isHidden = true
+        }
+
+        let coalescer = PTYOutputCoalescer()
+        session.coalescer = coalescer
+        let pty = TerminalPTYSession()
+        wirePTYHandlers(pty: pty, session: session, coalescer: coalescer)
+        session.pty = pty
+
+        do {
+            try pty.start(
+                shell: shell,
+                workingDirectory: directory,
+                cols: session.buffer.cols,
+                rows: session.buffer.rows
+            )
+        } catch {
+            let msg = Data("\r\n[Gotoo Terminal] 启动失败: \(error.localizedDescription)\r\n".utf8)
+            session.buffer.feed(msg)
+            session.isExited = true
+            if activeSession?.id == session.id {
+                canvasView.isSessionExited = true
+                exitedBanner.isHidden = false
+                canvasView.needsDisplay = true
+            }
+        }
+        syncTabBar()
+        refreshHeaderState()
+    }
+
+    @discardableResult
+    private func startSSHSession(session: TerminalTabSession, spec: SSHProcessSpec) -> Bool {
+        stopSessionProcess(session)
+        session.title = spec.displayTitle
+        session.badgeText = spec.badgeText
+        session.symbolName = (spec.badgeText == "TS-SSH") ? "bolt.horizontal.circle" : "network"
+        session.isExited = false
+        session.hasPendingUserInput = false
+        session.lastExecutedCommand = nil
+        session.tracker.reset()
+        session.buffer.feed(Data("\u{1b}\u{07}\u{1b}c".utf8))
+        session.buffer.clearScreenAndScrollback()
+
+        if activeSession?.id == session.id {
+            canvasView.isSessionExited = false
+            canvasView.hasPendingUserInput = false
+            canvasView.ghostText = ""
+            exitedBanner.isHidden = true
+        }
+
+        let coalescer = PTYOutputCoalescer()
+        session.coalescer = coalescer
+        let pty = TerminalPTYSession()
+        wirePTYHandlers(pty: pty, session: session, coalescer: coalescer)
+        session.pty = pty
+
+        let banner = Data("[Gotoo SSH] 正在连接到 \(spec.displayTitle)…\r\n".utf8)
+        session.buffer.feed(banner)
+        if activeSession?.id == session.id {
+            canvasView.needsDisplay = true
+        }
+
+        var started = true
+        do {
+            try pty.startProcess(
+                executable: spec.executable,
+                arguments: spec.arguments,
+                workingDirectory: FileManager.default.homeDirectoryForCurrentUser,
+                cols: session.buffer.cols,
+                rows: session.buffer.rows
+            )
+        } catch {
+            started = false
+            let msg = Data("\r\n[Gotoo SSH] 启动失败: \(error.localizedDescription)\r\n".utf8)
+            session.buffer.feed(msg)
+            session.isExited = true
+            if activeSession?.id == session.id {
+                canvasView.isSessionExited = true
+                exitedBanner.isHidden = false
+                canvasView.needsDisplay = true
+            }
+        }
+        syncTabBar()
+        refreshHeaderState()
+        return started
+    }
+
+    private func wirePTYHandlers(pty: TerminalPTYSession, session: TerminalTabSession, coalescer: PTYOutputCoalescer) {
+        pty.onOutput = { [weak self, weak session, weak coalescer] data in
+            coalescer?.enqueue(data) { [weak self, weak session] chunk in
+                guard let self, let session else { return }
+                if self.activeSession?.id == session.id {
+                    self.canvasView.feedOutput(chunk)
+                    if TerminalInputLineTracker.isSensitivePromptLine(session.buffer.currentCursorLineText()) {
+                        self.clearInlineSuggestions()
+                    }
+                } else {
+                    session.buffer.feed(chunk)
+                }
+            }
+        }
+        pty.onExit = { [weak self, weak session, weak pty] code in
+            Task { @MainActor [weak self, weak session] in
+                guard let self, let session, session.pty === pty else { return }
+                session.isExited = true
+                session.exitCode = code
+                if self.activeSession?.id == session.id {
+                    self.canvasView.isSessionExited = true
+                    self.canvasView.ghostText = ""
+                    self.dismissCompletionPopup(restoreFocus: false)
+                    self.exitedLabel.stringValue = code == 0
+                        ? "终端会话已结束 · 按回车或点击重启"
+                        : "终端已退出 (code \(code)) · 按回车或点击重启"
+                    self.exitedBanner.isHidden = false
+                    self.refreshHeaderState()
+                }
+                self.syncTabBar()
+            }
+        }
+    }
+
+    private func stopSessionProcess(_ session: TerminalTabSession) {
+        session.coalescer?.cancel()
+        session.coalescer = nil
+        session.pty?.terminate()
+        session.pty = nil
+    }
+
+    private func changeDirectoryIfSafe(session: TerminalTabSession, to directory: URL) {
+        guard case .local = session.kind, let pty = session.pty, pty.isRunning else { return }
+        if session.currentDirectory.standardizedFileURL.path == directory.standardizedFileURL.path {
             return
         }
-        guard session.isShellIdleAtPrompt && !canvasView.hasPendingUserInput else {
+        let pending = (activeSession?.id == session.id) ? canvasView.hasPendingUserInput : session.hasPendingUserInput
+        guard pty.isShellIdleAtPrompt && !pending else {
             return
         }
         let quoted = QuickLaunchService.shellQuote(directory.path)
-        session.write(" cd \(quoted)\r")
-        currentTerminalDirectory = directory
+        pty.write(" cd \(quoted)\r")
+        session.currentDirectory = directory
+        session.title = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
+        syncTabBar()
+        refreshHeaderState()
     }
 
     @objc private func restartFromBanner() {
@@ -1289,19 +2024,30 @@ public final class EmbeddedTerminalPanelView: NSView {
     }
 
     public func syncToTargetDirectory() {
-        let dir = targetActiveDirectory ?? currentTerminalDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-        if session?.isRunning != true {
+        let dir = targetActiveDirectory ?? activeSession?.currentDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+        guard let active = activeSession else {
+            openNewLocalSession(in: dir)
+            return
+        }
+        if case .ssh = active.kind {
+            openNewLocalSession(in: dir)
+            return
+        }
+        if !active.isRunning {
             let shell = TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)
-            startSession(in: dir, shell: shell)
+            startLocalSession(session: active, in: dir, shell: shell)
             focusTerminal()
             return
         }
-        guard let session else { return }
-        if session.isShellIdleAtPrompt {
+        guard let pty = active.pty else { return }
+        if pty.isShellIdleAtPrompt {
             let quoted = QuickLaunchService.shellQuote(dir.path)
-            session.write(" cd \(quoted)\r")
-            currentTerminalDirectory = dir
+            pty.write(" cd \(quoted)\r")
+            active.currentDirectory = dir
+            active.title = dir.lastPathComponent.isEmpty ? dir.path : dir.lastPathComponent
             canvasView.hasPendingUserInput = false
+            active.hasPendingUserInput = false
+            syncTabBar()
             refreshHeaderState()
         } else {
             AppState.shared.setStatus("当前终端有前台任务运行，请结束后再同步目录", severity: .info)
@@ -1310,32 +2056,115 @@ public final class EmbeddedTerminalPanelView: NSView {
     }
 
     public func restartSession() {
-        let dir = targetActiveDirectory ?? currentTerminalDirectory ?? FileManager.default.homeDirectoryForCurrentUser
-        let shell = TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)
+        guard let active = activeSession else {
+            let dir = targetActiveDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+            openNewLocalSession(in: dir)
+            return
+        }
+        dismissCompletionPopup(restoreFocus: false)
         canvasView.clearTerminal()
-        startSession(in: dir, shell: shell)
+        switch active.kind {
+        case .local:
+            let dir = targetActiveDirectory ?? active.currentDirectory
+            let shell = TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)
+            startLocalSession(session: active, in: dir, shell: shell)
+        case .ssh(let spec, let initialRemotePath):
+            active.remoteCurrentDirectory = initialRemotePath
+            startSSHSession(session: active, spec: spec)
+        }
         focusTerminal()
+    }
+
+    private func openActiveInExternalTerminal() {
+        if let spec = activeSession?.sshSpec {
+            onOpenExternalSSH?(spec)
+            return
+        }
+        let dir = targetActiveDirectory ?? activeSession?.currentDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+        onOpenInExternalTerminal?(dir)
+    }
+
+    private func jumpToSFTPFromActiveSession() {
+        guard var cfg = activeSession?.sftpConfig else { return }
+        if let remoteDir = activeSession?.remoteCurrentDirectory, !remoteDir.isEmpty {
+            cfg.basePath = remoteDir
+        }
+        onOpenSFTPForSSH?(cfg)
+    }
+
+    private func syncTabBar() {
+        let showTabs = sessions.count >= 2
+        tabBarView.isHidden = !showTabs
+        tabBarHeightConstraint?.constant = showTabs ? 26 : 0
+        if showTabs {
+            let items = sessions.map { s in
+                let detail: String
+                switch s.kind {
+                case .local:
+                    detail = s.currentDirectory.path
+                case .ssh(let spec, _):
+                    if let rDir = s.remoteCurrentDirectory, !rDir.isEmpty {
+                        detail = "\(spec.displayTitle) · \(rDir)"
+                    } else {
+                        detail = spec.externalCommandLine
+                    }
+                }
+                return TerminalSessionTabItem(
+                    id: s.id,
+                    title: s.title,
+                    symbolName: s.symbolName,
+                    isRunning: s.isRunning,
+                    isRemote: s.isRemote,
+                    tooltipDetail: detail
+                )
+            }
+            tabBarView.updateSessions(items, activeID: activeSession?.id)
+        }
+        needsLayout = true
     }
 
     private func refreshHeaderState() {
         let theme = AppState.shared.resolvedTheme
-        let running = session?.isRunning == true
-        statusDot.backgroundColor = running ? theme.success : theme.inkTertiary
+        let active = activeSession
+        let running = active?.isRunning == true
+        statusDot.backgroundColor = running ? (active?.isRemote == true ? theme.accent : theme.success) : theme.inkTertiary
 
-        let displayDir = currentTerminalDirectory ?? targetActiveDirectory
-        if let displayDir {
-            let name = displayDir.lastPathComponent.isEmpty ? displayDir.path : displayDir.lastPathComponent
-            folderLabel.stringValue = name
-            folderLabel.toolTip = displayDir.path
+        if let active {
+            switch active.kind {
+            case .local:
+                folderLabel.stringValue = active.title
+                folderLabel.toolTip = active.currentDirectory.path
+                shellBadge.title = active.badgeText
+                syncDirBtn.isHidden = false
+                sftpJumpBtn.isHidden = true
+                sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
+            case .ssh(let spec, _):
+                folderLabel.stringValue = spec.displayTitle
+                if let remoteDir = active.remoteCurrentDirectory, !remoteDir.isEmpty {
+                    folderLabel.toolTip = "\(spec.externalCommandLine) · \(remoteDir)"
+                    sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录 (\(remoteDir))"
+                } else {
+                    folderLabel.toolTip = spec.externalCommandLine
+                    sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
+                }
+                shellBadge.title = spec.badgeText
+                syncDirBtn.isHidden = true
+                sftpJumpBtn.isHidden = (spec.sftpConfig == nil)
+            }
         } else {
-            folderLabel.stringValue = "内置终端"
-            folderLabel.toolTip = nil
+            let displayDir = targetActiveDirectory
+            folderLabel.stringValue = displayDir?.lastPathComponent.isEmpty == false ? displayDir!.lastPathComponent : "内置终端"
+            folderLabel.toolTip = displayDir?.path
+            shellBadge.title = URL(fileURLWithPath: TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)).lastPathComponent
+            syncDirBtn.isHidden = false
+            sftpJumpBtn.isHidden = true
+            sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
         }
 
         let needsSync: Bool
-        if let t = targetActiveDirectory?.standardizedFileURL.path,
-           let c = currentTerminalDirectory?.standardizedFileURL.path {
-            needsSync = (t != c)
+        if let active, case .local = active.kind,
+           let t = targetActiveDirectory?.standardizedFileURL.path {
+            needsSync = (t != active.currentDirectory.standardizedFileURL.path)
         } else {
             needsSync = false
         }
@@ -1343,5 +2172,490 @@ public final class EmbeddedTerminalPanelView: NSView {
         syncDirBtn.toolTip = needsSync
             ? "同步到 \(targetActiveDirectory?.lastPathComponent ?? "")"
             : "已同步目录"
+        shellBadge.needsDisplay = true
+    }
+
+    // MARK: - 连接器下拉菜单（本地 / Tailscale / SSH Config / 已存服务器）
+
+    @objc private func connectorBadgeClicked() {
+        showConnectorMenu(anchoredTo: shellBadge)
+    }
+
+    private func showConnectorMenu(anchoredTo anchorView: NSView) {
+        menuActionTargets.removeAll()
+        let menu = NSMenu()
+
+        func makeItem(_ title: String, symbol: String? = nil, key: String = "", mods: NSEvent.ModifierFlags = [], handler: @escaping @MainActor () -> Void) -> NSMenuItem {
+            let trampoline = MenuActionTrampoline(handler: handler)
+            menuActionTargets.append(trampoline)
+            let item = NSMenuItem(title: title, action: #selector(MenuActionTrampoline.fire), keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.target = trampoline
+            if let symbol, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+                item.image = img
+            }
+            return item
+        }
+
+        let newLocal = makeItem("新建本地终端标签", symbol: "terminal") { [weak self] in
+            self?.openNewLocalSession()
+        }
+        newLocal.applyShortcut(.newTerminalSession)
+        menu.addItem(newLocal)
+
+        let quickSSH = makeItem("SSH 快速连接…", symbol: "bolt.shield") { [weak self] in
+            self?.onRequestQuickConnectSSH?()
+        }
+        quickSSH.applyShortcut(.sshQuickConnect)
+        menu.addItem(quickSSH)
+
+        // Tailscale 节点
+        let tsStatus = AppState.shared.tailscaleStatus
+        menu.addItem(.separator())
+        let tsHeader = NSMenuItem(title: "Tailscale 服务器", action: nil, keyEquivalent: "")
+        tsHeader.isEnabled = false
+        menu.addItem(tsHeader)
+
+        if tsStatus.state.isRunning {
+            if tsStatus.peers.isEmpty {
+                let emptyItem = NSMenuItem(title: "  暂无可用 Tailscale 设备", action: nil, keyEquivalent: "")
+                emptyItem.isEnabled = false
+                menu.addItem(emptyItem)
+            } else {
+                for node in tsStatus.peers.prefix(12) {
+                    let statusTag = node.isOnline ? (node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")) : "离线"
+                    let item = makeItem("  \(node.hostName)  (\(statusTag))", symbol: node.symbolName) { [weak self] in
+                        self?.openSSHSession(
+                            target: .tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
+                        )
+                    }
+                    item.isEnabled = node.isOnline
+                    menu.addItem(item)
+                }
+            }
+        } else {
+            let statusItem = makeItem("  \(tsStatus.state.statusDescription) · 打开 Tailscale", symbol: "exclamationmark.triangle") {
+                _ = TailscaleService.openTailscaleApp()
+            }
+            menu.addItem(statusItem)
+        }
+        menu.addItem(makeItem("  刷新 Tailscale 状态", symbol: "arrow.clockwise") { [weak self] in
+            self?.onRefreshTailscale?()
+        })
+
+        // 已保存 SSH/SFTP 服务器
+        let sshServers = AppState.shared.settings.savedServers.filter { $0.kind == .ssh || $0.kind == .sftp }
+        if !sshServers.isEmpty {
+            menu.addItem(.separator())
+            let srvHeader = NSMenuItem(title: "已保存服务器 (SSH)", action: nil, keyEquivalent: "")
+            srvHeader.isEnabled = false
+            menu.addItem(srvHeader)
+            for srv in sshServers.prefix(12) {
+                let item = makeItem("  \(srv.name)  (\(srv.host))", symbol: "server.rack") { [weak self] in
+                    self?.openSSHSession(target: .savedServer(srv))
+                }
+                menu.addItem(item)
+            }
+        }
+
+        // ~/.ssh/config 主机
+        let cfgHosts = AppState.shared.sshConfigHosts
+        if AppState.shared.settings.showSSHConfigHosts && !cfgHosts.isEmpty {
+            menu.addItem(.separator())
+            let cfgHeader = NSMenuItem(title: "~/.ssh/config 主机", action: nil, keyEquivalent: "")
+            cfgHeader.isEnabled = false
+            menu.addItem(cfgHeader)
+            for entry in cfgHosts.prefix(10) {
+                let item = makeItem("  \(entry.alias)  (\(entry.subtitle))", symbol: "terminal.fill") { [weak self] in
+                    self?.openSSHSession(target: .sshConfigHost(entry))
+                }
+                menu.addItem(item)
+            }
+            if cfgHosts.count > 10 {
+                let moreItem = NSMenuItem(title: "  更多 SSH 主机 (\(cfgHosts.count - 10))", action: nil, keyEquivalent: "")
+                let subMenu = NSMenu()
+                for entry in cfgHosts.dropFirst(10) {
+                    subMenu.addItem(makeItem("\(entry.alias) (\(entry.subtitle))", symbol: "terminal.fill") { [weak self] in
+                        self?.openSSHSession(target: .sshConfigHost(entry))
+                    })
+                }
+                moreItem.submenu = subMenu
+                menu.addItem(moreItem)
+            }
+        }
+
+        let origin = NSPoint(x: 0, y: anchorView.bounds.height + 2)
+        menu.popUp(positioning: nil, at: origin, in: anchorView)
+    }
+
+    // MARK: - 自动补全（幽灵文字 + 轻量候选浮层 + ⌃R 历史搜索）
+
+    private func isSessionTUIOccupied(_ session: TerminalTabSession) -> Bool {
+        if session.buffer.usingAlternateScreen { return true }
+        switch session.kind {
+        case .local:
+            if session.pty?.isShellIdleAtPrompt == false { return true }
+            return session.buffer.osc133CommandRunning
+        case .ssh:
+            return session.buffer.osc133CommandRunning
+        }
+    }
+
+    private func isSessionPromptReadyForMemory(_ session: TerminalTabSession) -> Bool {
+        guard !session.isExited, !session.buffer.usingAlternateScreen else { return false }
+        switch session.kind {
+        case .local:
+            return session.pty?.isShellIdleAtPrompt == true && !session.buffer.osc133CommandRunning
+        case .ssh:
+            return !session.buffer.osc133CommandRunning
+        }
+    }
+
+    public func openHistorySearch() {
+        guard let active = activeSession, !active.isExited, !isSessionTUIOccupied(active) else { return }
+        isHistoryPopupOpen = true
+        historyLimitToScope = true
+        canvasView.ghostText = ""
+        let initialQuery = active.tracker.lineBuffer
+        let results = TerminalCommandMemoryStore.shared.fuzzySearch(
+            query: initialQuery,
+            scopeKey: active.scopeKey,
+            limit: 30
+        )
+        currentSuggestions = results
+        selectedSuggestionIndex = 0
+        completionPopup.configure(
+            mode: .historySearch,
+            suggestions: results,
+            selectedIndex: 0,
+            limitToCurrentScope: true,
+            scopeLabel: active.scopeDisplayLabel
+        )
+        completionPopup.isHidden = false
+        positionCompletionPopup()
+        completionPopup.beginHistorySearch(
+            initialQuery: initialQuery,
+            scopeLabel: active.scopeDisplayLabel,
+            limitToCurrentScope: true
+        )
+    }
+
+    private func refreshHistorySearchResults(query: String, limitToScope: Bool) {
+        guard let active = activeSession else { return }
+        historyLimitToScope = limitToScope
+        let results = TerminalCommandMemoryStore.shared.fuzzySearch(
+            query: query,
+            scopeKey: limitToScope ? active.scopeKey : nil,
+            limit: 30
+        )
+        currentSuggestions = results
+        selectedSuggestionIndex = 0
+        completionPopup.configure(
+            mode: .historySearch,
+            suggestions: results,
+            selectedIndex: 0,
+            limitToCurrentScope: limitToScope,
+            scopeLabel: active.scopeDisplayLabel
+        )
+        positionCompletionPopup()
+    }
+
+    private func interceptTerminalKeyDown(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+
+        // ⌃⇧T：新建终端标签（在焦点位于终端内部时直接响应）
+        if AppState.shared.binding(for: .newTerminalSession).matches(event: event) {
+            openNewLocalSession()
+            return true
+        }
+
+        // ⌃Tab / ⌃⇧Tab 在多个终端标签间快速切换（>=2 标签时）
+        if sessions.count >= 2 && mods.contains(.control) && event.keyCode == 48 {
+            if mods.contains(.shift) {
+                selectPreviousSession()
+            } else {
+                selectNextSession()
+            }
+            return true
+        }
+
+        guard let active = activeSession else { return false }
+
+        // TUI / 全屏交替屏 / 前台非空闲命令运行期间，严禁拦截终端键盘输入（确保 vim/fzf/htop/less/tmux 正常使用）
+        if isSessionTUIOccupied(active) {
+            return false
+        }
+
+        // ⌃R：打开历史模糊搜索浮层
+        if mods == [.control] && chars == "r" {
+            openHistorySearch()
+            return true
+        }
+
+        // 当行内幽灵补全或自动候选浮层激活时的热键拦截（绝不劫持 Tab 和普通 ↑/↓）
+        let hasGhost = !canvasView.ghostText.isEmpty
+        let hasInlinePopup = !completionPopup.isHidden && !isHistoryPopupOpen
+
+        if event.keyCode == 53 && (hasGhost || hasInlinePopup) { // Esc 仅关闭建议
+            active.tracker.isDismissedByEscape = true
+            clearInlineSuggestions()
+            return true
+        }
+
+        // → (无修饰键) 接受当前完整幽灵后缀
+        if event.keyCode == 124 && mods.isEmpty && hasGhost && active.tracker.isCursorAtEnd {
+            acceptGhostSuffix(canvasView.ghostText)
+            return true
+        }
+
+        // ⌥→ 逐词接受幽灵后缀
+        if event.keyCode == 124 && mods == [.option] && hasGhost && active.tracker.isCursorAtEnd {
+            let chunk = TerminalInputLineTracker.nextWordChunk(from: canvasView.ghostText)
+            if !chunk.isEmpty {
+                acceptGhostSuffix(chunk)
+                return true
+            }
+        }
+
+        if hasInlinePopup && !currentSuggestions.isEmpty {
+            // ⌃N / ⌥↓ 下一条；⌃P / ⌥↑ 上一条
+            if (mods == [.control] && chars == "n") || (mods == [.option] && event.keyCode == 125) {
+                selectedSuggestionIndex = (selectedSuggestionIndex + 1) % currentSuggestions.count
+                completionPopup.moveSelection(delta: 1)
+                syncGhostToSelectedSuggestion()
+                return true
+            }
+            if (mods == [.control] && chars == "p") || (mods == [.option] && event.keyCode == 126) {
+                selectedSuggestionIndex = (selectedSuggestionIndex - 1 + currentSuggestions.count) % currentSuggestions.count
+                completionPopup.moveSelection(delta: -1)
+                syncGhostToSelectedSuggestion()
+                return true
+            }
+            // ⌥↵ 补全并立即执行
+            if mods == [.option] && (event.keyCode == 36 || event.keyCode == 76) {
+                if let item = currentSuggestions[safe: selectedSuggestionIndex] {
+                    applySelectedSuggestion(item, executeNow: true)
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private func handleTerminalCommittedText(_ text: String) {
+        guard let active = activeSession else { return }
+        let cursorLine = active.buffer.currentCursorLineText()
+        active.tracker.insertText(text, currentPromptLine: cursorLine)
+        refreshInlineSuggestions()
+    }
+
+    private func handleTerminalControlEvent(_ event: TerminalInputControlEvent) {
+        guard let active = activeSession else { return }
+        switch event {
+        case .newline:
+            let promptLine = active.buffer.currentCursorLineText()
+            if let committed = active.tracker.commitLine(currentPromptLine: promptLine),
+               AppState.shared.settings.embeddedTerminalAutocompleteEnabled,
+               isSessionPromptReadyForMemory(active) {
+                let scope = active.scopeKey
+                TerminalCommandMemoryStore.shared.record(command: committed, scopeKey: scope)
+                active.lastExecutedCommand = (command: committed, scopeKey: scope)
+            } else {
+                active.lastExecutedCommand = nil
+            }
+            clearInlineSuggestions()
+        case .interruptOrEOF:
+            active.lastExecutedCommand = nil
+            active.tracker.handleControl(event)
+            refreshInlineSuggestions()
+        default:
+            active.tracker.handleControl(event)
+            refreshInlineSuggestions()
+        }
+    }
+
+    private func refreshInlineSuggestions() {
+        guard let active = activeSession,
+              !active.isExited,
+              !isHistoryPopupOpen,
+              AppState.shared.settings.embeddedTerminalAutocompleteEnabled,
+              !active.buffer.usingAlternateScreen,
+              !active.buffer.osc133CommandRunning,
+              active.tracker.canShowSuggestions else {
+            clearInlineSuggestions()
+            return
+        }
+
+        if case .local = active.kind, active.pty?.isShellIdleAtPrompt == false {
+            clearInlineSuggestions()
+            return
+        }
+
+        if TerminalInputLineTracker.isSensitivePromptLine(active.buffer.currentCursorLineText()) {
+            clearInlineSuggestions()
+            return
+        }
+
+        let suggestions = TerminalCommandMemoryStore.shared.prefixSuggestions(
+            for: active.tracker.lineBuffer,
+            scopeKey: active.scopeKey,
+            limit: 5
+        )
+        guard !suggestions.isEmpty else {
+            clearInlineSuggestions()
+            return
+        }
+
+        currentSuggestions = suggestions
+        selectedSuggestionIndex = 0
+        syncGhostToSelectedSuggestion()
+
+        if AppState.shared.settings.embeddedTerminalShowSuggestionPopup && active.tracker.lineBuffer.count >= 2 {
+            completionPopup.configure(
+                mode: .inlineSuggestions,
+                suggestions: suggestions,
+                selectedIndex: 0,
+                limitToCurrentScope: true,
+                scopeLabel: active.scopeDisplayLabel
+            )
+            completionPopup.isHidden = false
+            positionCompletionPopup()
+        } else {
+            completionPopup.isHidden = true
+        }
+    }
+
+    private func syncGhostToSelectedSuggestion() {
+        guard let active = activeSession,
+              let item = currentSuggestions[safe: selectedSuggestionIndex],
+              item.command.count > active.tracker.lineBuffer.count else {
+            canvasView.ghostText = ""
+            return
+        }
+        let suffixStart = item.command.index(item.command.startIndex, offsetBy: active.tracker.lineBuffer.count)
+        canvasView.ghostText = String(item.command[suffixStart...])
+    }
+
+    private func acceptGhostSuffix(_ suffix: String) {
+        guard let active = activeSession, let pty = active.pty, pty.isRunning, !suffix.isEmpty else { return }
+        pty.write(suffix)
+        active.tracker.acceptSuffix(suffix)
+        canvasView.hasPendingUserInput = true
+        refreshInlineSuggestions()
+    }
+
+    private func applySelectedSuggestion(_ item: TerminalCommandSuggestion, executeNow: Bool) {
+        guard let active = activeSession, let pty = active.pty, pty.isRunning else {
+            dismissCompletionPopup(restoreFocus: true)
+            return
+        }
+
+        let currentInput = active.tracker.lineBuffer
+        let remaining: String
+        if !currentInput.isEmpty && item.command.lowercased().hasPrefix(currentInput.lowercased()) {
+            let start = item.command.index(item.command.startIndex, offsetBy: currentInput.count)
+            remaining = String(item.command[start...])
+            if !remaining.isEmpty {
+                pty.write(remaining)
+            }
+        } else {
+            if !currentInput.isEmpty {
+                pty.write("\u{15}")
+            }
+            pty.write(item.command)
+        }
+
+        dismissCompletionPopup(restoreFocus: true)
+
+        if executeNow {
+            let canRecord = isSessionPromptReadyForMemory(active)
+            pty.write("\r")
+            active.tracker.reset()
+            canvasView.hasPendingUserInput = false
+            if AppState.shared.settings.embeddedTerminalAutocompleteEnabled && canRecord {
+                let scope = active.scopeKey
+                TerminalCommandMemoryStore.shared.record(command: item.command, scopeKey: scope)
+                active.lastExecutedCommand = (command: item.command, scopeKey: scope)
+            } else {
+                active.lastExecutedCommand = nil
+            }
+        } else {
+            active.tracker.replaceLine(with: item.command)
+            canvasView.hasPendingUserInput = true
+            refreshInlineSuggestions()
+        }
+    }
+
+    private func deleteSuggestionFromMemory(_ item: TerminalCommandSuggestion) {
+        guard let active = activeSession else { return }
+        TerminalCommandMemoryStore.shared.delete(command: item.command, scopeKey: historyLimitToScope ? active.scopeKey : nil)
+        refreshHistorySearchResults(query: completionPopup.searchQuery, limitToScope: historyLimitToScope)
+    }
+
+    private func clearInlineSuggestions() {
+        canvasView.ghostText = ""
+        currentSuggestions = []
+        selectedSuggestionIndex = 0
+        if !isHistoryPopupOpen {
+            completionPopup.isHidden = true
+        }
+    }
+
+    private func dismissCompletionPopup(restoreFocus: Bool) {
+        isHistoryPopupOpen = false
+        completionPopup.isHidden = true
+        canvasView.ghostText = ""
+        if restoreFocus {
+            focusTerminal()
+        }
+    }
+
+    private func positionCompletionPopup() {
+        guard !completionPopup.isHidden else { return }
+        let containerW = cardContainer.bounds.width
+        let containerH = cardContainer.bounds.height
+        guard containerW > 40 && containerH > 40 else { return }
+
+        let desiredH = completionPopup.preferredHeight()
+        let maxW = max(180, containerW - 16)
+        let popupW = isHistoryPopupOpen ? maxW : min(maxW, 380)
+
+        if isHistoryPopupOpen {
+            let topY = canvasView.frame.minY + 10
+            let availH = max(80, containerH - topY - 10)
+            let h = min(desiredH, availH)
+            completionPopup.frame = NSRect(x: floor((containerW - popupW) / 2), y: topY, width: popupW, height: h)
+            return
+        }
+
+        let cursorInCard = canvasView.convert(canvasView.cursorScreenRect(), to: cardContainer)
+        let spaceBelow = containerH - cursorInCard.maxY - 8
+        let spaceAbove = cursorInCard.minY - canvasView.frame.minY - 6
+        let y: CGFloat
+        let h: CGFloat
+        if spaceBelow >= desiredH || spaceBelow >= spaceAbove {
+            h = min(desiredH, max(60, spaceBelow))
+            y = cursorInCard.maxY + 4
+        } else {
+            h = min(desiredH, max(60, spaceAbove))
+            y = max(canvasView.frame.minY + 4, cursorInCard.minY - h - 4)
+        }
+        let x = max(8, min(cursorInCard.minX, containerW - popupW - 8))
+        completionPopup.frame = NSRect(x: floor(x), y: floor(y), width: floor(popupW), height: floor(h))
+    }
+}
+
+@MainActor
+private final class MenuActionTrampoline: NSObject {
+    private let handler: @MainActor () -> Void
+
+    init(handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func fire() {
+        handler()
     }
 }

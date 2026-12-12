@@ -31,9 +31,31 @@ BIN="$ROOT/.build/$CONFIG/Gotoo"
 
 echo "==> 组装 bundle"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/Gotoo"
 chmod +x "$APP/Contents/MacOS/Gotoo"
+
+TSNET_DIR="$ROOT/Tools/gotoo-tsnet"
+TSNET_BIN="$APP/Contents/Helpers/gotoo-tsnet"
+GO_BIN="$(command -v go || true)"
+if [ -z "$GO_BIN" ] && [ -x "$HOME/.local/go/bin/go" ]; then
+  GO_BIN="$HOME/.local/go/bin/go"
+fi
+if [ -n "$GO_BIN" ] && [ -f "$TSNET_DIR/go.mod" ]; then
+  echo "==> 编译内置 Tailscale 服务 (gotoo-tsnet)"
+  (
+    cd "$TSNET_DIR"
+    GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+  )
+  chmod +x "$TSNET_BIN"
+  cp "$TSNET_BIN" "$ROOT/.build/gotoo-tsnet" 2>/dev/null || true
+elif [ -x "$ROOT/.build/gotoo-tsnet" ]; then
+  echo "==> 复制预编译 gotoo-tsnet"
+  cp "$ROOT/.build/gotoo-tsnet" "$TSNET_BIN"
+  chmod +x "$TSNET_BIN"
+else
+  echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，将跳过内置 Tailscale 助手打包"
+fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -112,6 +134,9 @@ if [ -d "$ROOT/Resources/AppIcon.icon" ] && xcrun actool --version >/dev/null 2>
 fi
 
 echo "==> 临时签名（ad-hoc）"
+if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
+  codesign --force --sign - "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+fi
 codesign --force --deep --sign - "$APP" 2>&1 | tail -2
 
 echo "==> 完成: $APP"

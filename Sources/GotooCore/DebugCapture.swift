@@ -134,9 +134,8 @@ public enum DebugCapture {
                 controller.palette.dismiss()
                 ctx.report.append("07-palette: filteredCount=\(filteredCnt)")
 
-                // 8. Preferences 窗口（文件行为页签）
-                controller.showPreferences()
-                controller.currentPreferencesWindow?.showCategory(2)
+                // 8. Preferences 窗口（通用页签）
+                controller.showPreferences(page: .general)
             }),
             (0.25, {
                 captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-08-preferences.png")
@@ -320,16 +319,15 @@ public enum DebugCapture {
                 ctx.transientWindow = nil
                 ctx.report.append("18-auto-inbox: ok")
 
-                // 19. 偏好设置 — AI 与隐私页签
-                controller.showPreferences()
-                controller.currentPreferencesWindow?.showCategory(4)
+                // 19. 偏好设置 — AI 与智能页签
+                controller.showPreferences(page: .ai)
             }),
             (0.25, {
                 captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-19-ai-preferences.png")
                 ctx.report.append("19-ai-preferences: ok")
 
                 // 20. 偏好设置 — 快捷键自定义编辑器 + 暗色外观与位置页签专项截图
-                controller.currentPreferencesWindow?.showCategory(5)
+                controller.currentPreferencesWindow?.showPage(.shortcuts)
             }),
             (0.25, {
                 captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-20-shortcuts-editor.png")
@@ -337,15 +335,15 @@ public enum DebugCapture {
 
                 ctx.state.applyTheme(preset: .nordic, appearance: .dark)
                 controller.currentPreferencesWindow?.applyTheme()
-                controller.currentPreferencesWindow?.showCategory(0)
+                controller.currentPreferencesWindow?.showPage(.plugins)
             }),
             (0.25, {
-                captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-24-preferences-appearance-dark.png")
-                ctx.report.append("24-preferences-appearance-dark: ok")
+                captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-24-preferences-plugins-dark.png")
+                ctx.report.append("24-preferences-plugins-dark: ok")
 
                 ctx.state.applyTheme(preset: .classic, appearance: .light)
                 controller.currentPreferencesWindow?.applyTheme()
-                controller.currentPreferencesWindow?.showCategory(3)
+                controller.currentPreferencesWindow?.showPage(.locations)
             }),
             (0.25, {
                 captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-25-preferences-locations.png")

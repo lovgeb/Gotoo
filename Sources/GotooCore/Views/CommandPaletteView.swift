@@ -284,8 +284,17 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ("计算文件哈希…", "MD5 / SHA-1 / SHA-256 / SHA-512 / CRC32", "number.square", sc(.calcHash), "calcHash"),
             ("保存当前工作区…", "将全部标签页与窗格布局保存为工作区", "square.stack.3d.up", "", "saveWorkspace"),
             ("打开偏好设置…", "主题、密度、动效与文件行为设置", "gearshape", sc(.openPreferences), "openPrefs"),
+            ("打开插件与社区设置…", "管理插件运行策略、GitHub 开放社区源与扩展槽位", "puzzlepiece.extension", "", "openPluginPrefs"),
+            ("打开通知与提醒设置…", "配置智能提醒呈现方式与免打扰时段", "bell.badge", "", "openNotificationPrefs"),
+            ("打开开发者设置…", "插件热重载开发目录、WebView 审查器与 MCP 诊断", "hammer", "", "openDeveloperPrefs"),
+            ("打开服务中枢总览…", "查看本地 AI 索引、Tailscale、MCP 与插件状态", "sparkles", "", "openServiceHubPrefs"),
             ("默认文件管理 App 设置…", "将 Gotoo 设为系统默认文件管理器或恢复访达", "folder.badge.gearshape", "", "openDefaultFileManagerPrefs"),
             ("在终端中打开当前目录", "按当前终端偏好在当前路径打开终端", "terminal", sc(.openTerminal), "openTerminal"),
+            ("新建终端标签", "在右栏内置终端新增本地 Shell 会话", "plus.square.on.square", sc(.newTerminalSession), "newTerminalSession"),
+            ("关闭终端标签", "关闭当前右栏内置终端标签页", "xmark.square", sc(.closeTerminalSession), "closeTerminalSession"),
+            ("SSH 快速连接…", "输入 user@host 或挑选 Tailscale / SSH Config 主机", "bolt.shield", sc(.sshQuickConnect), "sshQuickConnect"),
+            ("终端命令历史搜索", "在当前终端搜索历史与记忆命令", "clock.arrow.circlepath", "⌃R", "terminalHistorySearch"),
+            ("刷新 Tailscale 服务器列表", "重新读取 Tailscale 设备在线状态与 ~/.ssh/config", "bolt.horizontal.circle", "", "refreshTailscale"),
             ("显示/隐藏右栏内置终端", "展开或切换右侧面板为当前目录内置终端", "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"),
             ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
             ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
@@ -364,6 +373,38 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
                 shortcut: "",
                 payload: .action("newTemplate:\(tpl.id.uuidString)")
             ))
+        }
+
+        // 2.6 Tailscale / SSH 主机直连
+        for node in state.tailscaleStatus.onlinePeers {
+            let tag = node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "在线")
+            list.append(Command(
+                title: "Tailscale SSH · \(node.hostName)",
+                subtitle: "\(node.preferredConnectHost) · \(tag)",
+                icon: node.symbolName,
+                shortcut: "",
+                payload: .action("tailscaleSSH:\(node.id)")
+            ))
+        }
+        for srv in state.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
+            list.append(Command(
+                title: "SSH 连接：\(srv.name)",
+                subtitle: "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)",
+                icon: "network",
+                shortcut: "",
+                payload: .action("sshSavedServer:\(srv.id.uuidString)")
+            ))
+        }
+        if state.settings.showSSHConfigHosts {
+            for entry in state.sshConfigHosts {
+                list.append(Command(
+                    title: "SSH · \(entry.alias)",
+                    subtitle: entry.subtitle,
+                    icon: "terminal.fill",
+                    shortcut: "",
+                    payload: .action("sshConfig:\(entry.alias)")
+                ))
+            }
         }
 
         // 3. 五种视图

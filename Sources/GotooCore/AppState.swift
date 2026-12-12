@@ -78,6 +78,7 @@ public final class AppState {
         case shortcuts
         case terminalSettings
         case automationSettings
+        case tailscale
     }
 
     public private(set) var settings: UserSettings
@@ -112,6 +113,11 @@ public final class AppState {
     public var cachedVolumeInfos: [VolumeInfo] = []
     public var cloudQuotas: [UUID: CloudQuotaInfo] = [:]
     public var sessionLocationColors: [String: String] = [:]
+    public private(set) var tailscaleStatus: TailscaleStatusSnapshot = .empty
+    public private(set) var isRefreshingTailscale = false
+    public private(set) var sshConfigHosts: [SSHConfigHostEntry] = []
+    private var lastTailscaleRefresh: Date?
+    private var tailscalePollTask: Task<Void, Never>?
 
     private let settingsURL: URL
     private let monitorVolumes: Bool
@@ -194,6 +200,13 @@ public final class AppState {
         workspaceObservers.append(a11yToken)
         if monitorVolumes {
             refreshVolumesAndCloudsAsync(force: true)
+            let isTestEnv = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+                || ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
+            if !isTestEnv && loaded.tailscaleEmbeddedEnabled && loaded.tailscaleConnectionMode != .systemApp {
+                enableEmbeddedTailscale(authKey: nil)
+            } else {
+                refreshTailscaleAndSSHAsync(force: true)
+            }
             let center = NSWorkspace.shared.notificationCenter
             let names: [NSNotification.Name] = [
                 NSWorkspace.didMountNotification,
@@ -274,6 +287,200 @@ public final class AppState {
                 self.emit(.tabs)
             }
         }
+    }
+
+    public func refreshTailscaleAndSSHAsync(force: Bool = false) {
+        if !force, let last = lastTailscaleRefresh, Date().timeIntervalSince(last) < 20 { return }
+        guard !isRefreshingTailscale else { return }
+        isRefreshingTailscale = true
+        let mode = settings.tailscaleConnectionMode
+        let embeddedEnabled = settings.tailscaleEmbeddedEnabled
+        let customCLI = settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath
+        Task { [weak self] in
+            async let tsTask: TailscaleStatusSnapshot = Self.fetchTailscaleSnapshot(
+                mode: mode,
+                embeddedEnabled: embeddedEnabled,
+                customCLIPath: customCLI
+            )
+            let sshTask = Task.detached(priority: .utility) {
+                SSHConfigParser.loadUserSSHConfig()
+            }
+            let (tsSnapshot, sshHosts) = await (tsTask, sshTask.value)
+            guard let self else { return }
+            self.applyTailscaleSnapshot(tsSnapshot, sshHosts: sshHosts)
+        }
+    }
+
+    private static func fetchTailscaleSnapshot(
+        mode: TailscaleConnectionMode,
+        embeddedEnabled: Bool,
+        customCLIPath: String?
+    ) async -> TailscaleStatusSnapshot {
+        switch mode {
+        case .embedded:
+            return await TailscaleEmbeddedManager.shared.fetchStatus()
+        case .systemApp:
+            return await TailscaleService.fetchStatus(customCLIPath: customCLIPath)
+        case .auto:
+            if embeddedEnabled || TailscaleEmbeddedManager.shared.isDaemonRunning {
+                let emb = await TailscaleEmbeddedManager.shared.fetchStatus()
+                if emb.state != .notInstalled {
+                    return emb
+                }
+            }
+            return await TailscaleService.fetchStatus(customCLIPath: customCLIPath)
+        }
+    }
+
+    private func applyTailscaleSnapshot(_ snapshot: TailscaleStatusSnapshot, sshHosts: [SSHConfigHostEntry]? = nil) {
+        self.tailscaleStatus = snapshot
+        if let sshHosts {
+            self.sshConfigHosts = sshHosts
+        }
+        self.lastTailscaleRefresh = Date()
+        self.isRefreshingTailscale = false
+        self.rebuildSidebarNodes()
+        self.emit(.sidebar)
+        self.emit(.tailscale)
+        self.syncTailscalePolling(for: snapshot)
+    }
+
+    private func syncTailscalePolling(for snapshot: TailscaleStatusSnapshot) {
+        guard snapshot.source == .embedded else {
+            tailscalePollTask?.cancel()
+            tailscalePollTask = nil
+            return
+        }
+        switch snapshot.state {
+        case .starting, .needsLogin, .needsApproval:
+            guard tailscalePollTask == nil else { return }
+            tailscalePollTask = Task { [weak self] in
+                for _ in 0..<90 {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    let snap = await TailscaleEmbeddedManager.shared.fetchStatus()
+                    self.applyTailscaleSnapshot(snap)
+                    switch snap.state {
+                    case .starting, .needsLogin, .needsApproval:
+                        continue
+                    default:
+                        self.tailscalePollTask = nil
+                        return
+                    }
+                }
+                self?.tailscalePollTask = nil
+            }
+        default:
+            tailscalePollTask?.cancel()
+            tailscalePollTask = nil
+        }
+    }
+
+    public func enableEmbeddedTailscale(authKey: String? = nil) {
+        updateSettings {
+            $0.tailscaleEmbeddedEnabled = true
+            if $0.tailscaleConnectionMode == .systemApp {
+                $0.tailscaleConnectionMode = .embedded
+            }
+        }
+        let s = settings
+        let rawHostname = s.tailscaleEmbeddedHostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostname = rawHostname.isEmpty ? TailscaleService.defaultEmbeddedHostname() : rawHostname
+        if case .failure(let err) = TailscaleService.validateDNSLabel(hostname) {
+            setStatus(err.message, severity: .error)
+            return
+        }
+        let tags = s.tailscaleEmbeddedTags
+            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let controlURL = s.tailscaleEmbeddedControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outbound = s.tailscaleEmbeddedOutbound
+
+        isRefreshingTailscale = true
+        emit(.tailscale)
+        Task { [weak self] in
+            let snap = await TailscaleEmbeddedManager.shared.enable(
+                hostname: hostname,
+                controlURL: controlURL,
+                authKey: authKey,
+                tags: tags,
+                enableOutbound: outbound
+            )
+            guard let self else { return }
+            self.applyTailscaleSnapshot(snap)
+            if snap.state.isRunning {
+                self.setStatus("内置 Tailscale 已连接", severity: .success)
+            } else if case .needsLogin = snap.state {
+                self.setStatus("请在浏览器中完成 Tailscale 登录授权", severity: .info)
+            } else if case .error(let msg) = snap.state {
+                self.setStatus(msg, severity: .error)
+            }
+        }
+    }
+
+    public func disableEmbeddedTailscale() {
+        updateSettings { $0.tailscaleEmbeddedEnabled = false }
+        tailscalePollTask?.cancel()
+        tailscalePollTask = nil
+        isRefreshingTailscale = true
+        emit(.tailscale)
+        Task { [weak self] in
+            let snap = await TailscaleEmbeddedManager.shared.disable()
+            guard let self else { return }
+            self.applyTailscaleSnapshot(snap)
+            self.setStatus("内置 Tailscale 已停止", severity: .info)
+        }
+    }
+
+    public func requestEmbeddedTailscaleLogin() {
+        Task { [weak self] in
+            let snap = await TailscaleEmbeddedManager.shared.requestLogin()
+            guard let self else { return }
+            self.applyTailscaleSnapshot(snap)
+            if let authURL = snap.authURL, let url = URL(string: authURL) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    public func logoutEmbeddedTailscale() {
+        updateSettings { $0.tailscaleEmbeddedEnabled = false }
+        tailscalePollTask?.cancel()
+        tailscalePollTask = nil
+        Task { [weak self] in
+            let snap = await TailscaleEmbeddedManager.shared.logout()
+            guard let self else { return }
+            self.applyTailscaleSnapshot(snap)
+            self.setStatus("已登出内置 Tailscale 节点", severity: .info)
+        }
+    }
+
+    public func renameEmbeddedTailscale(hostname: String) {
+        let trimmed = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch TailscaleService.validateDNSLabel(trimmed) {
+        case .failure(let err):
+            setStatus(err.message, severity: .error)
+            return
+        case .success(let valid):
+            updateSettings { $0.tailscaleEmbeddedHostname = valid }
+            Task { [weak self] in
+                let snap = await TailscaleEmbeddedManager.shared.rename(hostname: valid)
+                guard let self else { return }
+                self.applyTailscaleSnapshot(snap)
+                if case .error(let msg) = snap.state {
+                    self.setStatus(msg, severity: .error)
+                } else {
+                    self.setStatus("已将 Tailscale 节点重命名为 \(valid)", severity: .success)
+                }
+            }
+        }
+    }
+
+    public func rememberSSHUsername(_ username: String, forHostKey key: String) {
+        let clean = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !key.isEmpty else { return }
+        updateSettings { $0.rememberSSHUsername(clean, forHostKey: key) }
     }
 
     // MARK: - 观察订阅
@@ -1525,19 +1732,113 @@ public final class AppState {
             }
         }
 
+        let localIdentity = LocalHostIdentity.current(tailscale: tailscaleStatus)
+
         var serverChildren: [SidebarNode] = []
         if settings.showRemoteLocations {
-            for srv in settings.savedServers where matches(srv.name) {
+            for srv in settings.savedServers where matches(srv.name) || matches(srv.host) {
                 let locKey = "server:\(srv.id.uuidString)"
+                let icon = (srv.kind == .ssh) ? "terminal" : "server.rack"
+                let isLocal = localIdentity.classify(serverConfig: srv).isLocal
+                let subtitle = isLocal ? "本机 · \(srv.kind.rawValue)" : srv.kind.rawValue
                 serverChildren.append(SidebarNode(
                     id: "srv-\(srv.id.uuidString)",
                     kind: .server,
                     title: srv.name,
-                    iconName: "server.rack",
-                    subtitle: srv.kind.rawValue,
+                    iconName: icon,
+                    subtitle: subtitle,
                     serverID: srv.id,
                     locationKey: locKey,
-                    locationColorHex: locationColorHex(forLocationKey: locKey)
+                    locationColorHex: locationColorHex(forLocationKey: locKey),
+                    isLocalMachine: isLocal
+                ))
+            }
+            if settings.showSSHConfigHosts {
+                let savedAliases = Set(settings.savedServers.map { $0.name.lowercased() })
+                for hostEntry in sshConfigHosts where !savedAliases.contains(hostEntry.alias.lowercased()) {
+                    guard matches(hostEntry.alias) || matches(hostEntry.effectiveHost) else { continue }
+                    let isLocal = localIdentity.classify(sshConfigHost: hostEntry).isLocal
+                    let subtitle = isLocal ? "本机 · \(hostEntry.subtitle)" : hostEntry.subtitle
+                    serverChildren.append(SidebarNode(
+                        id: "sshcfg-\(hostEntry.alias)",
+                        kind: .sshConfigHost,
+                        title: hostEntry.alias,
+                        iconName: "terminal.fill",
+                        subtitle: subtitle,
+                        sshConfigAlias: hostEntry.alias,
+                        isLocalMachine: isLocal
+                    ))
+                }
+            }
+        }
+
+        var tailscaleChildren: [SidebarNode] = []
+        if settings.showTailscaleInSidebar {
+            if tailscaleStatus.state.isRunning {
+                let matchingPeers = tailscaleStatus.peers.filter {
+                    matches($0.hostName) || matches($0.dnsName) || matches($0.ipv4 ?? "")
+                }
+                let classifiedPeers: [(peer: TailscaleNode, isLocal: Bool)] = matchingPeers.map {
+                    ($0, localIdentity.classify(tailscaleNode: $0).isLocal)
+                }.sorted { lhs, rhs in
+                    if lhs.isLocal != rhs.isLocal { return !lhs.isLocal && rhs.isLocal }
+                    if lhs.peer.isOnline != rhs.peer.isOnline { return lhs.peer.isOnline && !rhs.peer.isOnline }
+                    if lhs.peer.isActive != rhs.peer.isActive { return lhs.peer.isActive && !rhs.peer.isActive }
+                    return lhs.peer.hostName.localizedStandardCompare(rhs.peer.hostName) == .orderedAscending
+                }
+                if classifiedPeers.isEmpty {
+                    if filter.isEmpty {
+                        tailscaleChildren.append(SidebarNode(
+                            id: "ts-empty",
+                            kind: .tailscaleStatus,
+                            title: "暂无其他 Tailscale 设备",
+                            iconName: "bolt.horizontal.circle",
+                            subtitle: tailscaleStatus.source == .embedded ? "内置已连" : "已连接",
+                            isUnavailable: false
+                        ))
+                    }
+                } else {
+                    for (peer, isLocal) in classifiedPeers {
+                        let locKey = "tailscale:\(peer.id)"
+                        let subtitle: String
+                        if isLocal {
+                            subtitle = "本机 · \(peer.ipv4 ?? "本地")"
+                        } else {
+                            subtitle = peer.shortSubtitle
+                        }
+                        tailscaleChildren.append(SidebarNode(
+                            id: "ts-\(peer.id)",
+                            kind: .tailscaleNode,
+                            title: peer.hostName,
+                            iconName: peer.symbolName,
+                            subtitle: subtitle,
+                            locationKey: locKey,
+                            locationColorHex: locationColorHex(forLocationKey: locKey),
+                            isUnavailable: !peer.isOnline,
+                            tailscaleNodeID: peer.id,
+                            isOnline: peer.isOnline,
+                            supportsTailscaleSSH: peer.supportsTailscaleSSH,
+                            isLocalMachine: isLocal
+                        ))
+                    }
+                }
+            } else if filter.isEmpty {
+                let subtitle: String
+                switch tailscaleStatus.state {
+                case .needsLogin: subtitle = "点击登录"
+                case .needsApproval: subtitle = "等待批准"
+                case .starting: subtitle = "启动中…"
+                case .stopped, .notInstalled: subtitle = "点击配置"
+                case .error: subtitle = "点击检查"
+                case .running: subtitle = "已连接"
+                }
+                tailscaleChildren.append(SidebarNode(
+                    id: "ts-status",
+                    kind: .tailscaleStatus,
+                    title: tailscaleStatus.state.statusDescription,
+                    iconName: tailscaleStatus.state == .needsLogin ? "person.crop.circle.badge.exclamationmark" : "bolt.horizontal.circle",
+                    subtitle: subtitle,
+                    isUnavailable: false
                 ))
             }
         }
@@ -1586,6 +1887,9 @@ public final class AppState {
         }
         if settings.showRemoteLocations && (!serverChildren.isEmpty || filter.isEmpty) {
             sections.append(SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: serverChildren))
+        }
+        if settings.showTailscaleInSidebar && (!tailscaleChildren.isEmpty || filter.isEmpty) {
+            sections.append(SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: tailscaleChildren))
         }
         if !tagChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-tag", kind: .section, title: "标签", children: tagChildren))

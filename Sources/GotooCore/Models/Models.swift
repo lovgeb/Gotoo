@@ -1025,13 +1025,14 @@ public struct SavedTabGroup: Codable, Identifiable, Hashable, Sendable {
 public enum ServerProtocolKind: String, CaseIterable, Codable, Sendable {
     case webdav = "WebDAV"
     case sftp = "SFTP"
+    case ssh = "SSH"
     case smb = "SMB"
     case ftp = "FTP"
 
     public var defaultPort: Int {
         switch self {
         case .webdav: return 443
-        case .sftp: return 22
+        case .sftp, .ssh: return 22
         case .smb: return 445
         case .ftp: return 21
         }
@@ -1047,7 +1048,10 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
     public var username: String
     public var basePath: String
     public var useTLS: Bool
+    public var allowInsecureTLS: Bool
     public var sshIdentityFile: String?
+    public var proxyJump: String?
+    public var useTailscaleSSH: Bool
 
     public init(
         id: UUID = UUID(),
@@ -1058,7 +1062,10 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         username: String = "",
         basePath: String = "/",
         useTLS: Bool = true,
-        sshIdentityFile: String? = nil
+        allowInsecureTLS: Bool = false,
+        sshIdentityFile: String? = nil,
+        proxyJump: String? = nil,
+        useTailscaleSSH: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -1068,7 +1075,10 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         self.username = username
         self.basePath = basePath
         self.useTLS = useTLS
+        self.allowInsecureTLS = allowInsecureTLS
         self.sshIdentityFile = sshIdentityFile
+        self.proxyJump = proxyJump
+        self.useTailscaleSSH = useTailscaleSSH
     }
 
     public init(from decoder: Decoder) throws {
@@ -1081,7 +1091,10 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         basePath = try c.decodeIfPresent(String.self, forKey: .basePath) ?? "/"
         useTLS = try c.decodeIfPresent(Bool.self, forKey: .useTLS) ?? true
+        allowInsecureTLS = try c.decodeIfPresent(Bool.self, forKey: .allowInsecureTLS) ?? false
         sshIdentityFile = try c.decodeIfPresent(String.self, forKey: .sshIdentityFile)
+        proxyJump = try c.decodeIfPresent(String.self, forKey: .proxyJump)
+        useTailscaleSSH = try c.decodeIfPresent(Bool.self, forKey: .useTailscaleSSH) ?? false
     }
 
     public var displayURL: String {
@@ -1091,11 +1104,49 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
             return "\(scheme)://\(host):\(port)\(basePath)"
         case .sftp:
             return "sftp://\(username.isEmpty ? "" : "\(username)@")\(host):\(port)\(basePath)"
+        case .ssh:
+            return "ssh://\(username.isEmpty ? "" : "\(username)@")\(host):\(port)\(basePath == "/" ? "" : basePath)"
         case .smb:
             return "smb://\(host)\(basePath)"
         case .ftp:
             return "ftp://\(host):\(port)\(basePath)"
         }
+    }
+}
+
+public enum RemoteLocationURL {
+    public static let scheme = "gotoo-remote"
+
+    public static func make(serverID: UUID, remotePath: String) -> URL {
+        let normalizedPath: String
+        let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            normalizedPath = "/"
+        } else if trimmed == "~" || trimmed.hasPrefix("~/") || trimmed.hasPrefix("/") {
+            normalizedPath = trimmed
+        } else {
+            normalizedPath = "/\(trimmed)"
+        }
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = serverID.uuidString
+        comps.path = "/"
+        comps.queryItems = [URLQueryItem(name: "path", value: normalizedPath)]
+        return comps.url
+            ?? URL(string: "\(scheme)://\(serverID.uuidString)/?path=%2F")
+            ?? URL(fileURLWithPath: "/")
+    }
+
+    public static func parse(_ url: URL) -> (serverID: UUID, remotePath: String)? {
+        guard url.scheme?.lowercased() == scheme,
+              let host = url.host,
+              let serverID = UUID(uuidString: host) else {
+            return nil
+        }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let pathValue = comps?.queryItems?.first(where: { $0.name == "path" })?.value ?? "/"
+        let clean = pathValue.isEmpty ? "/" : pathValue
+        return (serverID, clean)
     }
 }
 
@@ -1111,6 +1162,9 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case workspace
     case tag
     case server
+    case sshConfigHost
+    case tailscaleNode
+    case tailscaleStatus
     case recent
     case trash
     case aiInbox
@@ -1137,6 +1191,11 @@ public final class SidebarNode: Identifiable {
     public var usageFraction: Double?
     public var isEjectable: Bool
     public var isUnavailable: Bool
+    public var sshConfigAlias: String?
+    public var tailscaleNodeID: String?
+    public var isOnline: Bool?
+    public var supportsTailscaleSSH: Bool
+    public var isLocalMachine: Bool
 
     public init(
         id: String,
@@ -1156,7 +1215,12 @@ public final class SidebarNode: Identifiable {
         locationColorHex: String? = nil,
         usageFraction: Double? = nil,
         isEjectable: Bool = false,
-        isUnavailable: Bool = false
+        isUnavailable: Bool = false,
+        sshConfigAlias: String? = nil,
+        tailscaleNodeID: String? = nil,
+        isOnline: Bool? = nil,
+        supportsTailscaleSSH: Bool = false,
+        isLocalMachine: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -1176,6 +1240,11 @@ public final class SidebarNode: Identifiable {
         self.usageFraction = usageFraction
         self.isEjectable = isEjectable
         self.isUnavailable = isUnavailable
+        self.sshConfigAlias = sshConfigAlias
+        self.tailscaleNodeID = tailscaleNodeID
+        self.isOnline = isOnline
+        self.supportsTailscaleSSH = supportsTailscaleSSH
+        self.isLocalMachine = isLocalMachine
     }
 
     public var isSelectable: Bool { kind != .section }

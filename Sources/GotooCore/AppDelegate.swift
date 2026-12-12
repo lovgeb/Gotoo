@@ -90,6 +90,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         true
     }
 
+    public func applicationWillTerminate(_ notification: Notification) {
+        TailscaleEmbeddedManager.shared.shutdownSync()
+    }
+
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             mainController?.showWindow(nil)
@@ -426,7 +430,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let toolsMenuItem = NSMenuItem()
         let toolsMenu = NSMenu(title: "工具")
         toolsMenu.addItem(makeItem("在当前目录打开终端", #selector(openTerminal), key: "`", mods: [.control], actionID: .openTerminal))
+        toolsMenu.addItem(makeItem("新建终端标签", #selector(newTerminalSession), key: "t", mods: [.control, .shift], actionID: .newTerminalSession))
+        toolsMenu.addItem(makeItem("关闭终端标签", #selector(closeTerminalSession), key: "w", mods: [.control, .shift], actionID: .closeTerminalSession))
+        toolsMenu.addItem(makeItem("SSH 快速连接…", #selector(sshQuickConnect), key: "s", mods: [.control, .shift], actionID: .sshQuickConnect))
         toolsMenu.addItem(makeItem("在外部终端中打开当前目录", #selector(openExternalTerminal)))
+        toolsMenu.addItem(makeItem("刷新 Tailscale 服务器列表", #selector(refreshTailscale)))
         toolsMenu.addItem(.separator())
         toolsMenu.addItem(makeItem("任务队列", #selector(showTasks), key: "l", mods: [.command, .shift], actionID: .showTasks))
         toolsMenu.addItem(makeItem("计算文件哈希值…", #selector(calcHash), key: "h", mods: [.command, .option], actionID: .calcHash))
@@ -696,6 +704,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return !state.closedTabs.isEmpty
         case #selector(nextTab), #selector(previousTab):
             return state.tabs.count > 1
+        case #selector(closeTerminalSession):
+            return mainController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
             return pane?.viewMode == .icons
         default:
@@ -834,7 +844,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func ejectAllAppDiskImages() { mainController?.ejectAllAppDiskImages() }
     @objc private func openPalette() { mainController?.openPalette() }
     @objc private func openTerminal() { mainController?.invokeTerminalInCurrentFolder(toggleIfAlreadyActive: true) }
+    @objc private func newTerminalSession() { mainController?.openNewEmbeddedTerminalTab() }
+    @objc private func closeTerminalSession() { mainController?.closeCurrentEmbeddedTerminalTab() }
+    @objc private func sshQuickConnect() { mainController?.showSSHQuickConnectDialog() }
     @objc private func openExternalTerminal() { mainController?.openExternalTerminal() }
+    @objc private func refreshTailscale() { mainController?.refreshTailscaleServers() }
     @objc private func showTasks() { mainController?.showTaskList() }
     @objc private func calcHash() { mainController?.showHashWindow() }
     @objc private func convertImages() { mainController?.showConvertImages() }

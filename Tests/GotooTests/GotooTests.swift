@@ -1202,23 +1202,23 @@ struct GotooTests {
         let prefsWin = PreferencesWindowController()
         #expect(prefsWin.window?.titlebarAppearsTransparent == true)
         #expect(prefsWin.window?.styleMask.contains(.fullSizeContentView) == true)
-        for cat in 0...5 {
-            prefsWin.showCategory(cat)
+        for page in PreferencesPageID.allCases {
+            prefsWin.showPage(page)
             #expect(!containsLegacyControl(in: prefsWin.window?.contentView))
         }
 
         // Strict local hides BYOK API key field; hybridOptIn reveals it
         AppState.shared.updateSettings { $0.ai.privacyMode = .strictLocal }
-        prefsWin.showCategory(4)
+        prefsWin.showPage(.ai)
         #expect(countSecureFields(in: prefsWin.window?.contentView) == 0)
 
         AppState.shared.updateSettings { $0.ai.privacyMode = .hybridOptIn }
-        prefsWin.showCategory(4)
+        prefsWin.showPage(.ai)
         #expect(countSecureFields(in: prefsWin.window?.contentView) == 1)
 
         AppState.shared.applyTheme(preset: .nordic, appearance: .dark)
         prefsWin.applyTheme()
-        prefsWin.showCategory(0)
+        prefsWin.showPage(.themes)
         #expect(!containsLegacyControl(in: prefsWin.window?.contentView))
 
         let plan = AIActionPlan(
@@ -4801,7 +4801,7 @@ struct GotooTests {
             .compactMap { $0 as? GotooPillButton }
             .filter { !$0.isHidden }
             .sorted { $0.frame.minX < $1.frame.minX }
-        #expect(visiblePills.count == 4)
+        #expect(visiblePills.count == 3)
         for idx in 0..<(visiblePills.count - 1) {
             #expect(visiblePills[idx].frame.maxX <= visiblePills[idx + 1].frame.minX + 0.5)
         }
@@ -4832,12 +4832,12 @@ struct GotooTests {
         let prefsWC = PreferencesWindowController()
         let prefsCards: [GotooCardView] = findViews(in: prefsWC.window?.contentView)
         #expect(prefsCards.contains { $0.useSheetCanvasSurface })
-        prefsWC.selectCategory(0)
-        prefsWC.selectCategory(3)
-        prefsWC.selectCategory(4)
+        prefsWC.selectPage(.themes)
+        prefsWC.selectPage(.locations)
+        prefsWC.selectPage(.ai)
         let aiPopups: [GotooPopUpButton] = findViews(in: prefsWC.window?.contentView)
         #expect(aiPopups.contains { $0.items.contains("自动路由（Apple → 本地 → 规则）") })
-        prefsWC.selectCategory(5)
+        prefsWC.selectPage(.shortcuts)
 
         let serverWC = ConnectServerWindowController()
         let fields: [GotooCapsuleTextField] = findViews(in: serverWC.window?.contentView)
@@ -5474,8 +5474,8 @@ struct GotooTests {
         #expect(pill.accessibilityLabel() == "打开")
 
         let prefs = PreferencesWindowController(restoreLastCategory: false)
-        prefs.showCategory(2)
-        #expect(prefs.window?.title == "文件行为 — Gotoo 设置")
+        prefs.showPage(.general)
+        #expect(prefs.window?.title == "通用 — Gotoo 设置")
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 480))
         let theme = AppState.shared.resolvedTheme
@@ -6308,38 +6308,38 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("PreferencesWindowController behavior tab reflects DefaultFileManagerService status")
+    @Test("PreferencesWindowController general page reflects DefaultFileManagerService status")
     func preferencesBehaviorTabShowsDefaultFileManagerStatus() {
         let backend = MockDefaultFileManagerBackend()
         let service = DefaultFileManagerService(backend: backend)
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         prefs.defaultFileManagerService = service
 
-        prefs.showCategory(2)
+        prefs.showPage(.general)
         #expect(prefs.currentDefaultFileManagerSummaryText?.contains("访达") == true)
 
         backend.globalFileViewer = DefaultFileManagerService.gotooBundleID
         backend.folderHandlerURL = URL(fileURLWithPath: "/Applications/Gotoo.app")
-        prefs.showCategory(2)
+        prefs.showPage(.general)
         #expect(prefs.currentDefaultFileManagerSummaryText?.contains("Gotoo") == true)
     }
 
     @MainActor
-    @Test("PreferencesWindowController preserves scroll position on behavior tab rebuilds and windowDidBecomeKey")
+    @Test("PreferencesWindowController preserves scroll position on general page rebuilds and windowDidBecomeKey")
     func preferencesBehaviorTabPreservesScrollPosition() {
         let backend = MockDefaultFileManagerBackend()
         let service = DefaultFileManagerService(backend: backend)
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         prefs.defaultFileManagerService = service
 
-        prefs.showCategory(2)
+        prefs.showPage(.general)
         prefs.window?.layoutIfNeeded()
         prefs.scrollBodyToForTesting(y: 180)
         let scrolledY = prefs.currentBodyScrollY
         #expect(scrolledY > 100)
 
-        // Same-category rebuild (e.g., switching terminal launch mode or adding a template) preserves scroll
-        prefs.showCategory(2)
+        // Same-page rebuild preserves scroll
+        prefs.showPage(.general)
         #expect(abs(prefs.currentBodyScrollY - scrolledY) < 1.0)
 
         // Becoming key with unchanged status does not jump to top
@@ -6353,8 +6353,8 @@ struct GotooTests {
         #expect(prefs.currentDefaultFileManagerSummaryText?.contains("Gotoo") == true)
         #expect(abs(prefs.currentBodyScrollY - scrolledY) < 1.0)
 
-        // Switching to a different category resets scroll to top
-        prefs.showCategory(0)
+        // Switching to a different page resets scroll to top
+        prefs.showPage(.themes)
         #expect(prefs.currentBodyScrollY == 0)
     }
 
@@ -6387,7 +6387,7 @@ struct GotooTests {
 
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         prefs.defaultFileManagerService = DefaultFileManagerService(backend: MockDefaultFileManagerBackend())
-        prefs.showCategory(2)
+        prefs.showPage(.general)
         #expect(prefs.currentEditorChoiceNamesForTesting.contains(where: { $0.contains("MyCustomNote") && $0.contains("(自定义)") }))
     }
 
@@ -6445,7 +6445,7 @@ struct GotooTests {
 
         let prefs = PreferencesWindowController(restoreLastCategory: false)
         prefs.defaultFileManagerService = DefaultFileManagerService(backend: MockDefaultFileManagerBackend())
-        prefs.showCategory(2)
+        prefs.showPage(.general)
 
         let texts = prefs.renderedTextsInBodyForTesting
         #expect(texts.contains("安装包自动安装（DMG / ZIP / App）"))
@@ -6710,7 +6710,7 @@ struct GotooTests {
     @Test("PreferencesWindowController and FontPickerPopoverController render and filter custom font controls")
     func preferencesWindowFontCustomizationAndPopoverFiltering() {
         let prefs = PreferencesWindowController(restoreLastCategory: false)
-        prefs.showCategory(0)
+        prefs.showPage(.themes)
         let appearanceTexts = prefs.renderedTextsInBodyForTesting
         #expect(appearanceTexts.contains("字体自定义"))
         #expect(appearanceTexts.contains("界面字体"))
@@ -6734,7 +6734,7 @@ struct GotooTests {
             Issue.record("Expected both 界面字体 and 终端字体 labels in Preferences window")
         }
 
-        prefs.showCategory(2)
+        prefs.showPage(.terminal)
         let behaviorTexts = prefs.renderedTextsInBodyForTesting
         #expect(behaviorTexts.contains("内置终端字体"))
 
@@ -6749,5 +6749,109 @@ struct GotooTests {
         }
         popover.selectOptionForTesting(at: 0)
         #expect(pickedFamily == "Menlo")
+    }
+
+    @Test("UserSettings PluginSystemSettings and NotificationSettings Codable round-trip with safe legacy defaults")
+    func userSettingsPluginAndNotificationCodableRoundTrip() throws {
+        let legacyDecoded = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacyDecoded.pluginSystem.enabled == true)
+        #expect(legacyDecoded.pluginSystem.allowCommunityPlugins == true)
+        #expect(legacyDecoded.pluginSystem.registryURL == PluginSystemSettings.defaultRegistryURL)
+        #expect(legacyDecoded.pluginSystem.developerModeEnabled == false)
+        #expect(legacyDecoded.pluginSystem.localDevPluginPaths.isEmpty)
+        #expect(legacyDecoded.notifications.notifyOnTaskCompletion == true)
+        #expect(legacyDecoded.notifications.notifyOnAutoInstall == true)
+        #expect(legacyDecoded.notifications.allowPluginReminders == true)
+        #expect(legacyDecoded.notifications.reminderDeliveryStyle == .bubbleAndSystem)
+        #expect(legacyDecoded.notifications.quietHoursEnabled == false)
+        #expect(legacyDecoded.notifications.quietHoursStartHour == 22)
+        #expect(legacyDecoded.notifications.quietHoursEndHour == 8)
+
+        var custom = UserSettings()
+        custom.pluginSystem.enabled = false
+        custom.pluginSystem.allowCommunityPlugins = false
+        custom.pluginSystem.registryURL = "https://mirror.example.com/plugins/registry.json"
+        custom.pluginSystem.developerModeEnabled = true
+        custom.pluginSystem.enableWebViewInspector = true
+        custom.pluginSystem.verbosePluginLogging = true
+        custom.pluginSystem.addLocalDevPluginPaths(["/tmp/plugin-a", "/tmp/plugin-a/", "/tmp/plugin-b"])
+        #expect(custom.pluginSystem.localDevPluginPaths == ["/tmp/plugin-a", "/tmp/plugin-b"])
+        custom.pluginSystem.removeLocalDevPluginPath("/tmp/plugin-a")
+        #expect(custom.pluginSystem.localDevPluginPaths == ["/tmp/plugin-b"])
+
+        custom.notifications.notifyOnTaskCompletion = false
+        custom.notifications.allowPluginReminders = true
+        custom.notifications.reminderDeliveryStyle = .bubbleOnly
+        custom.notifications.quietHoursEnabled = true
+        custom.notifications.quietHoursStartHour = 23
+        custom.notifications.quietHoursEndHour = 7
+
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.pluginSystem == custom.pluginSystem)
+        #expect(decoded.notifications == custom.notifications)
+
+        // Out-of-bounds quiet hours clamp to 0...23 and blank registryURL falls back to default
+        let clampedJSON = Data("""
+        {
+          "pluginSystem": { "registryURL": "   " },
+          "notifications": { "quietHoursStartHour": 99, "quietHoursEndHour": -5 }
+        }
+        """.utf8)
+        let clamped = try JSONDecoder().decode(UserSettings.self, from: clampedJSON)
+        #expect(clamped.pluginSystem.registryURL == PluginSystemSettings.defaultRegistryURL)
+        #expect(clamped.notifications.quietHoursStartHour == 23)
+        #expect(clamped.notifications.quietHoursEndHour == 0)
+    }
+
+    @MainActor
+    @Test("PreferencesWindowController Rex-style cross-page search and new pages render expected controls")
+    func preferencesRexSearchAndNewPages() {
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+
+        // Verify cross-page search index hits & navigation
+        prefs.applySettingsSearchForTesting("终端")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
+        prefs.selectSearchHitForTesting(at: 0)
+        #expect(prefs.selectedPageID == .terminal)
+
+        prefs.applySettingsSearchForTesting("喝水")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.notifications))
+        prefs.selectSearchHitForTesting(at: 0)
+        #expect(prefs.selectedPageID == .notifications)
+
+        prefs.applySettingsSearchForTesting("治愈")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.plugins))
+        prefs.selectSearchHitForTesting(at: 0)
+        #expect(prefs.selectedPageID == .plugins)
+
+        prefs.applySettingsSearchForTesting("")
+        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
+
+        // Verify new pages render expected sections and controls
+        prefs.showPage(.serviceHub)
+        let hubTexts = prefs.renderedTextsInBodyForTesting
+        #expect(hubTexts.contains("运行总览"))
+        #expect(hubTexts.contains("本地 AI 与语义索引"))
+        #expect(hubTexts.contains("插件运行时与社区"))
+
+        prefs.showPage(.plugins)
+        let pluginTexts = prefs.renderedTextsInBodyForTesting
+        #expect(pluginTexts.contains("启用 Gotoo 插件系统"))
+        #expect(pluginTexts.contains("允许从 GitHub 开放社区安装插件"))
+        #expect(pluginTexts.contains("预览区治愈画布槽 (slot.preview.background)"))
+        #expect(pluginTexts.contains("预览区 ↔ 右下角灵动伴侣槽 (slot.companion.adaptive)"))
+
+        prefs.showPage(.notifications)
+        let notifTexts = prefs.renderedTextsInBodyForTesting
+        #expect(notifTexts.contains("允许插件发送定时与智能提醒"))
+        #expect(notifTexts.contains("提醒呈现方式"))
+        #expect(notifTexts.contains("启用免打扰时段"))
+
+        prefs.showPage(.developer)
+        let devTexts = prefs.renderedTextsInBodyForTesting
+        #expect(devTexts.contains("启用插件开发者模式"))
+        #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
+        #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
     }
 }

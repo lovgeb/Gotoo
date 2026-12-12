@@ -27,16 +27,56 @@ public final class TerminalPTYSession: @unchecked Sendable {
         lock.withLock { _isRunning }
     }
 
-    /// 仅当 Shell 本身就是当前 controlling tty 的前台进程组时才认为处于空闲提示符，避免打断 vim/top/构建任务。
+    /// 仅当 Shell 本身就是当前 controlling tty 的前台进程组（或在无 controlling tty 时无活跃子进程）时才认为处于空闲提示符，避免打断 vim/top/构建任务。
     public var isShellIdleAtPrompt: Bool {
-        lock.withLock {
-            guard _isRunning, masterFD >= 0, childPID > 0 else { return false }
-            let fg = tcgetpgrp(masterFD)
-            return fg > 0 && fg == childPID
+        let snapshot: (fd: Int32, pid: pid_t) = lock.withLock {
+            guard _isRunning, masterFD >= 0, childPID > 0 else { return (-1, -1) }
+            return (masterFD, childPID)
         }
+        guard snapshot.fd >= 0, snapshot.pid > 0 else { return false }
+
+        let fg = tcgetpgrp(snapshot.fd)
+        if fg > 0 {
+            return fg == snapshot.pid
+        }
+        var childPids = [pid_t](repeating: 0, count: 16)
+        let count = proc_listchildpids(snapshot.pid, &childPids, Int32(childPids.count * MemoryLayout<pid_t>.size))
+        return count <= 0
     }
 
     public func start(shell: String, workingDirectory: URL, cols: Int, rows: Int) throws {
+        let shellURL = URL(fileURLWithPath: shell)
+        let shellName = shellURL.lastPathComponent
+        if shellName == "fish" || shellName == "nu" {
+            try startProcess(
+                executable: shell,
+                arguments: ["-l"],
+                argv0: shell,
+                workingDirectory: workingDirectory,
+                cols: cols,
+                rows: rows
+            )
+        } else {
+            try startProcess(
+                executable: shell,
+                arguments: [],
+                argv0: "-" + shellName,
+                workingDirectory: workingDirectory,
+                cols: cols,
+                rows: rows
+            )
+        }
+    }
+
+    public func startProcess(
+        executable: String,
+        arguments: [String],
+        argv0: String? = nil,
+        workingDirectory: URL,
+        extraEnvironment: [String: String] = [:],
+        cols: Int,
+        rows: Int
+    ) throws {
         terminate()
 
         let safeCols = UInt16(clamping: max(10, cols))
@@ -90,14 +130,11 @@ public final class TerminalPTYSession: @unchecked Sendable {
             posix_spawn_file_actions_addchdir_np(&actions, cwd)
         }
 
-        let shellURL = URL(fileURLWithPath: shell)
-        let shellName = shellURL.lastPathComponent
-        var argvStorage: [UnsafeMutablePointer<CChar>?]
-        if shellName == "fish" || shellName == "nu" {
-            argvStorage = [strdup(shell), strdup("-l"), nil]
-        } else {
-            argvStorage = [strdup("-" + shellName), nil]
+        var argvStorage: [UnsafeMutablePointer<CChar>?] = [strdup(argv0 ?? executable)]
+        for arg in arguments {
+            argvStorage.append(strdup(arg))
         }
+        argvStorage.append(nil)
         defer {
             for ptr in argvStorage { free(ptr) }
         }
@@ -110,6 +147,9 @@ public final class TerminalPTYSession: @unchecked Sendable {
         if env["LANG"] == nil {
             env["LANG"] = "en_US.UTF-8"
         }
+        for (k, v) in extraEnvironment {
+            env[k] = v
+        }
         var envStorage: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
         envStorage.append(nil)
         defer {
@@ -117,12 +157,12 @@ public final class TerminalPTYSession: @unchecked Sendable {
         }
 
         var pid: pid_t = 0
-        let spawnResult = posix_spawn(&pid, shell, &actions, &attr, &argvStorage, &envStorage)
+        let spawnResult = posix_spawn(&pid, executable, &actions, &attr, &argvStorage, &envStorage)
         close(slave)
 
         guard spawnResult == 0, pid > 0 else {
             close(master)
-            throw FileOpError(message: "启动终端进程失败 (\(shell), errno=\(spawnResult))")
+            throw FileOpError(message: "启动终端进程失败 (\(executable), errno=\(spawnResult))")
         }
 
         let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: readQueue)
@@ -402,10 +442,16 @@ public final class TerminalScreenBuffer {
     public private(set) var usingAlternateScreen: Bool = false
     public private(set) var title: String = ""
     public private(set) var reportedDirectory: URL?
+    public private(set) var reportedDirectoryHost: String?
+    public private(set) var osc133InPromptInput: Bool = false
+    public private(set) var osc133CommandRunning: Bool = false
+    public private(set) var lastCommandExitCode: Int?
 
     public var onResponse: ((String) -> Void)?
     public var onTitleChanged: ((String) -> Void)?
     public var onDirectoryChanged: ((URL) -> Void)?
+    public var onPromptStateChanged: ((Bool) -> Void)?
+    public var onCommandFinished: ((Int?) -> Void)?
 
     private var scrollbackStorage: [[TerminalCell]] = []
     private var scrollbackHead: Int = 0
@@ -518,6 +564,35 @@ public final class TerminalScreenBuffer {
         let total = totalLineCount
         guard total > 0 else { return "" }
         return text(from: TerminalPosition(row: 0, col: 0), to: TerminalPosition(row: total - 1, col: max(0, cols - 1)))
+    }
+
+    public func currentCursorLineText() -> String {
+        guard cursorRow >= 0, cursorRow < grid.count else { return "" }
+        let row = grid[cursorRow]
+        var str = ""
+        str.reserveCapacity(row.count)
+        for cell in row where !cell.isWideContinuation {
+            str.append(cell.character)
+        }
+        while str.last == " " {
+            str.removeLast()
+        }
+        return str
+    }
+
+    public func textBeforeCursorOnCurrentLine() -> String {
+        guard cursorRow >= 0, cursorRow < grid.count else { return "" }
+        let row = grid[cursorRow]
+        let limit = max(0, min(cursorCol, row.count))
+        guard limit > 0 else { return "" }
+        var str = ""
+        str.reserveCapacity(limit)
+        for c in 0..<limit {
+            let cell = row[c]
+            if cell.isWideContinuation { continue }
+            str.append(cell.character)
+        }
+        return str
     }
 
     public func text(from start: TerminalPosition, to end: TerminalPosition) -> String {
@@ -954,17 +1029,46 @@ public final class TerminalScreenBuffer {
             }
         case "7":
             if let url = URL(string: arg), url.isFileURL {
+                let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let host = (rawHost?.isEmpty == false) ? rawHost : nil
                 let std = url.standardizedFileURL
-                if reportedDirectory?.path != std.path {
+                if reportedDirectory?.path != std.path || reportedDirectoryHost != host {
+                    reportedDirectoryHost = host
                     reportedDirectory = std
                     onDirectoryChanged?(std)
                 }
             } else if arg.hasPrefix("/") {
                 let std = URL(fileURLWithPath: arg).standardizedFileURL
-                if reportedDirectory?.path != std.path {
+                if reportedDirectory?.path != std.path || reportedDirectoryHost != nil {
+                    reportedDirectoryHost = nil
                     reportedDirectory = std
                     onDirectoryChanged?(std)
                 }
+            }
+        case "133":
+            let parts = arg.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+            guard let subcommand = parts.first, !subcommand.isEmpty else { return }
+            switch subcommand {
+            case "A":
+                osc133InPromptInput = false
+                osc133CommandRunning = false
+                onPromptStateChanged?(false)
+            case "B":
+                osc133InPromptInput = true
+                osc133CommandRunning = false
+                onPromptStateChanged?(true)
+            case "C":
+                osc133InPromptInput = false
+                osc133CommandRunning = true
+                onPromptStateChanged?(false)
+            case "D":
+                let code: Int? = parts.count > 1 ? Int(parts[1]) : nil
+                osc133InPromptInput = false
+                osc133CommandRunning = false
+                lastCommandExitCode = code
+                onCommandFinished?(code)
+            default:
+                break
             }
         default:
             break
@@ -1349,6 +1453,10 @@ public final class TerminalScreenBuffer {
         applicationCursorKeys = false
         bracketedPasteMode = false
         wrapPending = false
+        osc133InPromptInput = false
+        osc133CommandRunning = false
+        lastCommandExitCode = nil
+        reportedDirectoryHost = nil
         applySGR([0])
     }
 

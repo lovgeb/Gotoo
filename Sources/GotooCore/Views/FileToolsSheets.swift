@@ -427,11 +427,14 @@ public final class CompressOptionsWindowController: NSWindowController {
 public final class ConnectServerWindowController: NSWindowController, NSWindowDelegate {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
+    public var onOpenTailscaleSettings: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
 
     private let formCard = GotooCardView(frame: .zero)
     private let savedPopUp = GotooPopUpButton(frame: .zero)
     private let deleteServerBtn = GotooPillButton(title: "删除", style: .destructive)
+    private let tailscalePopUp = GotooPopUpButton(frame: .zero)
+    private let tailscaleSettingsBtn = GotooPillButton(title: "Tailscale 设置", style: .neutral, tooltip: "打开 Tailscale 与远程设置")
     private let nameField = GotooCapsuleTextField(frame: .zero)
     private let kindPopUp = GotooPopUpButton(frame: .zero)
     private let hostField = GotooCapsuleTextField(frame: .zero)
@@ -439,21 +442,30 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private let userField = GotooCapsuleTextField(frame: .zero)
     private let passField = GotooCapsuleTextField(secure: true, frame: .zero)
     private let pathField = GotooCapsuleTextField(frame: .zero)
+    private let proxyJumpLabel = NSTextField.gotooOpticallyCenteredLabel("跳板机", font: DesignTokens.fontSmall(11.5), alignment: .right)
+    private let proxyJumpField = GotooCapsuleTextField(frame: .zero)
     private let tlsCheck = GotooCheckBox(title: "使用 TLS / HTTPS", isChecked: true)
+    let allowInsecureTLSCheck = GotooCheckBox(title: "允许自签名证书", isChecked: false)
+    private let tsSSHCheck = GotooCheckBox(title: "使用 Tailscale SSH", isChecked: false)
 
-    private let sshKeyLabel = NSTextField(labelWithString: "SSH 私钥")
+    private let sshKeyLabel = NSTextField.gotooOpticallyCenteredLabel("SSH 私钥", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let sshKeyPopUp = GotooPopUpButton(frame: .zero)
-    private let sshPermLabel = NSTextField(labelWithString: "")
+    private let sshPermLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .left)
     private let sshFixPermBtn = GotooPillButton(title: "修复为 0600", style: .accent)
+    let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+    let testConnectionBtn = GotooPillButton(title: "测试连接", style: .neutral, tooltip: "探测服务器连通性与认证状态")
+    public private(set) var lastValidationError: String?
 
     private var savedServers: [ServerConnectionConfig] = []
+    private var tailscaleNodes: [TailscaleNode] = []
     private var editingServerID: UUID?
     private var sshCandidates: [NetworkService.SSHIdentityCandidate] = []
     private var selectedSSHKeyPath: String?
+    private var isTestingConnection = false
 
     public init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 468),
+            contentRect: NSRect(x: 0, y: 0, width: 516, height: 564),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -464,6 +476,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         win.delegate = self
         buildUI()
         reloadSaved()
+        reloadTailscaleNodes()
         reloadSSHKeys(selecting: nil)
         updateProtocolControls()
     }
@@ -486,15 +499,13 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         let W = content.bounds.width
         let H = content.bounds.height
 
-        let headerTitle = NSTextField(labelWithString: "连接远程服务器")
-        headerTitle.font = DesignTokens.fontTitle(15)
+        let headerTitle = NSTextField.gotooOpticallyCenteredLabel("连接远程服务器", font: DesignTokens.fontTitle(15), alignment: .left)
         headerTitle.textColor = theme.inkPrimary
         headerTitle.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
         headerTitle.autoresizingMask = [.width, .minYMargin]
         content.addSubview(headerTitle)
 
-        let headerSub = NSTextField(labelWithString: "支持 WebDAV / SFTP / SMB / FTP，密码与密钥仅存系统钥匙串")
-        headerSub.font = DesignTokens.fontSmall(11)
+        let headerSub = NSTextField.gotooOpticallyCenteredLabel("支持 WebDAV / SFTP / SSH / SMB / FTP 与 Tailscale 节点，密码与密钥安全存储", font: DesignTokens.fontSmall(11), alignment: .left)
         headerSub.textColor = theme.inkTertiary
         headerSub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 15)
         headerSub.autoresizingMask = [.width, .minYMargin]
@@ -505,17 +516,23 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         content.addSubview(formCard)
 
         savedPopUp.onSelect = { [weak self] _, _ in self?.pickSaved() }
+        tailscalePopUp.onSelect = { [weak self] _, _ in self?.pickTailscaleNode() }
         deleteServerBtn.controlSize = .small
         deleteServerBtn.target = self
         deleteServerBtn.action = #selector(deleteSaved)
         deleteServerBtn.isEnabled = false
 
+        tailscaleSettingsBtn.controlSize = .small
+        tailscaleSettingsBtn.font = DesignTokens.fontMicro(10.5)
+        tailscaleSettingsBtn.target = self
+        tailscaleSettingsBtn.action = #selector(openTailscaleSettingsClicked)
+
         kindPopUp.setItems(ServerProtocolKind.allCases.map(\.rawValue), selectedIndex: 0)
         kindPopUp.onSelect = { [weak self] _, _ in self?.kindChanged() }
 
+        tlsCheck.onToggle = { [weak self] _ in self?.updateProtocolControls() }
         sshKeyPopUp.onSelect = { [weak self] _, _ in self?.sshKeyChanged() }
 
-        sshPermLabel.font = DesignTokens.fontSmall(10.5)
         sshPermLabel.textColor = theme.inkSecondary
         sshFixPermBtn.controlSize = .mini
         sshFixPermBtn.font = DesignTokens.fontMicro(10)
@@ -530,27 +547,31 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         passField.placeholderString = "可选（使用 SSH 私钥时留空）"
         pathField.stringValue = "/"
         pathField.placeholderString = "例如：/ 或 /srv/data"
+        proxyJumpField.placeholderString = "可选，例如：bastion 或 user@jump:22"
 
-        let savedDivider = HairlineView(frame: NSRect(x: 28, y: 348, width: W - 56, height: 0.5))
+        hostField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
+        portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
+        proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
+
+        let savedDivider = HairlineView(frame: NSRect(x: 28, y: 410, width: W - 56, height: 0.5))
         savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.autoresizingMask = [.width, .minYMargin]
         content.addSubview(savedDivider)
 
         let rows: [(String, NSView, CGFloat, CGFloat)] = [
-            ("已存配置", savedPopUp, 364, W - 208),
-            ("连接名称", nameField, 312, W - 138),
-            ("协议", kindPopUp, 276, 178),
-            ("主机地址", hostField, 240, W - 246),
-            ("用户名", userField, 204, W - 138),
-            ("密码", passField, 168, W - 138),
-            ("根路径", pathField, 132, W - 138),
+            ("已存配置", savedPopUp, 460, W - 208),
+            ("Tailscale", tailscalePopUp, 424, W - 234),
+            ("连接名称", nameField, 374, W - 138),
+            ("协议", kindPopUp, 338, 178),
+            ("主机地址", hostField, 302, W - 246),
+            ("用户名", userField, 266, W - 138),
+            ("密码", passField, 230, W - 138),
+            ("根路径", pathField, 194, W - 138),
         ]
         for (title, control, y, w) in rows {
-            let l = NSTextField(labelWithString: title)
-            l.font = DesignTokens.fontSmall(11.5)
+            let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
             l.textColor = theme.inkSecondary
-            l.alignment = .right
-            l.frame = NSRect(x: 24, y: y + 4, width: 76, height: 16)
+            l.frame = NSRect(x: 24, y: y, width: 76, height: 26)
             l.autoresizingMask = [.minYMargin]
             content.addSubview(l)
 
@@ -559,42 +580,71 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             content.addSubview(control)
         }
 
-        let portLbl = NSTextField(labelWithString: "端口")
-        portLbl.font = DesignTokens.fontSmall(11.5)
+        let portLbl = NSTextField.gotooOpticallyCenteredLabel("端口", font: DesignTokens.fontSmall(11.5), alignment: .right)
         portLbl.textColor = theme.inkSecondary
-        portLbl.alignment = .right
-        portLbl.frame = NSRect(x: W - 132, y: 244, width: 32, height: 16)
+        portLbl.frame = NSRect(x: W - 132, y: 302, width: 32, height: 26)
         portLbl.autoresizingMask = [.minYMargin]
         content.addSubview(portLbl)
 
-        portField.frame = NSRect(x: W - 94, y: 240, width: 64, height: 26)
+        portField.frame = NSRect(x: W - 94, y: 302, width: 64, height: 26)
         portField.autoresizingMask = [.minYMargin]
         content.addSubview(portField)
 
-        deleteServerBtn.frame = NSRect(x: W - 92, y: 365, width: 62, height: 24)
+        deleteServerBtn.frame = NSRect(x: W - 92, y: 461, width: 62, height: 24)
         deleteServerBtn.autoresizingMask = [.minYMargin]
         content.addSubview(deleteServerBtn)
 
-        tlsCheck.frame = NSRect(x: 298, y: 279, width: 168, height: 20)
+        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 425, width: 88, height: 24)
+        tailscaleSettingsBtn.autoresizingMask = [.minYMargin]
+        content.addSubview(tailscaleSettingsBtn)
+
+        tlsCheck.frame = NSRect(x: 298, y: 341, width: 168, height: 20)
         tlsCheck.autoresizingMask = [.minYMargin]
         content.addSubview(tlsCheck)
 
-        sshKeyLabel.font = DesignTokens.fontSmall(11.5)
+        tsSSHCheck.frame = NSRect(x: 298, y: 341, width: 178, height: 20)
+        tsSSHCheck.autoresizingMask = [.minYMargin]
+        tsSSHCheck.isHidden = true
+        content.addSubview(tsSSHCheck)
+
         sshKeyLabel.textColor = theme.inkSecondary
-        sshKeyLabel.alignment = .right
-        sshKeyLabel.frame = NSRect(x: 24, y: 100, width: 76, height: 16)
+        sshKeyLabel.frame = NSRect(x: 24, y: 158, width: 76, height: 26)
         sshKeyLabel.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyLabel)
-        sshKeyPopUp.frame = NSRect(x: 108, y: 96, width: W - 138, height: 26)
+        sshKeyPopUp.frame = NSRect(x: 108, y: 158, width: W - 138, height: 26)
         sshKeyPopUp.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyPopUp)
 
-        sshPermLabel.frame = NSRect(x: 110, y: 70, width: W - 234, height: 15)
+        allowInsecureTLSCheck.frame = NSRect(x: 108, y: 161, width: 180, height: 20)
+        allowInsecureTLSCheck.autoresizingMask = [.minYMargin]
+        allowInsecureTLSCheck.isHidden = true
+        content.addSubview(allowInsecureTLSCheck)
+
+        proxyJumpLabel.textColor = theme.inkSecondary
+        proxyJumpLabel.frame = NSRect(x: 24, y: 122, width: 76, height: 26)
+        proxyJumpLabel.autoresizingMask = [.minYMargin]
+        content.addSubview(proxyJumpLabel)
+        proxyJumpField.frame = NSRect(x: 108, y: 122, width: W - 138, height: 26)
+        proxyJumpField.autoresizingMask = [.minYMargin]
+        content.addSubview(proxyJumpField)
+
+        sshPermLabel.frame = NSRect(x: 108, y: 92, width: W - 234, height: 18)
         sshPermLabel.autoresizingMask = [.minYMargin]
-        sshFixPermBtn.frame = NSRect(x: W - 118, y: 67, width: 88, height: 21)
+        sshFixPermBtn.frame = NSRect(x: W - 118, y: 90, width: 88, height: 22)
         sshFixPermBtn.autoresizingMask = [.minYMargin]
         content.addSubview(sshPermLabel)
         content.addSubview(sshFixPermBtn)
+
+        statusLabel.textColor = theme.inkSecondary
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.frame = NSRect(x: 108, y: 62, width: W - 138, height: 22)
+        statusLabel.autoresizingMask = [.minYMargin]
+        statusLabel.isHidden = true
+        content.addSubview(statusLabel)
+
+        testConnectionBtn.target = self
+        testConnectionBtn.action = #selector(testConnectionClicked)
+        testConnectionBtn.frame = NSRect(x: 16, y: 14, width: 92, height: 28)
 
         let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
         cancelBtn.target = self
@@ -605,6 +655,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         connectBtn.action = #selector(connect)
         connectBtn.keyEquivalent = "\r"
         connectBtn.frame = NSRect(x: W - 100, y: 14, width: 84, height: 28)
+        content.addSubview(testConnectionBtn)
         content.addSubview(cancelBtn)
         content.addSubview(connectBtn)
     }
@@ -612,6 +663,75 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     public func selectProtocol(_ kind: ServerProtocolKind) {
         kindPopUp.selectItem(withTitle: kind.rawValue)
         kindChanged()
+    }
+
+    public func setHostInputForTesting(_ host: String) {
+        hostField.stringValue = host
+        refreshLocalityStatusHint()
+    }
+
+    public func setPortInputForTesting(_ port: String) {
+        portField.stringValue = port
+        refreshLocalityStatusHint()
+    }
+
+    public func triggerConnectForTesting() {
+        connect()
+    }
+
+    public func prefill(from tailscaleNode: TailscaleNode) {
+        editingServerID = nil
+        savedPopUp.selectItem(at: 0)
+        deleteServerBtn.isEnabled = false
+        nameField.stringValue = tailscaleNode.hostName
+        kindPopUp.selectItem(withTitle: ServerProtocolKind.ssh.rawValue)
+        hostField.stringValue = tailscaleNode.preferredConnectHost
+        portField.stringValue = "22"
+        let hostKey = "ts:\(tailscaleNode.id.lowercased())"
+        let remembered = AppState.shared.settings.sshPreferredUsernames[hostKey] ?? AppState.shared.settings.sshDefaultUsername
+        userField.stringValue = remembered
+        pathField.stringValue = ""
+        tsSSHCheck.isChecked = tailscaleNode.supportsTailscaleSSH
+        updateProtocolControls()
+        refreshLocalityStatusHint()
+    }
+
+    private func reloadTailscaleNodes() {
+        let tsStatus = AppState.shared.tailscaleStatus
+        let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+        tailscaleNodes = tsStatus.peers.sorted { lhs, rhs in
+            let lLocal = localIdentity.classify(tailscaleNode: lhs).isLocal
+            let rLocal = localIdentity.classify(tailscaleNode: rhs).isLocal
+            if lLocal != rLocal { return !lLocal && rLocal }
+            if lhs.isOnline != rhs.isOnline { return lhs.isOnline && !rhs.isOnline }
+            return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
+        }
+        var titles = ["从 Tailscale 节点快速填入…"]
+        if tailscaleNodes.isEmpty {
+            switch tsStatus.state {
+            case .notInstalled:
+                titles[0] = "Tailscale 未启用（点击右侧设置启用内置服务）"
+            case .needsLogin:
+                titles[0] = "Tailscale 等待登录（点击右侧设置完成登录）"
+            default:
+                titles[0] = "暂无可用 Tailscale 节点"
+            }
+            tailscalePopUp.setItems(titles, selectedIndex: 0)
+            return
+        }
+        for node in tailscaleNodes {
+            let isLocal = localIdentity.classify(tailscaleNode: node).isLocal
+            let status = node.isOnline ? (node.ipv4 ?? "在线") : "离线"
+            let prefix = isLocal ? "[本机] " : ""
+            titles.append("\(prefix)\(node.hostName)  [\(status)]")
+        }
+        tailscalePopUp.setItems(titles, selectedIndex: 0)
+    }
+
+    private func pickTailscaleNode() {
+        let idx = tailscalePopUp.indexOfSelectedItem - 1
+        guard idx >= 0, let node = tailscaleNodes[safe: idx] else { return }
+        prefill(from: node)
     }
 
     private func reloadSaved() {
@@ -680,13 +800,132 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private func updateProtocolControls() {
         let k = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
         tlsCheck.isHidden = (k != .webdav)
-        let isSFTP = (k == .sftp)
-        sshKeyLabel.isHidden = !isSFTP
-        sshKeyPopUp.isHidden = !isSFTP
-        sshPermLabel.isHidden = !isSFTP
-        sshFixPermBtn.isHidden = !isSFTP || (selectedSSHKeyPath == nil) || (sshCandidates.first(where: { $0.path == selectedSSHKeyPath })?.isPermissionsSecure ?? true)
-        if isSFTP {
+        allowInsecureTLSCheck.isHidden = !(k == .webdav && tlsCheck.isChecked)
+        tsSSHCheck.isHidden = (k != .ssh)
+        let usesSSH = (k == .sftp || k == .ssh)
+        sshKeyLabel.isHidden = !usesSSH
+        sshKeyPopUp.isHidden = !usesSSH
+        proxyJumpLabel.isHidden = !usesSSH
+        proxyJumpField.isHidden = !usesSSH
+        sshPermLabel.isHidden = !usesSSH
+        sshFixPermBtn.isHidden = !usesSSH || (selectedSSHKeyPath == nil) || (sshCandidates.first(where: { $0.path == selectedSSHKeyPath })?.isPermissionsSecure ?? true)
+        pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
+        if usesSSH {
             updateSSHPermissionBadge()
+        }
+        refreshLocalityStatusHint()
+    }
+
+    private func refreshLocalityStatusHint() {
+        let theme = AppState.shared.resolvedTheme
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            if lastValidationError == nil {
+                statusLabel.isHidden = true
+            }
+            return
+        }
+        let k = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
+        let port = Int(portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? k.defaultPort
+        let jump = proxyJumpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localIdentity = LocalHostIdentity.current(tailscale: AppState.shared.tailscaleStatus)
+        if case .local(let reason) = localIdentity.classifyHost(
+            host,
+            port: port,
+            defaultStandardPort: k.defaultPort,
+            proxyJump: jump.isEmpty ? nil : jump
+        ), (k == .ssh || k == .sftp || k == .smb) {
+            lastValidationError = nil
+            statusLabel.stringValue = "检测到本机地址（\(reason.displayDescription)）· 将直接打开本地目录/终端"
+            statusLabel.textColor = theme.accent
+            statusLabel.isHidden = false
+        } else if lastValidationError == nil && !isTestingConnection {
+            statusLabel.isHidden = true
+        }
+    }
+
+    private func showStatus(_ message: String, color: NSColor, isError: Bool = false) {
+        lastValidationError = isError ? message : nil
+        statusLabel.stringValue = message
+        statusLabel.toolTip = message
+        statusLabel.textColor = color
+        statusLabel.isHidden = false
+    }
+
+    private func buildValidatedConfig() -> Result<(ServerConnectionConfig, String?), FileOpError> {
+        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            return .failure(FileOpError(message: "请输入主机地址或域名"))
+        }
+        let kind = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
+        let trimmedPort = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port: Int
+        if trimmedPort.isEmpty {
+            port = kind.defaultPort
+        } else if let parsed = Int(trimmedPort), (1...65535).contains(parsed) {
+            port = parsed
+        } else {
+            return .failure(FileOpError(message: "端口无效，请输入 1–65535 之间的数字"))
+        }
+
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usesSSH = (kind == .sftp || kind == .ssh)
+        let cleanJump = proxyJumpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPath = pathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePath = rawPath.isEmpty ? (kind == .ssh ? "" : "/") : rawPath
+        let cfg = ServerConnectionConfig(
+            id: editingServerID ?? UUID(),
+            name: name.isEmpty ? host : name,
+            kind: kind,
+            host: host,
+            port: port,
+            username: userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+            basePath: basePath,
+            useTLS: tlsCheck.isChecked,
+            allowInsecureTLS: (kind == .webdav && tlsCheck.isChecked) && allowInsecureTLSCheck.isChecked,
+            sshIdentityFile: usesSSH ? selectedSSHKeyPath : nil,
+            proxyJump: (usesSSH && !cleanJump.isEmpty) ? cleanJump : nil,
+            useTailscaleSSH: (kind == .ssh) && tsSSHCheck.isChecked
+        )
+        let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
+        return .success((cfg, pwd))
+    }
+
+    @objc private func openTailscaleSettingsClicked() {
+        onOpenTailscaleSettings?()
+    }
+
+    @objc private func testConnectionClicked() {
+        let theme = AppState.shared.resolvedTheme
+        switch buildValidatedConfig() {
+        case .failure(let err):
+            showStatus(err.message, color: theme.danger, isError: true)
+            return
+        case .success(let (cfg, pwd)):
+            isTestingConnection = true
+            testConnectionBtn.isEnabled = false
+            showStatus("正在测试 \(cfg.kind.rawValue) 连接…", color: theme.inkSecondary)
+            let tsStatus = AppState.shared.tailscaleStatus
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: tsStatus)
+            let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            Task { @MainActor [weak self] in
+                let res = await NetworkService.testConnection(
+                    config: cfg,
+                    password: pwd,
+                    tailscaleRoute: route,
+                    localIdentity: localIdentity
+                )
+                guard let self else { return }
+                self.isTestingConnection = false
+                self.testConnectionBtn.isEnabled = true
+                let t = AppState.shared.resolvedTheme
+                switch res {
+                case .success(let summary):
+                    self.showStatus("✓ \(summary)", color: t.success)
+                case .failure(let err):
+                    self.showStatus("✗ \(err.message)", color: t.danger, isError: true)
+                }
+            }
         }
     }
 
@@ -705,7 +944,10 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         portField.stringValue = "\(cfg.port)"
         userField.stringValue = cfg.username
         pathField.stringValue = cfg.basePath
+        proxyJumpField.stringValue = cfg.proxyJump ?? ""
         tlsCheck.isChecked = cfg.useTLS
+        allowInsecureTLSCheck.isChecked = cfg.allowInsecureTLS
+        tsSSHCheck.isChecked = cfg.useTailscaleSSH
         passField.stringValue = KeychainHelper.loadPassword(account: cfg.id.uuidString) ?? ""
         reloadSSHKeys(selecting: cfg.sshIdentityFile)
         updateProtocolControls()
@@ -720,12 +962,19 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         userField.stringValue = ""
         passField.stringValue = ""
         pathField.stringValue = "/"
+        allowInsecureTLSCheck.isChecked = false
         reloadSaved()
+        refreshLocalityStatusHint()
     }
 
     @objc private func kindChanged() {
         let k = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
         portField.stringValue = "\(k.defaultPort)"
+        if k == .ssh && pathField.stringValue == "/" {
+            pathField.stringValue = ""
+        } else if k != .ssh && pathField.stringValue.isEmpty {
+            pathField.stringValue = "/"
+        }
         updateProtocolControls()
     }
 
@@ -764,25 +1013,408 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     @objc private func cancel() { window?.close() }
 
     @objc private func connect() {
-        let host = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty else { return }
-        let kind = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
-        let port = Int(portField.stringValue) ?? kind.defaultPort
-        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cfg = ServerConnectionConfig(
-            id: editingServerID ?? UUID(),
-            name: name.isEmpty ? host : name,
-            kind: kind,
-            host: host,
-            port: port,
-            username: userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
-            basePath: pathField.stringValue.isEmpty ? "/" : pathField.stringValue,
-            useTLS: tlsCheck.isChecked,
-            sshIdentityFile: kind == .sftp ? selectedSSHKeyPath : nil
+        let theme = AppState.shared.resolvedTheme
+        switch buildValidatedConfig() {
+        case .failure(let err):
+            showStatus(err.message, color: theme.danger, isError: true)
+            return
+        case .success(let (cfg, pwd)):
+            lastValidationError = nil
+            AppState.shared.saveServer(cfg, password: pwd)
+            onConnect?(cfg, pwd)
+            window?.close()
+        }
+    }
+}
+
+// MARK: - SSH 快速连接弹窗（支持 user@host[:port]、Tailscale 节点与 ~/.ssh/config）
+
+@MainActor
+public final class SSHQuickConnectWindowController: NSWindowController, NSWindowDelegate {
+
+    public var onConnectEmbedded: ((SSHLaunchTarget, String?) -> Void)?
+    public var onConnectExternal: ((SSHProcessSpec) -> Void)?
+
+    private let card = GotooCardView(frame: .zero)
+    let presetPopUp = GotooPopUpButton(frame: .zero)
+    let targetField = GotooCapsuleTextField(frame: .zero)
+    let portField = GotooCapsuleTextField(frame: .zero)
+    let keyPopUp = GotooPopUpButton(frame: .zero)
+    let jumpField = GotooCapsuleTextField(frame: .zero)
+    let remotePathField = GotooCapsuleTextField(frame: .zero)
+    let tsSSHCheck = GotooCheckBox(title: "优先使用 Tailscale SSH", isChecked: false)
+    let errorLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+    let cancelBtn = GotooPillButton(title: "取消", style: .neutral, tooltip: "取消 (Esc)")
+    let extBtn = GotooPillButton(title: "外部终端", style: .neutral, tooltip: "在外部终端打开 SSH")
+    let embBtn = GotooPillButton(title: "内置终端连接", style: .accent, tooltip: "在内置终端连接 (↵)")
+    public private(set) var formRowViews: [(label: NSTextField, control: NSView)] = []
+    public private(set) var lastValidationError: String?
+
+    private var presetTargets: [(label: String, target: SSHLaunchTarget)] = []
+    private var sshKeys: [NetworkService.SSHIdentityCandidate] = []
+    private var selectedPresetTarget: SSHLaunchTarget?
+    private var selectedPresetDefaultKeyPath: String?
+
+    public init() {
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 472, height: 344),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
         )
-        let pwd = passField.stringValue.isEmpty ? nil : passField.stringValue
-        AppState.shared.saveServer(cfg, password: pwd)
-        onConnect?(cfg, pwd)
-        window?.close()
+        win.title = "SSH 快速连接"
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        win.delegate = self
+        buildUI()
+        reloadPresetsAndKeys()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func buildUI() {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        let W = content.bounds.width
+        let H = content.bounds.height
+
+        let title = NSTextField.gotooOpticallyCenteredLabel("SSH 快速连接", font: DesignTokens.fontTitle(15), alignment: .left)
+        title.textColor = theme.inkPrimary
+        title.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
+        content.addSubview(title)
+
+        let sub = NSTextField.gotooOpticallyCenteredLabel("输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机", font: DesignTokens.fontSmall(11), alignment: .left)
+        sub.textColor = theme.inkTertiary
+        sub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 16)
+        content.addSubview(sub)
+
+        card.frame = NSRect(x: 16, y: 52, width: W - 32, height: H - 110)
+        content.addSubview(card)
+
+        presetPopUp.onSelect = { [weak self] _, _ in self?.presetPicked() }
+        targetField.placeholderString = "例如：ubuntu@prod-server 或 100.64.0.10"
+        portField.stringValue = "22"
+        jumpField.placeholderString = "可选 ProxyJump，例如：bastion"
+        remotePathField.placeholderString = "可选初始远程目录，例如：~/workspace"
+
+        formRowViews.removeAll()
+        let rows: [(String, NSView, CGFloat, CGFloat)] = [
+            ("快速选择", presetPopUp, 246, W - 138),
+            ("连接目标", targetField, 210, W - 246),
+            ("SSH 私钥", keyPopUp, 174, W - 138),
+            ("跳板机", jumpField, 138, W - 138),
+            ("初始路径", remotePathField, 102, W - 138),
+        ]
+        for (labelText, control, y, w) in rows {
+            let l = NSTextField.gotooOpticallyCenteredLabel(
+                labelText,
+                font: DesignTokens.fontSmall(11.5),
+                alignment: .right
+            )
+            l.textColor = theme.inkSecondary
+            l.frame = NSRect(x: 24, y: y, width: 76, height: 26)
+            content.addSubview(l)
+
+            control.frame = NSRect(x: 108, y: y, width: w, height: 26)
+            content.addSubview(control)
+            formRowViews.append((label: l, control: control))
+        }
+
+        let portLbl = NSTextField.gotooOpticallyCenteredLabel(
+            "端口",
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .right
+        )
+        portLbl.textColor = theme.inkSecondary
+        portLbl.frame = NSRect(x: W - 132, y: 210, width: 32, height: 26)
+        content.addSubview(portLbl)
+
+        portField.frame = NSRect(x: W - 94, y: 210, width: 64, height: 26)
+        content.addSubview(portField)
+        formRowViews.append((label: portLbl, control: portField))
+
+        tsSSHCheck.frame = NSRect(x: 108, y: 68, width: 220, height: 20)
+        content.addSubview(tsSSHCheck)
+
+        errorLabel.textColor = theme.danger
+        errorLabel.isHidden = true
+        errorLabel.frame = NSRect(x: 16, y: 14, width: max(60, W - 322), height: 28)
+        content.addSubview(errorLabel)
+
+        cancelBtn.target = self
+        cancelBtn.action = #selector(cancel)
+        cancelBtn.toolTip = "取消 (Esc)"
+        cancelBtn.frame = NSRect(x: W - 300, y: 14, width: 74, height: 28)
+
+        extBtn.target = self
+        extBtn.action = #selector(connectExternal)
+        extBtn.toolTip = "在外部终端打开 SSH"
+        extBtn.frame = NSRect(x: W - 218, y: 14, width: 92, height: 28)
+
+        embBtn.target = self
+        embBtn.action = #selector(connectEmbedded)
+        embBtn.keyEquivalent = "\r"
+        embBtn.toolTip = "在内置终端连接 (↵)"
+        embBtn.frame = NSRect(x: W - 118, y: 14, width: 102, height: 28)
+
+        content.addSubview(cancelBtn)
+        content.addSubview(extBtn)
+        content.addSubview(embBtn)
+    }
+
+    private func reloadPresetsAndKeys() {
+        presetTargets.removeAll()
+        var titles = ["手动输入连接信息"]
+
+        let tsStatus = AppState.shared.tailscaleStatus
+        let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+        let sortedOnlinePeers = tsStatus.onlinePeers.sorted { lhs, rhs in
+            let lLocal = localIdentity.classify(tailscaleNode: lhs).isLocal
+            let rLocal = localIdentity.classify(tailscaleNode: rhs).isLocal
+            if lLocal != rLocal { return !lLocal && rLocal }
+            return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
+        }
+
+        for node in sortedOnlinePeers {
+            let isLocal = localIdentity.classify(tailscaleNode: node).isLocal
+            let tag = isLocal ? "本机" : (node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "Tailscale"))
+            let target = SSHLaunchTarget.tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
+            presetTargets.append(("\(node.hostName) (\(tag))", target))
+            titles.append("Tailscale · \(node.hostName) (\(tag))")
+        }
+        for srv in AppState.shared.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
+            let target = SSHLaunchTarget.savedServer(srv)
+            let suffix = localIdentity.classify(serverConfig: srv).isLocal ? "本机 · \(srv.host)" : srv.host
+            presetTargets.append((srv.name, target))
+            titles.append("已存 · \(srv.name) (\(suffix))")
+        }
+        for entry in AppState.shared.sshConfigHosts {
+            let target = SSHLaunchTarget.sshConfigHost(entry)
+            let suffix = localIdentity.classify(sshConfigHost: entry).isLocal ? "本机 · \(entry.subtitle)" : entry.subtitle
+            presetTargets.append((entry.alias, target))
+            titles.append("SSH Config · \(entry.alias) (\(suffix))")
+        }
+        presetPopUp.setItems(titles, selectedIndex: 0)
+
+        sshKeys = NetworkService.discoverSSHIdentityFiles()
+        rebuildKeyPopUpItems(selectingPath: nil)
+    }
+
+    private func rebuildKeyPopUpItems(selectingPath: String?) {
+        var keyTitles = ["自动 / ssh-agent"]
+        for cand in sshKeys {
+            keyTitles.append("~/.ssh/\(cand.name)")
+        }
+        var selectedIdx = 0
+        if let raw = selectingPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let expanded = (raw as NSString).expandingTildeInPath
+            if let existingIdx = sshKeys.firstIndex(where: {
+                ($0.path as NSString).expandingTildeInPath == expanded || $0.path == raw
+            }) {
+                selectedIdx = existingIdx + 1
+            } else {
+                let customName = URL(fileURLWithPath: expanded).lastPathComponent
+                let customCand = NetworkService.SSHIdentityCandidate(
+                    path: expanded,
+                    name: customName,
+                    posixPermissions: nil,
+                    isPermissionsSecure: true
+                )
+                sshKeys.append(customCand)
+                keyTitles.append(raw)
+                selectedIdx = sshKeys.count
+            }
+        }
+        keyPopUp.setItems(keyTitles, selectedIndex: selectedIdx)
+    }
+
+    func selectPresetTarget(_ target: SSHLaunchTarget) {
+        selectedPresetTarget = target
+        applyPresetFields(for: target)
+    }
+
+    func presetPicked() {
+        clearValidationError()
+        let idx = presetPopUp.indexOfSelectedItem - 1
+        guard idx >= 0, let chosen = presetTargets[safe: idx] else {
+            selectedPresetTarget = nil
+            selectedPresetDefaultKeyPath = nil
+            keyPopUp.selectItem(at: 0)
+            return
+        }
+        selectedPresetTarget = chosen.target
+        applyPresetFields(for: chosen.target)
+    }
+
+    private func applyPresetFields(for target: SSHLaunchTarget) {
+        switch target {
+        case .tailscaleNode(let node, let overrideUser, let useTS):
+            let remembered = overrideUser ?? AppState.shared.settings.sshPreferredUsernames[target.hostKey] ?? AppState.shared.settings.sshDefaultUsername
+            targetField.stringValue = remembered.isEmpty ? node.preferredConnectHost : "\(remembered)@\(node.preferredConnectHost)"
+            portField.stringValue = "22"
+            jumpField.stringValue = ""
+            tsSSHCheck.isChecked = useTS
+            rebuildKeyPopUpItems(selectingPath: nil)
+            selectedPresetDefaultKeyPath = nil
+        case .savedServer(let cfg):
+            targetField.stringValue = cfg.username.isEmpty ? cfg.host : "\(cfg.username)@\(cfg.host)"
+            portField.stringValue = "\(cfg.port)"
+            jumpField.stringValue = cfg.proxyJump ?? ""
+            tsSSHCheck.isChecked = cfg.useTailscaleSSH
+            if remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !cfg.basePath.isEmpty, cfg.basePath != "/" {
+                remotePathField.stringValue = cfg.basePath
+            }
+            rebuildKeyPopUpItems(selectingPath: cfg.sshIdentityFile)
+            let keyIdx = keyPopUp.indexOfSelectedItem - 1
+            selectedPresetDefaultKeyPath = (keyIdx >= 0) ? sshKeys[safe: keyIdx]?.path : nil
+        case .sshConfigHost(let entry):
+            targetField.stringValue = entry.alias
+            portField.stringValue = "\(entry.port ?? 22)"
+            jumpField.stringValue = entry.proxyJump ?? ""
+            tsSSHCheck.isChecked = false
+            rebuildKeyPopUpItems(selectingPath: entry.identityFile)
+            let keyIdx = keyPopUp.indexOfSelectedItem - 1
+            selectedPresetDefaultKeyPath = (keyIdx >= 0) ? sshKeys[safe: keyIdx]?.path : nil
+        case .quickConnect:
+            selectedPresetDefaultKeyPath = nil
+        }
+    }
+
+    func resolveTarget() -> (SSHLaunchTarget, String?)? {
+        let rawTarget = targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTarget.isEmpty else { return nil }
+        let trimmedPort = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let port = trimmedPort.isEmpty ? 22 : Int(trimmedPort), (1...65535).contains(port) else {
+            return nil
+        }
+        let keyIdx = keyPopUp.indexOfSelectedItem - 1
+        let selectedKey = (keyIdx >= 0) ? sshKeys[safe: keyIdx]?.path : nil
+        let jump = jumpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remotePath = remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPath = remotePath.isEmpty ? nil : remotePath
+
+        if case .tailscaleNode(let node, _, _) = selectedPresetTarget,
+           let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port),
+           parsed.host == node.preferredConnectHost || parsed.host == node.hostName,
+           parsed.port == 22,
+           selectedKey == nil,
+           jump.isEmpty {
+            if !parsed.username.isEmpty {
+                AppState.shared.rememberSSHUsername(parsed.username, forHostKey: selectedPresetTarget!.hostKey)
+            }
+            return (.tailscaleNode(node, username: parsed.username.isEmpty ? nil : parsed.username, useTailscaleSSH: tsSSHCheck.isChecked), cleanPath)
+        }
+
+        if case .sshConfigHost(let entry) = selectedPresetTarget,
+           rawTarget == entry.alias,
+           port == (entry.port ?? 22),
+           selectedKey == selectedPresetDefaultKeyPath,
+           jump == (entry.proxyJump ?? ""),
+           !tsSSHCheck.isChecked {
+            return (.sshConfigHost(entry), cleanPath)
+        }
+
+        if case .savedServer(let cfg) = selectedPresetTarget,
+           let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port),
+           parsed.host == cfg.host,
+           parsed.port == cfg.port,
+           parsed.username == cfg.username,
+           selectedKey == selectedPresetDefaultKeyPath,
+           jump == (cfg.proxyJump ?? ""),
+           tsSSHCheck.isChecked == cfg.useTailscaleSSH {
+            return (.savedServer(cfg), cleanPath)
+        }
+
+        guard let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port) else {
+            return nil
+        }
+        let target = SSHLaunchTarget.quickConnect(
+            host: parsed.host,
+            port: parsed.port,
+            username: parsed.username,
+            identityFile: selectedKey,
+            proxyJump: jump.isEmpty ? nil : jump,
+            remotePath: cleanPath
+        )
+        if !parsed.username.isEmpty {
+            AppState.shared.rememberSSHUsername(parsed.username, forHostKey: target.hostKey)
+        }
+        return (target, cleanPath)
+    }
+
+    private func showValidationError(_ message: String) {
+        lastValidationError = message
+        errorLabel.stringValue = message
+        errorLabel.toolTip = message
+        errorLabel.isHidden = false
+    }
+
+    private func clearValidationError() {
+        lastValidationError = nil
+        errorLabel.stringValue = ""
+        errorLabel.toolTip = nil
+        errorLabel.isHidden = true
+    }
+
+    public override func cancelOperation(_ sender: Any?) { window?.close() }
+    @objc private func cancel() { window?.close() }
+
+    @objc func connectEmbedded() {
+        guard let (target, remotePath) = resolveTarget() else {
+            showValidationError("请输入有效的连接目标与端口")
+            return
+        }
+        let settings = AppState.shared.settings
+        let tsStatus = AppState.shared.tailscaleStatus
+        let preferredUser = settings.sshPreferredUsernames[target.hostKey] ?? settings.sshDefaultUsername
+        let dialRoute = TailscaleService.resolveDialRoute(forHost: target.effectiveHost, snapshot: tsStatus)
+        switch SSHConnectionService.buildLaunchSpec(
+            for: target,
+            initialRemotePath: remotePath,
+            tailscaleCLIPath: settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath,
+            fallbackUsername: preferredUser,
+            tailscaleDialRoute: dialRoute
+        ) {
+        case .success:
+            clearValidationError()
+            window?.close()
+            onConnectEmbedded?(target, remotePath)
+        case .failure(let err):
+            showValidationError(err.message)
+            AppState.shared.setStatus(err.message, severity: .error)
+        }
+    }
+
+    @objc func connectExternal() {
+        guard let (target, remotePath) = resolveTarget() else {
+            showValidationError("请输入有效的连接目标与端口")
+            return
+        }
+        let settings = AppState.shared.settings
+        let tsStatus = AppState.shared.tailscaleStatus
+        let preferredUser = settings.sshPreferredUsernames[target.hostKey] ?? settings.sshDefaultUsername
+        let dialRoute = TailscaleService.resolveDialRoute(forHost: target.effectiveHost, snapshot: tsStatus)
+        switch SSHConnectionService.buildLaunchSpec(
+            for: target,
+            initialRemotePath: remotePath,
+            tailscaleCLIPath: settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath,
+            fallbackUsername: preferredUser,
+            tailscaleDialRoute: dialRoute
+        ) {
+        case .success(let spec):
+            clearValidationError()
+            window?.close()
+            onConnectExternal?(spec)
+        case .failure(let err):
+            showValidationError(err.message)
+            AppState.shared.setStatus(err.message, severity: .error)
+        }
     }
 }

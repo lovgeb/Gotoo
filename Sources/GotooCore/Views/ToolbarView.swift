@@ -30,6 +30,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onSelectExternalTerminalApp: ((String) -> Void)?
     public var onBrowseCustomTerminalApp: (() -> Void)?
     public var onOpenTerminalPreferences: (() -> Void)?
+    public var onSSHQuickConnect: (() -> Void)?
+    public var onConnectTailscaleNode: ((TailscaleNode) -> Void)?
+    public var onOpenTailscaleApp: (() -> Void)?
+    public var onRefreshTailscale: (() -> Void)?
     public var onToggleDarkMode: (() -> Void)?
     public var onSelectAppearance: ((AppearanceMode) -> Void)?
     public var onSelectThemePreset: ((ThemePreset) -> Void)?
@@ -910,6 +914,50 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         openExtItem.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: nil)
         menu.addItem(openExtItem)
 
+        let sshQuickItem = NSMenuItem(title: "SSH 快速连接…", action: #selector(terminalSSHQuickConnectClicked), keyEquivalent: "")
+        sshQuickItem.target = self
+        sshQuickItem.applyShortcut(.sshQuickConnect)
+        sshQuickItem.image = NSImage(systemSymbolName: "bolt.shield", accessibilityDescription: nil)
+        menu.addItem(sshQuickItem)
+
+        let tsStatus = AppState.shared.tailscaleStatus
+        if tsStatus.state.isRunning {
+            let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+            let remoteOnlinePeers = tsStatus.onlinePeers.filter { !localIdentity.classify(tailscaleNode: $0).isLocal }
+            if !remoteOnlinePeers.isEmpty {
+                let tsRoot = NSMenuItem(title: "Tailscale 在线服务器", action: nil, keyEquivalent: "")
+                tsRoot.image = NSImage(systemSymbolName: "bolt.horizontal.circle", accessibilityDescription: nil)
+                let tsSub = NSMenu()
+                tsSub.autoenablesItems = false
+                for node in remoteOnlinePeers.prefix(12) {
+                    let title = "\(node.hostName)  (\(node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")))"
+                    let item = NSMenuItem(title: title, action: #selector(terminalTailscaleNodeClicked(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = node.id
+                    item.image = NSImage(systemSymbolName: node.symbolName, accessibilityDescription: nil)
+                    tsSub.addItem(item)
+                }
+                tsRoot.submenu = tsSub
+                menu.addItem(tsRoot)
+            } else {
+                let emptyTS = NSMenuItem(title: "Tailscale 已连接 · 暂无在线远程设备", action: nil, keyEquivalent: "")
+                emptyTS.isEnabled = false
+                emptyTS.image = NSImage(systemSymbolName: "bolt.horizontal.circle", accessibilityDescription: nil)
+                menu.addItem(emptyTS)
+            }
+        } else {
+            let diagTitle = "\(tsStatus.state.statusDescription) · 配置 Tailscale"
+            let diagItem = NSMenuItem(title: diagTitle, action: #selector(terminalOpenTailscaleClicked), keyEquivalent: "")
+            diagItem.target = self
+            diagItem.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+            menu.addItem(diagItem)
+
+            let refreshTSItem = NSMenuItem(title: "刷新 Tailscale 状态", action: #selector(terminalRefreshTailscaleClicked), keyEquivalent: "")
+            refreshTSItem.target = self
+            refreshTSItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+            menu.addItem(refreshTSItem)
+        }
+
         menu.addItem(.separator())
         let modeHeader = NSMenuItem(title: "默认调用方式", action: nil, keyEquivalent: "")
         modeHeader.isEnabled = false
@@ -958,6 +1006,32 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     @objc private func terminalOpenExternalClicked(_ sender: NSMenuItem) {
         onOpenExternalTerminal?(sender.representedObject as? String)
+    }
+
+    @objc private func terminalSSHQuickConnectClicked() {
+        onSSHQuickConnect?()
+    }
+
+    @objc private func terminalTailscaleNodeClicked(_ sender: NSMenuItem) {
+        guard let tid = sender.representedObject as? String,
+              let node = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) else { return }
+        onConnectTailscaleNode?(node)
+    }
+
+    @objc private func terminalOpenTailscaleClicked() {
+        if let onOpenTailscaleApp {
+            onOpenTailscaleApp()
+        } else {
+            _ = TailscaleService.openTailscaleApp()
+        }
+    }
+
+    @objc private func terminalRefreshTailscaleClicked() {
+        if let onRefreshTailscale {
+            onRefreshTailscale()
+        } else {
+            AppState.shared.refreshTailscaleAndSSHAsync(force: true)
+        }
     }
 
     @objc private func terminalModeClicked(_ sender: NSMenuItem) {

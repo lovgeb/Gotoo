@@ -76,6 +76,9 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case commandPalette
     case showTasks
     case openTerminal
+    case newTerminalSession
+    case closeTerminalSession
+    case sshQuickConnect
     case calcHash
     case folderSync
     case ejectAllAppDiskImages
@@ -288,6 +291,9 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .commandPalette, title: "命令面板 (Omnibar)", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command])),
         ShortcutDescriptor(action: .showTasks, title: "任务队列", category: "工具", defaultBinding: KeyBinding(key: "l", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .openTerminal, title: "在当前目录打开终端", category: "工具", defaultBinding: KeyBinding(key: "`", modifiers: [.control])),
+        ShortcutDescriptor(action: .newTerminalSession, title: "新建终端标签", category: "工具", defaultBinding: KeyBinding(key: "t", modifiers: [.control, .shift])),
+        ShortcutDescriptor(action: .closeTerminalSession, title: "关闭终端标签", category: "工具", defaultBinding: KeyBinding(key: "w", modifiers: [.control, .shift])),
+        ShortcutDescriptor(action: .sshQuickConnect, title: "SSH 快速连接…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.control, .shift])),
         ShortcutDescriptor(action: .calcHash, title: "计算文件哈希值", category: "工具", defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .folderSync, title: "文件夹同步工作室…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option, .shift])),
         ShortcutDescriptor(action: .ejectAllAppDiskImages, title: "推出临时磁盘", category: "工具", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .shift])),

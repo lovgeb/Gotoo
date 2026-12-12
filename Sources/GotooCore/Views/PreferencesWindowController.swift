@@ -9,6 +9,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     public var onOpenCloudDriveManager: (() -> Void)?
     public var onOpenConnectServer: (() -> Void)?
+    public var onOpenSSHQuickConnect: (() -> Void)?
     public var onRebuildSemanticIndex: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
     public var defaultFileManagerService: DefaultFileManagerService = .shared
@@ -39,7 +40,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         updateBodyBottomFade()
     }
 
-    private let sidebarTitleLabel = NSTextField(labelWithString: "偏好设置")
+    private let settingsSearchField = GotooCapsuleSearchField(frame: .zero)
+    private let serviceStatusCard = PrefsServiceStatusCard(frame: .zero)
+    private let searchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("未找到匹配的设置项", font: DesignTokens.fontSmall(12), alignment: .center)
     private let sidebarTable = NSTableView(frame: .zero)
     private let sideScroll = GotooScrollView(frame: .zero)
     private let detailCard = GotooCardView(frame: .zero)
@@ -52,27 +55,34 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let bodyBottomFade = BottomFadeScrimView(frame: .zero)
     private let bodyDoc = FlippedSettingsDocView(frame: .zero)
 
-    private let categories = ["外观与主题", "浏览与密度", "文件行为", "位置与工作区", "AI 与隐私", "快捷键"]
-    private let categorySubtitles = [
-        "定制界面配色预设、明暗材质、界面与终端字体及侧栏显示",
-        "设置默认浏览模式、列表行高密度与动效节奏",
-        "配置默认文件管理应用、删除确认、拖拽规则与终端集成",
-        "管理云端存储、远程服务器、工作区、最近记录与备份",
-        "控制隐私边界、端侧/本地/BYOK 推理路由与本地语义索引",
-        "搜索命令、点击右侧键帽录制自定义快捷键",
-    ]
-    private let categorySymbols = [
-        "paintbrush",
-        "square.grid.2x2",
-        "doc.badge.gearshape",
-        "square.stack.3d.up",
-        "sparkles",
-        "keyboard",
-    ]
-    private static let lastCategoryDefaultsKey = "Gotoo.Preferences.LastSelectedCategory"
-    private var selectedCategory = 0
-    public var selectedCategoryIndex: Int { selectedCategory }
+    private enum SidebarRowItem {
+        case page(PreferencesPageID)
+        case groupSpacer
+        case searchHit(PreferenceSearchEntry)
+    }
+
+    private static let lastPageDefaultsKey = "Gotoo.Preferences.LastSelectedPageID"
+    private var selectedPage: PreferencesPageID = .general
+    public var selectedPageID: PreferencesPageID { selectedPage }
+    public var allPageIDs: [PreferencesPageID] { PreferencesPageID.allCases }
+    public var selectedCategoryIndex: Int { PreferencesPageID.allCases.firstIndex(of: selectedPage) ?? 0 }
+    private var sidebarRows: [SidebarRowItem] = []
+    private var isSuppressingSidebarSelection = false
+    private var sectionYOffsets: [String: CGFloat] = [:]
+    private var sectionGroupBoxes: [String: FlippedSettingsGroupBoxView] = [:]
+    private var currentBuildingSectionTitle: String?
+    private var highlightClearWorkItem: DispatchWorkItem?
     private var bodyDocContentHeight: CGFloat = 0
+
+    public var settingsSearchFieldForTesting: GotooCapsuleSearchField { settingsSearchField }
+    public var serviceStatusCardForTesting: PrefsServiceStatusCard { serviceStatusCard }
+    public var sidebarTableForTesting: NSTableView { sidebarTable }
+    public var searchResultPageIDsForTesting: [PreferencesPageID] {
+        sidebarRows.compactMap {
+            if case .searchHit(let entry) = $0 { return entry.pageID }
+            return nil
+        }
+    }
 
     // 非快捷键页签动态引用的输入/状态控件（切页签即重建）
     private var cloudDriveFallbackWindow: CloudDriveWindowController?
@@ -83,6 +93,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var editorChoices: [(name: String, path: String)] = []
     private var customTerminalCommandField: GotooCapsuleTextField?
     private var customTerminalCommandDebounce: DispatchWorkItem?
+    private var sshDefaultUsernameField: GotooCapsuleTextField?
+    private var sshDefaultUsernameDebounce: DispatchWorkItem?
     private var newColorRuleExtField: GotooCapsuleTextField?
     private var newTemplatePatternField: GotooCapsuleTextField?
     private var newQuickLaunchNameField: GotooCapsuleTextField?
@@ -98,14 +110,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var aiIgnoreDebounce: DispatchWorkItem?
     private var engineStatusLabel: NSTextField?
     private var indexStatusLabel: NSTextField?
+    private var serviceHubIndexStatusLabel: NSTextField?
     private var mcpStatusLabel: NSTextField?
+    private var pluginRegistryURLField: GotooCapsuleTextField?
+    private var pluginRegistryDebounce: DispatchWorkItem?
     private var defaultFileManagerStatusLabel: NSTextField?
     private var setDefaultFileManagerBtn: GotooPillButton?
     private var restoreFinderDefaultBtn: GotooPillButton?
     private var lastRenderedDefaultFileManagerStatus: DefaultFileManagerStatus?
     private var isUpdatingDefaultFileManager = false
     private var automationObserverID: UUID?
+    private var tailscaleObserverID: UUID?
     private var fontPickerButtons: [GotooFontPickerButton] = []
+    private var tsHostnameField: GotooCapsuleTextField?
+    private var tsControlURLField: GotooCapsuleTextField?
+    private var tsTagsField: GotooCapsuleTextField?
+    private var tsAuthKeyField: GotooCapsuleTextField?
+    private var tsCustomCLIField: GotooCapsuleTextField?
+    private var tsControlURLDebounce: DispatchWorkItem?
+    private var tsTagsDebounce: DispatchWorkItem?
+    private var tsCustomCLIDebounce: DispatchWorkItem?
 
     // 快捷键页签持久控件
     private let shortcutSearchField = GotooCapsuleSearchField(frame: .zero)
@@ -115,7 +139,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let shortcutsTable = NSTableView(frame: .zero)
     private let resetShortcutsBtn = GotooPillButton(title: "全部恢复默认", style: .neutral)
     private let conflictBanner = BackgroundView(frame: .zero)
-    private let conflictLabel = NSTextField(labelWithString: "")
+    private let conflictIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle.fill", pointSize: 12, weight: .medium, accessibilityLabel: "快捷键冲突")
+    private let conflictLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
     private let conflictOverrideBtn = GotooPillButton(title: "强制替换", style: .accent)
     private let conflictCancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private var filteredShortcuts: [ShortcutDescriptor] = ShortcutRegistry.allDescriptors
@@ -128,8 +153,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public init(restoreLastCategory: Bool) {
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 540),
+        let win = PreferencesPanelWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 840, height: 580),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -141,17 +166,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         win.isReleasedWhenClosed = false
         super.init(window: win)
         win.delegate = self
+        win.onCommandF = { [weak self] in
+            self?.focusSettingsSearch()
+        }
+        win.onKeyDownIntercept = { [weak self] event in
+            self?.handleSearchKeyboardEvent(event) ?? false
+        }
         buildUI()
         let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        var initialCategory = 0
+        var initialPage: PreferencesPageID = .general
         if restoreLastCategory && !isRunningTests,
-           UserDefaults.standard.object(forKey: Self.lastCategoryDefaultsKey) != nil {
-            initialCategory = UserDefaults.standard.integer(forKey: Self.lastCategoryDefaultsKey)
+           let savedRaw = UserDefaults.standard.string(forKey: Self.lastPageDefaultsKey),
+           let saved = PreferencesPageID(rawValue: savedRaw) {
+            initialPage = saved
         }
-        showCategory(initialCategory)
+        showPage(initialPage)
         automationObserverID = AppState.shared.observe(.automationSettings) { [weak self] in
-            guard let self, self.selectedCategory == 2, self.window?.isVisible == true else { return }
-            self.showCategory(2, preserveScroll: true)
+            guard let self, self.selectedPage == .general, self.window?.isVisible == true else { return }
+            self.showPage(.general, preserveScroll: true)
+        }
+        tailscaleObserverID = AppState.shared.observe(.tailscale) { [weak self] in
+            guard let self else { return }
+            self.refreshServiceStatusCard()
+            guard (self.selectedPage == .remoteHosts || self.selectedPage == .serviceHub),
+                  self.window?.isVisible == true else { return }
+            guard !self.isEditingTailscaleTextField() else { return }
+            self.showPage(self.selectedPage, preserveScroll: true)
         }
     }
 
@@ -169,15 +209,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let sideW: CGFloat = 184
+        let sideW: CGFloat = 216
         let H = content.bounds.height
         let W = content.bounds.width
 
-        sidebarTitleLabel.font = DesignTokens.fontSmall(11.5)
-        sidebarTitleLabel.textColor = theme.inkTertiary
-        sidebarTitleLabel.frame = NSRect(x: 20, y: H - 56, width: sideW - 32, height: 15)
-        sidebarTitleLabel.autoresizingMask = [.minYMargin]
-        content.addSubview(sidebarTitleLabel)
+        settingsSearchField.placeholderString = "搜索设置"
+        settingsSearchField.toolTip = "搜索设置项、分组或关键词 (⌘F)"
+        settingsSearchField.textField.toolTip = "搜索设置项、分组或关键词 (⌘F)"
+        settingsSearchField.frame = NSRect(x: 12, y: H - 66, width: sideW - 24, height: 26)
+        settingsSearchField.autoresizingMask = [.minYMargin]
+        settingsSearchField.onTextChanged = { [weak self] query in
+            self?.applySettingsSearch(query)
+        }
+        content.addSubview(settingsSearchField)
+
+        serviceStatusCard.frame = NSRect(x: 10, y: H - 124, width: sideW - 20, height: 50)
+        serviceStatusCard.autoresizingMask = [.minYMargin]
+        serviceStatusCard.onClick = { [weak self] in
+            self?.showPage(.serviceHub)
+        }
+        content.addSubview(serviceStatusCard)
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("cat"))
         col.width = sideW - 12
@@ -185,17 +236,25 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sidebarTable.headerView = nil
         sidebarTable.style = .plain
         sidebarTable.backgroundColor = .clear
+        sidebarTable.selectionHighlightStyle = .none
         sidebarTable.rowHeight = 32
         sidebarTable.intercellSpacing = NSSize(width: 0, height: 2)
         sidebarTable.dataSource = self
         sidebarTable.delegate = self
+        sidebarTable.target = self
+        sidebarTable.action = #selector(sidebarTableRowClicked(_:))
 
-        sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: H - 78)
+        sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 144))
         sideScroll.documentView = sidebarTable
         sideScroll.drawsBackground = false
         sideScroll.borderType = .noBorder
         sideScroll.autoresizingMask = [.height]
         content.addSubview(sideScroll)
+
+        searchEmptyLabel.textColor = theme.inkTertiary
+        searchEmptyLabel.frame = NSRect(x: 16, y: floor(H * 0.48), width: sideW - 32, height: 24)
+        searchEmptyLabel.isHidden = true
+        content.addSubview(searchEmptyLabel)
 
         detailCard.useSheetCanvasSurface = true
         detailCard.frame = NSRect(x: sideW, y: 12, width: W - sideW - 12, height: H - 24)
@@ -222,7 +281,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             object: shortcutsScroll.contentView
         )
 
-        sidebarTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        rebuildSidebarRows()
+        refreshServiceStatusCard()
     }
 
     public func applyTheme() {
@@ -231,15 +291,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         win.appearance = theme.appearance
         win.backgroundColor = theme.windowBackground
         content.layer?.backgroundColor = theme.windowBackground.cgColor
-        sidebarTitleLabel.font = DesignTokens.fontSmall(11.5)
-        sidebarTitleLabel.textColor = theme.inkTertiary
+        settingsSearchField.applyTheme()
+        DesignTokens.refreshFonts(in: settingsSearchField)
+        searchEmptyLabel.textColor = theme.inkTertiary
+        DesignTokens.refreshFonts(in: serviceStatusCard)
+        serviceStatusCard.refreshColors()
+        refreshServiceStatusCard()
         detailCard.applyTheme()
         DesignTokens.refreshFonts(in: shortcutSearchField)
         sideScroll.applyThemeToScrollers()
         bodyScroll.applyThemeToScrollers()
         shortcutsScroll.applyThemeToScrollers()
         sidebarTable.reloadData()
-        showCategory(selectedCategory)
+        showPage(selectedPage)
     }
 
     public func selectCategory(_ index: Int) {
@@ -247,27 +311,204 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func showCategory(_ index: Int, preserveScroll: Bool? = nil) {
+        let clamped = max(0, min(PreferencesPageID.allCases.count - 1, index))
+        showPage(PreferencesPageID.allCases[clamped], preserveScroll: preserveScroll)
+    }
+
+    public func selectPage(_ page: PreferencesPageID) {
+        showPage(page)
+    }
+
+    public func applySettingsSearchForTesting(_ query: String) {
+        settingsSearchField.stringValue = query
+        applySettingsSearch(query)
+    }
+
+    public func selectSearchHitForTesting(at index: Int) {
+        let hits: [PreferenceSearchEntry] = sidebarRows.compactMap {
+            if case .searchHit(let entry) = $0 { return entry }
+            return nil
+        }
+        guard let entry = hits[safe: index] else { return }
+        showPage(entry.pageID, preserveScroll: false, scrollToSection: entry.sectionTitle)
+    }
+
+    private func focusSettingsSearch() {
+        guard let win = window else { return }
+        win.makeFirstResponder(settingsSearchField.textField)
+        settingsSearchField.textField.selectText(nil)
+    }
+
+    private func handleSearchKeyboardEvent(_ event: NSEvent) -> Bool {
+        guard recordingAction == nil,
+              let win = window,
+              let responder = win.firstResponder as? NSView,
+              responder.isDescendant(of: settingsSearchField) else {
+            return false
+        }
+        let isSearching = !settingsSearchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if event.keyCode == 53 { // Esc
+            if isSearching {
+                settingsSearchField.stringValue = ""
+                applySettingsSearch("")
+                return true
+            }
+            return false
+        }
+        guard isSearching else { return false }
+        let hitIndices = sidebarRows.indices.filter {
+            if case .searchHit = sidebarRows[$0] { return true }
+            return false
+        }
+        guard !hitIndices.isEmpty else { return false }
+        switch event.keyCode {
+        case 125: // Down Arrow
+            let cur = sidebarTable.selectedRow
+            let next = hitIndices.first(where: { $0 > cur }) ?? hitIndices[0]
+            sidebarTable.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+            sidebarTable.scrollRowToVisible(next)
+            refreshVisibleSearchHitSelection()
+            return true
+        case 126: // Up Arrow
+            let cur = sidebarTable.selectedRow
+            let prev = hitIndices.last(where: { $0 < cur }) ?? hitIndices[hitIndices.count - 1]
+            sidebarTable.selectRowIndexes(IndexSet(integer: prev), byExtendingSelection: false)
+            sidebarTable.scrollRowToVisible(prev)
+            refreshVisibleSearchHitSelection()
+            return true
+        case 36, 76: // Return / Enter
+            let targetRow = hitIndices.contains(sidebarTable.selectedRow) ? sidebarTable.selectedRow : hitIndices[0]
+            if case .searchHit(let entry) = sidebarRows[targetRow] {
+                showPage(entry.pageID, preserveScroll: false, scrollToSection: entry.sectionTitle)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func applySettingsSearch(_ rawQuery: String) {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        rebuildSidebarRows(query: trimmed)
+        layoutSidebarArea()
+    }
+
+    private func rebuildSidebarRows(query: String? = nil) {
+        let q = (query ?? settingsSearchField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty {
+            var rows: [SidebarRowItem] = []
+            for (groupIdx, group) in PreferencesPageID.sidebarGroups.enumerated() {
+                if groupIdx > 0 {
+                    rows.append(.groupSpacer)
+                }
+                for page in group {
+                    rows.append(.page(page))
+                }
+            }
+            sidebarRows = rows
+            searchEmptyLabel.isHidden = true
+        } else {
+            let hits = PreferenceSearchIndex.search(q)
+            sidebarRows = hits.map { .searchHit($0) }
+            searchEmptyLabel.isHidden = !hits.isEmpty
+        }
+        isSuppressingSidebarSelection = true
+        sidebarTable.reloadData()
+        if q.isEmpty {
+            if let rowIdx = sidebarRows.firstIndex(where: {
+                if case .page(let id) = $0 { return id == selectedPage }
+                return false
+            }) {
+                sidebarTable.selectRowIndexes(IndexSet(integer: rowIdx), byExtendingSelection: false)
+            } else {
+                sidebarTable.deselectAll(nil)
+            }
+        } else if !sidebarRows.isEmpty {
+            sidebarTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+        isSuppressingSidebarSelection = false
+    }
+
+    private func layoutSidebarArea() {
+        guard let content = window?.contentView else { return }
+        let sideW: CGFloat = 216
+        let H = content.bounds.height
+        let isSearching = !settingsSearchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        serviceStatusCard.isHidden = isSearching
+        if isSearching {
+            sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 86))
+        } else {
+            sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 144))
+        }
+        searchEmptyLabel.frame = NSRect(x: 16, y: floor(H * 0.48), width: sideW - 32, height: 24)
+    }
+
+    private func refreshServiceStatusCard() {
+        let settings = AppState.shared.settings
+        let ts = AppState.shared.tailscaleStatus
+        var parts: [String] = []
+        if ts.state.isRunning {
+            parts.append("Tailscale 在线")
+        } else if settings.tailscaleEmbeddedEnabled {
+            parts.append("Tailscale \(ts.state.statusDescription)")
+        } else {
+            parts.append("AI 就绪")
+        }
+        if settings.pluginSystem.enabled {
+            parts.append("插件已启用")
+        } else {
+            parts.append("插件已停用")
+        }
+        serviceStatusCard.statusSummaryText = parts.joined(separator: " · ")
+        if case .error = ts.state {
+            serviceStatusCard.isServiceHealthy = false
+        } else {
+            serviceStatusCard.isServiceHealthy = true
+        }
+        serviceStatusCard.isSelected = (selectedPage == .serviceHub)
+        serviceStatusCard.refreshColors()
+    }
+
+    public func showPage(_ page: PreferencesPageID, preserveScroll: Bool? = nil, scrollToSection: String? = nil) {
         stopShortcutRecording()
-        let clamped = max(0, min(categories.count - 1, index))
-        let shouldPreserveScroll = preserveScroll ?? (clamped == selectedCategory && clamped != 5 && !bodyDoc.subviews.isEmpty)
+        highlightClearWorkItem?.cancel()
+        highlightClearWorkItem = nil
+
+        let shouldPreserveScroll = preserveScroll ?? (page == selectedPage && page != .shortcuts && scrollToSection == nil && !bodyDoc.subviews.isEmpty)
         let savedScrollOrigin = shouldPreserveScroll ? bodyScroll.contentView.bounds.origin : .zero
-        selectedCategory = clamped
+        selectedPage = page
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            UserDefaults.standard.set(clamped, forKey: Self.lastCategoryDefaultsKey)
+            UserDefaults.standard.set(page.rawValue, forKey: Self.lastPageDefaultsKey)
         }
-        if let catName = categories[safe: clamped] {
-            window?.title = "\(catName) — Gotoo 设置"
-        }
-        if sidebarTable.selectedRow != clamped {
-            sidebarTable.selectRowIndexes(IndexSet(integer: clamped), byExtendingSelection: false)
-        }
-        for r in 0..<categories.count {
-            if let cell = sidebarTable.view(atColumn: 0, row: r, makeIfNecessary: false) as? PrefsSidebarCell {
-                cell.configure(title: categories[r], symbol: categorySymbols[r], selected: r == clamped)
+        window?.title = "\(page.title) — Gotoo 设置"
+
+        serviceStatusCard.isSelected = (page == .serviceHub)
+        serviceStatusCard.refreshColors()
+
+        let isSearching = !settingsSearchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !isSearching {
+            isSuppressingSidebarSelection = true
+            if let rowIdx = sidebarRows.firstIndex(where: {
+                if case .page(let id) = $0 { return id == page }
+                return false
+            }) {
+                sidebarTable.selectRowIndexes(IndexSet(integer: rowIdx), byExtendingSelection: false)
+            } else {
+                sidebarTable.deselectAll(nil)
+            }
+            isSuppressingSidebarSelection = false
+            for r in 0..<sidebarRows.count {
+                if case .page(let p) = sidebarRows[r],
+                   let cell = sidebarTable.view(atColumn: 0, row: r, makeIfNecessary: false) as? PrefsSidebarCell {
+                    cell.configure(descriptor: p.descriptor, selected: p == page)
+                }
             }
         }
 
         clearTransientRefs()
+        sectionYOffsets.removeAll()
+        sectionGroupBoxes.removeAll()
+        currentBuildingSectionTitle = nil
         detailContainer.subviews.forEach { $0.removeFromSuperview() }
         bodyDoc.subviews.forEach { $0.removeFromSuperview() }
 
@@ -283,13 +524,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         // 固定顶部页头
         let headerH: CGFloat = 68
-        headerTitleLabel.stringValue = categories[safe: clamped] ?? ""
+        headerTitleLabel.stringValue = page.title
         headerTitleLabel.font = DesignTokens.fontTitle(16.5)
         headerTitleLabel.textColor = theme.inkPrimary
         headerTitleLabel.frame = NSRect(x: 24, y: H - 36, width: W - 48, height: 22)
         headerTitleLabel.autoresizingMask = [.width, .minYMargin]
 
-        headerSubtitleLabel.stringValue = categorySubtitles[safe: clamped] ?? ""
+        headerSubtitleLabel.stringValue = page.subtitle
         headerSubtitleLabel.font = DesignTokens.fontSmall(11.5)
         headerSubtitleLabel.textColor = theme.inkSecondary
         headerSubtitleLabel.lineBreakMode = .byTruncatingTail
@@ -304,7 +545,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         detailContainer.addSubview(headerSubtitleLabel)
         detailContainer.addSubview(headerHairline)
 
-        if clamped == 5 {
+        if page == .shortcuts {
             buildShortcutsPage(in: detailContainer, width: W, topY: H - headerH - 12, theme: theme)
             return
         }
@@ -327,23 +568,42 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let docW = W
         let contentTop: CGFloat = 14
         let nextY: CGFloat
-        switch clamped {
-        case 0:
-            nextY = buildAppearancePage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        case 1:
-            nextY = buildBrowsingPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        case 2:
-            nextY = buildBehaviorPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        case 3:
+        switch page {
+        case .serviceHub:
+            nextY = buildServiceHubPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .general:
+            nextY = buildGeneralPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .locations:
             nextY = buildLocationsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        default:
+        case .remoteHosts:
+            nextY = buildRemoteHostsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .interface:
+            nextY = buildInterfacePage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .themes:
+            nextY = buildThemesPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .terminal:
+            nextY = buildTerminalPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .shortcuts:
+            nextY = contentTop
+        case .ai:
             nextY = buildAIPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .plugins:
+            nextY = buildPluginsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .notifications:
+            nextY = buildNotificationsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+        case .developer:
+            nextY = buildDeveloperPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
         }
 
         bodyDocContentHeight = nextY + 24
         bodyDoc.frame = NSRect(x: 0, y: 0, width: docW, height: max(bodyScroll.bounds.height, bodyDocContentHeight))
         bodyScroll.layoutSubtreeIfNeeded()
-        if shouldPreserveScroll {
+        if let scrollToSection, let sectionY = sectionYOffsets[scrollToSection] {
+            let maxScrollY = max(0, bodyDoc.frame.height - bodyScroll.contentView.bounds.height)
+            let targetY = max(0, min(maxScrollY, sectionY - 12))
+            bodyScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            highlightSectionGroupBox(titled: scrollToSection, theme: theme)
+        } else if shouldPreserveScroll {
             let maxScrollY = max(0, bodyDoc.frame.height - bodyScroll.contentView.bounds.height)
             let targetY = max(0, min(savedScrollOrigin.y, maxScrollY))
             bodyScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
@@ -354,6 +614,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         updateBodyBottomFade()
     }
 
+    private func highlightSectionGroupBox(titled sectionTitle: String, theme: ResolvedTheme) {
+        guard let box = sectionGroupBoxes[sectionTitle] else { return }
+        let originalColor = box.borderColor
+        let originalWidth = box.borderWidth
+        box.borderColor = theme.accent.withAlphaComponent(0.85)
+        box.borderWidth = 1.5
+        let work = DispatchWorkItem { [weak box] in
+            guard let box else { return }
+            box.borderColor = originalColor
+            box.borderWidth = originalWidth
+        }
+        highlightClearWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
+    }
+
     private func clearTransientRefs() {
         fontPickerButtons.forEach { $0.closePopover() }
         fontPickerButtons.removeAll()
@@ -361,10 +636,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         hiddenPatternsDebounce = nil
         customTerminalCommandDebounce?.cancel()
         customTerminalCommandDebounce = nil
+        sshDefaultUsernameDebounce?.cancel()
+        sshDefaultUsernameDebounce = nil
         aiIgnoreDebounce?.cancel()
         aiIgnoreDebounce = nil
+        pluginRegistryDebounce?.cancel()
+        pluginRegistryDebounce = nil
         hiddenPatternsField = nil
         customTerminalCommandField = nil
+        sshDefaultUsernameField = nil
         ollamaURLField = nil
         ollamaModelField = nil
         cloudURLField = nil
@@ -373,16 +653,100 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         customIgnoreField = nil
         engineStatusLabel = nil
         indexStatusLabel = nil
+        serviceHubIndexStatusLabel = nil
         mcpStatusLabel = nil
+        pluginRegistryURLField = nil
         defaultFileManagerStatusLabel = nil
         setDefaultFileManagerBtn = nil
         restoreFinderDefaultBtn = nil
         lastRenderedDefaultFileManagerStatus = nil
+        tsControlURLDebounce?.cancel()
+        tsControlURLDebounce = nil
+        tsTagsDebounce?.cancel()
+        tsTagsDebounce = nil
+        tsCustomCLIDebounce?.cancel()
+        tsCustomCLIDebounce = nil
+        tsHostnameField = nil
+        tsControlURLField = nil
+        tsTagsField = nil
+        tsAuthKeyField = nil
+        tsCustomCLIField = nil
     }
 
-    // MARK: - 页签 0：外观与主题
+    // MARK: - 页签：服务中枢
 
-    private func buildAppearancePage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+    private func buildServiceHubPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+        let tsStatus = AppState.shared.tailscaleStatus
+
+        y = addSectionHeading("运行总览", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        let aiIdxLbl = NSTextField(labelWithString: "正在读取本地语义索引统计…")
+        aiIdxLbl.font = DesignTokens.fontSmall(11)
+        aiIdxLbl.textColor = theme.inkTertiary
+        aiIdxLbl.lineBreakMode = .byTruncatingTail
+        self.serviceHubIndexStatusLabel = aiIdxLbl
+
+        let goAIBtn = GotooPillButton(title: "AI 与智能…", symbol: "sparkles", style: .neutral)
+        goAIBtn.controlSize = .small
+        goAIBtn.target = self
+        goAIBtn.action = #selector(openAIPageFromHubClicked)
+
+        let reindexBtn = GotooPillButton(title: "立即索引", style: .neutral)
+        reindexBtn.controlSize = .small
+        reindexBtn.target = self
+        reindexBtn.action = #selector(rebuildIndexClicked)
+
+        let tsLbl = NSTextField(labelWithString: tsStatus.state.statusDescription + (tsStatus.source == .none ? "" : " · \(tsStatus.source.displayName)"))
+        tsLbl.font = DesignTokens.fontSmall(11)
+        tsLbl.textColor = tsStatus.state.isRunning ? theme.success : theme.inkTertiary
+        tsLbl.lineBreakMode = .byTruncatingTail
+
+        let goTSBtn = GotooPillButton(title: "远程主机…", symbol: "globe", style: .neutral)
+        goTSBtn.controlSize = .small
+        goTSBtn.target = self
+        goTSBtn.action = #selector(openTailscaleCategoryClicked)
+
+        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let mcpLbl = NSTextField(labelWithString: "stdio 桥接就绪 · \(mcpExe) --mcp-stdio")
+        mcpLbl.font = DesignTokens.fontSmall(11)
+        mcpLbl.textColor = theme.inkTertiary
+        mcpLbl.lineBreakMode = .byTruncatingTail
+
+        let copyMCPBtn = GotooPillButton(title: "复制配置", symbol: "doc.on.doc", style: .neutral)
+        copyMCPBtn.controlSize = .small
+        copyMCPBtn.target = self
+        copyMCPBtn.action = #selector(copyMCPConfig)
+
+        let pluginStateDesc = settings.pluginSystem.enabled
+            ? (settings.pluginSystem.allowCommunityPlugins ? "已启用插件系统 · 开放 GitHub 社区源" : "已启用插件系统 · 仅限本地插件")
+            : "插件系统已停用"
+        let pluginLbl = NSTextField(labelWithString: pluginStateDesc)
+        pluginLbl.font = DesignTokens.fontSmall(11)
+        pluginLbl.textColor = settings.pluginSystem.enabled ? theme.accent : theme.inkTertiary
+        pluginLbl.lineBreakMode = .byTruncatingTail
+
+        let goPluginsBtn = GotooPillButton(title: "插件与社区…", symbol: "puzzlepiece.extension", style: .neutral)
+        goPluginsBtn.controlSize = .small
+        goPluginsBtn.target = self
+        goPluginsBtn.action = #selector(openPluginsPageFromHubClicked)
+
+        y = addSettingGroup([
+            .statusAction(title: "本地 AI 与语义索引", statusLabel: aiIdxLbl, buttons: [goAIBtn, reindexBtn]),
+            .statusAction(title: "Tailscale 组网服务", statusLabel: tsLbl, buttons: [goTSBtn]),
+            .statusAction(title: "Gotoo MCP 外部代理接口", statusLabel: mcpLbl, buttons: [copyMCPBtn]),
+            .statusAction(title: "插件运行时与社区", statusLabel: pluginLbl, buttons: [goPluginsBtn]),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        refreshIndexCountAsync()
+        return y
+    }
+
+    // MARK: - 页签：主题与字体
+
+    private func buildThemesPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
         var y = startY
         let cardX: CGFloat = 24
         let cardW = width - 48
@@ -480,50 +844,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 subtitleHighlightedWarning: termFontMissing
             ) { [weak self] picked in
                 AppState.shared.applyTerminalFontFamily(picked)
-                self?.showCategory(0, preserveScroll: true)
+                AppState.shared.applyTerminalFontFamily(picked)
+                self?.showPage(.themes, preserveScroll: true)
             },
             makeFontPreviewRow(
                 mode: .terminal,
                 familyName: settings.terminalFontFamily,
                 fontSize: CGFloat(settings.embeddedTerminalFontSize)
             ),
-        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("位置高亮与侧栏分组", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        y = addSettingGroup([
-            .segmented(
-                title: "外接与云端窗格高亮",
-                subtitle: "为已着色外接卷、云盘或远程服务器窗格显示位置指示边界",
-                titles: LocationIndicationMode.allCases.map(\.rawValue),
-                selectedIndex: LocationIndicationMode.allCases.firstIndex(of: settings.locationIndicationMode) ?? 1
-            ) { idx in
-                guard let m = LocationIndicationMode.allCases[safe: idx] else { return }
-                AppState.shared.updateSettings { $0.locationIndicationMode = m }
-                AppState.shared.applyDensity(AppState.shared.settings.density)
-            },
-            .segmented(
-                title: "磁盘与云盘空间展示",
-                subtitle: "控制侧栏磁盘卷与云盘账号旁边的容量可视化样式",
-                titles: VolumeSpaceDisplayMode.allCases.map(\.rawValue),
-                selectedIndex: VolumeSpaceDisplayMode.allCases.firstIndex(of: settings.volumeSpaceDisplay) ?? 0
-            ) { idx in
-                guard let m = VolumeSpaceDisplayMode.allCases[safe: idx] else { return }
-                AppState.shared.updateSettings { $0.volumeSpaceDisplay = m }
-                AppState.shared.rebuildSidebarNodes()
-                AppState.shared.applyDensity(AppState.shared.settings.density)
-            },
-            .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { _ in
-                AppState.shared.updateSettings { $0.showCloudLocations.toggle() }
-                AppState.shared.rebuildSidebarNodes()
-            },
-            .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { _ in
-                AppState.shared.updateSettings { $0.showVolumesSection.toggle() }
-                AppState.shared.rebuildSidebarNodes()
-            },
-            .toggle(title: "在侧栏显示「远程服务器」分组", subtitle: nil, isOn: settings.showRemoteLocations) { _ in
-                AppState.shared.updateSettings { $0.showRemoteLocations.toggle() }
-                AppState.shared.rebuildSidebarNodes()
-            },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("文件规则着色（仅列表视图）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -605,9 +933,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return y
     }
 
-    // MARK: - 页签 1：浏览与密度
+    // MARK: - 页签：界面与浏览
 
-    private func buildBrowsingPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+    private func buildInterfacePage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
         var y = startY
         let cardX: CGFloat = 24
         let cardW = width - 48
@@ -663,7 +991,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     $0.defaultSortAscending = key.defaultAscending
                 }
                 AppState.shared.applyGlobalSortDefaults(applyToActivePane: true)
-                self?.showCategory(1)
+                self?.showPage(.interface)
             },
             .segmented(
                 title: "默认排序方向",
@@ -729,12 +1057,49 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
+        y = addSectionHeading("位置高亮与侧栏分组", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .segmented(
+                title: "外接与云端窗格高亮",
+                subtitle: "为已着色外接卷、云盘或远程服务器窗格显示位置指示边界",
+                titles: LocationIndicationMode.allCases.map(\.rawValue),
+                selectedIndex: LocationIndicationMode.allCases.firstIndex(of: settings.locationIndicationMode) ?? 1
+            ) { idx in
+                guard let m = LocationIndicationMode.allCases[safe: idx] else { return }
+                AppState.shared.updateSettings { $0.locationIndicationMode = m }
+                AppState.shared.applyDensity(AppState.shared.settings.density)
+            },
+            .segmented(
+                title: "磁盘与云盘空间展示",
+                subtitle: "控制侧栏磁盘卷与云盘账号旁边的容量可视化样式",
+                titles: VolumeSpaceDisplayMode.allCases.map(\.rawValue),
+                selectedIndex: VolumeSpaceDisplayMode.allCases.firstIndex(of: settings.volumeSpaceDisplay) ?? 0
+            ) { idx in
+                guard let m = VolumeSpaceDisplayMode.allCases[safe: idx] else { return }
+                AppState.shared.updateSettings { $0.volumeSpaceDisplay = m }
+                AppState.shared.rebuildSidebarNodes()
+                AppState.shared.applyDensity(AppState.shared.settings.density)
+            },
+            .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { _ in
+                AppState.shared.updateSettings { $0.showCloudLocations.toggle() }
+                AppState.shared.rebuildSidebarNodes()
+            },
+            .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { _ in
+                AppState.shared.updateSettings { $0.showVolumesSection.toggle() }
+                AppState.shared.rebuildSidebarNodes()
+            },
+            .toggle(title: "在侧栏显示「远程服务器」分组", subtitle: nil, isOn: settings.showRemoteLocations) { _ in
+                AppState.shared.updateSettings { $0.showRemoteLocations.toggle() }
+                AppState.shared.rebuildSidebarNodes()
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         return y
     }
 
-    // MARK: - 页签 2：文件行为
+    // MARK: - 页签：通用
 
-    private func buildBehaviorPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+    private func buildGeneralPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
         var y = startY
         let cardX: CGFloat = 24
         let cardW = width - 48
@@ -978,7 +1343,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 }
                 guard let choice = self.editorChoices[safe: idx] else { return }
                 AppState.shared.updateSettings { $0.customEditorApp = choice.path }
-                self.showCategory(2, preserveScroll: true)
+                self.showPage(.general, preserveScroll: true)
             },
             .action(
                 title: "自定义编辑器应用 (.app)",
@@ -986,6 +1351,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 buttons: [browseEditorBtn]
             ),
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        return y
+    }
+
+    // MARK: - 页签：终端
+
+    private func buildTerminalPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
 
         y = addSectionHeading("终端集成与自定义", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         terminalChoices = TerminalService.installedTerminalApps(including: settings.customTerminalApp)
@@ -1011,7 +1386,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 guard let mode = TerminalLaunchMode.allCases[safe: idx] else { return }
                 AppState.shared.updateSettings { $0.terminalLaunchMode = mode }
                 AppState.shared.notifyTerminalSettingsChanged()
-                self?.showCategory(2)
+                self?.showPage(.terminal)
             },
         ]
 
@@ -1045,7 +1420,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     subtitleHighlightedWarning: !settings.terminalFontFamily.isEmpty && !SystemFontCatalog.isFamilyInstalled(settings.terminalFontFamily)
                 ) { [weak self] picked in
                     AppState.shared.applyTerminalFontFamily(picked)
-                    self?.showCategory(2, preserveScroll: true)
+                    self?.showPage(.terminal, preserveScroll: true)
                 },
                 .segmented(
                     title: "内置终端字体大小",
@@ -1114,6 +1489,120 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
 
         y = addSettingGroup(termRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("命令记忆与自动补全", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let clearTermMemBtn = GotooPillButton(title: "清除记忆", style: .destructive)
+        clearTermMemBtn.font = DesignTokens.fontSmall(11.5)
+        clearTermMemBtn.cornerRadius = 7
+        clearTermMemBtn.horizontalPadding = 10
+        clearTermMemBtn.verticalPadding = 3
+        clearTermMemBtn.target = self
+        clearTermMemBtn.action = #selector(clearTerminalMemoryClicked)
+
+        y = addSettingGroup([
+            .toggle(
+                title: "启用终端命令记忆与幽灵补全",
+                subtitle: "按目录与 SSH 主机分别记忆常用命令，支持 → 补全、⌥→ 逐词与 ⌃R 搜索",
+                isOn: settings.embeddedTerminalAutocompleteEnabled
+            ) { _ in
+                AppState.shared.updateSettings { $0.embeddedTerminalAutocompleteEnabled.toggle() }
+            },
+            .toggle(
+                title: "输入时自动展示轻量候选浮层",
+                subtitle: "输入 ≥ 2 个字符后在光标附近展示历史候选，⌃N/⌃P 切换，⌥↵ 直接执行",
+                isOn: settings.embeddedTerminalShowSuggestionPopup
+            ) { _ in
+                AppState.shared.updateSettings { $0.embeddedTerminalShowSuggestionPopup.toggle() }
+            },
+            .toggle(
+                title: "自动读取本地 Shell 历史 (zsh / bash / fish)",
+                subtitle: "只读导入 ~/.zsh_history、~/.bash_history 与 fish_history，自动过滤敏感凭证",
+                isOn: settings.embeddedTerminalImportShellHistory
+            ) { _ in
+                AppState.shared.updateSettings { $0.embeddedTerminalImportShellHistory.toggle() }
+                if AppState.shared.settings.embeddedTerminalImportShellHistory {
+                    TerminalCommandMemoryStore.shared.loadAsync(importShellHistory: true)
+                }
+            },
+            .action(
+                title: "本地终端命令记忆库",
+                subtitle: "当前共记忆 \(TerminalCommandMemoryStore.shared.recordCount) 条非敏感命令记录",
+                buttons: [clearTermMemBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        return y
+    }
+
+    // MARK: - 页签：位置与工作区
+
+    private func buildLocationsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+
+        let gCount = settings.cloudAccounts.filter { $0.provider == .googleDrive }.count
+        let pCount = settings.cloudAccounts.filter { $0.provider == .cloud123 }.count
+        let cloudSub: String
+        if settings.cloudAccounts.isEmpty {
+            cloudSub = "尚未接入云盘 · 支持 Google Drive 与 123云盘（钥匙串存储）"
+        } else {
+            let names = settings.cloudAccounts.prefix(3).map(\.displayName).joined(separator: "、")
+            cloudSub = "已接入 \(settings.cloudAccounts.count) 个账号（Google Drive \(gCount) · 123云盘 \(pCount)）：\(names)"
+        }
+
+        let cloudBtn = GotooPillButton(title: "连接 / 管理云盘…", symbol: "icloud.and.arrow.up", style: .neutral)
+        cloudBtn.controlSize = .small
+        cloudBtn.target = self
+        cloudBtn.action = #selector(openCloudDriveManagerClicked)
+
+        let srvSub = settings.savedServers.isEmpty
+            ? "支持 SFTP（含 ~/.ssh 私钥权限自检）与 WebDAV / HTTPS"
+            : "已保存 \(settings.savedServers.count) 台服务器配置，密码仅存系统钥匙串"
+        let srvBtn = GotooPillButton(title: "连接服务器…", symbol: "server.rack", style: .neutral)
+        srvBtn.controlSize = .small
+        srvBtn.target = self
+        srvBtn.action = #selector(openConnectServerClicked)
+
+        let tsSummary = AppState.shared.tailscaleStatus
+        let tsLocSub: String
+        if tsSummary.state.isRunning {
+            let remoteCount = tsSummary.onlinePeers.count
+            tsLocSub = "\(tsSummary.source.displayName) · 已连接（\(remoteCount) 台在线设备）"
+        } else {
+            tsLocSub = "\(tsSummary.state.statusDescription) · 支持内置服务（无需独立 Tailscale.app）"
+        }
+        let tsCfgBtn = GotooPillButton(title: "配置 Tailscale…", symbol: "network", style: .neutral)
+        tsCfgBtn.controlSize = .small
+        tsCfgBtn.target = self
+        tsCfgBtn.action = #selector(openTailscaleCategoryClicked)
+
+        y = addSectionHeading("云端存储与远程连接", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .action(title: "云端网盘账号", subtitle: cloudSub, buttons: [cloudBtn]),
+            .action(title: "远程文件服务器", subtitle: srvSub, buttons: [srvBtn]),
+            .action(title: "Tailscale 组网与本机识别", subtitle: tsLocSub, buttons: [tsCfgBtn]),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("工作区、书签与历史", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let clearRecentsBtn = GotooPillButton(title: "清空最近访问", style: .neutral)
+        clearRecentsBtn.controlSize = .small
+        clearRecentsBtn.isEnabled = !settings.recentLocations.isEmpty
+        clearRecentsBtn.target = self
+        clearRecentsBtn.action = #selector(clearRecentLocationsClicked)
+
+        y = addSettingGroup([
+            .info(
+                title: "工作区与标签页组",
+                subtitle: "已保存工作区 \(settings.workspaces.count) 个 · 标签页组 \(settings.tabGroups.count) 个 · 侧栏书签 \(settings.bookmarks.count) 个",
+                valueText: "\(settings.workspaces.count + settings.bookmarks.count + settings.tabGroups.count) 项"
+            ),
+            .action(
+                title: "最近访问历史",
+                subtitle: "当前记录了 \(settings.recentLocations.count) 个常用路径（最多保留 12 条）",
+                buttons: [clearRecentsBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("文件列表隐藏规则", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let patternsField = GotooCapsuleTextField()
@@ -1238,65 +1727,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         })
         y = addSettingGroup(qlRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        return y
-    }
-
-    // MARK: - 页签 3：位置与工作区
-
-    private func buildLocationsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
-        var y = startY
-        let cardX: CGFloat = 24
-        let cardW = width - 48
-
-        let gCount = settings.cloudAccounts.filter { $0.provider == .googleDrive }.count
-        let pCount = settings.cloudAccounts.filter { $0.provider == .cloud123 }.count
-        let cloudSub: String
-        if settings.cloudAccounts.isEmpty {
-            cloudSub = "尚未接入云盘 · 支持 Google Drive 与 123云盘（钥匙串存储）"
-        } else {
-            let names = settings.cloudAccounts.prefix(3).map(\.displayName).joined(separator: "、")
-            cloudSub = "已接入 \(settings.cloudAccounts.count) 个账号（Google Drive \(gCount) · 123云盘 \(pCount)）：\(names)"
-        }
-
-        let cloudBtn = GotooPillButton(title: "连接 / 管理云盘…", symbol: "icloud.and.arrow.up", style: .neutral)
-        cloudBtn.controlSize = .small
-        cloudBtn.target = self
-        cloudBtn.action = #selector(openCloudDriveManagerClicked)
-
-        let srvSub = settings.savedServers.isEmpty
-            ? "支持 SFTP（含 ~/.ssh 私钥权限自检）与 WebDAV / HTTPS"
-            : "已保存 \(settings.savedServers.count) 台服务器配置，密码仅存系统钥匙串"
-        let srvBtn = GotooPillButton(title: "连接服务器…", symbol: "server.rack", style: .neutral)
-        srvBtn.controlSize = .small
-        srvBtn.target = self
-        srvBtn.action = #selector(openConnectServerClicked)
-
-        y = addSectionHeading("云端存储与远程连接", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        y = addSettingGroup([
-            .action(title: "云端网盘账号", subtitle: cloudSub, buttons: [cloudBtn]),
-            .action(title: "远程文件服务器", subtitle: srvSub, buttons: [srvBtn]),
-        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("工作区、书签与历史", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let clearRecentsBtn = GotooPillButton(title: "清空最近访问", style: .neutral)
-        clearRecentsBtn.controlSize = .small
-        clearRecentsBtn.isEnabled = !settings.recentLocations.isEmpty
-        clearRecentsBtn.target = self
-        clearRecentsBtn.action = #selector(clearRecentLocationsClicked)
-
-        y = addSettingGroup([
-            .info(
-                title: "工作区与标签页组",
-                subtitle: "已保存工作区 \(settings.workspaces.count) 个 · 标签页组 \(settings.tabGroups.count) 个 · 侧栏书签 \(settings.bookmarks.count) 个",
-                valueText: "\(settings.workspaces.count + settings.bookmarks.count + settings.tabGroups.count) 项"
-            ),
-            .action(
-                title: "最近访问历史",
-                subtitle: "当前记录了 \(settings.recentLocations.count) 个常用路径（最多保留 12 条）",
-                buttons: [clearRecentsBtn]
-            ),
-        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
         y = addSectionHeading("配置备份与迁移", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let exportBtn = GotooPillButton(title: "导出备份…", symbol: "square.and.arrow.up", style: .neutral)
         exportBtn.controlSize = .small
@@ -1319,7 +1749,352 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return y
     }
 
-    // MARK: - 页签 4：AI 与隐私（迭代优化版）
+    // MARK: - 页签：远程主机（Tailscale + 本机识别 + SSH）
+
+    private func buildRemoteHostsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+        let tsStatus = AppState.shared.tailscaleStatus
+        let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
+
+        y = addSectionHeading("Tailscale 状态与连接模式", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        let statusLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
+        statusLbl.lineBreakMode = .byTruncatingTail
+        var summaryParts: [String] = [tsStatus.state.statusDescription]
+        if tsStatus.source != .none {
+            summaryParts.append(tsStatus.source.displayName)
+        }
+        if let tailnet = tsStatus.tailnetName, !tailnet.isEmpty {
+            summaryParts.append(tailnet)
+        }
+        if let selfIP = tsStatus.selfNode?.ipv4, !selfIP.isEmpty {
+            summaryParts.append(selfIP)
+        }
+        if tsStatus.state.isRunning {
+            let remoteOnline = tsStatus.onlinePeers.filter { !localIdentity.classify(tailscaleNode: $0).isLocal }.count
+            summaryParts.append("\(remoteOnline) 台远程在线")
+        }
+        statusLbl.stringValue = summaryParts.joined(separator: " · ")
+        switch tsStatus.state {
+        case .running: statusLbl.textColor = theme.success
+        case .needsLogin, .needsApproval, .starting: statusLbl.textColor = theme.warning
+        case .error: statusLbl.textColor = theme.danger
+        case .stopped, .notInstalled: statusLbl.textColor = theme.inkTertiary
+        }
+
+        var statusButtons: [GotooPillButton] = []
+        let refreshBtn = GotooPillButton(title: "刷新状态", symbol: "arrow.clockwise", style: .neutral)
+        refreshBtn.controlSize = .small
+        refreshBtn.target = self
+        refreshBtn.action = #selector(refreshTailscaleClicked)
+
+        switch tsStatus.state {
+        case .needsLogin:
+            statusButtons.append(refreshBtn)
+            if let authURL = tsStatus.authURL, !authURL.isEmpty {
+                let copyAuthBtn = GotooPillButton(title: "复制登录链接", style: .neutral)
+                copyAuthBtn.controlSize = .small
+                copyAuthBtn.target = self
+                copyAuthBtn.action = #selector(copyTailscaleAuthURLClicked)
+                statusButtons.append(copyAuthBtn)
+
+                let signInBtn = GotooPillButton(title: "在浏览器中登录", symbol: "safari", style: .accent)
+                signInBtn.controlSize = .small
+                signInBtn.target = self
+                signInBtn.action = #selector(openTailscaleLoginURLClicked)
+                statusButtons.append(signInBtn)
+            } else {
+                let reqLoginBtn = GotooPillButton(title: "获取登录链接", style: .accent)
+                reqLoginBtn.controlSize = .small
+                reqLoginBtn.target = self
+                reqLoginBtn.action = #selector(requestEmbeddedLoginClicked)
+                statusButtons.append(reqLoginBtn)
+            }
+        case .needsApproval:
+            statusButtons.append(refreshBtn)
+            let adminBtn = GotooPillButton(title: "打开管理台批准", style: .accent)
+            adminBtn.controlSize = .small
+            adminBtn.target = self
+            adminBtn.action = #selector(openTailscaleAdminMachinesClicked)
+            statusButtons.append(adminBtn)
+        case .running:
+            statusButtons.append(refreshBtn)
+            if let selfAddr = tsStatus.selfNode?.preferredConnectHost, !selfAddr.isEmpty {
+                let copyAddrBtn = GotooPillButton(title: "复制节点地址", style: .neutral)
+                copyAddrBtn.controlSize = .small
+                copyAddrBtn.target = self
+                copyAddrBtn.action = #selector(copyTailscaleSelfAddressClicked)
+                statusButtons.append(copyAddrBtn)
+            }
+            if tsStatus.source == .embedded {
+                let logoutBtn = GotooPillButton(title: "登出节点", style: .destructive)
+                logoutBtn.controlSize = .small
+                logoutBtn.target = self
+                logoutBtn.action = #selector(logoutEmbeddedTailscaleClicked)
+                statusButtons.append(logoutBtn)
+            }
+        case .error:
+            let retryBtn = GotooPillButton(title: "重试", style: .accent)
+            retryBtn.controlSize = .small
+            retryBtn.target = self
+            retryBtn.action = #selector(retryTailscaleClicked)
+            let copyErrBtn = GotooPillButton(title: "复制错误", style: .neutral)
+            copyErrBtn.controlSize = .small
+            copyErrBtn.target = self
+            copyErrBtn.action = #selector(copyTailscaleErrorClicked)
+            statusButtons.append(copyErrBtn)
+            statusButtons.append(retryBtn)
+        case .starting:
+            statusButtons.append(refreshBtn)
+        case .stopped, .notInstalled:
+            statusButtons.append(refreshBtn)
+            if TailscaleService.discoverCLIPath(customPath: settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath) != nil {
+                let openAppBtn = GotooPillButton(title: "打开系统 Tailscale", style: .neutral)
+                openAppBtn.controlSize = .small
+                openAppBtn.target = self
+                openAppBtn.action = #selector(openSystemTailscaleAppClicked)
+                statusButtons.append(openAppBtn)
+            }
+        }
+
+        let modes = TailscaleConnectionMode.allCases
+        let modeIdx = modes.firstIndex(of: settings.tailscaleConnectionMode) ?? 0
+        y = addSettingGroup([
+            .statusAction(title: "当前服务状态", statusLabel: statusLbl, buttons: statusButtons),
+            .popup(
+                title: "连接模式",
+                subtitle: "自动模式下优先使用内置 tsnet 服务，未开启时回退至系统 Tailscale.app",
+                items: modes.map(\.rawValue),
+                selectedIndex: modeIdx
+            ) { [weak self] idx, _ in
+                guard let chosen = TailscaleConnectionMode.allCases[safe: idx] else { return }
+                AppState.shared.updateSettings { $0.tailscaleConnectionMode = chosen }
+                AppState.shared.refreshTailscaleAndSSHAsync(force: true)
+                self?.showPage(.remoteHosts, preserveScroll: true)
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("内置 Tailscale 服务（不依赖独立 Tailscale.app）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        let hostField = GotooCapsuleTextField()
+        hostField.font = DesignTokens.fontMonoDigits(11.5)
+        hostField.placeholderString = TailscaleService.defaultEmbeddedHostname()
+        hostField.stringValue = settings.tailscaleEmbeddedHostname
+        hostField.onEndEditing = { [weak self] _ in
+            self?.commitEmbeddedHostnameOnly()
+        }
+        self.tsHostnameField = hostField
+
+        let renameBtn = GotooPillButton(title: tsStatus.source == .embedded && tsStatus.state.isRunning ? "重命名" : "保存", style: .neutral)
+        renameBtn.controlSize = .small
+        renameBtn.target = self
+        renameBtn.action = #selector(renameEmbeddedTailscaleClicked)
+
+        let controlField = GotooCapsuleTextField()
+        controlField.font = DesignTokens.fontMonoDigits(11.5)
+        controlField.placeholderString = "留空使用官方 Tailscale（支持自建 Headscale URL）"
+        controlField.stringValue = settings.tailscaleEmbeddedControlURL
+        controlField.onTextChanged = { [weak self] _ in self?.scheduleCommitEmbeddedControlURL() }
+        controlField.onEndEditing = { [weak self] _ in
+            self?.tsControlURLDebounce?.cancel()
+            self?.commitEmbeddedControlURL()
+        }
+        self.tsControlURLField = controlField
+
+        let tagsField = GotooCapsuleTextField()
+        tagsField.font = DesignTokens.fontMonoDigits(11.5)
+        tagsField.placeholderString = "可选 ACL 标签，逗号分隔，例如：tag:workstation"
+        tagsField.stringValue = settings.tailscaleEmbeddedTags
+        tagsField.onTextChanged = { [weak self] _ in self?.scheduleCommitEmbeddedTags() }
+        tagsField.onEndEditing = { [weak self] _ in
+            self?.tsTagsDebounce?.cancel()
+            self?.commitEmbeddedTags()
+        }
+        self.tsTagsField = tagsField
+
+        let authKeyField = GotooCapsuleTextField(secure: true)
+        authKeyField.font = DesignTokens.fontMonoDigits(11.5)
+        authKeyField.placeholderString = "可选一次性 tskey-auth-...（仅本次注册使用，不落盘保存）"
+        self.tsAuthKeyField = authKeyField
+
+        let enrollBtn = GotooPillButton(title: "使用密钥注册", style: .accent)
+        enrollBtn.controlSize = .small
+        enrollBtn.target = self
+        enrollBtn.action = #selector(enrollEmbeddedWithAuthKeyClicked)
+
+        let helperAvailable = TailscaleEmbeddedManager.discoverHelperBinaryPath() != nil
+        let enableSubtitle = helperAvailable
+            ? "内嵌独立 Tailscale 节点，可连接 Tailnet 与 Headscale 并在后台完成登录认证"
+            : "未检测到内置 gotoo-tsnet 助手文件，请使用构建脚本重新打包应用"
+
+        y = addSettingGroup([
+            .toggle(
+                title: "启用内置 Tailscale 服务",
+                subtitle: enableSubtitle,
+                isOn: settings.tailscaleEmbeddedEnabled
+            ) { [weak self] enabled in
+                self?.commitEmbeddedControlURL()
+                self?.commitEmbeddedTags()
+                self?.commitEmbeddedHostnameOnly()
+                if enabled {
+                    AppState.shared.enableEmbeddedTailscale(authKey: nil)
+                } else {
+                    AppState.shared.disableEmbeddedTailscale()
+                }
+                self?.showPage(.remoteHosts, preserveScroll: true)
+            },
+            .toggle(
+                title: "允许出站访问 Tailnet 设备（SSH / SFTP / WebDAV）",
+                subtitle: "开启后内置 SSH、SFTP 与 WebDAV 请求将自动经由内置 Tailnet 隧道拨号直连",
+                isOn: settings.tailscaleEmbeddedOutbound
+            ) { [weak self] enabled in
+                AppState.shared.updateSettings { $0.tailscaleEmbeddedOutbound = enabled }
+                if AppState.shared.settings.tailscaleEmbeddedEnabled {
+                    AppState.shared.enableEmbeddedTailscale(authKey: nil)
+                }
+                self?.showPage(.remoteHosts, preserveScroll: true)
+            },
+            .customView(height: 66) { rowView, rowW, t in
+                let lbl = NSTextField.gotooOpticallyCenteredLabel("节点主机名 (Hostname)", font: DesignTokens.fontBody(12.5), alignment: .left)
+                lbl.textColor = t.inkPrimary
+                lbl.frame = NSRect(x: 14, y: 10, width: 150, height: 22)
+                rowView.addSubview(lbl)
+
+                let btnW: CGFloat = 74
+                renameBtn.frame = NSRect(x: rowW - 14 - btnW, y: 9, width: btnW, height: 24)
+                rowView.addSubview(renameBtn)
+
+                hostField.frame = NSRect(x: 172, y: 7, width: max(120, rowW - 172 - 14 - btnW - 8), height: 28)
+                rowView.addSubview(hostField)
+
+                let sub = NSTextField.gotooOpticallyCenteredLabel("1–63 位 ASCII 字母/数字/连字符；运行中可直接重命名节点", font: DesignTokens.fontSmall(11), alignment: .left)
+                sub.textColor = t.inkTertiary
+                sub.lineBreakMode = .byTruncatingTail
+                sub.frame = NSRect(x: 14, y: 40, width: rowW - 28, height: 16)
+                rowView.addSubview(sub)
+            },
+            .textField(
+                title: "控制服务器 URL",
+                subtitle: "留空使用官方 Tailscale；填写 Headscale 地址后按控制服务器分别隔离登录态",
+                field: controlField
+            ),
+            .textField(
+                title: "ACL 标签 (Tags)",
+                subtitle: "首次注册节点时声明设备标签，切换请先登出再重新注册",
+                field: tagsField
+            ),
+            .customView(height: 66) { rowView, rowW, t in
+                let lbl = NSTextField.gotooOpticallyCenteredLabel("Auth Key 免密注册", font: DesignTokens.fontBody(12.5), alignment: .left)
+                lbl.textColor = t.inkPrimary
+                lbl.frame = NSRect(x: 14, y: 10, width: 150, height: 22)
+                rowView.addSubview(lbl)
+
+                let btnW: CGFloat = 104
+                enrollBtn.frame = NSRect(x: rowW - 14 - btnW, y: 9, width: btnW, height: 24)
+                rowView.addSubview(enrollBtn)
+
+                authKeyField.frame = NSRect(x: 172, y: 7, width: max(120, rowW - 172 - 14 - btnW - 8), height: 28)
+                rowView.addSubview(authKeyField)
+
+                let sub = NSTextField.gotooOpticallyCenteredLabel("通过受保护本地 Socket 一次性提交，绝不写入配置文件或命令行参数", font: DesignTokens.fontSmall(11), alignment: .left)
+                sub.textColor = t.inkTertiary
+                sub.lineBreakMode = .byTruncatingTail
+                sub.frame = NSRect(x: 14, y: 40, width: rowW - 28, height: 16)
+                rowView.addSubview(sub)
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("本机与远程识别、系统客户端与 SSH", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        let sshUserField = GotooCapsuleTextField()
+        sshUserField.font = DesignTokens.fontMonoDigits(11.5)
+        sshUserField.placeholderString = "留空则使用当前系统用户 (\(NSUserName()))"
+        sshUserField.stringValue = settings.sshDefaultUsername
+        sshUserField.onTextChanged = { [weak self] _ in self?.scheduleCommitSSHDefaultUsername() }
+        sshUserField.onEndEditing = { [weak self] _ in
+            self?.sshDefaultUsernameDebounce?.cancel()
+            self?.commitSSHDefaultUsername()
+        }
+        self.sshDefaultUsernameField = sshUserField
+
+        let customCLIField = GotooCapsuleTextField()
+        customCLIField.font = DesignTokens.fontMonoDigits(11.5)
+        customCLIField.placeholderString = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+        customCLIField.stringValue = settings.customTailscaleCLIPath
+        customCLIField.onTextChanged = { [weak self] _ in self?.scheduleCommitCustomTailscaleCLI() }
+        customCLIField.onEndEditing = { [weak self] _ in
+            self?.tsCustomCLIDebounce?.cancel()
+            self?.commitCustomTailscaleCLI()
+        }
+        self.tsCustomCLIField = customCLIField
+
+        let localPeerCount = tsStatus.peers.filter { localIdentity.classify(tailscaleNode: $0).isLocal }.count
+        let remotePeerCount = max(0, tsStatus.peers.count - localPeerCount)
+        let selfLabelText = localIdentity.localDNSLabel.isEmpty ? ProcessInfo.processInfo.hostName : localIdentity.localDNSLabel
+        let selfTSIP = tsStatus.selfNode?.ipv4 ?? "未分配"
+
+        let openServerBtn = GotooPillButton(title: "连接服务器…", symbol: "server.rack", style: .neutral)
+        openServerBtn.controlSize = .small
+        openServerBtn.target = self
+        openServerBtn.action = #selector(openConnectServerClicked)
+
+        let openSSHQuickBtn = GotooPillButton(title: "SSH 快速连接…", symbol: "terminal", style: .neutral)
+        openSSHQuickBtn.controlSize = .small
+        openSSHQuickBtn.target = self
+        openSSHQuickBtn.action = #selector(openSSHQuickConnectClicked)
+
+        y = addSettingGroup([
+            .info(
+                title: "本机地址与同机节点识别",
+                subtitle: "已识别本机 (\(selfLabelText) · 本机 Tailscale IP: \(selfTSIP))，避免将本机或同机伴生节点误判为远程服务器",
+                valueText: "本机 \(localPeerCount) · 远程 \(remotePeerCount)"
+            ),
+            .toggle(
+                title: "侧边栏显示 Tailscale 设备分区",
+                subtitle: "自动区分本机节点与远程设备，支持一键 SSH / TS-SSH / SFTP / SMB 连接",
+                isOn: settings.showTailscaleInSidebar
+            ) { _ in
+                AppState.shared.updateSettings { $0.showTailscaleInSidebar.toggle() }
+                AppState.shared.rebuildSidebarNodes()
+            },
+            .toggle(
+                title: "自动发现 ~/.ssh/config 主机",
+                subtitle: "解析本地 SSH 配置别名并在侧边栏、命令面板与终端连接器中展示",
+                isOn: settings.showSSHConfigHosts
+            ) { _ in
+                AppState.shared.updateSettings { $0.showSSHConfigHosts.toggle() }
+                AppState.shared.refreshTailscaleAndSSHAsync(force: true)
+            },
+            .textField(
+                title: "SSH / Tailscale 默认用户名",
+                subtitle: "连接未指定用户名的主机时默认使用的登录账号",
+                field: sshUserField
+            ),
+            .textField(
+                title: "系统 Tailscale CLI 路径",
+                subtitle: "留空自动探测 /Applications/Tailscale.app 与 Homebrew 路径",
+                field: customCLIField
+            ),
+            .action(
+                title: "远程连接工具",
+                subtitle: "快速配置 WebDAV / SFTP / SSH 服务器或打开终端快速连接弹窗",
+                buttons: [openSSHQuickBtn, openServerBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        return y
+    }
+
+    private func isEditingTailscaleTextField() -> Bool {
+        guard let win = window,
+              let editor = win.firstResponder as? NSTextView else {
+            return false
+        }
+        let fields: [NSView?] = [tsHostnameField, tsControlURLField, tsTagsField, tsAuthKeyField, tsCustomCLIField, sshDefaultUsernameField]
+        return fields.compactMap { $0 }.contains { editor.isDescendant(of: $0) }
+    }
 
     private func buildAIPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
         var y = startY
@@ -1354,7 +2129,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ) { [weak self] idx in
                 let mode: AIPrivacyMode = (idx == 1) ? .hybridOptIn : .strictLocal
                 AppState.shared.updateSettings { $0.ai.privacyMode = mode }
-                self?.showCategory(4)
+                self?.showPage(.ai)
             },
             .popup(
                 title: "规划推理引擎",
@@ -1364,7 +2139,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ) { [weak self] idx, _ in
                 guard let pref = AIProviderPreference.allCases[safe: idx] else { return }
                 AppState.shared.updateSettings { $0.ai.providerPreference = pref }
-                self?.showCategory(4)
+                self?.showPage(.ai)
             },
             .statusAction(title: "当前引擎探测", statusLabel: engLbl, buttons: [probeBtn]),
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -1498,7 +2273,315 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return y
     }
 
-    // MARK: - 页签 5：快捷键编辑器
+    // MARK: - 页签：插件与社区
+
+    private func buildPluginsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+
+        y = addSectionHeading("插件系统与安全策略", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let revealDirBtn = GotooPillButton(title: "在访达中显示", symbol: "folder", style: .neutral)
+        revealDirBtn.controlSize = .small
+        revealDirBtn.target = self
+        revealDirBtn.action = #selector(revealPluginsDirClicked)
+
+        let pluginsShortPath = (SettingsStore.defaultPluginsDirectory.path as NSString).abbreviatingWithTildeInPath
+
+        y = addSettingGroup([
+            .toggle(
+                title: "启用 Gotoo 插件系统",
+                subtitle: "允许加载本地或社区插件扩展预览区背景、AI 角色伴侣与外部 MCP 工具",
+                isOn: settings.pluginSystem.enabled
+            ) { [weak self] on in
+                AppState.shared.updateSettings { $0.pluginSystem.enabled = on }
+                self?.refreshServiceStatusCard()
+            },
+            .toggle(
+                title: "允许从 GitHub 开放社区安装插件",
+                subtitle: "从社区注册表拉取经 SHA-256 校验与权限声明审核的插件包（禁止跳过 Ghost-Diff 删改文件）",
+                isOn: settings.pluginSystem.allowCommunityPlugins
+            ) { _ in
+                AppState.shared.updateSettings { $0.pluginSystem.allowCommunityPlugins.toggle() }
+            },
+            .action(
+                title: "本地插件存储目录",
+                subtitle: pluginsShortPath,
+                buttons: [revealDirBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("GitHub 开放社区源", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let regField = GotooCapsuleTextField()
+        regField.font = DesignTokens.fontMonoDigits(11.5)
+        regField.placeholderString = PluginSystemSettings.defaultRegistryURL
+        regField.stringValue = settings.pluginSystem.registryURL
+        regField.onTextChanged = { [weak self] _ in
+            self?.scheduleCommitPluginRegistryURL()
+        }
+        regField.onEndEditing = { [weak self] _ in
+            self?.pluginRegistryDebounce?.cancel()
+            self?.commitPluginRegistryURL()
+        }
+        self.pluginRegistryURLField = regField
+
+        let resetRegBtn = GotooPillButton(title: "恢复官方源", style: .neutral)
+        resetRegBtn.controlSize = .small
+        resetRegBtn.target = self
+        resetRegBtn.action = #selector(resetPluginRegistryURLClicked)
+
+        let openDevBtn = GotooPillButton(title: "开发者调试…", symbol: "hammer", style: .neutral)
+        openDevBtn.controlSize = .small
+        openDevBtn.target = self
+        openDevBtn.action = #selector(openPluginsDeveloperPageClicked)
+
+        y = addSettingGroup([
+            .textField(
+                title: "社区注册表 URL (registry.json)",
+                subtitle: "类似 Obsidian / Raycast 开放社区模式，开发者通过 GitHub PR 提交上架，App 内直接搜索安装",
+                field: regField
+            ),
+            .action(
+                title: "社区源操作与开发入口",
+                subtitle: "支持自定义企业/镜像注册表 URL，或在开发者页直接挂载本地未打包插件目录热重载",
+                buttons: [openDevBtn, resetRegBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("扩展槽位与首批官方示范插件路线", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let openSpecBtn = GotooPillButton(title: "打开规范文档", symbol: "doc.text", style: .neutral)
+        openSpecBtn.controlSize = .small
+        openSpecBtn.target = self
+        openSpecBtn.action = #selector(openPluginArchSpecClicked)
+
+        y = addSettingGroup([
+            .info(
+                title: "预览区治愈画布槽 (slot.preview.background)",
+                subtitle: "支持治愈系漫画/插画背景：空态完整展示、昼夜切换、选中文件时自动柔和淡化护眼",
+                valueText: "P1 / P2 规划"
+            ),
+            .info(
+                title: "预览区 ↔ 右下角灵动伴侣槽 (slot.companion.adaptive)",
+                subtitle: "AI 角色在空态居中陪伴，选中文件时自动位移停靠至窗格右下角（含喝水/起身提醒、待办与角色自定义）",
+                valueText: "P1 / P2 规划"
+            ),
+            .info(
+                title: "MCP 与命令扩展槽 (slot.mcp.tools)",
+                subtitle: "插件可声明外部 MCP Server 并注册 ⌘K 命令，所有磁盘写动作强制汇入 Ghost-Diff 审批",
+                valueText: "P1 规划"
+            ),
+            .action(
+                title: "架构与社区贡献规范",
+                subtitle: "docs/plugin-architecture-spec.md · 三层混合引擎、manifest.json 与 GitHub PR 上架规范",
+                buttons: [openSpecBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        return y
+    }
+
+    // MARK: - 页签：通知与提醒
+
+    private func buildNotificationsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+
+        y = addSectionHeading("文件与任务通知", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .toggle(
+                title: "批量文件任务完成时发送提醒",
+                subtitle: "跨卷复制、云端传输与归档压缩队列完成后展示通知",
+                isOn: settings.notifications.notifyOnTaskCompletion
+            ) { _ in
+                AppState.shared.updateSettings { $0.notifications.notifyOnTaskCompletion.toggle() }
+            },
+            .toggle(
+                title: "安装包自动安装完成后发送提醒",
+                subtitle: "自动打开 DMG/ZIP 并复制到「应用程序」后提示安装结果",
+                isOn: settings.notifications.notifyOnAutoInstall
+            ) { _ in
+                AppState.shared.updateSettings { $0.notifications.notifyOnAutoInstall.toggle() }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("插件智能提醒路由（起身 / 喝水 / 待办）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .toggle(
+                title: "允许插件发送定时与智能提醒",
+                subtitle: "控制 AI 角色伴侣的喝水提醒、久坐起身提示与待办到期通知",
+                isOn: settings.notifications.allowPluginReminders
+            ) { _ in
+                AppState.shared.updateSettings { $0.notifications.allowPluginReminders.toggle() }
+            },
+            .segmented(
+                title: "提醒呈现方式",
+                subtitle: "决定插件提醒优先通过角色气泡、macOS 系统通知中心还是静默角标展示",
+                titles: ReminderDeliveryStyle.allCases.map(\.rawValue),
+                selectedIndex: ReminderDeliveryStyle.allCases.firstIndex(of: settings.notifications.reminderDeliveryStyle) ?? 0
+            ) { idx in
+                guard let style = ReminderDeliveryStyle.allCases[safe: idx] else { return }
+                AppState.shared.updateSettings { $0.notifications.reminderDeliveryStyle = style }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("免打扰时段", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let hourItems = (0..<24).map { String(format: "%02d:00", $0) }
+        y = addSettingGroup([
+            .toggle(
+                title: "启用免打扰时段",
+                subtitle: "在指定时段内自动静音非紧急插件提醒（手动触发的操作提示不受影响）",
+                isOn: settings.notifications.quietHoursEnabled
+            ) { _ in
+                AppState.shared.updateSettings { $0.notifications.quietHoursEnabled.toggle() }
+            },
+            .popup(
+                title: "免打扰开始时间",
+                subtitle: "每晚或专注开始时刻",
+                items: hourItems,
+                selectedIndex: min(23, max(0, settings.notifications.quietHoursStartHour))
+            ) { idx, _ in
+                AppState.shared.updateSettings { $0.notifications.quietHoursStartHour = min(23, max(0, idx)) }
+            },
+            .popup(
+                title: "免打扰结束时间",
+                subtitle: "次日恢复智能提醒时刻",
+                items: hourItems,
+                selectedIndex: min(23, max(0, settings.notifications.quietHoursEndHour))
+            ) { idx, _ in
+                AppState.shared.updateSettings { $0.notifications.quietHoursEndHour = min(23, max(0, idx)) }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        return y
+    }
+
+    // MARK: - 页签：开发者
+
+    private func buildDeveloperPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+        var y = startY
+        let cardX: CGFloat = 24
+        let cardW = width - 48
+
+        y = addSectionHeading("插件开发与调试", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .toggle(
+                title: "启用插件开发者模式",
+                subtitle: "允许挂载本地未打包插件目录并在文件变更时手动或自动重载",
+                isOn: settings.pluginSystem.developerModeEnabled
+            ) { _ in
+                AppState.shared.updateSettings { $0.pluginSystem.developerModeEnabled.toggle() }
+            },
+            .toggle(
+                title: "允许 WKWebView 审查器（Inspect Element）",
+                subtitle: "在插件微件内启用右键「检查元素」与控制台断点调试",
+                isOn: settings.pluginSystem.enableWebViewInspector
+            ) { _ in
+                AppState.shared.updateSettings { $0.pluginSystem.enableWebViewInspector.toggle() }
+            },
+            .toggle(
+                title: "输出详细插件运行时日志",
+                subtitle: "记录 Bridge 消息往返、权限拦截与资源加载耗时，便于排查第三方插件问题",
+                isOn: settings.pluginSystem.verbosePluginLogging
+            ) { _ in
+                AppState.shared.updateSettings { $0.pluginSystem.verbosePluginLogging.toggle() }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("本地开发插件目录（热重载调试）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let addDevPluginBtn = GotooPillButton(title: "添加本地目录…", symbol: "plus", style: .neutral)
+        addDevPluginBtn.controlSize = .small
+        addDevPluginBtn.target = self
+        addDevPluginBtn.action = #selector(addLocalDevPluginDirClicked)
+
+        var devPluginRows: [SettingRow] = [
+            .action(
+                title: "未打包插件目录",
+                subtitle: settings.pluginSystem.localDevPluginPaths.isEmpty
+                    ? "尚未挂载本地插件工程目录（需包含 manifest.json）"
+                    : "已挂载 \(settings.pluginSystem.localDevPluginPaths.count) 个本地插件工程目录",
+                buttons: [addDevPluginBtn]
+            ),
+        ]
+        for rawPath in settings.pluginSystem.localDevPluginPaths {
+            let stdPath = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath).standardizedFileURL.path
+            let shortPath = (stdPath as NSString).abbreviatingWithTildeInPath
+            devPluginRows.append(.customView(height: 36) { [weak self] rowView, rowW, t in
+                let removeBtn = GotooPillButton(title: "移除", style: .destructive)
+                removeBtn.controlSize = .small
+                removeBtn.frame = NSRect(x: rowW - 14 - 52, y: floor((36 - 22) / 2), width: 52, height: 22)
+                removeBtn.identifier = NSUserInterfaceItemIdentifier("devplugin:\(stdPath)")
+                removeBtn.target = self
+                removeBtn.action = #selector(self?.deleteManageItemClicked(_:))
+                rowView.addSubview(removeBtn)
+
+                let textW = max(100, removeBtn.frame.minX - 24)
+                self?.addRowLabelsFlipped(
+                    title: shortPath,
+                    subtitle: nil,
+                    in: rowView,
+                    x: 14,
+                    rowH: 36,
+                    textW: textW,
+                    theme: t
+                )
+            })
+        }
+        y = addSettingGroup(devPluginRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("数据目录与 MCP 诊断", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let openSupportBtn = GotooPillButton(title: "配置目录", style: .neutral)
+        openSupportBtn.controlSize = .small
+        openSupportBtn.identifier = NSUserInterfaceItemIdentifier("datadir:support")
+        openSupportBtn.target = self
+        openSupportBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let openPluginsDirBtn = GotooPillButton(title: "插件目录", style: .neutral)
+        openPluginsDirBtn.controlSize = .small
+        openPluginsDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:plugins")
+        openPluginsDirBtn.target = self
+        openPluginsDirBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let openIndexDirBtn = GotooPillButton(title: "语义索引", style: .neutral)
+        openIndexDirBtn.controlSize = .small
+        openIndexDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:index")
+        openIndexDirBtn.target = self
+        openIndexDirBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let openPendingDirBtn = GotooPillButton(title: "MCP 待审", style: .neutral)
+        openPendingDirBtn.controlSize = .small
+        openPendingDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:pending")
+        openPendingDirBtn.target = self
+        openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
+        let copyMCPBtn = GotooPillButton(title: "复制 MCP 配置", symbol: "doc.on.doc", style: .neutral)
+        copyMCPBtn.controlSize = .small
+        copyMCPBtn.target = self
+        copyMCPBtn.action = #selector(copyMCPConfig)
+
+        y = addSettingGroup([
+            .action(
+                title: "配置与插件存储目录",
+                subtitle: (SettingsStore.defaultDirectory.path as NSString).abbreviatingWithTildeInPath,
+                buttons: [openPluginsDirBtn, openSupportBtn]
+            ),
+            .action(
+                title: "语义索引与 Ghost-Diff 待审队列",
+                subtitle: "在访达中直接检查 SQLite 索引库与外部 Agent 投递的待审 JSON",
+                buttons: [openPendingDirBtn, openIndexDirBtn]
+            ),
+            .action(
+                title: "Gotoo MCP stdio 诊断命令",
+                subtitle: "\(mcpExe) --mcp-stdio",
+                buttons: [copyMCPBtn]
+            ),
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        return y
+    }
+
+    // MARK: - 页签：快捷键编辑器
 
     private func buildShortcutsPage(in container: NSView, width: CGFloat, topY: CGFloat, theme: ResolvedTheme) {
         shortcutSearchField.placeholderString = "搜索命令、分类或快捷键"
@@ -1541,10 +2624,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         conflictBanner.borderColor = theme.warning.withAlphaComponent(0.55)
         conflictBanner.frame = NSRect(x: 24, y: 14, width: width - 48, height: 30)
         conflictBanner.autoresizingMask = [.width, .maxYMargin]
+        conflictIcon.tintColor = theme.warning
+        conflictIcon.frame = NSRect(x: 10, y: 0, width: 16, height: 30)
         conflictLabel.font = DesignTokens.fontSmall(11.5)
         conflictLabel.textColor = theme.inkPrimary
         conflictLabel.lineBreakMode = .byTruncatingTail
-        conflictLabel.frame = NSRect(x: 10, y: 7, width: max(100, width - 216), height: 16)
+        conflictLabel.frame = NSRect(x: 30, y: 0, width: max(100, width - 236), height: 30)
         conflictOverrideBtn.controlSize = .mini
         conflictOverrideBtn.font = DesignTokens.fontMedium(10.5)
         conflictOverrideBtn.target = self
@@ -1558,6 +2643,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         conflictCancelBtn.applyTheme()
         conflictCancelBtn.frame = NSRect(x: width - 102, y: 5, width: 46, height: 20)
         conflictBanner.subviews.forEach { $0.removeFromSuperview() }
+        conflictBanner.addSubview(conflictIcon)
         conflictBanner.addSubview(conflictLabel)
         conflictBanner.addSubview(conflictOverrideBtn)
         conflictBanner.addSubview(conflictCancelBtn)
@@ -1615,6 +2701,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func addSectionHeading(_ title: String, to doc: NSView, x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> CGFloat {
+        sectionYOffsets[title] = y
+        currentBuildingSectionTitle = title
         let lbl = NSTextField(labelWithString: title)
         lbl.font = DesignTokens.fontSmall(11.5)
         lbl.textColor = theme.inkSecondary
@@ -1651,6 +2739,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         groupBox.frame.size.height = curY
         doc.addSubview(groupBox)
+        if let secTitle = currentBuildingSectionTitle {
+            sectionGroupBoxes[secTitle] = groupBox
+            currentBuildingSectionTitle = nil
+        }
         return y + curY + 16
     }
 
@@ -1974,7 +3066,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func resetTerminalFontClicked() {
         AppState.shared.applyTerminalFontFamily("")
-        showCategory(selectedCategory, preserveScroll: true)
+        showPage(selectedPage, preserveScroll: true)
     }
 
     private func addRowLabels(title: String, subtitle: String?, in container: NSView, x: CGFloat, y: CGFloat, rowH: CGFloat, textW: CGFloat, theme: ResolvedTheme) {
@@ -2046,7 +3138,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func updateBodyBottomFade() {
-        guard selectedCategory != 5, bodyScroll.frame.height > 20 else {
+        guard selectedPage != .shortcuts, bodyScroll.frame.height > 20 else {
             bodyBottomFade.isHidden = true
             return
         }
@@ -2056,7 +3148,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func updateShortcutsBottomFade() {
-        guard selectedCategory == 5, shortcutsTable.numberOfRows > 0, shortcutsScroll.frame.height > 20 else {
+        guard selectedPage == .shortcuts, shortcutsTable.numberOfRows > 0, shortcutsScroll.frame.height > 20 else {
             shortcutsBottomFade.isHidden = true
             return
         }
@@ -2083,11 +3175,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func windowDidResize(_ notification: Notification) {
+        layoutSidebarArea()
         detailCard.layoutSubtreeIfNeeded()
         if detailContainer.bounds.size != detailCard.contentContainer.bounds.size {
             detailContainer.frame = detailCard.contentContainer.bounds
         }
-        if selectedCategory != 5 {
+        if selectedPage != .shortcuts {
             let docW = detailContainer.bounds.width
             bodyDoc.frame = NSRect(x: 0, y: 0, width: docW, height: max(bodyScroll.bounds.height, bodyDocContentHeight))
             updateBodyBottomFade()
@@ -2106,10 +3199,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func windowDidBecomeKey(_ notification: Notification) {
-        guard selectedCategory == 2, !isUpdatingDefaultFileManager else { return }
+        guard selectedPage == .general, !isUpdatingDefaultFileManager else { return }
         let latest = defaultFileManagerService.currentStatus()
         if latest != lastRenderedDefaultFileManagerStatus {
-            showCategory(2, preserveScroll: true)
+            showPage(.general, preserveScroll: true)
         }
     }
 
@@ -2120,6 +3213,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        if !settingsSearchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settingsSearchField.stringValue = ""
+            applySettingsSearch("")
+            return
+        }
         close()
     }
 
@@ -2157,6 +3255,279 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         hiddenPatternsDebounce = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func scheduleCommitSSHDefaultUsername() {
+        sshDefaultUsernameDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitSSHDefaultUsername()
+        }
+        sshDefaultUsernameDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: item)
+    }
+
+    private func commitSSHDefaultUsername() {
+        guard let sshDefaultUsernameField else { return }
+        let clean = sshDefaultUsernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppState.shared.updateSettings { $0.sshDefaultUsername = clean }
+    }
+
+    @objc private func clearTerminalMemoryClicked() {
+        TerminalCommandMemoryStore.shared.clearAll()
+        AppState.shared.setStatus("已清空本地终端命令记忆", severity: .info)
+        showPage(.terminal, preserveScroll: true)
+    }
+
+    @objc private func refreshTailscaleClicked() {
+        AppState.shared.refreshTailscaleAndSSHAsync(force: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            self.refreshServiceStatusCard()
+            if self.selectedPage == .remoteHosts || self.selectedPage == .serviceHub {
+                self.showPage(self.selectedPage, preserveScroll: true)
+            }
+        }
+    }
+
+    @objc private func openTailscaleCategoryClicked() {
+        showPage(.remoteHosts)
+    }
+
+    @objc private func openAIPageFromHubClicked() {
+        showPage(.ai)
+    }
+
+    @objc private func openPluginsPageFromHubClicked() {
+        showPage(.plugins)
+    }
+
+    @objc private func revealPluginsDirClicked() {
+        let dir = SettingsStore.defaultPluginsDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
+    private func scheduleCommitPluginRegistryURL() {
+        pluginRegistryDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitPluginRegistryURL()
+        }
+        pluginRegistryDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func commitPluginRegistryURL() {
+        guard let pluginRegistryURLField else { return }
+        let clean = pluginRegistryURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = clean.isEmpty ? PluginSystemSettings.defaultRegistryURL : clean
+        AppState.shared.updateSettings { $0.pluginSystem.registryURL = resolved }
+    }
+
+    @objc private func resetPluginRegistryURLClicked() {
+        pluginRegistryDebounce?.cancel()
+        AppState.shared.updateSettings { $0.pluginSystem.registryURL = PluginSystemSettings.defaultRegistryURL }
+        showPage(.plugins, preserveScroll: true)
+    }
+
+    @objc private func openPluginsDeveloperPageClicked() {
+        showPage(.developer)
+    }
+
+    @objc private func openPluginArchSpecClicked() {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let bundleSpec = Bundle.main.url(forResource: "plugin-architecture-spec", withExtension: "md") {
+            candidates.append(bundleSpec)
+        }
+        let repoRootFromFile = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        candidates.append(repoRootFromFile.appendingPathComponent("docs/plugin-architecture-spec.md"))
+        candidates.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("docs/plugin-architecture-spec.md"))
+
+        if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
+            NSWorkspace.shared.open(existing)
+        } else {
+            AppState.shared.setStatus("规范文档位于源码仓库 docs/plugin-architecture-spec.md", severity: .info)
+        }
+    }
+
+    @objc private func addLocalDevPluginDirClicked() {
+        let panel = NSOpenPanel()
+        panel.title = "挂载本地插件工程目录"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = SettingsStore.defaultPluginsDirectory
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let paths = panel.urls.map { $0.standardizedFileURL.path }
+        AppState.shared.updateSettings { $0.pluginSystem.addLocalDevPluginPaths(paths) }
+        showPage(.developer, preserveScroll: true)
+    }
+
+    @objc private func openSupportSubdirClicked(_ sender: NSButton) {
+        let fm = FileManager.default
+        let rawID = sender.identifier?.rawValue ?? "datadir:support"
+        let target: URL
+        switch rawID {
+        case "datadir:plugins":
+            target = SettingsStore.defaultPluginsDirectory
+        case "datadir:index":
+            target = SQLiteDatabase.defaultDatabaseURL.deletingLastPathComponent()
+        case "datadir:pending":
+            target = MCPServerBridge.defaultPendingPlansDirectory
+        default:
+            target = SettingsStore.defaultDirectory
+        }
+        try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([target])
+    }
+
+    @objc private func openTailscaleLoginURLClicked() {
+        guard let raw = AppState.shared.tailscaleStatus.authURL,
+              let url = URL(string: raw) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func copyTailscaleAuthURLClicked() {
+        guard let raw = AppState.shared.tailscaleStatus.authURL, !raw.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(raw, forType: .string)
+        AppState.shared.setStatus("已复制 Tailscale 登录链接", severity: .info)
+    }
+
+    @objc private func requestEmbeddedLoginClicked() {
+        AppState.shared.requestEmbeddedTailscaleLogin()
+    }
+
+    @objc private func openTailscaleAdminMachinesClicked() {
+        if let url = URL(string: "https://login.tailscale.com/admin/machines") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func copyTailscaleSelfAddressClicked() {
+        guard let addr = AppState.shared.tailscaleStatus.selfNode?.preferredConnectHost, !addr.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(addr, forType: .string)
+        AppState.shared.setStatus("已复制本机 Tailscale 地址：\(addr)", severity: .info)
+    }
+
+    @objc private func logoutEmbeddedTailscaleClicked() {
+        AppState.shared.logoutEmbeddedTailscale()
+        showPage(.remoteHosts, preserveScroll: true)
+    }
+
+    @objc private func retryTailscaleClicked() {
+        if AppState.shared.settings.tailscaleEmbeddedEnabled && AppState.shared.settings.tailscaleConnectionMode != .systemApp {
+            AppState.shared.enableEmbeddedTailscale(authKey: nil)
+        } else {
+            AppState.shared.refreshTailscaleAndSSHAsync(force: true)
+        }
+    }
+
+    @objc private func copyTailscaleErrorClicked() {
+        let msg = AppState.shared.tailscaleStatus.state.statusDescription
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(msg, forType: .string)
+        AppState.shared.setStatus("已复制错误信息", severity: .info)
+    }
+
+    @objc private func openSystemTailscaleAppClicked() {
+        _ = TailscaleService.openTailscaleApp()
+    }
+
+    private func commitEmbeddedHostnameOnly() {
+        guard let tsHostnameField else { return }
+        let clean = tsHostnameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppState.shared.updateSettings { $0.tailscaleEmbeddedHostname = clean }
+    }
+
+    @objc private func renameEmbeddedTailscaleClicked() {
+        guard let tsHostnameField else { return }
+        let raw = tsHostnameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetName = raw.isEmpty ? TailscaleService.defaultEmbeddedHostname() : raw
+        if AppState.shared.tailscaleStatus.source == .embedded && AppState.shared.tailscaleStatus.state.isRunning {
+            AppState.shared.renameEmbeddedTailscale(hostname: targetName)
+        } else {
+            switch TailscaleService.validateDNSLabel(targetName) {
+            case .success(let valid):
+                AppState.shared.updateSettings { $0.tailscaleEmbeddedHostname = valid }
+                AppState.shared.setStatus("已保存 Tailscale 主机名：\(valid)", severity: .success)
+            case .failure(let err):
+                AppState.shared.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private func scheduleCommitEmbeddedControlURL() {
+        tsControlURLDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitEmbeddedControlURL()
+        }
+        tsControlURLDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func commitEmbeddedControlURL() {
+        guard let tsControlURLField else { return }
+        let clean = tsControlURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppState.shared.updateSettings { $0.tailscaleEmbeddedControlURL = clean }
+    }
+
+    private func scheduleCommitEmbeddedTags() {
+        tsTagsDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitEmbeddedTags()
+        }
+        tsTagsDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func commitEmbeddedTags() {
+        guard let tsTagsField else { return }
+        let clean = tsTagsField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppState.shared.updateSettings { $0.tailscaleEmbeddedTags = clean }
+    }
+
+    private func scheduleCommitCustomTailscaleCLI() {
+        tsCustomCLIDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.commitCustomTailscaleCLI()
+        }
+        tsCustomCLIDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func commitCustomTailscaleCLI() {
+        guard let tsCustomCLIField else { return }
+        let clean = tsCustomCLIField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppState.shared.updateSettings { $0.customTailscaleCLIPath = clean }
+    }
+
+    @objc private func enrollEmbeddedWithAuthKeyClicked() {
+        commitEmbeddedHostnameOnly()
+        commitEmbeddedControlURL()
+        commitEmbeddedTags()
+        let key = tsAuthKeyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty else {
+            AppState.shared.setStatus("请先输入一次性 Tailscale Auth Key", severity: .error)
+            return
+        }
+        tsAuthKeyField?.stringValue = ""
+        AppState.shared.enableEmbeddedTailscale(authKey: key)
+    }
+
+    @objc private func openSSHQuickConnectClicked() {
+        if let onOpenSSHQuickConnect {
+            onOpenSSHQuickConnect()
+        } else {
+            let ctrl = SSHQuickConnectWindowController()
+            ctrl.showWindow(nil)
+            ctrl.window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func commitHiddenPatterns() {
@@ -2231,8 +3602,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             AppState.shared.setStatus(error, severity: .error)
         }
 
-        if selectedCategory == 2 {
-            showCategory(2)
+        if selectedPage == .general {
+            showPage(.general)
             let theme = AppState.shared.resolvedTheme
             if let warning = result.warningMessage {
                 defaultFileManagerStatusLabel?.stringValue = warning
@@ -2260,7 +3631,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 severity: .success
             )
         }
-        showCategory(2, preserveScroll: true)
+        showPage(.general, preserveScroll: true)
     }
 
     @objc private func browseCustomTerminalClicked() {
@@ -2275,7 +3646,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, let url = panel.url else { return }
         AppState.shared.updateSettings { $0.customTerminalApp = url.path }
         AppState.shared.notifyTerminalSettingsChanged()
-        showCategory(2, preserveScroll: true)
+        showPage(.terminal, preserveScroll: true)
     }
 
     @objc private func addAutoStashDirectoryClicked() {
@@ -2288,12 +3659,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         let paths = panel.urls.map { $0.standardizedFileURL.path }
         AppState.shared.updateSettings { $0.addAutoStashDirectories(paths) }
-        showCategory(2, preserveScroll: true)
+        showPage(.general, preserveScroll: true)
     }
 
     @objc private func resetAutoStashDirectoriesClicked() {
         AppState.shared.updateSettings { $0.autoStashDirectories = [] }
-        showCategory(2, preserveScroll: true)
+        showPage(.general, preserveScroll: true)
     }
 
     private func scheduleCommitAIIgnorePatterns() {
@@ -2317,8 +3688,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshIndexCountAsync() {
         Task { @MainActor [weak self] in
             let count = await AppState.shared.aiCoordinator.indexedDocumentCount()
-            self?.indexStatusLabel?.stringValue = "当前已索引 \(count) 个本地文件（SQLite FTS5 + 向量特征）"
-            self?.indexStatusLabel?.textColor = AppState.shared.resolvedTheme.inkSecondary
+            let text = "当前已索引 \(count) 个本地文件（SQLite FTS5 + 向量特征）"
+            let col = AppState.shared.resolvedTheme.inkSecondary
+            self?.indexStatusLabel?.stringValue = text
+            self?.indexStatusLabel?.textColor = col
+            self?.serviceHubIndexStatusLabel?.stringValue = text
+            self?.serviceHubIndexStatusLabel?.textColor = col
         }
     }
 
@@ -2344,8 +3719,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let root = AppState.shared.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
             AppState.shared.aiCoordinator.scheduleBackgroundIndex(for: root, settings: AppState.shared.settings.ai, force: true)
         }
-        indexStatusLabel?.stringValue = "已派发当前目录深度索引任务，完成后自动更新统计…"
-        indexStatusLabel?.textColor = AppState.shared.resolvedTheme.accent
+        let text = "已派发当前目录深度索引任务，完成后自动更新统计…"
+        let col = AppState.shared.resolvedTheme.accent
+        indexStatusLabel?.stringValue = text
+        indexStatusLabel?.textColor = col
+        serviceHubIndexStatusLabel?.stringValue = text
+        serviceHubIndexStatusLabel?.textColor = col
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             self?.refreshIndexCountAsync()
         }
@@ -2372,7 +3751,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let ctrl = CloudDriveWindowController()
             ctrl.onAccountSaved = { [weak self] _ in
                 guard let self else { return }
-                self.showCategory(self.selectedCategory)
+                self.showPage(self.selectedPage)
             }
             cloudDriveFallbackWindow = ctrl
             ctrl.showWindow(nil)
@@ -2393,13 +3772,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func clearRecentLocationsClicked() {
         AppState.shared.updateSettings { $0.recentLocations.removeAll() }
         AppState.shared.rebuildSidebarNodes()
-        showCategory(3)
+        showPage(.locations)
     }
 
     @objc private func clearFolderSortPreferencesClicked() {
         AppState.shared.updateSettings { $0.folderSortPreferences.removeAll() }
         AppState.shared.applyGlobalSortDefaults(applyToActivePane: true)
-        showCategory(1)
+        showPage(.interface)
     }
 
     @objc private func addColorRuleClicked() {
@@ -2423,7 +3802,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             $0.fileColorRules.append(rule)
         }
         AppState.shared.applyDensity(AppState.shared.settings.density)
-        showCategory(0)
+        showPage(.themes)
     }
 
     @objc private func resetColorRulesClicked() {
@@ -2431,7 +3810,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             $0.fileColorRules = FileColoringService.defaultPresetRules
         }
         AppState.shared.applyDensity(AppState.shared.settings.density)
-        showCategory(0)
+        showPage(.themes)
     }
 
     @objc private func addTemplateClicked() {
@@ -2445,12 +3824,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             makeExecutable: ext == "sh"
         )
         AppState.shared.updateSettings { $0.newFileTemplates.append(tpl) }
-        showCategory(2)
+        showPage(.locations, preserveScroll: true)
     }
 
     @objc private func resetTemplatesClicked() {
         AppState.shared.updateSettings { $0.newFileTemplates = NewFileTemplate.builtInDefaults }
-        showCategory(2)
+        showPage(.locations, preserveScroll: true)
     }
 
     @objc private func addQuickLaunchClicked() {
@@ -2460,7 +3839,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let sym = (newQuickLaunchKind == .application) ? "app.badge" : "terminal.fill"
         let item = QuickLaunchItem(name: name, kind: newQuickLaunchKind, target: target, symbolName: sym)
         AppState.shared.updateSettings { $0.quickLaunchItems.append(item) }
-        showCategory(2)
+        showPage(.locations, preserveScroll: true)
     }
 
     @objc private func deleteManageItemClicked(_ sender: NSButton) {
@@ -2468,17 +3847,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if raw.hasPrefix("color:"), let id = UUID(uuidString: String(raw.dropFirst("color:".count))) {
             AppState.shared.updateSettings { $0.fileColorRules.removeAll { $0.id == id } }
             AppState.shared.applyDensity(AppState.shared.settings.density)
-            showCategory(0)
+            showPage(.themes, preserveScroll: true)
         } else if raw.hasPrefix("tpl:"), let id = UUID(uuidString: String(raw.dropFirst("tpl:".count))) {
             AppState.shared.updateSettings { $0.newFileTemplates.removeAll { $0.id == id } }
-            showCategory(2)
+            showPage(.locations, preserveScroll: true)
         } else if raw.hasPrefix("ql:"), let id = UUID(uuidString: String(raw.dropFirst("ql:".count))) {
             AppState.shared.updateSettings { $0.quickLaunchItems.removeAll { $0.id == id } }
-            showCategory(2)
+            showPage(.locations, preserveScroll: true)
         } else if raw.hasPrefix("autostash:") {
             let path = String(raw.dropFirst("autostash:".count))
             AppState.shared.updateSettings { $0.removeAutoStashDirectory(path) }
-            showCategory(2, preserveScroll: true)
+            showPage(.general, preserveScroll: true)
+        } else if raw.hasPrefix("devplugin:") {
+            let path = String(raw.dropFirst("devplugin:".count))
+            AppState.shared.updateSettings { $0.pluginSystem.removeLocalDevPluginPath(path) }
+            showPage(.developer, preserveScroll: true)
         }
     }
 
@@ -2538,7 +3921,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             if event.keyCode == 51 && flags.isEmpty { // 裸退格键恢复默认
                 self.stopShortcutRecording()
                 AppState.shared.setShortcut(nil, for: action)
-                self.showCategory(5)
+                self.showPage(.shortcuts)
                 return nil
             }
             guard let binding = KeyBinding.from(event: event) else {
@@ -2551,9 +3934,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let conflictTitle = ShortcutRegistry.descriptor(for: conflictID).title
                 let targetTitle = ShortcutRegistry.descriptor(for: action).title
                 self.pendingConflict = (action, conflictID, binding)
-                self.conflictLabel.stringValue = "⚠ \(binding.displayString) 已分配给「\(conflictTitle)」，是否替换给「\(targetTitle)」？"
-                self.showCategory(5)
-                self.conflictLabel.stringValue = "⚠ \(binding.displayString) 已分配给「\(conflictTitle)」，是否替换给「\(targetTitle)」？"
+                let conflictText = "\(binding.displayString) 已分配给「\(conflictTitle)」，是否替换给「\(targetTitle)」？"
+                self.conflictLabel.stringValue = conflictText
+                self.showPage(.shortcuts)
+                self.conflictLabel.stringValue = conflictText
             } else {
                 AppState.shared.setShortcut(binding, for: action)
                 self.shortcutsTable.reloadData()
@@ -2566,25 +3950,65 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let pending = pendingConflict else { return }
         pendingConflict = nil
         AppState.shared.setShortcut(pending.binding, for: pending.target, clearConflictingAction: pending.conflict)
-        showCategory(5)
+        showPage(.shortcuts)
     }
 
     @objc private func cancelConflictOverride() {
         pendingConflict = nil
-        showCategory(5)
+        showPage(.shortcuts)
     }
 
     @objc private func resetAllShortcutsClicked() {
         stopShortcutRecording()
         pendingConflict = nil
         AppState.shared.resetAllShortcuts()
-        showCategory(5)
+        showPage(.shortcuts)
+    }
+
+    @objc private func sidebarTableRowClicked(_ sender: Any?) {
+        let row = sidebarTable.clickedRow
+        guard row >= 0, case .searchHit(let entry)? = sidebarRows[safe: row] else { return }
+        refreshVisibleSearchHitSelection()
+        showPage(entry.pageID, preserveScroll: false, scrollToSection: entry.sectionTitle)
+    }
+
+    private func refreshVisibleSearchHitSelection() {
+        let selectedRow = sidebarTable.selectedRow
+        for r in 0..<sidebarRows.count {
+            if case .searchHit(let entry) = sidebarRows[r],
+               let cell = sidebarTable.view(atColumn: 0, row: r, makeIfNecessary: false) as? PrefsSearchHitCell {
+                cell.configure(entry: entry, selected: r == selectedRow)
+            }
+        }
     }
 }
 
 extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView === shortcutsTable ? filteredShortcuts.count : categories.count
+        tableView === shortcutsTable ? filteredShortcuts.count : sidebarRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        if tableView === shortcutsTable {
+            return 32
+        }
+        guard let item = sidebarRows[safe: row] else { return 32 }
+        switch item {
+        case .page: return 32
+        case .groupSpacer: return 14
+        case .searchHit: return 44
+        }
+    }
+
+    public func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        if tableView === shortcutsTable {
+            return true
+        }
+        guard let item = sidebarRows[safe: row] else { return false }
+        if case .groupSpacer = item {
+            return false
+        }
+        return true
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -2607,27 +4031,71 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
             )
             return cell
         }
-        let cell = Reuse.cell(tableView, PrefsSidebarCell.self)
-        let title = categories[safe: row] ?? ""
-        let symbol = categorySymbols[safe: row] ?? "gearshape"
-        cell.configure(title: title, symbol: symbol, selected: row == selectedCategory)
-        return cell
+        guard let item = sidebarRows[safe: row] else { return nil }
+        switch item {
+        case .page(let pageID):
+            let cell = Reuse.cell(tableView, PrefsSidebarCell.self)
+            cell.configure(descriptor: pageID.descriptor, selected: pageID == selectedPage)
+            return cell
+        case .searchHit(let entry):
+            let cell = Reuse.cell(tableView, PrefsSearchHitCell.self)
+            cell.configure(entry: entry, selected: row == sidebarTable.selectedRow)
+            return cell
+        case .groupSpacer:
+            return NSTableCellView(frame: .zero)
+        }
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        tableView === sidebarTable ? PrefsSidebarRowView() : nil
+        guard tableView === sidebarTable else { return nil }
+        if case .groupSpacer? = sidebarRows[safe: row] {
+            return NSTableRowView(frame: .zero)
+        }
+        return PrefsSidebarRowView()
     }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
-        guard (notification.object as? NSTableView) === sidebarTable else { return }
+        guard !isSuppressingSidebarSelection,
+              (notification.object as? NSTableView) === sidebarTable else { return }
         let row = sidebarTable.selectedRow
-        if row >= 0 && row != selectedCategory {
-            showCategory(row)
+        guard let item = sidebarRows[safe: row] else { return }
+        switch item {
+        case .page(let pageID):
+            if pageID != selectedPage {
+                showPage(pageID)
+            }
+        case .searchHit(let entry):
+            refreshVisibleSearchHitSelection()
+            showPage(entry.pageID, preserveScroll: false, scrollToSection: entry.sectionTitle)
+        case .groupSpacer:
+            break
         }
     }
 }
 
 // MARK: - 辅助子视图
+
+@MainActor
+private final class PreferencesPanelWindow: NSWindow {
+    var onCommandF: (() -> Void)?
+    var onKeyDownIntercept: ((NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "f" {
+            onCommandF?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onKeyDownIntercept?(event) == true {
+            return
+        }
+        super.sendEvent(event)
+    }
+}
 
 private final class FlippedSettingsDocView: NSView {
     override var isFlipped: Bool { true }
@@ -2782,7 +4250,7 @@ private final class ThemeSwatchButton: NSView {
 
 @MainActor
 private final class PrefsSidebarCell: NSTableCellView {
-    private let iconView = GotooCenteredSymbolView(symbol: "paintbrush", pointSize: 12, weight: .medium)
+    private let iconView = GotooCenteredSymbolView(symbol: "gearshape", pointSize: 13.5, weight: .medium)
     private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(13))
 
     override init(frame frameRect: NSRect) {
@@ -2796,19 +4264,65 @@ private final class PrefsSidebarCell: NSTableCellView {
     override func layout() {
         super.layout()
         let h = bounds.height
-        iconView.frame = NSRect(x: 20, y: 0, width: 14, height: h)
-        titleLbl.frame = NSRect(x: 42, y: 0, width: max(60, bounds.width - 52), height: h)
+        iconView.frame = NSRect(x: 16, y: 0, width: 22, height: h)
+        titleLbl.frame = NSRect(x: 45, y: 0, width: max(60, bounds.width - 55), height: h)
     }
 
-    func configure(title: String, symbol: String, selected: Bool) {
+    func configure(descriptor: PreferencesPageDescriptor, selected: Bool) {
         let theme = AppState.shared.resolvedTheme
-        iconView.symbolName = symbol
+        iconView.symbolName = descriptor.symbolName
+        iconView.pointSize = 13.5
         iconView.weight = selected ? .semibold : .medium
-        iconView.accessibilityLabel = title
         iconView.tintColor = selected ? theme.accent : theme.inkSecondary
-        titleLbl.stringValue = title
+        iconView.accessibilityLabel = descriptor.title
+        titleLbl.stringValue = descriptor.title
         titleLbl.font = selected ? DesignTokens.fontMedium(13) : DesignTokens.fontBody(13)
         titleLbl.textColor = theme.inkPrimary
+    }
+}
+
+@MainActor
+private final class PrefsSearchHitCell: NSTableCellView {
+    private let iconView = GotooCenteredSymbolView(symbol: "gearshape", pointSize: 13.0, weight: .medium)
+    private let titleLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12))
+    private let pathLbl = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        titleLbl.lineBreakMode = .byTruncatingTail
+        pathLbl.lineBreakMode = .byTruncatingTail
+        addSubview(iconView)
+        addSubview(titleLbl)
+        addSubview(pathLbl)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        iconView.frame = NSRect(x: 16, y: 0, width: 22, height: h)
+        let textX: CGFloat = 45
+        let textW = max(60, bounds.width - textX - 12)
+        let titleH: CGFloat = 18
+        let pathH: CGFloat = 16
+        let bottomY = round(((h - (titleH + pathH)) / 2) * 2) / 2
+        pathLbl.frame = NSRect(x: textX, y: bottomY, width: textW, height: pathH)
+        titleLbl.frame = NSRect(x: textX, y: bottomY + pathH, width: textW, height: titleH)
+    }
+
+    func configure(entry: PreferenceSearchEntry, selected: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        let desc = entry.pageID.descriptor
+        iconView.symbolName = desc.symbolName
+        iconView.pointSize = 13.0
+        iconView.weight = selected ? .semibold : .medium
+        iconView.tintColor = selected ? theme.accent : theme.inkSecondary
+        iconView.accessibilityLabel = entry.itemTitle
+        titleLbl.stringValue = entry.itemTitle
+        titleLbl.textColor = theme.inkPrimary
+        pathLbl.stringValue = "\(desc.title) › \(entry.sectionTitle)"
+        pathLbl.textColor = theme.inkSecondary
     }
 }
 
