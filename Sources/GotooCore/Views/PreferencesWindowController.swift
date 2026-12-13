@@ -2567,6 +2567,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
+        y = addSectionHeading("无障碍语音播报", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .toggle(
+                title: "播报非必要后台状态更新（VoiceOver）",
+                subtitle: "关闭后将静音目录简报、任务中间进度、命令面板筛选与 AI 后台微光等低优先级提示；错误与关键完成提示仍会播报",
+                isOn: settings.enableBackgroundAccessibilityAnnouncements
+            ) { _ in
+                AppState.shared.updateSettings { $0.enableBackgroundAccessibilityAnnouncements.toggle() }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         return y
     }
 

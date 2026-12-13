@@ -36,11 +36,14 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     public var onConnectCloudDrive: (() -> Void)?
     public var onSelectCloudAccount: ((UUID) -> Void)?
     public var onEjectActiveVolume: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public static let filterAnnouncementDebounce: TimeInterval = 0.25
 
     private var allCommands: [Command] = []
     private var semanticCommands: [Command] = []
     private var filtered: [Command] = []
     private var semanticTask: Task<Void, Never>?
+    private var isPaletteOpen: Bool = false
 
     private let container = FloatingSurfaceView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
@@ -203,7 +206,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         applyTheme()
         buildCommands(activeEntries: activeEntries)
         searchField.stringValue = ""
+        isPaletteOpen = false
         applyFilter()
+        isPaletteOpen = true
 
         if let parent = parentWindow {
             let pf = parent.frame
@@ -219,8 +224,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public func dismiss() {
+        isPaletteOpen = false
         semanticTask?.cancel()
         semanticTask = nil
+        announcementService.cancelPending(for: .commandPalette)
         orderOut(nil)
     }
 
@@ -602,9 +609,11 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             table.scrollRowToVisible(0)
         }
         updateBottomFadeVisibility()
+        announceFilterResults(isSemanticUpdate: false)
     }
 
     private func mergeFilteredWithSemantic(query q: String) {
+        let previousCount = filtered.count
         var base = allCommands
             .compactMap { cmd -> (Command, Int)? in
                 let score = fuzzyScore(query: q, title: cmd.title, subtitle: cmd.subtitle)
@@ -630,6 +639,48 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
         updateBottomFadeVisibility()
+        if filtered.count != previousCount {
+            announceFilterResults(isSemanticUpdate: true)
+        }
+    }
+
+    private func announceFilterResults(isSemanticUpdate: Bool) {
+        guard isPaletteOpen || isVisible else { return }
+        let message: String
+        if filtered.isEmpty {
+            message = emptyLabel.stringValue
+        } else if isSemanticUpdate {
+            message = "找到 \(filtered.count) 个匹配结果（含语义搜索）"
+        } else {
+            message = "找到 \(filtered.count) 个匹配结果"
+        }
+        announcementService.announce(
+            message,
+            priority: .low,
+            channel: .commandPalette,
+            debounceInterval: Self.filterAnnouncementDebounce,
+            element: self
+        )
+    }
+
+    internal func setOpenForTesting(_ open: Bool) {
+        isPaletteOpen = open
+        if !open {
+            announcementService.cancelPending(for: .commandPalette)
+        }
+    }
+
+    internal func applySemanticResultsForTesting(query: String, hits: [SearchHit]) {
+        semanticCommands = hits.prefix(8).map { hit in
+            Command(
+                title: hit.fileName,
+                subtitle: "[\(hit.matchReason)] \(hit.url.deletingLastPathComponent().lastPathComponent)/ — \(hit.snippet)",
+                icon: "sparkles",
+                shortcut: "语义",
+                payload: .navigate(hit.url)
+            )
+        }
+        mergeFilteredWithSemantic(query: query)
     }
 
     private func buildIntentCommandIfApplicable(for q: String) -> Command? {

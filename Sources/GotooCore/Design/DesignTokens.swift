@@ -1407,8 +1407,13 @@ public final class FloatingSurfaceView: NSView {
 /// 1.5pt 极细神经微光线：AI 后台分析或语义规划进行中平滑扫光，闲置完全隐藏。
 @MainActor
 public final class NeuralHairlinePulseView: NSView {
+    public static let flashSuppressionDelay: TimeInterval = 0.40
+
     private let barLayer = CALayer()
     public private(set) var isActive: Bool = false
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    private var pendingStartWork: AccessibilityScheduledWork?
+    private var didAnnounceActiveStart: Bool = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1431,9 +1436,12 @@ public final class NeuralHairlinePulseView: NSView {
     }
 
     public func configure(active: Bool, theme: ResolvedTheme, motionSpeed: MotionSpeed) {
+        let wasActive = isActive
         isActive = active
         barLayer.backgroundColor = theme.accent.cgColor
         barLayer.removeAllAnimations()
+
+        updateActivityAnnouncements(wasActive: wasActive, isNowActive: active)
 
         guard active else {
             barLayer.opacity = 0
@@ -1458,5 +1466,37 @@ public final class NeuralHairlinePulseView: NSView {
         anim.repeatCount = .infinity
         anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         barLayer.add(anim, forKey: "neuralSweep")
+    }
+
+    private func updateActivityAnnouncements(wasActive: Bool, isNowActive: Bool) {
+        if !wasActive && isNowActive {
+            pendingStartWork?.cancel()
+            didAnnounceActiveStart = false
+            pendingStartWork = announcementService.schedule(after: Self.flashSuppressionDelay) { [weak self] in
+                guard let self, self.isActive else { return }
+                self.pendingStartWork = nil
+                self.didAnnounceActiveStart = true
+                self.announcementService.announce(
+                    "AI 后台分析已开始",
+                    priority: .low,
+                    channel: .aiActivity,
+                    debounceInterval: 0,
+                    element: self.window
+                )
+            }
+        } else if wasActive && !isNowActive {
+            pendingStartWork?.cancel()
+            pendingStartWork = nil
+            if didAnnounceActiveStart {
+                didAnnounceActiveStart = false
+                announcementService.announce(
+                    "AI 后台分析已完成",
+                    priority: .low,
+                    channel: .aiActivity,
+                    debounceInterval: 0,
+                    element: window
+                )
+            }
+        }
     }
 }
