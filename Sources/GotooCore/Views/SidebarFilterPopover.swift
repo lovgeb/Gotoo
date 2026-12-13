@@ -415,7 +415,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.delegate = self
         p.contentView = view
-        p.onEscapePressed = { [weak self] in
+        p.onCancelOperation = { [weak self] in
             self?.clearAndDismiss()
         }
         panel = p
@@ -439,6 +439,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         rebuildFilteredItems()
 
         let p = ensurePanel()
+        p.captureHostFocus(from: hostWin)
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
         positionPanel(p, hostWindow: hostWin, anchorView: anchorView, sidebarFrameInWindow: sidebarFrameInWindow)
@@ -469,7 +470,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         layoutContent()
     }
 
-    func closePopover(recordOutsideDismiss: Bool = false) {
+    func closePopover(recordOutsideDismiss: Bool = false, restoreFocus: Bool = false) {
         removeParentWindowObservers()
         guard let panel else { return }
         let wasVisible = panel.isVisible
@@ -477,7 +478,14 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             if recordOutsideDismiss {
                 lastDismissUptime = ProcessInfo.processInfo.systemUptime
             }
-            panel.orderOut(nil)
+            if restoreFocus {
+                panel.dismissRestoringFocus()
+            } else {
+                panel.clearSavedHostFocus()
+                panel.orderOut(nil)
+            }
+        } else {
+            panel.clearSavedHostFocus()
         }
         isFieldFocused = false
         updateSearchBoxAppearance()
@@ -487,7 +495,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        closePopover(recordOutsideDismiss: true)
+        closePopover(recordOutsideDismiss: true, restoreFocus: false)
     }
 
     func setTypographyTier(_ tier: TypographyTier) {
@@ -776,7 +784,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             panel?.makeFirstResponder(filterField)
             filterField.recenterEditorIfNeeded()
         } else {
-            closePopover()
+            closePopover(restoreFocus: true)
         }
     }
 
@@ -784,7 +792,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         currentQuery = ""
         filterField.stringValue = ""
         onClearFilter?()
-        closePopover()
+        closePopover(restoreFocus: true)
     }
 
     private func activateItem(at index: Int) {
@@ -887,15 +895,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
 // MARK: - 紧凑筛选弹出面板辅助视图
 
 @MainActor
-private final class CompactFilterDropdownPanel: NSPanel {
-    var onEscapePressed: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    override func cancelOperation(_ sender: Any?) {
-        onEscapePressed?()
-    }
+private final class CompactFilterDropdownPanel: AccessibleFloatingPanel {
 }
 
 @MainActor

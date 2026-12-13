@@ -5313,3 +5313,160 @@ public final class TypeAheadMatcher {
         return nil
     }
 }
+
+/// 浮层面板统一无障碍与焦点恢复基类（WCAG 2.4.3 / Technique G59）。
+/// - 打开时记录宿主窗口及先前的 `firstResponder`（弱引用，避免循环引用）；
+/// - 统一覆写 `cancelOperation(_:)` 使 `Esc` 在面板内任意子视图聚焦时都可可靠关闭；
+/// - 非破坏性关闭时将焦点恢复至原宿主控件；若原控件已释放或隐藏，则回退至活动文件窗格；
+/// - 当因点击外部应用失去焦点（`windowDidResignKey`）而关闭时，不抢占应用激活态。
+@MainActor
+open class AccessibleFloatingPanel: NSPanel {
+
+    @MainActor
+    public struct HostFocusSnapshot {
+        public weak var hostWindow: NSWindow?
+        public weak var firstResponder: NSResponder?
+
+        public init(hostWindow: NSWindow?, firstResponder: NSResponder?) {
+            self.hostWindow = hostWindow
+            self.firstResponder = firstResponder
+        }
+    }
+
+    /// 面板级 `Esc` / `cancelOperation(_:)` 回调；若未设置，则默认调用 `dismissRestoringFocus()`。
+    public var onCancelOperation: (() -> Void)?
+
+    /// 原 `firstResponder` 不可用（已释放、移出窗口或隐藏）时的安全回退焦点恢复回调（例如聚焦活动文件窗格）。
+    public var onFallbackFocusRestore: ((NSWindow) -> Bool)?
+
+    private weak var savedHostWindow: NSWindow?
+    private weak var savedFirstResponder: NSResponder?
+
+    public var savedHostWindowForTesting: NSWindow? { savedHostWindow }
+    public var savedFirstResponderForTesting: NSResponder? { savedFirstResponder }
+
+    open override var canBecomeKey: Bool { true }
+    open override var canBecomeMain: Bool { false }
+
+    open override func cancelOperation(_ sender: Any?) {
+        if let onCancelOperation {
+            onCancelOperation()
+        } else {
+            dismissRestoringFocus()
+        }
+    }
+
+    open override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 53 && mods.isEmpty {
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// 在面板成为 key window 之前记录宿主窗口及原 `firstResponder`。
+    public func captureHostFocus(from hostWindow: NSWindow?) {
+        let resolvedHost: NSWindow? = {
+            if let hostWindow, hostWindow !== self {
+                return hostWindow
+            }
+            if let keyWin = NSApp?.keyWindow, keyWin !== self {
+                return keyWin
+            }
+            if let mainWin = NSApp?.mainWindow, mainWin !== self {
+                return mainWin
+            }
+            return nil
+        }()
+
+        savedHostWindow = resolvedHost
+        savedFirstResponder = Self.normalizedResponder(resolvedHost?.firstResponder, in: resolvedHost)
+    }
+
+    /// 清空已保存的宿主焦点引用（用于点击外部应用/外部窗口导致的被动关闭，避免回抢激活态）。
+    public func clearSavedHostFocus() {
+        savedHostWindow = nil
+        savedFirstResponder = nil
+    }
+
+    /// 取出并清空当前保存的宿主焦点快照（用于命令执行前先隐藏面板、执行后再按需恢复焦点）。
+    public func takeSavedHostFocusSnapshot() -> HostFocusSnapshot {
+        let snapshot = HostFocusSnapshot(hostWindow: savedHostWindow, firstResponder: savedFirstResponder)
+        clearSavedHostFocus()
+        return snapshot
+    }
+
+    /// 关闭面板并将焦点恢复至先前保存的宿主控件（或回退至活动文件窗格）。
+    public func dismissRestoringFocus() {
+        let snapshot = takeSavedHostFocusSnapshot()
+        orderOut(nil)
+        restoreHostFocus(from: snapshot)
+    }
+
+    /// 恢复焦点至先前保存的宿主窗口与控件；若应用当前非激活态则不调用 `makeKey()` 抢占焦点。
+    public func restoreHostFocusIfNeeded() {
+        let snapshot = takeSavedHostFocusSnapshot()
+        restoreHostFocus(from: snapshot)
+    }
+
+    /// 根据给定快照恢复宿主窗口与 `firstResponder`。
+    public func restoreHostFocus(from snapshot: HostFocusSnapshot) {
+        guard let hostWindow = snapshot.hostWindow, hostWindow.isVisible else { return }
+
+        if NSApp?.isActive == true, !hostWindow.isKeyWindow {
+            hostWindow.makeKey()
+        }
+
+        if let prior = snapshot.firstResponder, canRestoreFocus(to: prior, in: hostWindow) {
+            if hostWindow.makeFirstResponder(prior) {
+                return
+            }
+        }
+
+        if onFallbackFocusRestore?(hostWindow) == true {
+            return
+        }
+    }
+
+    /// 检测在面板关闭后执行的命令是否已将焦点迁移至新目标（新窗口、附着表单或新的 `firstResponder`）。
+    public func didCommandMoveFocus(from snapshot: HostFocusSnapshot) -> Bool {
+        guard let hostWindow = snapshot.hostWindow else { return true }
+        if hostWindow.attachedSheet != nil {
+            return true
+        }
+        if let keyWin = NSApp?.keyWindow, keyWin !== hostWindow, keyWin !== self {
+            return true
+        }
+        let current = Self.normalizedResponder(hostWindow.firstResponder, in: hostWindow)
+        if let current, current !== hostWindow, current !== snapshot.firstResponder {
+            return true
+        }
+        return false
+    }
+
+    private func canRestoreFocus(to responder: NSResponder, in hostWindow: NSWindow) -> Bool {
+        if responder === hostWindow {
+            return true
+        }
+        if let view = responder as? NSView {
+            guard view.window === hostWindow, !view.isHiddenOrHasHiddenAncestor else {
+                return false
+            }
+            return true
+        }
+        return false
+    }
+
+    private static func normalizedResponder(_ responder: NSResponder?, in hostWindow: NSWindow?) -> NSResponder? {
+        guard let responder else { return nil }
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateView = textView.delegate as? NSView,
+           delegateView.window === hostWindow {
+            return delegateView
+        }
+        return responder
+    }
+}
+

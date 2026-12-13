@@ -1261,6 +1261,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         palette.onConnectCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
         palette.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
         palette.onEjectActiveVolume = { [weak self] in self?.ejectActiveVolume() }
+        palette.onFallbackFocusRestore = { [weak self] _ in
+            self?.focusActiveFileBrowserPane() ?? false
+        }
         palette.onAsyncSemanticSearch = { [weak self] query in
             guard let self else { return [] }
             return await self.state.aiCoordinator.searchSemantic(query: query, scopeDirectory: nil, limit: 8)
@@ -2761,13 +2764,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return focused
     }
 
+    @discardableResult
+    public func focusActiveFileBrowserPane() -> Bool {
+        guard let activeID = state.activePane?.id,
+              let paneView = workspaceGrid.paneView(for: activeID) else {
+            return false
+        }
+        paneView.browserView.focusContentView()
+        workspaceGrid.refreshWindowFocusState()
+        return true
+    }
+
+    @discardableResult
+    public func exitTerminalFocusToActivePane() -> Bool {
+        guard previewVisible && rightPanelMode == .terminal else { return false }
+        if !focusActiveFileBrowserPane() {
+            window?.makeFirstResponder(nil)
+            return false
+        }
+        return true
+    }
+
+    public var isRightTerminalVisibleForTesting: Bool {
+        previewVisible && rightPanelMode == .terminal && !rightPanelContainer.isHidden
+    }
+
     private func restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: Bool) {
         guard let responderView = window?.firstResponder as? NSView else { return }
         let container: NSView = onlyIfInTerminal ? terminalPanel : rightPanelContainer
         guard responderView === container || responderView.isDescendant(of: container) else { return }
-        if let activeID = state.activePane?.id, let paneView = workspaceGrid.paneView(for: activeID) {
-            paneView.browserView.focusContentView()
-        } else {
+        if !focusActiveFileBrowserPane() {
             window?.makeFirstResponder(nil)
         }
     }
@@ -2776,6 +2802,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard window?.attachedSheet == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+
+        let isTerminalFocus: Bool = {
+            guard previewVisible && rightPanelMode == .terminal,
+                  let responder = window?.firstResponder as? NSView else { return false }
+            return responder === terminalPanel || responder.isDescendant(of: terminalPanel)
+        }()
+
+        // WCAG 2.1.2 / G21：在终端内按下当前生效的 cyclePane 快捷键时，将焦点迁回活动文件窗格且保持终端面板可见。
+        if isTerminalFocus && !terminalPanel.canvasView.hasMarkedText() && state.binding(for: .cyclePane).matches(event: event) {
+            if !event.isARepeat {
+                exitTerminalFocusToActivePane()
+            }
+            return true
+        }
+
         let isNonCommandShortcut = !mods.contains(.command)
         let isNonASCIIGraveKey = (event.keyCode == 50 && chars != "`" && chars != "~")
         guard isNonCommandShortcut || isNonASCIIGraveKey else { return false }
@@ -2788,12 +2829,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return true
             }
         }
-
-        let isTerminalFocus: Bool = {
-            guard previewVisible && rightPanelMode == .terminal,
-                  let responder = window?.firstResponder as? NSView else { return false }
-            return responder === terminalPanel || responder.isDescendant(of: terminalPanel)
-        }()
 
         if isTerminalFocus && terminalPanel.activeSessionCount >= 2 && event.keyCode == 48 && (mods == [.control] || mods == [.control, .shift]) {
             if !event.isARepeat {
@@ -6288,6 +6323,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         pop.onPopoverClosed = { [weak self] in
             self?.workspaceSwitcher.isPopoverOpen = false
+        }
+        pop.onFallbackFocusRestore = { [weak self] _ in
+            self?.focusActiveFileBrowserPane() ?? false
         }
         workspacePopover = pop
         return pop

@@ -1160,6 +1160,16 @@ public final class EmbeddedTerminalPanelView: NSView {
     private let statusDot = BackgroundView(frame: .zero)
     private let folderLabel = NSTextField(labelWithString: "内置终端")
     private let shellBadge = GotooPillButton(title: "zsh", symbol: "chevron.down", style: .neutral, tooltip: "切换或新建本地 / SSH / Tailscale 会话")
+    private let focusExitHintPill = BackgroundView(frame: .zero)
+    private let focusExitHintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMonoDigits(10, weight: .medium),
+        alignment: .center
+    )
+
+    public var focusExitHintText: String { focusExitHintLabel.stringValue }
+    public var focusExitHintTooltip: String? { focusExitHintPill.toolTip }
+    public var isFocusExitHintHidden: Bool { focusExitHintPill.isHidden }
 
     private let historyBtn = IconToolButton(symbol: "clock.arrow.circlepath", tooltip: "命令历史搜索 (⌃R)")
     private let syncDirBtn = IconToolButton(symbol: "arrow.turn.down.right", tooltip: "同步目录")
@@ -1211,6 +1221,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         let scale = DesignTokens.typography(for: tier)
         folderLabel.font = DesignTokens.fontMedium(tier == .standard ? 12.0 : scale.sidebarItemSize)
         shellBadge.font = scale.microFont
+        focusExitHintLabel.font = scale.microMonoFont
         exitedLabel.font = scale.metaFont
         exitedRestartBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
         tabBarView.setTypographyTier(tier)
@@ -1282,7 +1293,13 @@ public final class EmbeddedTerminalPanelView: NSView {
 
         sftpJumpBtn.isHidden = true
 
-        for v: NSView in [statusDot, folderLabel, shellBadge, historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn, headerHairline] {
+        focusExitHintPill.cornerRadius = DesignTokens.radiusControl
+        focusExitHintPill.borderWidth = DesignTokens.strokeHairline
+        focusExitHintLabel.font = DesignTokens.typography(for: typographyTier).microMonoFont
+        focusExitHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        focusExitHintPill.addSubview(focusExitHintLabel)
+
+        for v: NSView in [statusDot, folderLabel, shellBadge, focusExitHintPill, historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn, headerHairline] {
             v.translatesAutoresizingMaskIntoConstraints = false
             headerBar.addSubview(v)
         }
@@ -1372,6 +1389,15 @@ public final class EmbeddedTerminalPanelView: NSView {
             shellBadge.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             shellBadge.trailingAnchor.constraint(lessThanOrEqualTo: historyBtn.leadingAnchor, constant: -6),
 
+            focusExitHintPill.trailingAnchor.constraint(equalTo: historyBtn.leadingAnchor, constant: -DesignTokens.spacingXS),
+            focusExitHintPill.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            focusExitHintPill.heightAnchor.constraint(equalToConstant: 18),
+
+            focusExitHintLabel.leadingAnchor.constraint(equalTo: focusExitHintPill.leadingAnchor, constant: 5),
+            focusExitHintLabel.trailingAnchor.constraint(equalTo: focusExitHintPill.trailingAnchor, constant: -5),
+            focusExitHintLabel.topAnchor.constraint(equalTo: focusExitHintPill.topAnchor),
+            focusExitHintLabel.bottomAnchor.constraint(equalTo: focusExitHintPill.bottomAnchor),
+
             externalBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -8),
             externalBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             externalBtn.widthAnchor.constraint(equalToConstant: 24),
@@ -1433,6 +1459,10 @@ public final class EmbeddedTerminalPanelView: NSView {
 
         folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         shellBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        focusExitHintPill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        let shellToHint = shellBadge.trailingAnchor.constraint(lessThanOrEqualTo: focusExitHintPill.leadingAnchor, constant: -DesignTokens.spacingXS)
+        shellToHint.priority = .defaultHigh
+        shellToHint.isActive = true
 
         TerminalCommandMemoryStore.shared.loadAsync(importShellHistory: AppState.shared.settings.embeddedTerminalImportShellHistory)
         applyTheme()
@@ -1503,8 +1533,30 @@ public final class EmbeddedTerminalPanelView: NSView {
             sshSC.isEmpty ? nil : "SSH \(sshSC)",
         ].compactMap { $0 }.joined(separator: " · ")
         shellBadge.toolTip = hints.isEmpty ? "切换或新建本地 / SSH / Tailscale 会话" : "切换或新建会话 (\(hints))"
+
+        let cycleSC = AppState.shared.binding(for: .cyclePane).displayString
+        if cycleSC.isEmpty {
+            focusExitHintLabel.stringValue = ""
+            focusExitHintPill.toolTip = nil
+            focusExitHintLabel.toolTip = nil
+            canvasView.setAccessibilityHelp("内置终端。使用快捷键返回文件窗格（保持终端面板可见）。")
+        } else {
+            focusExitHintLabel.stringValue = cycleSC
+            let exitHint = "按 \(cycleSC) 返回文件窗格（保持终端打开）"
+            focusExitHintPill.toolTip = exitHint
+            focusExitHintLabel.toolTip = exitHint
+            canvasView.setAccessibilityHelp("内置终端。\(exitHint)")
+        }
+        updateFocusExitHintVisibility()
+
         tabBarView.refreshShortcutTooltips()
         refreshHeaderState()
+    }
+
+    private func updateFocusExitHintVisibility() {
+        let hasShortcut = !focusExitHintLabel.stringValue.isEmpty
+        let isTooNarrow = headerBar.bounds.width > 0 && headerBar.bounds.width < 245
+        focusExitHintPill.isHidden = !hasShortcut || isTooNarrow
     }
 
     public func applyTheme() {
@@ -1523,6 +1575,9 @@ public final class EmbeddedTerminalPanelView: NSView {
         headerHairline.lineColor = theme.hairline
         folderLabel.textColor = theme.inkPrimary
         shellBadge.needsDisplay = true
+        focusExitHintPill.backgroundColor = theme.controlBg
+        focusExitHintPill.borderColor = theme.hairline
+        focusExitHintLabel.textColor = theme.inkSecondary
         tabBarView.applyTheme()
         completionPopup.applyTheme()
         exitedBanner.backgroundColor = theme.surfaceRaised
@@ -1555,6 +1610,7 @@ public final class EmbeddedTerminalPanelView: NSView {
 
     public override func layout() {
         super.layout()
+        updateFocusExitHintVisibility()
         positionCompletionPopup()
     }
 

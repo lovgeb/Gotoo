@@ -4,7 +4,7 @@ import GotooAI
 /// 统一意图万能栏（⌘K Intent Omnibar）：瞬时命令 + 语义混合检索命中 + 自然语言目录规划。
 /// 采用 `FloatingSurfaceView`（macOS 26+ 支持选择性 Liquid Glass 浮层，遵循无障碍降级）。
 @MainActor
-public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
+public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDelegate, NSWindowDelegate {
 
     public struct Command: Identifiable {
         public let id = UUID()
@@ -82,6 +82,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         hidesOnDeactivate = true
         delegate = self
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        onCancelOperation = { [weak self] in
+            self?.dismiss()
+        }
 
         container.cornerRadius = DesignTokens.radiusCard
         container.isInteractiveGlass = true
@@ -200,6 +203,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
+        captureHostFocus(from: parentWindow)
         applyTheme()
         buildCommands(activeEntries: activeEntries)
         searchField.stringValue = ""
@@ -218,14 +222,19 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         makeFirstResponder(searchField)
     }
 
-    public func dismiss() {
+    public func dismiss(restoreFocus: Bool = true) {
         semanticTask?.cancel()
         semanticTask = nil
-        orderOut(nil)
+        if restoreFocus {
+            dismissRestoringFocus()
+        } else {
+            clearSavedHostFocus()
+            orderOut(nil)
+        }
     }
 
     public func windowDidResignKey(_ notification: Notification) {
-        dismiss()
+        dismiss(restoreFocus: false)
     }
 
     private func buildCommands(activeEntries: [FileEntry]) {
@@ -649,6 +658,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public var filteredCount: Int { filtered.count }
+    public var tableForTesting: NSTableView { table }
+    public var searchFieldForTesting: NSTextField { searchField }
+    public func executeSelectedForTesting() { executeSelected() }
 
     private func fuzzyScore(query: String, title: String, subtitle: String) -> Int {
         if title.localizedCaseInsensitiveContains(query) { return 100 }
@@ -703,24 +715,29 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private func executeSelected() {
         let row = table.selectedRow
         guard row >= 0, let cmd = filtered[safe: row] else { return }
-        dismiss()
+        let focusSnapshot = takeSavedHostFocusSnapshot()
+        dismiss(restoreFocus: false)
+        var handledSpecial = false
         if case .action(let key) = cmd.payload {
             if key == "connectCloudDrive", let onConnectCloudDrive {
                 onConnectCloudDrive()
-                return
-            }
-            if key == "ejectActiveVolume", let onEjectActiveVolume {
+                handledSpecial = true
+            } else if key == "ejectActiveVolume", let onEjectActiveVolume {
                 onEjectActiveVolume()
-                return
-            }
-            if key.hasPrefix("cloudAccount:"),
-               let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
-               let onSelectCloudAccount {
+                handledSpecial = true
+            } else if key.hasPrefix("cloudAccount:"),
+                      let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
+                      let onSelectCloudAccount {
                 onSelectCloudAccount(id)
-                return
+                handledSpecial = true
             }
         }
-        onCommand?(cmd)
+        if !handledSpecial {
+            onCommand?(cmd)
+        }
+        if !didCommandMoveFocus(from: focusSnapshot) {
+            restoreHostFocus(from: focusSnapshot)
+        }
     }
 
     private func refreshRowHighlights() {
