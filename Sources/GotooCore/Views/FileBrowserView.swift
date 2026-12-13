@@ -244,15 +244,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         if isQuickFilterOpen {
+            let closeSide = DesignTokens.minPointerTarget
             quickFilterIcon.frame = NSRect(x: 10, y: 0, width: 16, height: barH)
-            quickFilterCloseBtn.frame = NSRect(x: bounds.width - 26, y: 5, width: 20, height: 20)
+            quickFilterCloseBtn.frame = NSRect(x: bounds.width - closeSide - 4, y: floor((barH - closeSide) / 2), width: closeSide, height: closeSide)
             let showCount = bounds.width >= 180
             quickFilterCount.isHidden = !showCount
             if showCount {
-                quickFilterCount.frame = NSRect(x: bounds.width - 98, y: 0, width: 66, height: barH)
-                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(60, bounds.width - 136), height: barH)
+                quickFilterCount.frame = NSRect(x: quickFilterCloseBtn.frame.minX - 6 - 66, y: 0, width: 66, height: barH)
+                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(60, quickFilterCount.frame.minX - 38), height: barH)
             } else {
-                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, bounds.width - 64), height: barH)
+                quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
             }
         }
         let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH))

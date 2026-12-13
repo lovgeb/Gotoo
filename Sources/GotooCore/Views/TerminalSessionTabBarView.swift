@@ -130,7 +130,7 @@ public final class TerminalSessionTabBarView: NSView {
         let h = bounds.height
         bottomHairline.frame = NSRect(x: 0, y: h - DesignTokens.strokeHairline, width: w, height: DesignTokens.strokeHairline)
 
-        let btnSize: CGFloat = 22
+        let btnSize = DesignTokens.minPointerTarget
         let rightPad: CGFloat = 6
         addButton.frame = NSRect(x: max(rightPad, w - rightPad - btnSize), y: floor((h - btnSize) / 2), width: btnSize, height: btnSize)
 
@@ -141,7 +141,7 @@ public final class TerminalSessionTabBarView: NSView {
         let totalChipsArea = max(24, addButton.frame.minX - leftPad - 4)
         let rawChipW = floor((totalChipsArea - gap * CGFloat(max(0, count - 1))) / CGFloat(count))
         let chipW = min(150, max(16, rawChipW))
-        let chipH: CGFloat = max(18, h - 4)
+        let chipH: CGFloat = max(DesignTokens.minPointerTarget, h - 2)
         let chipY: CGFloat = floor((h - chipH) / 2)
 
         var x = leftPad
@@ -152,6 +152,10 @@ public final class TerminalSessionTabBarView: NSView {
             x += wForChip + gap
         }
     }
+
+    internal var addButtonFrameForTesting: NSRect { addButton.frame }
+    internal var chipFramesForTesting: [NSRect] { tabButtons.map(\.frame) }
+    internal var chipCloseHitRectsForTesting: [NSRect] { tabButtons.map(\.closeHitRect) }
 }
 
 @MainActor
@@ -233,9 +237,20 @@ private final class TerminalTabChipView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    var closeHitRect: NSRect {
+        let side = DesignTokens.minPointerTarget
+        return NSRect(
+            x: max(0, bounds.width - side),
+            y: floor((bounds.height - side) / 2),
+            width: min(side, bounds.width),
+            height: min(side, bounds.height)
+        )
+    }
+
     private var closeRect: NSRect {
         let side: CGFloat = 14
-        return NSRect(x: bounds.width - side - 4, y: floor((bounds.height - side) / 2), width: side, height: side)
+        let hit = closeHitRect
+        return NSRect(x: floor(hit.midX - side / 2), y: floor((bounds.height - side) / 2), width: side, height: side)
     }
 
     override func updateTrackingAreas() {
@@ -267,7 +282,7 @@ private final class TerminalTabChipView: NSView {
 
     private func updateCloseHover(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        let next = canClose && closeRect.insetBy(dx: -2, dy: -2).contains(pt)
+        let next = canClose && closeHitRect.contains(pt)
         if next != isCloseHovered {
             isCloseHovered = next
             needsDisplay = true
@@ -276,7 +291,7 @@ private final class TerminalTabChipView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        if canClose && closeRect.insetBy(dx: -2, dy: -2).contains(pt) {
+        if canClose && closeHitRect.contains(pt) {
             onClose?(item.id)
         } else {
             onSelect?(item.id)

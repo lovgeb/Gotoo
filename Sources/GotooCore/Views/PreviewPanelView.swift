@@ -129,6 +129,7 @@ public final class PreviewPanelView: NSView {
     }
     public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
+    internal var tagDotFramesForTesting: [NSRect] { dotButtons.map { $0.button.frame } }
     public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
     public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
     public var cardContainerBounds: NSRect { cardContainer.bounds }
@@ -356,13 +357,15 @@ public final class PreviewPanelView: NSView {
         ])
 
         tagBar.orientation = .horizontal
-        tagBar.spacing = 6
+        tagBar.spacing = 2
         tagBar.alignment = .centerY
         tagBar.setContentHuggingPriority(.required, for: .vertical)
         tagBar.setContentCompressionResistancePriority(.required, for: .vertical)
         for pair in FileService.standardTagPalette {
             let dotBtn = GotooHoverButton(title: "", target: self, action: #selector(tagClicked(_:)))
             dotBtn.isBordered = false
+            dotBtn.imagePosition = .imageOnly
+            dotBtn.minimumTargetSize = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
             dotBtn.toolTip = pair.name
             dotBtn.setAccessibilityLabel("标签：\(pair.name)")
             dotBtn.identifier = NSUserInterfaceItemIdentifier(pair.name)
@@ -455,8 +458,8 @@ public final class PreviewPanelView: NSView {
             metaDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
             metaDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
-            tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
-            tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -12),
+            tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
+            tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -8),
 
             actionDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             actionDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
@@ -681,7 +684,7 @@ public final class PreviewPanelView: NSView {
         let availableH = max(0, cardH - edgePad * 2)
         let candidates = prioritizedMetaRows.filter { dataVisibleMetaRowIDs.contains(ObjectIdentifier($0)) }
         let headerH: CGFloat = scale.inspectorHeaderHeightEstimate
-        let tagBarH: CGFloat = 18
+        let tagBarH: CGFloat = DesignTokens.minPointerTarget
         let actionBarH: CGFloat = scale.inspectorActionBarHeight
         let minPreviewH: CGFloat = !lazyPreviewBox.isHidden ? 108 : (headerWantedVisible ? 72 : 68)
         let comfortPreviewH: CGFloat = !lazyPreviewBox.isHidden ? 116 : 96
@@ -943,7 +946,7 @@ public final class PreviewPanelView: NSView {
 
     private func applyCompactInspectorMode(_ compact: Bool) {
         if compact {
-            tagBar.spacing = 4
+            tagBar.spacing = 0
             for pair in dotButtons {
                 pair.button.image = circleImage(color: pair.color, size: 11)
             }
@@ -958,7 +961,7 @@ public final class PreviewPanelView: NSView {
                 btn.horizontalPadding = 5
             }
         } else {
-            tagBar.spacing = 6
+            tagBar.spacing = 2
             for pair in dotButtons {
                 pair.button.image = circleImage(color: pair.color, size: 13)
             }
@@ -1323,6 +1326,7 @@ public final class PreviewPanelView: NSView {
             pair.button.alphaValue = dotAlpha
         }
         clearTagBtn.isEnabled = enabled
+        clearTagBtn.isHidden = !enabled
         clearTagBtn.alphaValue = enabled ? 1.0 : (isDark ? 0.45 : 0.56)
     }
 

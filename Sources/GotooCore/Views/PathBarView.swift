@@ -482,6 +482,8 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         }
 
         var x = leftPad
+        let segH = DesignTokens.minPointerTarget
+        let segY = floor((bounds.height - segH) / 2)
         let orderedVisible = metrics.indices.filter { visibleIndices.contains($0) }
         for (pos, idx) in orderedVisible.enumerated() {
             let m = metrics[idx]
@@ -497,20 +499,32 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
                 m.view.frame = NSRect(x: x + 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
                 x += 20
             } else {
-                if (!isLast && remaining < 28) || remaining < 16 {
+                let minRequiredW = isLast ? DesignTokens.minPointerTarget : (DesignTokens.minPointerTarget * 2)
+                if remaining < minRequiredW {
                     m.view.isHidden = true
                     m.view.frame = .zero
                     continue
                 }
                 let clampedW = min(m.desiredWidth, remaining)
                 m.view.isHidden = false
-                m.view.frame = NSRect(x: x, y: (bounds.height - 20) / 2, width: clampedW, height: 20)
+                m.view.frame = NSRect(x: x, y: segY, width: clampedW, height: segH)
                 x += clampedW + 2
             }
         }
         for idx in metrics.indices where !visibleIndices.contains(idx) {
             metrics[idx].view.isHidden = true
             metrics[idx].view.frame = .zero
+        }
+    }
+
+    internal var visibleSegmentFramesForTesting: [NSRect] {
+        segmentViews.compactMap { ($0 as? SegmentButton).flatMap { $0.isHidden ? nil : $0.frame } }
+    }
+
+    internal var visibleChevronHitRectsForTesting: [(segmentFrame: NSRect, clickRect: NSRect, chevronRect: NSRect)] {
+        segmentViews.compactMap { v in
+            guard let seg = v as? SegmentButton, !seg.isHidden, !seg.chevronHitRect.isEmpty else { return nil }
+            return (seg.frame, seg.segmentClickRect, seg.chevronHitRect)
         }
     }
 
@@ -576,11 +590,25 @@ private final class SegmentButton: NSView {
         return true
     }
 
+    var chevronHitRect: NSRect {
+        guard !isLast && hasSiblingMenu else { return .zero }
+        let hitW = DesignTokens.minPointerTarget
+        return NSRect(x: max(0, bounds.width - hitW), y: 0, width: min(hitW, bounds.width), height: bounds.height)
+    }
+
+    var segmentClickRect: NSRect {
+        guard !isLast && hasSiblingMenu else { return bounds }
+        return NSRect(x: 0, y: 0, width: max(0, bounds.width - chevronHitRect.width), height: bounds.height)
+    }
+
     override var intrinsicContentSize: NSSize {
         let scale = DesignTokens.typography(for: typographyTier)
         let font = isLast ? scale.chromeTabMediumFont : scale.chromeTabRegularFont
         let w = (title as NSString).size(withAttributes: [.font: font]).width
-        return NSSize(width: min(140, ceil(w) + 12 + (isLast ? 0 : 14)), height: 20)
+        let minTarget = DesignTokens.minPointerTarget
+        let labelW = max(minTarget, ceil(w) + 12)
+        let trailingW: CGFloat = isLast ? 0 : (hasSiblingMenu ? minTarget : 14)
+        return NSSize(width: min(156, labelW + trailingW), height: minTarget)
     }
 
     override func updateTrackingAreas() {
@@ -594,7 +622,7 @@ private final class SegmentButton: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        if !isLast && hasSiblingMenu && pt.x > bounds.width - 14 {
+        if !isLast && hasSiblingMenu && chevronHitRect.contains(pt) {
             onShowSiblings?(url, self)
         } else {
             onClick?(url)
@@ -603,7 +631,8 @@ private final class SegmentButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let textW = isLast ? bounds.width - 12 : bounds.width - 22
+        let trailingReserve: CGFloat = isLast ? 12 : (hasSiblingMenu ? DesignTokens.minPointerTarget + 6 : 22)
+        let textW = max(10, bounds.width - trailingReserve)
         if isDropHighlighted {
             theme.accent.withAlphaComponent(0.18).setFill()
             let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -614,8 +643,8 @@ private final class SegmentButton: NSView {
             p.stroke()
         } else if hovered {
             theme.controlHover.setFill()
-            let pillW = (isLast || !hasSiblingMenu) ? bounds.width : max(12, bounds.width - 12)
-            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(12, pillW), height: bounds.height), xRadius: 4, yRadius: 4).fill()
+            let pillRect = (isLast || !hasSiblingMenu) ? bounds : segmentClickRect
+            NSBezierPath(roundedRect: NSRect(x: pillRect.minX, y: 0, width: max(12, pillRect.width), height: bounds.height), xRadius: 4, yRadius: 4).fill()
         }
 
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
@@ -626,18 +655,21 @@ private final class SegmentButton: NSView {
         let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
             title,
             attributes: attrs,
-            in: NSRect(x: 6, y: 0, width: max(10, textW), height: bounds.height),
+            in: NSRect(x: 6, y: 0, width: textW, height: bounds.height),
             isFlipped: false,
             backingScale: scale
         )
 
         if !isLast {
+            let chevronBox = hasSiblingMenu
+                ? NSRect(x: chevronHitRect.minX, y: textMidY - bounds.height / 2, width: chevronHitRect.width, height: bounds.height)
+                : NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
             GotooSymbolMetrics.drawCenteredSymbol(
                 "chevron.right",
                 pointSize: 8.5,
                 weight: .semibold,
                 tint: theme.inkTertiary,
-                in: NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height),
+                in: chevronBox,
                 backingScale: scale,
                 isFlipped: false
             )

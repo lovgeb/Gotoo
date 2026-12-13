@@ -45,7 +45,7 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
 
     public var listRowHeight: CGFloat {
         switch self {
-        case .compact: return 22
+        case .compact: return DesignTokens.minPointerTarget
         case .comfortable: return 26
         case .spacious: return 30
         }
@@ -89,7 +89,7 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
         case .standard:
             return listRowHeight
         case .compact, .tight:
-            return max(20, listRowHeight - 2)
+            return max(DesignTokens.minPointerTarget, listRowHeight - 2)
         }
     }
 
@@ -98,7 +98,7 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
         case .standard:
             return sidebarRowHeight
         case .compact, .tight:
-            return max(22, sidebarRowHeight - 2)
+            return max(DesignTokens.minPointerTarget, sidebarRowHeight - 2)
         }
     }
 
@@ -277,7 +277,8 @@ public enum DesignTokens {
     public static let centerMinWidth: CGFloat = 420
     public static let centerCompactMinWidth: CGFloat = 300
 
-    // MARK: - 4px 间距刻度
+    // MARK: - 4px 间距刻度与可访问性最小点击目标
+    public static let minPointerTarget: CGFloat = 24
     public static let spacingXS: CGFloat = 4
     public static let spacingS: CGFloat = 8
     public static let spacingM: CGFloat = 12
