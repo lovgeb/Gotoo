@@ -2002,6 +2002,252 @@ func isCurrentEventMouseClick() -> Bool {
     return type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
 }
 
+/// 键盘导航状态辅助工具（遵循 macOS 全键盘控制设置，支持测试环境确定性覆盖）。
+@MainActor
+public enum GotooKeyboardNavigation {
+    /// 供自动化测试覆盖系统「全键盘控制」状态，生产环境保持 `nil`。
+    public static var fullKeyboardAccessOverrideForTesting: Bool?
+
+    /// 当前是否允许非文本控件进入键盘 Tab 焦点环。
+    public static var isFullKeyboardAccessEnabled: Bool {
+        if let override = fullKeyboardAccessOverrideForTesting {
+            return override
+        }
+        guard let app = NSApp else { return true }
+        return app.isFullKeyboardAccessEnabled
+    }
+}
+
+/// 所有自定义键盘可聚焦 NSView 控件的共享基类（统一 responder 生命周期、焦点环绘制与键盘激活）。
+@MainActor
+open class GotooFocusableView: NSView {
+
+    public private(set) var showsKeyboardFocusRing: Bool = false
+
+    /// 子类可覆写以根据启用态或数据非空态控制是否允许键盘聚焦。
+    open var isKeyboardFocusable: Bool { true }
+
+    /// 是否遵循 macOS 全键盘控制设置（按钮类控件默认 true，核心导航视图可按需覆写）。
+    open var requiresFullKeyboardAccess: Bool { true }
+
+    /// 默认焦点环圆角半径。
+    open var focusRingCornerRadius: CGFloat { DesignTokens.radiusControl }
+
+    /// 默认焦点环绘制区域。
+    open var focusRingRect: NSRect { bounds.insetBy(dx: 1, dy: 1) }
+
+    /// 当前是否处于可见的键盘焦点状态。
+    open var isKeyboardFocused: Bool {
+        showsKeyboardFocusRing
+            && isKeyboardFocusable
+            && window?.isKeyWindow == true
+            && window?.firstResponder === self
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    open override var acceptsFirstResponder: Bool {
+        isKeyboardFocusable && !isHiddenOrHasHiddenAncestor && !isCurrentEventMouseClick()
+    }
+
+    open override var canBecomeKeyView: Bool {
+        guard isKeyboardFocusable, !isHiddenOrHasHiddenAncestor, alphaValue > 0.01 else {
+            return false
+        }
+        if requiresFullKeyboardAccess {
+            return GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        }
+        return true
+    }
+
+    open override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            showsKeyboardFocusRing = !isCurrentEventMouseClick()
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    open override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            needsDisplay = true
+        }
+        return resigned
+    }
+
+    open override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
+        super.mouseDown(with: event)
+    }
+
+    public func clearKeyboardFocusRing() {
+        if showsKeyboardFocusRing {
+            showsKeyboardFocusRing = false
+            needsDisplay = true
+        }
+    }
+
+    open override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Space (49) / Return (36) / Keypad Enter (76) -> 主操作
+        if mods.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            if handleKeyboardPrimaryAction() {
+                return
+            }
+        }
+        // Down arrow (125) 或 Shift+F10 (109) -> 右键/上下文/悬浮菜单操作
+        if (mods.isEmpty && event.keyCode == 125) || (mods == [.shift] && event.keyCode == 109) {
+            if handleKeyboardSecondaryAction(event: event) {
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    /// 键盘 Space / Return 触发的主动作；返回 true 表示事件已消费。
+    open func handleKeyboardPrimaryAction() -> Bool {
+        false
+    }
+
+    /// 键盘 Down Arrow / Shift+F10 触发的次级/菜单动作；返回 true 表示事件已消费。
+    open func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        false
+    }
+
+    open override func accessibilityPerformPress() -> Bool {
+        if handleKeyboardPrimaryAction() {
+            return true
+        }
+        return super.accessibilityPerformPress()
+    }
+
+    /// 在 `draw(_:)` 末尾调用，按统一设计令牌绘制 WCAG 2.4.7 可见键盘焦点环。
+    public func drawKeyboardFocusRingIfNeeded(in rect: NSRect? = nil, cornerRadius: CGFloat? = nil) {
+        guard isKeyboardFocused else { return }
+        let targetRect = rect ?? focusRingRect
+        guard targetRect.width > 1, targetRect.height > 1 else { return }
+        let radius = max(1, cornerRadius ?? focusRingCornerRadius)
+        Self.drawFocusRing(in: targetRect, cornerRadius: radius)
+    }
+
+    public static func drawFocusRing(in rect: NSRect, cornerRadius: CGFloat, lineWidth: CGFloat = 1.75) {
+        let theme = AppState.shared.resolvedTheme
+        let focusPath = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+        theme.accent.setStroke()
+        focusPath.lineWidth = lineWidth
+        focusPath.stroke()
+    }
+}
+
+/// 窗口确定性 Key-View Loop 重建器（按视觉顺序串接所有可聚焦控件，满足 WCAG 2.2 SC 2.4.3）。
+@MainActor
+public enum GotooKeyViewLoop {
+
+    @discardableResult
+    public static func rebuild(in window: NSWindow?, orderedRoots: [NSView]) -> [NSView] {
+        var collected: [NSView] = []
+        var seen = Set<ObjectIdentifier>()
+
+        for root in orderedRoots {
+            collectFocusableViews(in: root, into: &collected, seen: &seen)
+        }
+
+        if let window {
+            window.autorecalculatesKeyViewLoop = false
+        }
+
+        guard !collected.isEmpty else { return [] }
+        for idx in collected.indices {
+            let nextIdx = (idx + 1) % collected.count
+            collected[idx].nextKeyView = collected[nextIdx]
+        }
+        if let window, window.initialFirstResponder == nil {
+            window.initialFirstResponder = collected.first
+        }
+        return collected
+    }
+
+    @discardableResult
+    public static func chain(_ views: [NSView], closeLoop: Bool = false) -> [NSView] {
+        let eligible = views.filter { !$0.isHidden && $0.alphaValue > 0.01 }
+        guard eligible.count >= 2 else { return eligible }
+        for idx in 0..<(eligible.count - 1) {
+            eligible[idx].nextKeyView = eligible[idx + 1]
+        }
+        if closeLoop, let last = eligible.last, let first = eligible.first {
+            last.nextKeyView = first
+        }
+        return eligible
+    }
+
+    private static func collectFocusableViews(
+        in view: NSView,
+        into result: inout [NSView],
+        seen: inout Set<ObjectIdentifier>
+    ) {
+        guard !view.isHidden, view.alphaValue > 0.01 else { return }
+
+        let id = ObjectIdentifier(view)
+        if !seen.contains(id) && isEligibleKeyView(view) {
+            seen.insert(id)
+            result.append(view)
+        }
+
+        // 叶控件内部子视图（如 field editor / cell 内部视图）无需展开
+        if isLeafFocusableControl(view) {
+            return
+        }
+
+        for sub in view.subviews {
+            collectFocusableViews(in: sub, into: &result, seen: &seen)
+        }
+    }
+
+    private static func isEligibleKeyView(_ view: NSView) -> Bool {
+        if let focusable = view as? GotooFocusableView {
+            return focusable.isKeyboardFocusable
+        }
+        if let seg = view as? GotooSegmentedPill {
+            return seg.segmentCount > 0
+        }
+        if let pop = view as? GotooPopUpButton {
+            return !pop.items.isEmpty
+        }
+        if view is GotooFontPickerButton {
+            return true
+        }
+        if let tf = view as? NSTextField {
+            return tf.isEditable && tf.isEnabled
+        }
+        if let table = view as? NSTableView {
+            return table.isEnabled
+        }
+        if let control = view as? NSControl {
+            return control.isEnabled && (control.canBecomeKeyView || control.acceptsFirstResponder)
+        }
+        return view.canBecomeKeyView
+    }
+
+    private static func isLeafFocusableControl(_ view: NSView) -> Bool {
+        if view is NSTextField || view is NSButton || view is NSSlider || view is NSTableView {
+            return true
+        }
+        if view is GotooToggleSwitch || view is GotooCheckBox || view is GotooSegmentedPill || view is GotooPopUpButton || view is GotooFontPickerButton {
+            return true
+        }
+        return false
+    }
+}
+
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
 @MainActor
 public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
@@ -2165,7 +2411,11 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override var acceptsFirstResponder: Bool {
-        !items.isEmpty && !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        !items.isEmpty && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+    }
+
+    public override var canBecomeKeyView: Bool {
+        !items.isEmpty && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -3489,7 +3739,11 @@ public final class GotooPopUpButton: NSView {
     }
 
     public override var acceptsFirstResponder: Bool {
-        !items.isEmpty && !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        !items.isEmpty && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+    }
+
+    public override var canBecomeKeyView: Bool {
+        !items.isEmpty && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override func becomeFirstResponder() -> Bool {

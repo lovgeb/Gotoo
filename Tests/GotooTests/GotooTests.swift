@@ -5465,13 +5465,13 @@ struct GotooTests {
         #expect(iconBtn.isAccessibilityElement())
         #expect(iconBtn.accessibilityRole() == .button)
         #expect(iconBtn.accessibilityLabel() == "后退")
-        #expect(!iconBtn.acceptsFirstResponder)
+        #expect(iconBtn.acceptsFirstResponder)
 
         let switcher = WorkspaceSwitcherButton(frame: .zero)
         #expect(switcher.isAccessibilityElement())
         #expect(switcher.accessibilityRole() == .popUpButton)
         #expect(switcher.accessibilityLabel()?.isEmpty == false)
-        #expect(!switcher.acceptsFirstResponder)
+        #expect(switcher.acceptsFirstResponder)
 
         let toggle = GotooToggleSwitch(isOn: true)
         #expect(toggle.isAccessibilityElement())

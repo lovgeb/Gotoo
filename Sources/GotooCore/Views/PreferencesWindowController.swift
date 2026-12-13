@@ -326,6 +326,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         rebuildSidebarRows()
         refreshServiceStatusCard()
+        rebuildKeyViewLoop()
+    }
+
+    /// 按确定性逻辑顺序重建设置窗口键视图循环（搜索框 → 服务状态卡 → 分类列表 → 详情内容区）。
+    public func rebuildKeyViewLoop() {
+        guard let window else { return }
+        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [
+            settingsSearchField.textField,
+            serviceStatusCard,
+            sidebarTable,
+            detailContainer,
+        ])
     }
 
     public func applyTheme() {
@@ -590,6 +602,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         if page == .shortcuts {
             buildShortcutsPage(in: detailContainer, width: W, topY: H - headerH - 12, theme: theme)
+            rebuildKeyViewLoop()
             return
         }
 
@@ -655,6 +668,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
         updateBodyBottomFade()
+        rebuildKeyViewLoop()
     }
 
     private func highlightSectionGroupBox(titled sectionTitle: String, theme: ResolvedTheme) {
@@ -4321,7 +4335,7 @@ private final class FlippedSettingsGroupBoxView: NSView {
 
 /// 5 主题微缩配色预览按钮（绘制侧栏 + 浮动内容卡 + 强调色点）。
 @MainActor
-private final class ThemeSwatchButton: NSView {
+internal final class ThemeSwatchButton: GotooFocusableView {
     private let preset: ThemePreset
     private let appearanceMode: AppearanceMode
     private let isSelectedSwatch: Bool
@@ -4338,6 +4352,19 @@ private final class ThemeSwatchButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var focusRingCornerRadius: CGFloat { 8 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 1, dy: 1) }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onPick(preset)
+        return true
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { preset.rawValue }
+    override func accessibilityValue() -> Any? { isSelectedSwatch ? 1 : 0 }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -4361,6 +4388,7 @@ private final class ThemeSwatchButton: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         onPick(preset)
     }
 
@@ -4432,6 +4460,8 @@ private final class ThemeSwatchButton: NSView {
             cardPath.lineWidth = DesignTokens.strokeHairline
             cardPath.stroke()
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 

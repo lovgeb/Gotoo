@@ -5,7 +5,7 @@ import AppKit
 /// - 点击路径段右侧小箭头弹出同级目录菜单
 /// - 点击空白处或按 ⌘L 切换为可编辑路径输入框（回车确认、Esc 退出）
 @MainActor
-public final class PathBarView: NSView, NSTextFieldDelegate {
+public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public var onNavigate: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
@@ -16,6 +16,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     private var cloudProvider: CloudProviderKind?
     private var cloudBreadcrumbs: [CloudBreadcrumb] = []
     private var isEditing = false
+    internal var isEditingForTesting: Bool { isEditing }
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
     private var segmentViews: [NSView] = []
@@ -40,7 +41,38 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { !isEditing }
+    public override var focusRingCornerRadius: CGFloat { 7.5 }
+
+    public override func isAccessibilityElement() -> Bool { !isEditing }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { "路径栏" }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard !isEditing, cloudAccountID == nil, currentURL?.isFileURL != false else { return false }
+        beginEditing()
+        return true
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if !isEditing && mods.isEmpty && (event.keyCode == 124 || event.keyCode == 125) { // Right / Down arrow -> first visible segment
+            if let first = visibleSegmentButtonsForTesting.first {
+                window?.makeFirstResponder(first)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    internal var visibleSegmentButtonsForTesting: [SegmentButton] {
+        segmentViews.compactMap { v -> SegmentButton? in
+            guard !v.isHidden, let seg = v as? SegmentButton else { return nil }
+            return seg
+        }
+    }
 
     private func setup() {
         wantsLayer = true
@@ -81,6 +113,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             theme.hairline.scalingAlpha(by: 0.55).setStroke()
             path.lineWidth = DesignTokens.strokeHairline
             path.stroke()
+        }
+        if !isEditing {
+            drawKeyboardFocusRingIfNeeded()
         }
     }
 
@@ -134,6 +169,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         if !isEditing {
             // 如果未点到具体路径段按钮，在本地路径下进入编辑态
@@ -512,6 +548,21 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             metrics[idx].view.isHidden = true
             metrics[idx].view.frame = .zero
         }
+
+        let visibleSegments = visibleSegmentButtonsForTesting
+        for (idx, seg) in visibleSegments.enumerated() {
+            seg.onMoveFocus = { [weak self] delta in
+                self?.moveSegmentFocus(from: idx, delta: delta)
+            }
+        }
+        GotooKeyViewLoop.chain([self] + visibleSegments)
+    }
+
+    private func moveSegmentFocus(from index: Int, delta: Int) {
+        let visibleSegments = visibleSegmentButtonsForTesting
+        guard !visibleSegments.isEmpty else { return }
+        let nextIndex = (index + delta + visibleSegments.count) % visibleSegments.count
+        window?.makeFirstResponder(visibleSegments[nextIndex])
     }
 
     private func showSiblingMenu(for url: URL, anchor: NSView) {
@@ -541,9 +592,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
 }
 
 @MainActor
-private final class SegmentButton: NSView {
+internal final class SegmentButton: GotooFocusableView {
     private let title: String
-    private let url: URL
+    internal let url: URL
     private let isLast: Bool
     private let hasSiblingMenu: Bool
     private var hovered = false
@@ -552,6 +603,7 @@ private final class SegmentButton: NSView {
     var onClick: ((URL) -> Void)?
     var onShowSiblings: ((URL, NSView) -> Void)?
     var onDropFiles: (([URL], URL, Bool) -> Void)?
+    var onMoveFocus: ((Int) -> Void)?
     var segmentTitle: String { title }
     var typographyTier: TypographyTier = .standard
 
@@ -567,6 +619,32 @@ private final class SegmentButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var focusRingCornerRadius: CGFloat { 4 }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+            onMoveFocus?(-1)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+            onMoveFocus?(1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?(url)
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        guard !isLast && hasSiblingMenu else { return false }
+        onShowSiblings?(url, self)
+        return true
+    }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
@@ -593,6 +671,7 @@ private final class SegmentButton: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         if !isLast && hasSiblingMenu && pt.x > bounds.width - 14 {
             onShowSiblings?(url, self)
@@ -642,6 +721,12 @@ private final class SegmentButton: NSView {
                 isFlipped: false
             )
         }
+
+        let focusW = (isLast || !hasSiblingMenu) ? bounds.width : max(12, bounds.width - 12)
+        drawKeyboardFocusRingIfNeeded(
+            in: NSRect(x: 1, y: 1, width: max(2, focusW - 2), height: max(2, bounds.height - 2)),
+            cornerRadius: 4
+        )
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

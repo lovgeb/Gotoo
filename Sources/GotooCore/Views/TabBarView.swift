@@ -3,7 +3,7 @@ import AppKit
 /// 顶部标签栏（30pt 高）。
 /// 顶部标签栏（32pt 高），包含胶囊标签轨道与标签页组上下文菜单。
 @MainActor
-public final class TabBarView: NSView {
+public final class TabBarView: GotooFocusableView {
 
     public var onSelectTab: ((UUID) -> Void)?
     public var onCloseTab: ((UUID) -> Void)?
@@ -25,6 +25,7 @@ public final class TabBarView: NSView {
     private var hoveredKey: String = ""
     private var dragStartIndex: Int?
     private var dropTargetTabID: UUID?
+    public private(set) var focusedSlotIndex: Int?
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -40,11 +41,101 @@ public final class TabBarView: NSView {
         registerForDraggedTypes([.fileURL])
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { !tabs.isEmpty }
+    public override var focusRingCornerRadius: CGFloat { 7 }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            if let activeID, let idx = tabs.firstIndex(where: { $0.id == activeID }) {
+                focusedSlotIndex = idx
+            } else {
+                focusedSlotIndex = tabs.isEmpty ? nil : 0
+            }
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusedSlotIndex = nil
+            needsDisplay = true
+        }
+        return resigned
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let totalSlots = tabs.count + 1
+        guard totalSlots > 1 else {
+            super.keyDown(with: event)
+            return
+        }
+
+        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+            let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            focusedSlotIndex = (current - 1 + totalSlots) % totalSlots
+            needsDisplay = true
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+            let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            focusedSlotIndex = (current + 1) % totalSlots
+            needsDisplay = true
+            return
+        }
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) { // Delete / Forward Delete
+            let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            if let tab = tabs[safe: idx], !tab.isPinned && tabs.count > 1 {
+                onCloseTab?(tab.id)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+        if let tab = tabs[safe: idx] {
+            onSelectTab?(tab.id)
+            return true
+        }
+        if idx == tabs.count {
+            onNewTab?()
+            return true
+        }
+        return false
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+        let targetTab = tabs[safe: idx]
+        let menu = buildContextMenu(for: targetTab)
+        let anchorRect: NSRect
+        if let item = tabRects[safe: idx] {
+            anchorRect = item.rect
+        } else {
+            anchorRect = plusRect
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: anchorRect.minX, y: anchorRect.minY), in: self)
+        return true
+    }
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
+    public override func accessibilityLabel() -> String? { "标签栏" }
 
     public func setTabs(_ newTabs: [WindowTab], activeID newActiveID: UUID?) {
         tabs = newTabs
         activeID = newActiveID
+        if let current = focusedSlotIndex {
+            let maxSlot = tabs.count
+            focusedSlotIndex = tabs.isEmpty ? nil : min(current, maxSlot)
+        }
         recomputeRects()
         needsDisplay = true
     }
@@ -279,9 +370,21 @@ public final class TabBarView: NSView {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+
+        if isKeyboardFocused {
+            let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            if let item = tabRects[safe: idx] {
+                Self.drawFocusRing(in: item.rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 7)
+            } else if idx == tabs.count {
+                Self.drawFocusRing(in: plusRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5)
+            } else {
+                drawKeyboardFocusRingIfNeeded()
+            }
+        }
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         let pt = convert(event.locationInWindow, from: nil)
         if plusRect.contains(pt) {
@@ -375,7 +478,10 @@ public final class TabBarView: NSView {
         let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
             tabs.first(where: { $0.id == item.id })
         }
+        return buildContextMenu(for: targetTab)
+    }
 
+    private func buildContextMenu(for targetTab: WindowTab?) -> NSMenu {
         let menu = NSMenu()
         menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil, actionID: .newTab))
         if let tab = targetTab {

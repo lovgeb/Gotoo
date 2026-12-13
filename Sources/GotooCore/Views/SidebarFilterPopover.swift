@@ -99,7 +99,7 @@ internal final class SidebarFilterTextField: NSTextField {
 
 /// 侧栏筛选轻量柔和清除/关闭按钮：默认使用低对比 `inkTertiary`，悬停/按下时呈现柔和圆角胶囊反馈。
 @MainActor
-internal final class SidebarFilterClearButton: NSView {
+internal final class SidebarFilterClearButton: GotooFocusableView {
 
     var onClick: (() -> Void)?
     var symbolName: String {
@@ -159,6 +159,15 @@ internal final class SidebarFilterClearButton: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var isKeyboardFocusable: Bool { isEnabled }
+    override var focusRingCornerRadius: CGFloat { min(bounds.width, bounds.height) / 2 }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
@@ -203,6 +212,7 @@ internal final class SidebarFilterClearButton: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
@@ -259,6 +269,8 @@ internal final class SidebarFilterClearButton: NSView {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 

@@ -35,6 +35,7 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
     private let headerHairline = HairlineView(frame: .zero)
 
     private let listView = CompletionSuggestionListView(frame: .zero)
+    internal var suggestionListViewForTesting: CompletionSuggestionListView { listView }
     private let scrollView = GotooScrollView(frame: .zero)
 
     private let footerHairline = HairlineView(frame: .zero)
@@ -109,6 +110,9 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
         listView.onDeleteRow = { [weak self] idx in
             guard let self, let item = self.suggestions[safe: idx] else { return }
             self.onDeleteSuggestion?(item)
+        }
+        listView.onMoveSelection = { [weak self] delta in
+            self?.moveSelection(delta: delta)
         }
 
         scrollView.hasVerticalScroller = true
@@ -471,7 +475,7 @@ private final class FlippedPopupContainerView: NSView {
 }
 
 @MainActor
-private final class CompletionSuggestionListView: NSView {
+internal final class CompletionSuggestionListView: GotooFocusableView {
 
     var mode: TerminalCompletionPopupView.Mode = .inlineSuggestions
     var suggestions: [TerminalCommandSuggestion] = []
@@ -479,12 +483,47 @@ private final class CompletionSuggestionListView: NSView {
     var typographyTier: TypographyTier = .standard
     var onSelectRow: ((Int) -> Void)?
     var onDeleteRow: ((Int) -> Void)?
+    var onMoveSelection: ((Int) -> Void)?
 
     private var hoveredRow: Int?
     private var hoveredDeleteRow: Int?
 
     let rowHeight: CGFloat = 24
     override var isFlipped: Bool { true }
+    override var isKeyboardFocusable: Bool { !suggestions.isEmpty }
+    override var focusRingCornerRadius: CGFloat { 5 }
+
+    override func keyDown(with event: NSEvent) {
+        guard !suggestions.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 125: // Down arrow
+            onMoveSelection?(1)
+            return
+        case 126: // Up arrow
+            onMoveSelection?(-1)
+            return
+        case 51, 117: // Delete / Forward Delete
+            if mode == .historySearch, suggestions.indices.contains(selectedIndex) {
+                onDeleteRow?(selectedIndex)
+                return
+            }
+            super.keyDown(with: event)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func handleKeyboardPrimaryAction() {
+        guard suggestions.indices.contains(selectedIndex) else { return }
+        onSelectRow?(selectedIndex)
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .list }
+
+    override func accessibilityLabel() -> String? { "终端命令候选列表" }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -515,6 +554,7 @@ private final class CompletionSuggestionListView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         guard let idx = rowIndex(at: pt) else { return }
         if mode == .historySearch && deleteRect(forRow: idx).contains(pt) {
@@ -647,6 +687,10 @@ private final class CompletionSuggestionListView: NSView {
                     backingScale: scale,
                     isFlipped: true
                 )
+            }
+
+            if isSelected && isKeyboardFocused {
+                drawFocusRing(in: rowRect, cornerRadius: 5)
             }
         }
     }

@@ -286,6 +286,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         previewBtn.onClick = { [weak self] in self?.onTogglePreview?() }
 
+        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, overflowBtn] {
+            btn.onKeyboardOpenMenu = { [weak btn] in
+                btn?.onClick?()
+            }
+        }
         for btn in [viewModeCompactBtn, sortBtn, layoutBtn, appearanceBtn, overflowBtn, terminalBtn] {
             btn.tracksHoverWhenInactive = true
             hoverCoordinator.registerTriggerView(btn)
@@ -1432,9 +1437,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
 /// 极简图标工具栏按钮（悬停/按下/激活态严格遵循前景色低 alpha 规则）。
 @MainActor
-public final class IconToolButton: NSView {
+public final class IconToolButton: GotooFocusableView {
     public var onClick: (() -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
+    public var onKeyboardOpenMenu: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
     public var suppressesHoverTooltip: Bool = false
     public var tracksHoverWhenInactive: Bool = false {
@@ -1489,7 +1495,29 @@ public final class IconToolButton: NSView {
         self.toolTip = tooltip
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { isEnabled }
+    public override var focusRingCornerRadius: CGFloat { cornerRadius }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        guard isEnabled else { return false }
+        if let onKeyboardOpenMenu {
+            onKeyboardOpenMenu()
+            return true
+        }
+        if let onRightClick {
+            onRightClick(event)
+            return true
+        }
+        return false
+    }
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
@@ -1534,6 +1562,7 @@ public final class IconToolButton: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
@@ -1614,5 +1643,7 @@ public final class IconToolButton: NSView {
             let ts = badgeText.size(withAttributes: attrs)
             badgeText.draw(at: NSPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }

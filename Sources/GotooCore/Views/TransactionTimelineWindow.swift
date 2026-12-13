@@ -417,6 +417,12 @@ public final class TransactionTimelineWindowController: NSWindowController {
             refreshBtn.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
             refreshBtn.trailingAnchor.constraint(equalTo: rollbackBtn.leadingAnchor, constant: -8),
         ])
+        rebuildKeyViewLoop()
+    }
+
+    public func rebuildKeyViewLoop() {
+        guard !isEmbedded, let window else { return }
+        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [timelineRoot])
     }
 
     public func applyTheme() {
@@ -482,6 +488,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
             txTable.selectRowIndexes(IndexSet(integer: targetIdx), byExtendingSelection: false)
         }
         updateDetail()
+        rebuildKeyViewLoop()
     }
 
     private func updateDetail() {

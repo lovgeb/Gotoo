@@ -83,7 +83,11 @@ public final class GotooFontPickerButton: NSView {
     }
 
     public override var acceptsFirstResponder: Bool {
-        !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+    }
+
+    public override var canBecomeKeyView: Bool {
+        !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override func becomeFirstResponder() -> Bool {

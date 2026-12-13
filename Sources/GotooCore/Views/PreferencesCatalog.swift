@@ -499,7 +499,7 @@ public enum PreferenceSearchIndex {
 // MARK: - 顶部「服务中枢」状态卡
 
 @MainActor
-public final class PrefsServiceStatusCard: NSView {
+public final class PrefsServiceStatusCard: GotooFocusableView {
     public var onClick: (() -> Void)?
     public var isSelected: Bool = false { didSet { refreshColors() } }
     public var isServiceHealthy: Bool = true { didSet { refreshColors() } }
@@ -542,7 +542,14 @@ public final class PrefsServiceStatusCard: NSView {
         refreshColors()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var focusRingCornerRadius: CGFloat { 9 }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?()
+        return true
+    }
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -566,6 +573,7 @@ public final class PrefsServiceStatusCard: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         onClick?()
     }
 
@@ -620,5 +628,6 @@ public final class PrefsServiceStatusCard: NSView {
             theme.rowHover.setFill()
             bgPath.fill()
         }
+        drawKeyboardFocusRingIfNeeded()
     }
 }

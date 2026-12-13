@@ -3,7 +3,7 @@ import AppKit
 /// 顶部交通灯右侧「工作区」切换按钮：
 /// 默认无边框幽灵态与三颗交通灯和谐共存，悬停/展开时浮现柔和胶囊底色，展示图标 + 名称 + 变动圆点 + 下拉箭头。
 @MainActor
-public final class WorkspaceSwitcherButton: NSView {
+public final class WorkspaceSwitcherButton: GotooFocusableView {
 
     public var onClick: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
@@ -70,7 +70,19 @@ public final class WorkspaceSwitcherButton: NSView {
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var focusRingCornerRadius: CGFloat { 6.5 }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        onClick?()
+        return true
+    }
 
     private func setup() {
         wantsLayer = true
@@ -218,6 +230,7 @@ public final class WorkspaceSwitcherButton: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         pressed = true
         needsDisplay = true
@@ -286,6 +299,8 @@ public final class WorkspaceSwitcherButton: NSView {
                 NSBezierPath(ovalIn: dotRect).fill()
             }
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 

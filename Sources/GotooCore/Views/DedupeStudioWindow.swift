@@ -410,6 +410,12 @@ public final class DedupeStudioWindowController: NSWindowController {
             cancelBtn.centerYAnchor.constraint(equalTo: sendToDiffBtn.centerYAnchor),
             cancelBtn.trailingAnchor.constraint(equalTo: sendToDiffBtn.leadingAnchor, constant: -8),
         ])
+        rebuildKeyViewLoop()
+    }
+
+    public func rebuildKeyViewLoop() {
+        guard !isEmbedded, let window else { return }
+        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [rootView])
     }
 
     public func setPendingDirectoryHint(_ directory: URL?) {

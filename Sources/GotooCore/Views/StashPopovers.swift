@@ -72,7 +72,7 @@ public final class StashHoverLoadingController: NSViewController {
 // MARK: - 暂存架文件列表行视图（支持悬停高亮、整行定位、单行拖出、快捷操作）
 
 @MainActor
-private final class StashHoverFileRowView: NSView, NSDraggingSource {
+internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource {
 
     let item: StashItem
     let rowIndex: Int
@@ -82,6 +82,7 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
         didSet { needsDisplay = true }
     }
     var onHoverChanged: ((Bool) -> Void)?
+    var onMoveFocus: ((Int) -> Void)?
     var onReveal: ((FileEntry) -> Void)?
     var onMove: ((FileEntry) -> Void)?
     var onCopy: ((FileEntry) -> Void)?
@@ -91,16 +92,20 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
     private let iconView = NSImageView(frame: .zero)
     private let nameLabel: NSTextField
     private let subLabel: NSTextField
-    private let moveBtn = GotooPillButton(title: "", symbol: "arrow.right.doc.on.clipboard", style: .ghost, compactIconOnly: true, tooltip: "移动到当前目录")
-    private let copyBtn = GotooPillButton(title: "", symbol: "doc.on.doc", style: .ghost, compactIconOnly: true, tooltip: "复制到当前目录")
-    private let removeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "从暂存架移出")
+    internal let moveBtn = GotooPillButton(title: "", symbol: "arrow.right.doc.on.clipboard", style: .ghost, compactIconOnly: true, tooltip: "移动到当前目录")
+    internal let copyBtn = GotooPillButton(title: "", symbol: "doc.on.doc", style: .ghost, compactIconOnly: true, tooltip: "复制到当前目录")
+    internal let removeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "从暂存架移出")
     private let separator = HairlineView(frame: .zero)
+
+    internal var rowActionButtonsForTesting: [NSView] { [moveBtn, copyBtn, removeBtn] }
 
     private var isHovered = false
     private var mouseDownPoint: NSPoint?
     private var didStartDrag = false
 
     override var isFlipped: Bool { true }
+    override var focusRingCornerRadius: CGFloat { 6 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 6, dy: 1.5) }
 
     init(
         item: StashItem,
@@ -207,6 +212,41 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
         onHoverChanged?(false)
     }
 
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onHoverChanged?(true)
+        }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 51, 117: // Delete / Forward Delete
+            onRemove?(item.id)
+            return
+        case 124: // Right arrow -> move focus to inline action button
+            window?.makeFirstResponder(moveBtn)
+            return
+        case 125: // Down arrow
+            onMoveFocus?(1)
+            return
+        case 126: // Up arrow
+            onMoveFocus?(-1)
+            return
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func handleKeyboardPrimaryAction() {
+        onReveal?(item.entry)
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityLabel() -> String? { item.entry.name }
+
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         if isHovered || isKeyboardSelected {
@@ -214,9 +254,11 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
             theme.rowHover.setFill()
             bg.fill()
         }
+        drawKeyboardFocusRingIfNeeded()
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         mouseDownPoint = convert(event.locationInWindow, from: nil)
         didStartDrag = false
     }
@@ -287,6 +329,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
     private let footerHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5))
 
     private var rowViews: [StashHoverFileRowView] = []
+    internal var rowViewsForTesting: [StashHoverFileRowView] { rowViews }
     private var keyboardSelectedIndex: Int?
     private var currentTotalHeight: CGFloat = 150
 
@@ -412,6 +455,12 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
             row.onHoverChanged = { [weak self] hovered in
                 if hovered { self?.setKeyboardSelection(idx) }
             }
+            row.onMoveFocus = { [weak self] delta in
+                self?.moveSelection(delta: delta)
+                if let self, let targetIdx = self.keyboardSelectedIndex, self.rowViews.indices.contains(targetIdx) {
+                    self.view.window?.makeFirstResponder(self.rowViews[targetIdx])
+                }
+            }
             row.onReveal = { [weak self] entry in
                 self?.onRevealItem(entry)
                 self?.onClose()
@@ -436,6 +485,13 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
 
         let docH = max(scrollView.bounds.height, CGFloat(items.count) * Self.rowHeight)
         listDoc.frame = NSRect(x: 0, y: 0, width: width, height: docH)
+
+        var chainViews: [NSView] = [clearAllBtn]
+        for row in rowViews {
+            chainViews.append(row)
+            chainViews.append(contentsOf: [row.moveBtn, row.copyBtn, row.removeBtn])
+        }
+        GotooKeyViewLoop.chain(chainViews)
     }
 
     private func removeItemLocally(id: String) {
@@ -684,17 +740,38 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private func installKeyMonitorIfNeeded() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.view.window?.isVisible == true else { return event }
-            if event.keyCode == 36 || event.keyCode == 76 {
-                self.confirmClicked()
-                return nil
-            }
-            if event.keyCode == 53 {
-                self.onCancel()
-                return nil
-            }
+            guard let self else { return event }
+            return self.handleKeyMonitorEvent(event)
+        }
+    }
+
+    internal func handleKeyMonitorEvent(_ event: NSEvent) -> NSEvent? {
+        guard view.window?.isVisible == true else { return event }
+        // Never swallow Tab / Shift-Tab key-view navigation
+        if event.keyCode == 48 {
             return event
         }
+        // Do not swallow keys when a sheet, another modal window, or text field editor is active
+        if view.window?.attachedSheet != nil {
+            return event
+        }
+        if let keyWin = NSApp?.keyWindow,
+           keyWin !== view.window,
+           keyWin !== view.window?.parent {
+            return event
+        }
+        if view.window?.firstResponder is NSTextView {
+            return event
+        }
+        if event.keyCode == 36 || event.keyCode == 76 {
+            confirmClicked()
+            return nil
+        }
+        if event.keyCode == 53 {
+            onCancel()
+            return nil
+        }
+        return event
     }
 
     @discardableResult
