@@ -1,5 +1,12 @@
 import Foundation
 
+/// 归档条目的链接类型元数据。
+public enum ArchiveEntryLinkKind: String, Hashable, Sendable {
+    case none
+    case symlink
+    case hardlink
+}
+
 /// 归档条目的只读虚拟目录项模型。
 public struct ArchiveEntry: Identifiable, Hashable, Sendable {
     public let id: String
@@ -9,12 +16,18 @@ public struct ArchiveEntry: Identifiable, Hashable, Sendable {
     public let isDirectory: Bool
     public let uncompressedSize: Int64
     public let modifiedText: String
+    public let linkKind: ArchiveEntryLinkKind
+    public let linkTarget: String?
+
+    public var isLink: Bool { linkKind != .none }
 
     public init(
         path: String,
         isDirectory: Bool,
         uncompressedSize: Int64,
-        modifiedText: String
+        modifiedText: String,
+        linkKind: ArchiveEntryLinkKind = .none,
+        linkTarget: String? = nil
     ) {
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         self.id = trimmed
@@ -26,6 +39,8 @@ public struct ArchiveEntry: Identifiable, Hashable, Sendable {
         self.isDirectory = isDirectory
         self.uncompressedSize = uncompressedSize
         self.modifiedText = modifiedText
+        self.linkKind = linkKind
+        self.linkTarget = linkTarget
     }
 }
 
@@ -63,25 +78,94 @@ public enum ArchiveBrowseService {
         return components.joined(separator: "/")
     }
 
-    /// 解压前校验归档全部条目，拦截绝对路径、`..` 越界（Zip-Slip）以及逃逸目标目录的符号链接/硬链接。
+    private struct ParsedTarEntry {
+        let mode: String
+        let rawEntry: String
+        let memberComponents: [String]
+        let symlinkTarget: String?
+    }
+
+    private static func normalizedRelativeComponents(from rawMember: String) -> [String]? {
+        var s = rawMember.trimmingCharacters(in: .newlines)
+        if s.isEmpty { return [] }
+        if s.hasPrefix("/") || s.hasPrefix("~") { return nil }
+        while s.hasPrefix("./") { s.removeFirst(2) }
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.isEmpty || s == "." { return [] }
+        if s == ".." { return nil }
+        let comps = s.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if comps.contains("..") || comps.contains("") || comps.contains(".") {
+            return nil
+        }
+        return comps
+    }
+
+    /// 按 POSIX 路径语义在虚拟目录根内逐段解析相对路径并展开多跳符号链接。
+    /// 若越界至目标根目录之外、指向绝对路径或触发符号链接循环，则返回 nil。
+    private static func resolveVirtualComponents(
+        base: [String],
+        relative: [String],
+        symlinkMap: [String: String],
+        followFinalSymlink: Bool,
+        maxHops: Int = 40
+    ) -> [String]? {
+        var resolved = base
+        var pending = Array(relative.reversed())
+        var hops = 0
+
+        while let comp = pending.popLast() {
+            if comp.isEmpty || comp == "." {
+                continue
+            }
+            if comp == ".." {
+                if resolved.isEmpty {
+                    return nil
+                }
+                resolved.removeLast()
+                continue
+            }
+            resolved.append(comp)
+            let isFinal = pending.isEmpty
+            if !isFinal || followFinalSymlink {
+                let key = resolved.joined(separator: "/")
+                if let target = symlinkMap[key] {
+                    hops += 1
+                    if hops > maxHops {
+                        return nil
+                    }
+                    if target.isEmpty || target.hasPrefix("/") || target.hasPrefix("~") {
+                        return nil
+                    }
+                    resolved.removeLast()
+                    let targetComps = target
+                        .split(separator: "/", omittingEmptySubsequences: false)
+                        .map(String.init)
+                    for tc in targetComps.reversed() {
+                        pending.append(tc)
+                    }
+                }
+            }
+        }
+        return resolved
+    }
+
+    /// 解压前严格（fail-closed）校验归档全部条目，拦截绝对路径、`..` 越界（Zip-Slip）、全部硬链接以及单跳/多跳逃逸符号链接。
     public static func validateSafeExtraction(of archiveURL: URL, to destination: URL) -> Result<Void, FileOpError> {
         guard FileManager.default.fileExists(atPath: archiveURL.path) else {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
         }
+        guard let regex = tarListRegex else {
+            return .failure(FileOpError(message: "拒绝解压：内部归档解析器初始化失败"))
+        }
+
         let destStd = destination.resolvingSymlinksInPath().standardizedFileURL
         let destPath = destStd.path
         let destPrefix = destPath.hasSuffix("/") ? destPath : destPath + "/"
 
-        func isUnsafeRelativeMember(_ rawMember: String) -> Bool {
-            var s = rawMember.trimmingCharacters(in: .newlines)
-            if s.isEmpty { return false }
-            if s.hasPrefix("/") || s.hasPrefix("~") { return true }
-            while s.hasPrefix("./") { s.removeFirst(2) }
-            if s == ".." { return true }
-            let comps = s.split(separator: "/", omittingEmptySubsequences: false)
-            if comps.contains("..") { return true }
-            let resolved = destStd.appendingPathComponent(s).standardizedFileURL.path
-            return resolved != destPath && !resolved.hasPrefix(destPrefix)
+        func isContainedLexically(_ components: [String]) -> Bool {
+            if components.isEmpty { return true }
+            let candidate = destStd.appendingPathComponent(components.joined(separator: "/")).standardizedFileURL.path
+            return candidate == destPath || candidate.hasPrefix(destPrefix)
         }
 
         let process = Process()
@@ -92,59 +176,218 @@ public enum ArchiveBrowseService {
         process.environment = env
 
         let res = runAndCapture(process)
-        if res.status == 0 {
-            let text = String(decoding: res.stdout, as: UTF8.self)
-            for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                let lineStr = String(line)
-                if let regex = tarListRegex,
-                   let match = regex.firstMatch(in: lineStr, range: NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)),
-                   let modeR = Range(match.range(at: 1), in: lineStr),
-                   let pathR = Range(match.range(at: 4), in: lineStr) {
-                    let mode = String(lineStr[modeR])
-                    let rawEntry = String(lineStr[pathR])
-                    if mode.hasPrefix("l"), let arrow = rawEntry.range(of: " -> ") {
-                        let member = String(rawEntry[..<arrow.lowerBound])
-                        let linkTarget = String(rawEntry[arrow.upperBound...])
-                        if isUnsafeRelativeMember(member) || linkTarget.hasPrefix("/") {
-                            return .failure(FileOpError(message: "拒绝解压：归档包含越界符号链接「\(rawEntry)」"))
-                        }
-                        var cleanMember = member
-                        while cleanMember.hasPrefix("./") { cleanMember.removeFirst(2) }
-                        let linkParent = destStd.appendingPathComponent(cleanMember).deletingLastPathComponent()
-                        let resolvedTarget = linkParent.appendingPathComponent(linkTarget).standardizedFileURL.path
-                        if resolvedTarget != destPath && !resolvedTarget.hasPrefix(destPrefix) {
-                            return .failure(FileOpError(message: "拒绝解压：符号链接目标逃逸出解压目录「\(rawEntry)」"))
-                        }
-                    } else if mode.hasPrefix("h"), let linkRange = rawEntry.range(of: " link to ") {
-                        let member = String(rawEntry[..<linkRange.lowerBound])
-                        let hardTarget = String(rawEntry[linkRange.upperBound...])
-                        if isUnsafeRelativeMember(member) || isUnsafeRelativeMember(hardTarget) {
-                            return .failure(FileOpError(message: "拒绝解压：归档包含越界硬链接「\(rawEntry)」"))
-                        }
-                    } else if isUnsafeRelativeMember(rawEntry) {
-                        return .failure(FileOpError(message: "拒绝解压：归档包含越界路径「\(rawEntry)」"))
-                    }
-                }
-            }
-            return .success(())
+        guard res.status == 0 else {
+            let errDetail = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = errDetail.isEmpty ? "拒绝解压：无法校验归档内容（tar 退出码 \(res.status)）" : "拒绝解压：归档校验失败（\(errDetail)）"
+            return .failure(FileOpError(message: msg))
         }
 
-        if archiveURL.lastPathComponent.lowercased().hasSuffix(".zip") {
-            let zipInfo = Process()
-            zipInfo.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
-            zipInfo.arguments = ["-1", archiveURL.path]
-            let zRes = runAndCapture(zipInfo)
-            if zRes.status == 0 || zRes.status == 1 {
-                let zText = String(decoding: zRes.stdout, as: UTF8.self)
-                for line in zText.split(separator: "\n", omittingEmptySubsequences: true) {
-                    let rawEntry = String(line)
-                    if isUnsafeRelativeMember(rawEntry) {
-                        return .failure(FileOpError(message: "拒绝解压：ZIP 包含越界路径「\(rawEntry)」"))
-                    }
+        let text = String(decoding: res.stdout, as: UTF8.self)
+        var parsedEntries: [ParsedTarEntry] = []
+        var symlinkMap: [String: String] = [:]
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let lineStr = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            if lineStr.isEmpty { continue }
+
+            let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
+            guard let match = regex.firstMatch(in: lineStr, range: range),
+                  let modeR = Range(match.range(at: 1), in: lineStr),
+                  let pathR = Range(match.range(at: 4), in: lineStr) else {
+                return .failure(FileOpError(message: "拒绝解压：无法解析归档条目「\(lineStr)」"))
+            }
+
+            let mode = String(lineStr[modeR])
+            let rawEntry = String(lineStr[pathR])
+
+            if mode.hasPrefix("h") {
+                return .failure(FileOpError(message: "拒绝解压：归档包含不安全的硬链接「\(rawEntry)」"))
+            }
+
+            if mode.hasPrefix("l") {
+                guard let arrow = rawEntry.range(of: " -> ") else {
+                    return .failure(FileOpError(message: "拒绝解压：无法解析符号链接条目「\(rawEntry)」"))
+                }
+                let member = String(rawEntry[..<arrow.lowerBound])
+                let linkTarget = String(rawEntry[arrow.upperBound...])
+                guard !linkTarget.isEmpty,
+                      !linkTarget.hasPrefix("/"),
+                      !linkTarget.hasPrefix("~"),
+                      let memberComps = normalizedRelativeComponents(from: member),
+                      !memberComps.isEmpty,
+                      isContainedLexically(memberComps) else {
+                    return .failure(FileOpError(message: "拒绝解压：归档包含越界符号链接「\(rawEntry)」"))
+                }
+                let key = memberComps.joined(separator: "/")
+                symlinkMap[key] = linkTarget
+                parsedEntries.append(ParsedTarEntry(
+                    mode: mode,
+                    rawEntry: rawEntry,
+                    memberComponents: memberComps,
+                    symlinkTarget: linkTarget
+                ))
+            } else {
+                guard let memberComps = normalizedRelativeComponents(from: rawEntry),
+                      isContainedLexically(memberComps) else {
+                    return .failure(FileOpError(message: "拒绝解压：归档包含越界路径「\(rawEntry)」"))
+                }
+                parsedEntries.append(ParsedTarEntry(
+                    mode: mode,
+                    rawEntry: rawEntry,
+                    memberComponents: memberComps,
+                    symlinkTarget: nil
+                ))
+            }
+        }
+
+        // 第二遍：结合完整虚拟符号链接映射校验所有父目录与多跳目标路径
+        for entry in parsedEntries {
+            guard let leafName = entry.memberComponents.last else { continue }
+            let parentComps = Array(entry.memberComponents.dropLast())
+            guard let resolvedParent = resolveVirtualComponents(
+                base: [],
+                relative: parentComps,
+                symlinkMap: symlinkMap,
+                followFinalSymlink: true
+            ), isContainedLexically(resolvedParent) else {
+                return .failure(FileOpError(message: "拒绝解压：归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
+            }
+
+            if let linkTarget = entry.symlinkTarget {
+                let canonicalKey = (resolvedParent + [leafName]).joined(separator: "/")
+                if symlinkMap[canonicalKey] == nil {
+                    symlinkMap[canonicalKey] = linkTarget
+                }
+                let targetComps = linkTarget
+                    .split(separator: "/", omittingEmptySubsequences: false)
+                    .map(String.init)
+                guard let resolvedTarget = resolveVirtualComponents(
+                    base: resolvedParent,
+                    relative: targetComps,
+                    symlinkMap: symlinkMap,
+                    followFinalSymlink: true
+                ), isContainedLexically(resolvedTarget) else {
+                    return .failure(FileOpError(message: "拒绝解压：符号链接目标逃逸出解压目录「\(entry.rawEntry)」"))
+                }
+            } else {
+                guard let resolvedFull = resolveVirtualComponents(
+                    base: [],
+                    relative: entry.memberComponents,
+                    symlinkMap: symlinkMap,
+                    followFinalSymlink: true
+                ), isContainedLexically(resolvedFull) else {
+                    return .failure(FileOpError(message: "拒绝解压：归档条目通过符号链接逃逸出解压目录「\(entry.rawEntry)」"))
                 }
             }
         }
+
         return .success(())
+    }
+
+    /// 在目标所在卷上创建全新的临时暂存目录，供先解压、后校验再移动至最终目标。
+    public static func makeStagingDirectory(appropriateFor destination: URL) throws -> URL {
+        let fm = FileManager.default
+        if let replacementDir = try? fm.url(
+            for: .itemReplacementDirectory,
+            in: .userDomainMask,
+            appropriateFor: destination,
+            create: true
+        ) {
+            return replacementDir
+        }
+        let fallback = fm.temporaryDirectory
+            .appendingPathComponent("gotoo-extract-stage-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback
+    }
+
+    /// 解压后遍历暂存目录内的全部项目，校验所有符号链接及真实路径均严格位于规范化的根目录之内。
+    public static func verifyExtractedContainment(in rootDirectory: URL) -> Result<Void, FileOpError> {
+        let fm = FileManager.default
+        let canonicalRoot = rootDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let rootPath = canonicalRoot.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+
+        func isContained(_ path: String) -> Bool {
+            path == rootPath || path.hasPrefix(rootPrefix)
+        }
+
+        var enumerationError: Error?
+        guard let enumerator = fm.enumerator(
+            at: canonicalRoot,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
+            options: [],
+            errorHandler: { _, error in
+                enumerationError = error
+                return false
+            }
+        ) else {
+            return .failure(FileOpError(message: "拒绝解压：无法遍历暂存目录以验证路径安全"))
+        }
+
+        while let item = enumerator.nextObject() as? URL {
+            let lexicalPath = item.standardizedFileURL.path
+            guard isContained(lexicalPath) else {
+                return .failure(FileOpError(message: "拒绝解压：检测到越界路径「\(item.lastPathComponent)」"))
+            }
+
+            let resolvedPath = item.resolvingSymlinksInPath().standardizedFileURL.path
+            guard isContained(resolvedPath) else {
+                return .failure(FileOpError(message: "拒绝解压：解压产物真实路径逃逸出目标目录「\(item.lastPathComponent)」"))
+            }
+
+            do {
+                let values = try item.resourceValues(forKeys: [.isSymbolicLinkKey])
+                if values.isSymbolicLink == true {
+                    let linkDest = try fm.destinationOfSymbolicLink(atPath: item.path)
+                    if linkDest.isEmpty || linkDest.hasPrefix("/") || linkDest.hasPrefix("~") {
+                        return .failure(FileOpError(message: "拒绝解压：检测到绝对或空符号链接目标「\(item.lastPathComponent)」"))
+                    }
+                    let parentCanonical = item.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+                    let lexicalTarget = parentCanonical.appendingPathComponent(linkDest).standardizedFileURL.path
+                    let canonicalTarget = parentCanonical.appendingPathComponent(linkDest).resolvingSymlinksInPath().standardizedFileURL.path
+                    guard isContained(lexicalTarget) && isContained(canonicalTarget) else {
+                        return .failure(FileOpError(message: "拒绝解压：符号链接逃逸出解压目录「\(item.lastPathComponent) -> \(linkDest)」"))
+                    }
+                }
+            } catch {
+                return .failure(FileOpError(message: "拒绝解压：无法验证已解压条目「\(item.lastPathComponent)」：\(error.localizedDescription)"))
+            }
+        }
+
+        if let enumerationError {
+            return .failure(FileOpError(message: "拒绝解压：校验已解压目录时发生错误：\(enumerationError.localizedDescription)"))
+        }
+
+        return .success(())
+    }
+
+    /// 将已通过校验的暂存目录内容安全移入最终目标目录（支持目录合并且不跟随目标目录中的符号链接）。
+    public static func moveVerifiedContents(from stagingDir: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        let items = try fm.contentsOfDirectory(
+            at: stagingDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: []
+        )
+
+        for srcURL in items {
+            let dstURL = destination.appendingPathComponent(srcURL.lastPathComponent)
+            let srcValues = try srcURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let srcIsRealDir = (srcValues.isDirectory == true) && (srcValues.isSymbolicLink != true)
+
+            if let dstValues = try? dstURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) {
+                let dstIsRealDir = (dstValues.isDirectory == true) && (dstValues.isSymbolicLink != true)
+                if srcIsRealDir && dstIsRealDir {
+                    try moveVerifiedContents(from: srcURL, to: dstURL)
+                    try fm.removeItem(at: srcURL)
+                    continue
+                }
+                try fm.removeItem(at: dstURL)
+            }
+
+            try fm.moveItem(at: srcURL, to: dstURL)
+        }
     }
 
     public static func listEntries(in archiveURL: URL) -> Result<[ArchiveEntry], FileOpError> {
@@ -179,31 +422,60 @@ public enum ArchiveBrowseService {
         guard !safePaths.isEmpty else {
             return .failure(FileOpError(message: "未选中有效归档条目"))
         }
+
+        let lower = archiveURL.lastPathComponent.lowercased()
+        if lower.hasSuffix(".zip") && safePaths.contains(where: { $0.hasPrefix("-") }) {
+            return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
+        }
+
+        if case .failure(let safetyErr) = validateSafeExtraction(of: archiveURL, to: destination) {
+            return .failure(safetyErr)
+        }
+
+        let fm = FileManager.default
         do {
-            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
             return .failure(FileOpError(message: error.localizedDescription))
         }
 
-        let lower = archiveURL.lastPathComponent.lowercased()
+        let stagingDir: URL
+        do {
+            stagingDir = try makeStagingDirectory(appropriateFor: destination)
+        } catch {
+            return .failure(FileOpError(message: "无法创建临时暂存目录：\(error.localizedDescription)"))
+        }
+        defer { try? fm.removeItem(at: stagingDir) }
+
         let process = Process()
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        process.environment = env
+
+        let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
         if lower.hasSuffix(".zip") {
-            if safePaths.contains(where: { $0.hasPrefix("-") }) {
-                return .failure(FileOpError(message: "不支持以 '-' 开头的 ZIP 条目路径"))
-            }
-            let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
             process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = ["-o", "-q", "-d", destination.path, archiveURL.path] + escapedPaths
+            process.arguments = ["-o", "-q", "-d", stagingDir.path, archiveURL.path] + escapedPaths
         } else {
-            let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            process.arguments = ["-xf", archiveURL.path, "-C", destination.path, "--"] + escapedPaths
+            process.arguments = ["-xf", archiveURL.path, "-C", stagingDir.path, "--"] + escapedPaths
         }
         let res = runAndCapture(process)
         if res.status != 0 {
             let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(FileOpError(message: msg.isEmpty ? "提取归档条目失败" : msg))
         }
+
+        if case .failure(let containmentErr) = verifyExtractedContainment(in: stagingDir) {
+            return .failure(containmentErr)
+        }
+
+        do {
+            try moveVerifiedContents(from: stagingDir, to: destination)
+        } catch {
+            return .failure(FileOpError(message: "移动已校验的解压文件失败：\(error.localizedDescription)"))
+        }
+
         return .success(safePaths.count)
     }
 
@@ -304,6 +576,8 @@ public enum ArchiveBrowseService {
             }
             let mode = String(lineStr[modeR])
             let rawPath = String(lineStr[pathR])
+            // zipinfo -l -T 不输出符号链接目标，无法校验其安全性，因此排除符号链接条目
+            if mode.hasPrefix("l") { continue }
             let isDir = mode.hasPrefix("d") || rawPath.hasSuffix("/")
             guard let safe = sanitizeRelativePath(rawPath) else { continue }
             if safe.hasPrefix("__MACOSX") || safe.hasSuffix("/.DS_Store") || safe == ".DS_Store" { continue }
@@ -347,11 +621,37 @@ public enum ArchiveBrowseService {
             }
             let mode = String(lineStr[modeR])
             var rawPath = String(lineStr[pathR])
-            if mode.hasPrefix("h"), let linkRange = rawPath.range(of: " link to ") {
+            var linkKind: ArchiveEntryLinkKind = .none
+            var linkTarget: String? = nil
+
+            if mode.hasPrefix("h") {
+                guard let linkRange = rawPath.range(of: " link to ") else { continue }
+                let target = String(rawPath[linkRange.upperBound...])
+                guard normalizedRelativeComponents(from: target) != nil else { continue }
                 rawPath = String(rawPath[..<linkRange.lowerBound])
-            } else if let arrowRange = rawPath.range(of: " -> ") {
-                rawPath = String(rawPath[..<arrowRange.lowerBound])
+                linkKind = .hardlink
+                linkTarget = target
+            } else if mode.hasPrefix("l") {
+                guard let arrowRange = rawPath.range(of: " -> ") else { continue }
+                let target = String(rawPath[arrowRange.upperBound...])
+                let member = String(rawPath[..<arrowRange.lowerBound])
+                guard !target.isEmpty,
+                      !target.hasPrefix("/"),
+                      !target.hasPrefix("~"),
+                      let memberComps = normalizedRelativeComponents(from: member),
+                      !memberComps.isEmpty else { continue }
+                let targetComps = target.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard resolveVirtualComponents(
+                    base: Array(memberComps.dropLast()),
+                    relative: targetComps,
+                    symlinkMap: [:],
+                    followFinalSymlink: false
+                ) != nil else { continue }
+                rawPath = member
+                linkKind = .symlink
+                linkTarget = target
             }
+
             rawPath = rawPath.replacingOccurrences(of: "\\\\", with: "\\")
             let isDir = mode.hasPrefix("d") || rawPath.hasSuffix("/")
             guard let safe = sanitizeRelativePath(rawPath) else { continue }
@@ -360,7 +660,14 @@ public enum ArchiveBrowseService {
             }
             let size = Int64(lineStr[sizeR]) ?? 0
             let modText = String(lineStr[dateR]).replacingOccurrences(of: "  ", with: " ")
-            rawEntries.append(ArchiveEntry(path: safe, isDirectory: isDir, uncompressedSize: size, modifiedText: modText))
+            rawEntries.append(ArchiveEntry(
+                path: safe,
+                isDirectory: isDir,
+                uncompressedSize: size,
+                modifiedText: modText,
+                linkKind: linkKind,
+                linkTarget: linkTarget
+            ))
         }
         return .success(synthesizeAncestors(rawEntries))
     }

@@ -126,6 +126,19 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
             let detail = String(decoding: output.stderr, as: UTF8.self)
             throw AppInstallerError.commandFailed(command: "ditto", status: output.status, detail: detail)
         }
+
+        let containmentResult = await Task.detached(priority: .userInitiated) {
+            ArchiveBrowseService.verifyExtractedContainment(in: destinationDirectory)
+        }.value
+        if case .failure(let err) = containmentResult {
+            let fm = FileManager.default
+            if let children = try? fm.contentsOfDirectory(at: destinationDirectory, includingPropertiesForKeys: nil, options: []) {
+                for child in children {
+                    try? fm.removeItem(at: child)
+                }
+            }
+            throw AppInstallerError.unsafeArchive(err.message)
+        }
     }
 
     public func copyAppBundle(from sourceAppURL: URL, to destinationAppURL: URL) async throws {
