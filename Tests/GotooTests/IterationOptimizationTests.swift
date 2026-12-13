@@ -807,7 +807,7 @@ struct IterationOptimizationTests {
 
     @MainActor
     @Test("MainWindowController.newFolderWithSelection(named:) moves selected items and records undoable moves in UndoService")
-    func mainWindowNewFolderWithSelectionUndo() throws {
+    func mainWindowNewFolderWithSelectionUndo() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -840,6 +840,7 @@ struct IterationOptimizationTests {
         let tab = AppState.shared.addTab(url: dir, layout: .single, activate: true)
         let paneID = tab.activePaneID
         controller.navigate(to: dir)
+        await controller.waitForPendingDirectoryLoads()
 
         let entries = AppState.shared.activePane?.entries ?? []
         let selectedURLs = Set(entries.filter { $0.name == "alpha.txt" || $0.name == "beta.txt" }.map(\.url))

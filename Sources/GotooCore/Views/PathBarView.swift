@@ -19,6 +19,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
     private var segmentViews: [NSView] = []
+    private var siblingMenuToken: UInt64 = 0
+    private var siblingMenuTask: Task<Void, Never>?
+    public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -101,6 +104,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         cloudProvider: CloudProviderKind? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = []
     ) {
+        siblingMenuToken &+= 1
+        siblingMenuTask?.cancel()
+        siblingMenuTask = nil
         currentURL = url
         self.cloudAccountID = cloudAccountID
         self.cloudProvider = cloudProvider
@@ -514,24 +520,62 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    public func triggerSiblingMenuForTesting(for url: URL, anchor: NSView) {
+        showSiblingMenu(for: url, anchor: anchor)
+    }
+
+    public func waitForPendingSiblingMenuLoad() async {
+        while let task = siblingMenuTask {
+            await task.value
+            if siblingMenuTask == nil {
+                break
+            }
+        }
+    }
+
     private func showSiblingMenu(for url: URL, anchor: NSView) {
         let parent = url.deletingLastPathComponent()
-        let siblings = FileService.loadEntries(at: parent, showHidden: AppState.shared.settings.showHiddenFiles)
-            .filter(\.isDirectory)
-        guard !siblings.isEmpty else { return }
-
-        let menu = NSMenu()
-        for entry in siblings.prefix(30) {
-            let item = NSMenuItem(title: entry.name, action: #selector(siblingPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = entry.url
-            item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
-            if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
-                item.state = .on
+        let showHidden = AppState.shared.settings.showHiddenFiles
+        siblingMenuToken &+= 1
+        let token = siblingMenuToken
+        siblingMenuTask?.cancel()
+        siblingMenuTask = Task { @MainActor [weak self, weak anchor] in
+            let siblings = await FileService.loadSiblingDirectoriesAsync(
+                in: parent,
+                showHidden: showHidden,
+                limit: 30
+            )
+            guard let self else { return }
+            defer {
+                if self.siblingMenuToken == token {
+                    self.siblingMenuTask = nil
+                }
             }
-            menu.addItem(item)
+            guard !Task.isCancelled,
+                  self.siblingMenuToken == token,
+                  let anchor,
+                  anchor.window != nil,
+                  !siblings.isEmpty else {
+                return
+            }
+
+            let menu = NSMenu()
+            for entry in siblings {
+                let item = NSMenuItem(title: entry.name, action: #selector(self.siblingPicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = entry.url
+                item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
+                if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
+                    item.state = .on
+                }
+                menu.addItem(item)
+            }
+            if let presenter = self.onPresentSiblingMenuForTesting {
+                presenter(menu, anchor)
+            } else {
+                menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
+            }
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
     }
 
     @objc private func siblingPicked(_ sender: NSMenuItem) {

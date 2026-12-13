@@ -494,6 +494,7 @@ struct ComprehensiveOptimizationTests {
         let rootEntries = FileService.loadEntries(at: root)
         colView.setEntries(rootEntries, sortKey: .name, ascending: true)
         colView.selectURLs([downloads])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnEntryNames.count == 2)
         #expect(colView.columnEntryNames[1] == ["report.bin"])
 
@@ -515,6 +516,7 @@ struct ComprehensiveOptimizationTests {
         let secondDownload = downloads.appendingPathComponent("second_download.zip")
         try Data("zip".utf8).write(to: secondDownload)
         colView.reloadSubcolumns()
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnEntryNames[safe: 1]?.contains("second_download.zip") == true)
         #expect(colView.columnSelectionCounts.first == 1)
 
@@ -1346,7 +1348,7 @@ struct ComprehensiveOptimizationTests {
 
     @MainActor
     @Test("FileBrowserView and FileColumnsView clear stale subcolumns on folder switch, tag search, mode toggle, filter, and re-navigation")
-    func columnsViewClearsStaleSubcolumnsAcrossNavigation() throws {
+    func columnsViewClearsStaleSubcolumnsAcrossNavigation() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -1369,6 +1371,7 @@ struct ComprehensiveOptimizationTests {
         paneA.entries = entriesA
         browser.update(pane: paneA)
         browser.selectURLs([subA])
+        await browser.columnsView.waitForPendingColumnLoads()
 
         #expect(browser.columnsView.columnEntryNames.count == 2)
         #expect(browser.columnsView.columnEntryNames[1] == ["a_child.txt"])
@@ -1387,6 +1390,7 @@ struct ComprehensiveOptimizationTests {
         // 2. Switching from FolderA (with SubA expanded) to Tag search (same currentURL, isSearching == true)
         browser.update(pane: paneA)
         browser.selectURLs([subA])
+        await browser.columnsView.waitForPendingColumnLoads()
         #expect(browser.columnsView.columnEntryNames.count == 2)
 
         var tagPane = paneA
@@ -1401,6 +1405,7 @@ struct ComprehensiveOptimizationTests {
         // 3. Switching folders while in .list view, then returning to .columns
         browser.update(pane: paneA)
         browser.selectURLs([subA])
+        await browser.columnsView.waitForPendingColumnLoads()
         #expect(browser.columnsView.columnEntryNames.count == 2)
 
         var paneAList = paneA
@@ -1420,6 +1425,7 @@ struct ComprehensiveOptimizationTests {
         // 4. Re-navigating to the same folder resets expanded subcolumns
         browser.update(pane: paneA)
         browser.selectURLs([subA])
+        await browser.columnsView.waitForPendingColumnLoads()
         #expect(browser.columnsView.columnEntryNames.count == 2)
         browser.columnsView.resetNavigationState()
         browser.update(pane: paneA)
@@ -1433,6 +1439,7 @@ struct ComprehensiveOptimizationTests {
         paneA.entries = refreshedEntriesA
         browser.update(pane: paneA)
         browser.selectURLs([subA])
+        await browser.columnsView.waitForPendingColumnLoads()
         #expect(browser.columnsView.columnEntryNames.count == 2)
 
         // 6. Same-root refresh preserving SubA when a sibling is added
@@ -1476,20 +1483,25 @@ struct ComprehensiveOptimizationTests {
         controller.bootstrap()
         controller.setViewMode(.columns)
         controller.navigate(to: folderA)
+        await controller.waitForPendingDirectoryLoads()
 
         let activePaneID = try #require(state.activePane?.id)
         let paneView = try #require(controller.workspaceGrid.paneView(for: activePaneID))
         paneView.browserView.selectURLs([subA])
+        await paneView.browserView.columnsView.waitForPendingColumnLoads()
         #expect(paneView.browserView.columnsView.columnEntryNames.count == 2)
 
         controller.navigate(to: folderB)
+        await controller.waitForPendingDirectoryLoads()
         #expect(paneView.browserView.columnsView.columnEntryNames.count == 1)
         #expect(Set(paneView.browserView.columnsView.columnEntryNames[0]) == Set(["SubB", "b_file.txt"]))
 
         // Re-navigating to folderB after expanding SubB collapses back to 1 column
         paneView.browserView.selectURLs([subB])
+        await paneView.browserView.columnsView.waitForPendingColumnLoads()
         #expect(paneView.browserView.columnsView.columnEntryNames.count == 2)
         controller.navigate(to: folderB)
+        await controller.waitForPendingDirectoryLoads()
         #expect(paneView.browserView.columnsView.columnEntryNames.count == 1)
         #expect(paneView.browserView.columnsView.selectedEntries.isEmpty)
     }

@@ -8,6 +8,8 @@ public final class DirectoryWatcher {
         private let lock = NSLock()
         private var source: DispatchSourceFileSystemObject?
         private var debounceWork: DispatchWorkItem?
+        private var rearmWork: DispatchWorkItem?
+        private var watchedPath: String?
         private var generation: UInt64 = 0
 
         var hasActiveSource: Bool {
@@ -18,9 +20,16 @@ public final class DirectoryWatcher {
             lock.withLock { generation }
         }
 
-        func installSource(_ newSource: DispatchSourceFileSystemObject) -> UInt64 {
+        func matches(generation expectedGeneration: UInt64, watchedPath expectedPath: String) -> Bool {
+            lock.withLock {
+                generation == expectedGeneration && watchedPath == expectedPath
+            }
+        }
+
+        func installSource(_ newSource: DispatchSourceFileSystemObject, watchedPath path: String) -> UInt64 {
             lock.withLock {
                 source = newSource
+                watchedPath = path
                 return generation
             }
         }
@@ -36,21 +45,37 @@ public final class DirectoryWatcher {
             return accepted
         }
 
+        func replaceRearmWork(_ work: DispatchWorkItem, expectedGeneration: UInt64) -> Bool {
+            let (accepted, previous): (Bool, DispatchWorkItem?) = lock.withLock {
+                guard generation == expectedGeneration else { return (false, nil) }
+                let old = rearmWork
+                rearmWork = work
+                return (true, old)
+            }
+            previous?.cancel()
+            return accepted
+        }
+
         func cancelAndBumpGeneration() {
-            let (oldWork, oldSource): (DispatchWorkItem?, DispatchSourceFileSystemObject?) = lock.withLock {
+            let (oldDebounce, oldRearm, oldSource): (DispatchWorkItem?, DispatchWorkItem?, DispatchSourceFileSystemObject?) = lock.withLock {
                 generation &+= 1
-                let w = debounceWork
+                let d = debounceWork
+                let r = rearmWork
                 let s = source
                 debounceWork = nil
+                rearmWork = nil
                 source = nil
-                return (w, s)
+                watchedPath = nil
+                return (d, r, s)
             }
-            oldWork?.cancel()
+            oldDebounce?.cancel()
+            oldRearm?.cancel()
             oldSource?.cancel()
         }
     }
 
     private let state = RuntimeState()
+    private let queue = DispatchQueue(label: "com.gotoo.directory-watcher", qos: .utility)
     private(set) var watchedURL: URL?
 
     public var isWatching: Bool { state.hasActiveSource }
@@ -73,20 +98,47 @@ public final class DirectoryWatcher {
         guard descriptor >= 0 else { return }
 
         watchedURL = url
+        let targetURL = url
+        let targetPath = url.standardizedFileURL.path
 
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: descriptor,
             eventMask: [.write, .delete, .rename, .extend, .attrib],
-            queue: DispatchQueue.main
+            queue: queue
         )
-        let token = state.installSource(src)
+        let token = state.installSource(src, watchedPath: targetPath)
+        let runtimeState = state
+        let watcherQueue = queue
         src.setEventHandler { [weak self, weak src] in
-            guard let self, self.state.currentGeneration == token else { return }
+            guard runtimeState.currentGeneration == token else { return }
             let flags = src?.data ?? []
             if flags.contains(.delete) || flags.contains(.rename) {
-                self.rearmAfterRecreate(expectedGeneration: token)
+                let rearmItem = DispatchWorkItem { [weak self] in
+                    guard runtimeState.matches(generation: token, watchedPath: targetPath) else { return }
+                    if FileManager.default.fileExists(atPath: targetURL.path) {
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.state.matches(generation: token, watchedPath: targetPath),
+                                  self.watchedURL?.standardizedFileURL.path == targetPath else { return }
+                            self.stop()
+                            self.watch(url: targetURL)
+                        }
+                    }
+                }
+                if runtimeState.replaceRearmWork(rearmItem, expectedGeneration: token) {
+                    watcherQueue.asyncAfter(deadline: .now() + 0.25, execute: rearmItem)
+                }
             }
-            self.scheduleNotification(expectedGeneration: token)
+            let debounceItem = DispatchWorkItem { [weak self] in
+                guard runtimeState.currentGeneration == token else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.state.currentGeneration == token else { return }
+                    self.onChange?()
+                }
+            }
+            if runtimeState.replaceDebounceWork(debounceItem, expectedGeneration: token) {
+                watcherQueue.asyncAfter(deadline: .now() + 0.18, execute: debounceItem)
+            }
         }
         src.setCancelHandler { [descriptor] in
             close(descriptor)
@@ -97,27 +149,5 @@ public final class DirectoryWatcher {
     public func stop() {
         watchedURL = nil
         state.cancelAndBumpGeneration()
-    }
-
-    private func rearmAfterRecreate(expectedGeneration: UInt64) {
-        guard let targetURL = watchedURL else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self,
-                  self.state.currentGeneration == expectedGeneration,
-                  self.watchedURL?.standardizedFileURL.path == targetURL.standardizedFileURL.path else { return }
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                self.stop()
-                self.watch(url: targetURL)
-            }
-        }
-    }
-
-    private func scheduleNotification(expectedGeneration: UInt64) {
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.state.currentGeneration == expectedGeneration else { return }
-            self.onChange?()
-        }
-        guard state.replaceDebounceWork(work, expectedGeneration: expectedGeneration) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 }
