@@ -335,7 +335,6 @@ private enum VerticallyCenteredCellGeometry {
         cell.usesSingleLineMode = false
         cell.wraps = false
         cell.isScrollable = true
-        cell.lineBreakMode = .byTruncatingTail
     }
 
     static func shiftedRect(
@@ -359,6 +358,12 @@ private enum VerticallyCenteredCellGeometry {
         let base = (controlView as? NSTextField)?.cell?.drawingRect(forBounds: controlView.bounds) ?? controlView.bounds
         let target = shiftedRect(for: base, font: font, lineHeight: lineHeight, forEditor: true)
         guard let clip = tv.superview as? NSClipView else { return }
+        tv.isHorizontallyResizable = true
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.containerSize = NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude)
+        if tv.maxSize.width < 10_000_000 {
+            tv.maxSize = NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude)
+        }
         // Keep AppKit's healthy field editor halo/bounds intact when tv's visual origin already matches target.
         let visualOriginY = clip.frame.origin.y + (tv.frame.origin.y - clip.bounds.origin.y)
         let widthOK = tv.frame.width >= target.width - 1.0 && clip.frame.width >= target.width - 0.5
@@ -366,7 +371,7 @@ private enum VerticallyCenteredCellGeometry {
             return
         }
         tv.textContainerInset = .zero
-        if abs(clip.frame.origin.y - target.origin.y) > 0.25 || abs(clip.frame.height - target.height) > 0.25 || abs(clip.frame.width - target.width) > 0.5 {
+        if abs(clip.frame.origin.x - target.origin.x) > 0.25 || abs(clip.frame.origin.y - target.origin.y) > 0.25 || abs(clip.frame.height - target.height) > 0.25 || abs(clip.frame.width - target.width) > 0.5 {
             clip.frame = target
         }
         let resetX: CGFloat = tv.frame.width <= clip.bounds.width + 1 ? 0 : clip.bounds.origin.x
@@ -400,8 +405,22 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
         VerticallyCenteredCellGeometry.configureDefaults(on: self)
     }
 
-    private func lineHeight(forWidth width: CGFloat) -> CGFloat {
-        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
+    fileprivate func lineHeight(forWidth width: CGFloat) -> CGFloat {
+        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: CGFloat(100_000), height: .greatestFiniteMagnitude)).height)
+    }
+
+    public static func recenterActiveFieldEditor(in textField: NSTextField) {
+        guard textField.bounds.height > 2,
+              let editor = textField.currentEditor() else { return }
+        let lh: CGFloat
+        if let vCell = textField.cell as? VerticallyCenteredTextFieldCell {
+            lh = vCell.lineHeight(forWidth: 100_000)
+        } else if let sCell = textField.cell as? VerticallyCenteredSecureTextFieldCell {
+            lh = sCell.lineHeight(forWidth: 100_000)
+        } else {
+            lh = ceil(textField.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: CGFloat(100_000), height: .greatestFiniteMagnitude)).height ?? 16)
+        }
+        VerticallyCenteredCellGeometry.alignFieldEditor(editor, in: textField, font: textField.font, lineHeight: lh)
     }
 
     public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
@@ -486,8 +505,8 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
         VerticallyCenteredCellGeometry.configureDefaults(on: self)
     }
 
-    private func lineHeight(forWidth width: CGFloat) -> CGFloat {
-        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)).height)
+    fileprivate func lineHeight(forWidth width: CGFloat) -> CGFloat {
+        ceil(super.cellSize(forBounds: NSRect(x: 0, y: 0, width: CGFloat(100_000), height: .greatestFiniteMagnitude)).height)
     }
 
     public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
@@ -3309,10 +3328,7 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     }
 
     private func recenterActiveFieldEditorIfNeeded() {
-        guard bounds.height > 2,
-              let editor = textField.currentEditor() else { return }
-        let lh = ceil(textField.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, textField.bounds.width), height: .greatestFiniteMagnitude)).height ?? 16)
-        VerticallyCenteredCellGeometry.alignFieldEditor(editor, in: textField, font: textField.font, lineHeight: lh)
+        VerticallyCenteredTextFieldCell.recenterActiveFieldEditor(in: textField)
     }
 
     public func applyTheme() {

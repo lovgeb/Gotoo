@@ -3101,4 +3101,501 @@ struct ComprehensiveOptimizationTests {
             #expect(abs(focusedGlyphSpan.midY - baseTxtSpan.midY) <= 1.0, "Focused live glyph midY=\(focusedGlyphSpan.midY) vs baseline=\(baseTxtSpan.midY) | afterSpan=\(afterSpan.midY)")
         }
     }
+
+    @MainActor
+    @Test("SidebarView expanded filter maintains @2x optical centering across focus, typing, resize, and serif CJK fonts")
+    func sidebarExpandedFilterRetina2xOpticalCentering() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origFilter = state.sidebarFilter
+        defer {
+            state.sidebarFilter = origFilter
+            state.replaceSettings(origSettings)
+        }
+
+        func makeExact2xRep(for view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func inkSpan2x(
+            in rep: NSBitmapImageRep,
+            xMinPt: CGFloat,
+            xMaxPt: CGFloat,
+            yMinPt: CGFloat,
+            yMaxPt: CGFloat,
+            bgPt: NSPoint,
+            threshold: Int = 20
+        ) throws -> (minY: Double, maxY: Double, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var loY = Int.max
+            var hiY = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > threshold && data[off + 3] > 50 {
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+            }
+            #expect(loY <= hiY, "Expected visible ink in range x=[\(xMinPt),\(xMaxPt)] y=[\(yMinPt),\(yMaxPt)]")
+            return (Double(loY), Double(hiY), Double(loY + hiY) / 2.0)
+        }
+
+        var fontFamilies = [""]
+        for candidate in ["PingFang SC", "Songti SC"] where SystemFontCatalog.isFamilyInstalled(candidate) {
+            fontFamilies.append(candidate)
+        }
+
+        let sampleNodes = [
+            SidebarNode(
+                id: "sec-fav",
+                kind: .section,
+                title: "个人收藏",
+                children: [
+                    SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: "/Users/test/Desktop"),
+                    SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: "/Users/test/Documents"),
+                ]
+            )
+        ]
+
+        for family in fontFamilies {
+            state.sidebarFilter = ""
+            state.applyTheme(preset: .classic, appearance: .light)
+            state.applyUIFontFamily(family)
+
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 320, height: 360),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.appearance = state.resolvedTheme.appearance
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 360))
+            win.contentView = host
+            let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 360))
+            sidebar.setNodes(sampleNodes)
+            host.addSubview(sidebar)
+            sidebar.layoutSubtreeIfNeeded()
+
+            sidebar.openFilterFromTriggerForTesting()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+            sidebar.layoutSubtreeIfNeeded()
+
+            #expect(sidebar.isFilterBarVisibleForTesting == true)
+            #expect(sidebar.isFilterFocusedForTesting == true)
+
+            let container = sidebar.filterContainerForTesting
+            let field = sidebar.filterFieldForTesting
+            #expect(container.bounds.height == 24)
+            #expect(field.cell?.isScrollable == true)
+            #expect(field.cell?.wraps == false)
+            if let editor = field.currentEditor() as? NSTextView,
+               let clip = editor.superview as? NSClipView {
+                #expect(clip.frame.origin.y > 0.5, "Field editor clipView hugged top edge (font=\(family)): y=\(clip.frame.origin.y)")
+            }
+
+            func verifyAlignment(label: String, thresholdText: Int) throws {
+                #expect(container.isHidden == false, "[\(family) \(label)] filterContainer hidden unexpectedly")
+                let rep = try makeExact2xRep(for: container)
+                let iconFrame = sidebar.filterIconForTesting.frame
+                let clearFrame = sidebar.filterClearButtonForTesting.frame
+                let fieldFrame = field.frame
+                let bgSample = NSPoint(x: fieldFrame.maxX - 4, y: container.bounds.midY)
+
+                let iconSpan = try inkSpan2x(
+                    in: rep,
+                    xMinPt: iconFrame.minX + 1,
+                    xMaxPt: iconFrame.maxX - 1,
+                    yMinPt: 2,
+                    yMaxPt: container.bounds.height - 2,
+                    bgPt: bgSample,
+                    threshold: 18
+                )
+                let clearSpan = try inkSpan2x(
+                    in: rep,
+                    xMinPt: clearFrame.minX + 1,
+                    xMaxPt: clearFrame.maxX - 1,
+                    yMinPt: 2,
+                    yMaxPt: container.bounds.height - 2,
+                    bgPt: bgSample,
+                    threshold: 18
+                )
+                let textSpan = try inkSpan2x(
+                    in: rep,
+                    xMinPt: fieldFrame.minX + 1,
+                    xMaxPt: fieldFrame.minX + min(90, fieldFrame.width - 8),
+                    yMinPt: 2,
+                    yMaxPt: container.bounds.height - 2,
+                    bgPt: bgSample,
+                    threshold: thresholdText
+                )
+                let heightPx = textSpan.maxY - textSpan.minY
+                #expect(heightPx <= 30.0, "[\(family) \(label)] unexpected multi-line heightPx=\(heightPx)")
+                #expect(abs(textSpan.midY - iconSpan.midY) <= 1.5, "[\(family) \(label)] text midY=\(textSpan.midY) vs icon midY=\(iconSpan.midY)")
+                #expect(abs(textSpan.midY - clearSpan.midY) <= 1.5, "[\(family) \(label)] text midY=\(textSpan.midY) vs clear midY=\(clearSpan.midY)")
+            }
+
+            try verifyAlignment(label: "focused-empty-224", thresholdText: 18)
+
+            // Resize while focused (224 -> 184 -> 264) and verify no collapse or top-hug drift
+            for width in [CGFloat(184), CGFloat(264)] {
+                sidebar.frame = NSRect(x: 0, y: 0, width: width, height: 360)
+                sidebar.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+                sidebar.layoutSubtreeIfNeeded()
+                #expect(sidebar.isFilterBarVisibleForTesting == true)
+                #expect(sidebar.isFilterFocusedForTesting == true)
+                if let editor = field.currentEditor() as? NSTextView,
+                   let clip = editor.superview as? NSClipView {
+                    #expect(clip.frame.origin.y > 0.5, "[\(family) w=\(width)] clipView drifted: y=\(clip.frame.origin.y)")
+                }
+                try verifyAlignment(label: "resized-\(Int(width))", thresholdText: 18)
+            }
+
+            // Type query and check live typed glyph optical alignment
+            if let editor = field.currentEditor() as? NSTextView {
+                editor.insertText("文档Hg", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                sidebar.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+                try verifyAlignment(label: "typed-focused", thresholdText: 35)
+            }
+
+            win.makeFirstResponder(nil)
+            sidebar.layoutSubtreeIfNeeded()
+            try verifyAlignment(label: "typed-unfocused", thresholdText: 35)
+        }
+    }
+
+    @MainActor
+    @Test("SidebarView expanded filter UX handles focus ring, clear vs collapse, blur auto-collapse, keyboard nav, count badge, and empty state")
+    func sidebarExpandedFilterUXWorkflow() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origFilter = state.sidebarFilter
+        defer {
+            state.sidebarFilter = origFilter
+            state.replaceSettings(origSettings)
+        }
+
+        state.sidebarFilter = ""
+        state.applyTheme(preset: .classic, appearance: .light)
+
+        // Ensure English favorite path matching works in AppState
+        state.sidebarFilter = "Downloads"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-downloads" }))
+        state.sidebarFilter = ""
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 260, height: 380),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 224, height: 380))
+        let obsID = state.observe(.sidebar, fireImmediately: true) {
+            sidebar.setNodes(state.sidebarNodes)
+        }
+        defer { state.removeObserver(obsID) }
+
+        var activatedNodes: [SidebarNode] = []
+        sidebar.onSelectNode = { node in
+            activatedNodes.append(node)
+        }
+
+        win.contentView = sidebar
+        sidebar.layoutSubtreeIfNeeded()
+
+        // 1. Open bar -> focused immediately even while empty
+        sidebar.openFilterFromTriggerForTesting()
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isFilterBarVisibleForTesting == true)
+        #expect(sidebar.isFilterFocusedForTesting == true)
+        #expect(sidebar.filterContainerForTesting.isHidden == false)
+        #expect(sidebar.filterEmptyStateViewForTesting.isHidden == true)
+
+        // 2. Blurring an empty bar collapses back to trigger icon
+        win.makeFirstResponder(nil)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isFilterBarVisibleForTesting == false)
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+
+        // 3. Typing updates count badge and keeps bar visible on blur
+        sidebar.openFilterFromTriggerForTesting()
+        let field = sidebar.filterFieldForTesting
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.insertText("文稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "文稿")
+        #expect(sidebar.filterCountLabelForTesting.isHidden == false)
+        #expect(sidebar.filterCountLabelForTesting.stringValue == "1")
+
+        win.makeFirstResponder(nil)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isFilterFocusedForTesting == false)
+        #expect(sidebar.filterContainerForTesting.isHidden == false)
+
+        // 4. Re-focusing and clicking clear button clears query without collapsing; second click collapses
+        win.makeFirstResponder(field)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isFilterFocusedForTesting == true)
+        let clearBtn = sidebar.filterClearButtonForTesting as? SidebarFilterClearButton
+        #expect(clearBtn != nil)
+        _ = clearBtn?.accessibilityPerformPress()
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "")
+        #expect(sidebar.filterContainerForTesting.isHidden == false)
+        #expect(sidebar.isFilterFocusedForTesting == true)
+        #expect(sidebar.filterCountLabelForTesting.isHidden == true)
+
+        _ = clearBtn?.accessibilityPerformPress()
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isFilterBarVisibleForTesting == false)
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+
+        // 5. Zero matches shows empty state view; Esc clears & collapses
+        sidebar.openFilterFromTriggerForTesting()
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.insertText("zzzz_no_match", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.filterCountLabelForTesting.stringValue == "0")
+        #expect(sidebar.filterEmptyStateViewForTesting.isHidden == false)
+
+        if let editor = field.currentEditor() as? NSTextView {
+            let handled = sidebar.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+            #expect(handled == true)
+        }
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "")
+        #expect(sidebar.filterEmptyStateViewForTesting.isHidden == true)
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+
+        // 6. Down arrow transfers focus to outline; Return activates first match
+        sidebar.openFilterFromTriggerForTesting()
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.insertText("桌面", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            sidebar.layoutSubtreeIfNeeded()
+            let downHandled = sidebar.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
+            #expect(downHandled == true)
+        }
+        #expect(win.firstResponder === sidebar.outlineView)
+        #expect(sidebar.outlineView.selectedRow >= 0)
+
+        win.makeFirstResponder(field)
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.selectedRange = NSRange(location: 0, length: editor.string.utf16.count)
+            editor.insertText("下载", replacementRange: editor.selectedRange)
+            sidebar.layoutSubtreeIfNeeded()
+            let enterHandled = sidebar.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+            #expect(enterHandled == true)
+        }
+        #expect(activatedNodes.last?.id == "loc-downloads")
+    }
+
+    @MainActor
+    @Test("SidebarView compact rail filter uses floating popover with @2x centered input, keyboard activation, active pair, and mode transitions")
+    func sidebarCompactRailFilterPopoverAndTransitions() throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origFilter = state.sidebarFilter
+        defer {
+            state.sidebarFilter = origFilter
+            state.replaceSettings(origSettings)
+        }
+
+        state.sidebarFilter = ""
+        state.applyTheme(preset: .classic, appearance: .light)
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 320, height: 380),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.appearance = state.resolvedTheme.appearance
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 380))
+        win.contentView = host
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 380))
+        sidebar.setCompactRail(true)
+        let obsID = state.observe(.sidebar, fireImmediately: true) {
+            sidebar.setNodes(state.sidebarNodes)
+        }
+        defer { state.removeObserver(obsID) }
+
+        var activatedNodes: [SidebarNode] = []
+        sidebar.onSelectNode = { node in
+            activatedNodes.append(node)
+        }
+
+        host.addSubview(sidebar)
+        sidebar.layoutSubtreeIfNeeded()
+
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == true)
+        let triggerBtn = try #require(sidebar.subviews.compactMap { $0 as? GotooPillButton }.first)
+        #expect(triggerBtn.isHidden == false)
+
+        // 1. Triggering filter in 62pt compact rail opens floating popover instead of squeezing input
+        sidebar.openFilterFromTriggerForTesting()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+        #expect(sidebar.isCompactFilterPopoverShownForTesting == true)
+
+        let popover = try #require(sidebar.compactFilterPopoverForTesting)
+        defer { popover.closePopover() }
+        #expect(popover.panelFrame.width >= 240)
+        let popField = popover.filterFieldForTesting
+        #expect(popField.cell?.isScrollable == true)
+        #expect(popField.cell?.wraps == false)
+        if let editor = popField.currentEditor() as? NSTextView,
+           let clip = editor.superview as? NSClipView {
+            #expect(clip.frame.origin.y > 0.5, "Popover field editor hugged top edge: y=\(clip.frame.origin.y)")
+        }
+
+        // Verify @2x optical centering inside compact popover search container
+        let popSearchBox = popover.searchInputContainerForTesting
+        let popRep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(2, Int(ceil(popSearchBox.bounds.width * 2))),
+            pixelsHigh: max(2, Int(ceil(popSearchBox.bounds.height * 2))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        popRep.size = popSearchBox.bounds.size
+        popSearchBox.cacheDisplay(in: popSearchBox.bounds, to: popRep)
+        if let data = popRep.bitmapData {
+            let bpr = popRep.bytesPerRow
+            let spp = popRep.samplesPerPixel
+            let bgOff = Int(popSearchBox.bounds.midY * 2) * bpr + Int((popField.frame.maxX - 4) * 2) * spp
+            let bgR = Int(data[bgOff]), bgG = Int(data[bgOff + 1]), bgB = Int(data[bgOff + 2])
+            var loY = Int.max, hiY = Int.min
+            for x in Int(popField.frame.minX * 2)...Int(min(popField.frame.maxX - 6, popField.frame.minX + 90) * 2) {
+                for y in 4..<(popRep.pixelsHigh - 4) {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > 18 && data[off + 3] > 50 {
+                        loY = min(loY, y); hiY = max(hiY, y)
+                    }
+                }
+            }
+            #expect(loY <= hiY)
+            let midY = Double(loY + hiY) / 2.0
+            let boxCenterPx = Double(popSearchBox.bounds.height)
+            #expect(abs(midY - boxCenterPx) <= 2.5, "Popover placeholder midY=\(midY) vs boxCenter=\(boxCenterPx)")
+            #expect((hiY - loY) <= 30, "Popover placeholder wrapped unexpectedly: heightPx=\(hiY - loY)")
+        }
+
+        // 2. Typing in popover updates AppState, compact footer pair, and keyboard selection activates node
+        if let editor = popField.currentEditor() as? NSTextView {
+            editor.insertText("文稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "文稿")
+        #expect(popover.displayedNodeCount >= 1)
+        #expect(triggerBtn.isToggledOn == true)
+        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == false)
+        #expect(sidebar.compactFilterClearButtonForTesting.frame.maxX <= DesignTokens.sidebarCompactRailWidth)
+        #expect(!triggerBtn.frame.intersects(sidebar.compactFilterClearButtonForTesting.frame))
+
+        if let editor = popField.currentEditor() as? NSTextView {
+            _ = popover.control(popField, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
+            _ = popover.control(popField, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        }
+        #expect(activatedNodes.last?.id == "loc-docs")
+        #expect(sidebar.isCompactFilterPopoverShownForTesting == false)
+        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == false)
+
+        // 3. Compact clear button clears filter in one click
+        let compactClear = sidebar.compactFilterClearButtonForTesting as? SidebarFilterClearButton
+        _ = compactClear?.accessibilityPerformPress()
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "")
+        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == true)
+
+        // 4. Compact popover Esc clears & closes
+        sidebar.openFilterFromTriggerForTesting()
+        if let editor = popField.currentEditor() as? NSTextView {
+            editor.insertText("下载", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            #expect(state.sidebarFilter == "下载")
+            _ = popover.control(popField, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        }
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "")
+        #expect(sidebar.isCompactFilterPopoverShownForTesting == false)
+
+        // 5. Mode transitions:
+        // Compact (popover open with query) -> Expanded transfers query & focus to inline bar
+        sidebar.openFilterFromTriggerForTesting()
+        if let editor = popField.currentEditor() as? NSTextView {
+            editor.insertText("桌面", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        #expect(sidebar.isCompactFilterPopoverShownForTesting == true)
+        sidebar.frame = NSRect(x: 0, y: 0, width: 224, height: 380)
+        sidebar.setCompactRail(false)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isCompactFilterPopoverShownForTesting == false)
+        #expect(sidebar.filterContainerForTesting.isHidden == false)
+        #expect(sidebar.filterFieldForTesting.stringValue == "桌面")
+        #expect(sidebar.isFilterFocusedForTesting == true)
+
+        // Expanded (active query) -> Compact preserves query and shows compact active pair
+        sidebar.frame = NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 380)
+        sidebar.setCompactRail(true)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(state.sidebarFilter == "桌面")
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == false)
+
+        // Expanded (empty open) -> Compact collapses cleanly
+        _ = compactClear?.accessibilityPerformPress()
+        sidebar.frame = NSRect(x: 0, y: 0, width: 224, height: 380)
+        sidebar.setCompactRail(false)
+        sidebar.openFilterFromTriggerForTesting()
+        #expect(sidebar.isFilterBarVisibleForTesting == true)
+        sidebar.frame = NSRect(x: 0, y: 0, width: DesignTokens.sidebarCompactRailWidth, height: 380)
+        sidebar.setCompactRail(true)
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.isFilterBarVisibleForTesting == false)
+        #expect(sidebar.filterContainerForTesting.isHidden == true)
+        #expect(sidebar.compactFilterClearButtonForTesting.isHidden == true)
+    }
 }

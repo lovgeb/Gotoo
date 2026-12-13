@@ -53,19 +53,41 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     )
     private let filterContainer = BackgroundView(frame: .zero)
     private let filterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease", pointSize: 10.5, weight: .medium)
-    private let filterField = NSTextField(frame: .zero)
-    private let filterClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除筛选")
+    private let filterField = SidebarFilterTextField(frame: .zero)
+    private let filterCountLabel = GotooCenteredLabel(
+        string: "",
+        font: DesignTokens.fontMonoDigits(10, weight: .medium),
+        alignment: .right
+    )
+    private let filterClearBtn = SidebarFilterClearButton(
+        symbol: "xmark",
+        pointSize: 9.5,
+        weight: .semibold,
+        tooltip: "关闭筛选 (Esc)"
+    )
+    private let compactFilterClearBtn = SidebarFilterClearButton(
+        symbol: "xmark.circle.fill",
+        pointSize: 10.5,
+        weight: .medium,
+        tooltip: "清除筛选"
+    )
+    private let filterEmptyStateView = SidebarFilterEmptyStateView(frame: .zero)
+    private var compactFilterPopover: SidebarCompactFilterPopoverController?
     private let scrollView = GotooScrollView(frame: .zero)
     private let outline = SidebarOutlineView(frame: .zero)
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
 
     private var nodes: [SidebarNode] = []
+    private var nodesFilterQuery: String = ""
     private var selectedPath: String?
     private var isSuppressingSelectionCallback = false
     private var isApplyingExpandState = false
     private var hasTemporaryFocusSelection = false
     private var isFilterVisible = false
     private var isFilterFocused = false
+    private var lastPlaceholderText: String?
+    private var lastPlaceholderFont: NSFont?
+    private var lastPlaceholderColor: NSColor?
     private var collapsedSectionIDs: Set<String> = ["sec-tag"]
     private var hoverExpandedSectionID: String?
     private var pendingHoverExpandSectionID: String?
@@ -77,6 +99,23 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public private(set) var isWindowActive: Bool = true
     public private(set) var typographyTier: TypographyTier = .standard
 
+    // MARK: - Testing Accessors
+    internal var isFilterBarVisibleForTesting: Bool { isFilterVisible }
+    internal var isFilterFocusedForTesting: Bool { isFilterFocused }
+    internal var filterContainerForTesting: NSView { filterContainer }
+    internal var filterFieldForTesting: NSTextField { filterField }
+    internal var filterIconForTesting: NSView { filterIcon }
+    internal var filterClearButtonForTesting: NSView { filterClearBtn }
+    internal var filterCountLabelForTesting: GotooCenteredLabel { filterCountLabel }
+    internal var filterEmptyStateViewForTesting: NSView { filterEmptyStateView }
+    internal var compactFilterClearButtonForTesting: NSView { compactFilterClearBtn }
+    internal var compactFilterPopoverForTesting: SidebarCompactFilterPopoverController? { compactFilterPopover }
+    internal var isCompactFilterPopoverShownForTesting: Bool { compactFilterPopover?.isShown == true }
+
+    internal func openFilterFromTriggerForTesting() {
+        filterTriggerClicked()
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
@@ -84,6 +123,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         filterTriggerBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
         filterTriggerBtn.needsDisplay = true
         filterField.font = scale.controlFont
+        filterCountLabel.font = scale.microMonoFont
+        filterEmptyStateView.setTypographyTier(tier)
+        compactFilterPopover?.setTypographyTier(tier)
         applyTheme()
     }
 
@@ -134,28 +176,33 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         filterTriggerBtn.target = self
         filterTriggerBtn.action = #selector(filterTriggerClicked)
 
-        filterContainer.cornerRadius = 6
+        filterContainer.cornerRadius = 7
         filterContainer.borderWidth = DesignTokens.strokeHairline
         filterContainer.isHidden = true
 
-        filterField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        filterField.isEditable = true
-        filterField.isSelectable = true
-        filterField.isBordered = false
-        filterField.drawsBackground = false
-        filterField.focusRingType = .none
-        filterField.cell?.usesSingleLineMode = true
-        filterField.cell?.lineBreakMode = .byTruncatingTail
-        filterField.font = DesignTokens.fontSmall(11.5)
-        filterField.placeholderString = "筛选位置、工作区、标签…"
+        filterField.font = DesignTokens.typography(for: typographyTier).controlFont
         filterField.delegate = self
-
-        filterClearBtn.symbolPointSize = 11
-        filterClearBtn.onClick = { [weak self] in
-            self?.clearAndCollapseFilter()
+        filterField.onFocusChanged = { [weak self] focused in
+            self?.handleFilterFieldFocusChanged(focused)
         }
-        for v: NSView in [filterIcon, filterField, filterClearBtn] {
+
+        filterCountLabel.isHidden = true
+
+        filterClearBtn.onClick = { [weak self] in
+            self?.handleInlineFilterClearClicked()
+        }
+        for v: NSView in [filterIcon, filterField, filterCountLabel, filterClearBtn] {
             filterContainer.addSubview(v)
+        }
+
+        compactFilterClearBtn.isHidden = true
+        compactFilterClearBtn.onClick = { [weak self] in
+            self?.clearCompactFilter()
+        }
+
+        filterEmptyStateView.isHidden = true
+        filterEmptyStateView.onClearFilter = { [weak self] in
+            self?.clearAndCollapseFilter()
         }
 
         outline.style = .plain
@@ -184,13 +231,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             self?.handleCompactHoverExited()
         }
         outline.onReselectNode = { [weak self] node in
-            guard let self else { return }
-            self.selectedPath = node.path
-            if let onSelectNode = self.onSelectNode {
-                onSelectNode(node)
-            } else if node.kind == .cloudAccount, let accID = node.cloudAccountID {
-                self.onSelectCloudAccount?(accID)
-            }
+            self?.activateNode(node)
         }
         outline.onActivateEmptySection = { [weak self] node in
             guard let self else { return }
@@ -224,13 +265,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             guard row >= 0,
                   let node = self.outline.item(atRow: row) as? SidebarNode,
                   node.isSelectable else { return }
-            self.hasTemporaryFocusSelection = false
-            self.selectedPath = node.path
-            if let onSelectNode = self.onSelectNode {
-                onSelectNode(node)
-            } else if node.kind == .cloudAccount, let accID = node.cloudAccountID {
-                self.onSelectCloudAccount?(accID)
-            }
+            self.activateNode(node)
         }
         outline.registerForDraggedTypes([.fileURL])
         outline.menu = NSMenu()
@@ -266,36 +301,278 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         )
 
         bottomFadeScrim.isHidden = true
-        for v: NSView in [scrollView, bottomFadeScrim, filterTriggerBtn, filterContainer] {
+        for v: NSView in [scrollView, filterEmptyStateView, bottomFadeScrim, filterTriggerBtn, compactFilterClearBtn, filterContainer] {
             addSubview(v)
         }
         applyTheme()
     }
 
+    private func activateNode(_ node: SidebarNode) {
+        guard node.isSelectable else { return }
+        hasTemporaryFocusSelection = false
+        selectedPath = node.path
+        if let onSelectNode {
+            onSelectNode(node)
+        } else if node.kind == .cloudAccount, let accID = node.cloudAccountID {
+            onSelectCloudAccount?(accID)
+        }
+    }
+
+    private var activeFilterQuery: String {
+        if filterField.currentEditor() != nil {
+            return filterField.stringValue
+        }
+        return AppState.shared.sidebarFilter
+    }
+
+    private func matchedSelectableCount() -> Int {
+        let q = activeFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldFilterLocally = !q.isEmpty && (nodesFilterQuery != activeFilterQuery)
+        var count = 0
+        for section in nodes {
+            if section.kind == .section {
+                for child in section.children where child.isSelectable {
+                    if !shouldFilterLocally || Self.nodeMatchesQuery(child, query: q) {
+                        count += 1
+                    }
+                }
+            } else if section.isSelectable {
+                if !shouldFilterLocally || Self.nodeMatchesQuery(section, query: q) {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    private static func nodeMatchesQuery(_ node: SidebarNode, query: String) -> Bool {
+        if node.title.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if let sub = node.subtitle, sub.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        if let path = node.path {
+            let last = URL(fileURLWithPath: path).lastPathComponent
+            if !last.isEmpty && last.localizedCaseInsensitiveContains(query) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private var usesCompactFilterChrome: Bool {
+        isCompactRail || (bounds.width > 0 && bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold)
+    }
+
     @objc private func filterTriggerClicked() {
-        openFilterBar()
+        if usesCompactFilterChrome {
+            if compactFilterPopover?.isShown == true {
+                compactFilterPopover?.closePopover()
+                return
+            }
+            if compactFilterPopover?.recentlyDismissed == true {
+                return
+            }
+            openCompactFilterPopover()
+        } else {
+            openFilterBar()
+        }
     }
 
     private func openFilterBar() {
+        guard !usesCompactFilterChrome else {
+            openCompactFilterPopover()
+            return
+        }
         isFilterVisible = true
         filterTriggerBtn.isHidden = true
         filterContainer.isHidden = false
+        refreshFilterUIState()
         needsLayout = true
         layoutSubtreeIfNeeded()
         window?.makeFirstResponder(filterField)
-        filterField.selectText(nil)
+        if !filterField.stringValue.isEmpty, let editor = filterField.currentEditor() as? NSTextView {
+            editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
+        }
+        filterField.recenterEditorIfNeeded()
+    }
+
+    private func ensureCompactFilterPopover() -> SidebarCompactFilterPopoverController {
+        if let existing = compactFilterPopover {
+            return existing
+        }
+        let pop = SidebarCompactFilterPopoverController()
+        pop.setTypographyTier(typographyTier)
+        pop.onQueryChanged = { [weak self] q in
+            guard let self else { return }
+            self.filterField.stringValue = q
+            AppState.shared.sidebarFilter = q
+            self.refreshFilterUIState()
+            self.needsLayout = true
+        }
+        pop.onSelectNode = { [weak self] node in
+            guard let self else { return }
+            let row = self.outline.row(forItem: node)
+            if row >= 0 {
+                self.isSuppressingSelectionCallback = true
+                self.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                self.isSuppressingSelectionCallback = false
+                self.outline.scrollRowToVisible(row)
+                self.refreshRowSelectionAppearance()
+            } else if let path = node.path {
+                self.highlightMatching(path: path)
+            }
+            self.activateNode(node)
+        }
+        pop.onClearFilter = { [weak self] in
+            self?.clearCompactFilter(closePopover: false)
+        }
+        pop.onPopoverClosed = { [weak self] in
+            guard let self else { return }
+            self.refreshFilterUIState()
+            self.needsLayout = true
+        }
+        compactFilterPopover = pop
+        return pop
+    }
+
+    private func openCompactFilterPopover() {
+        let pop = ensureCompactFilterPopover()
+        pop.setTypographyTier(typographyTier)
+        let query = AppState.shared.sidebarFilter
+        if filterField.stringValue != query {
+            filterField.stringValue = query
+        }
+        let sidebarFrameInWindow = convert(bounds, to: nil)
+        pop.present(
+            from: filterTriggerBtn,
+            sidebarFrameInWindow: sidebarFrameInWindow,
+            sections: nodes,
+            query: query,
+            filterLocally: nodesFilterQuery != query
+        )
+        refreshFilterUIState()
+        needsLayout = true
+    }
+
+    private func handleInlineFilterClearClicked() {
+        if hasActiveFilter && isFilterFocused {
+            filterField.stringValue = ""
+            AppState.shared.sidebarFilter = ""
+            refreshFilterUIState()
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            if window?.firstResponder !== filterField.currentEditor() {
+                window?.makeFirstResponder(filterField)
+            }
+            filterField.recenterEditorIfNeeded()
+        } else {
+            clearAndCollapseFilter()
+        }
+    }
+
+    private func clearCompactFilter(closePopover: Bool = true) {
+        if !filterField.stringValue.isEmpty {
+            filterField.stringValue = ""
+        }
+        if !AppState.shared.sidebarFilter.isEmpty {
+            AppState.shared.sidebarFilter = ""
+        }
+        if closePopover {
+            compactFilterPopover?.closePopover()
+        }
+        refreshFilterUIState()
+        needsLayout = true
     }
 
     private func clearAndCollapseFilter() {
         if !filterField.stringValue.isEmpty {
             filterField.stringValue = ""
+        }
+        if !AppState.shared.sidebarFilter.isEmpty {
             AppState.shared.sidebarFilter = ""
         }
         isFilterVisible = false
+        isFilterFocused = false
         filterContainer.isHidden = true
         filterTriggerBtn.isHidden = false
-        window?.makeFirstResponder(outline)
+        if filterField.currentEditor() != nil {
+            window?.makeFirstResponder(outline)
+        }
+        refreshFilterUIState()
         needsLayout = true
+    }
+
+    private func handleFilterFieldFocusChanged(_ focused: Bool) {
+        isFilterFocused = focused
+        if !focused && !usesCompactFilterChrome && isFilterVisible && !hasActiveFilter {
+            isFilterVisible = false
+            filterContainer.isHidden = true
+            filterTriggerBtn.isHidden = false
+        }
+        refreshFilterUIState()
+        needsLayout = true
+    }
+
+    private func refreshFilterUIState() {
+        let theme = AppState.shared.resolvedTheme
+        let query = activeFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let active = !query.isEmpty
+        let matchCount = active ? matchedSelectableCount() : 0
+
+        filterIcon.tintColor = active ? theme.accent : theme.inkTertiary
+
+        if active {
+            filterClearBtn.symbolName = "xmark.circle.fill"
+            filterClearBtn.symbolPointSize = 11
+            filterClearBtn.symbolWeight = .medium
+            filterClearBtn.toolTip = "清除筛选 (Esc)"
+            filterCountLabel.stringValue = "\(matchCount)"
+            filterCountLabel.textColor = matchCount == 0 ? theme.warning : theme.inkTertiary
+        } else {
+            filterClearBtn.symbolName = "xmark"
+            filterClearBtn.symbolPointSize = 9.5
+            filterClearBtn.symbolWeight = .semibold
+            filterClearBtn.toolTip = "关闭筛选 (Esc)"
+            filterCountLabel.stringValue = ""
+        }
+        filterClearBtn.needsDisplay = true
+
+        if usesCompactFilterChrome {
+            filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
+            filterTriggerBtn.toolTip = active
+                ? "筛选中：「\(query)」（\(matchCount) 项）· 点击编辑"
+                : "筛选侧栏"
+            compactFilterClearBtn.isHidden = !active
+            compactFilterClearBtn.needsDisplay = true
+        } else {
+            filterTriggerBtn.isToggledOn = false
+            filterTriggerBtn.toolTip = "筛选侧栏"
+            compactFilterClearBtn.isHidden = true
+        }
+        filterTriggerBtn.needsDisplay = true
+        updateFilterContainerAppearance(theme: theme)
+    }
+
+    private func updateFilterPlaceholder(forFieldWidth fieldW: CGFloat, force: Bool = false) {
+        if !force && filterField.currentEditor() != nil && lastPlaceholderText != nil {
+            return
+        }
+        let theme = AppState.shared.resolvedTheme
+        let filterFont = DesignTokens.typography(for: typographyTier).controlFont
+        let text = fieldW >= 132 ? "筛选位置、工作区、标签…" : "筛选侧栏…"
+        let color = theme.inkTertiary
+        if !force,
+           lastPlaceholderText == text,
+           lastPlaceholderFont == filterFont,
+           lastPlaceholderColor == color {
+            return
+        }
+        lastPlaceholderText = text
+        lastPlaceholderFont = filterFont
+        lastPlaceholderColor = color
+        filterField.setTruncatedPlaceholder(text, font: filterFont, color: color)
     }
 
     public func setWindowActive(_ active: Bool) {
@@ -397,33 +674,39 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let bg = isWindowActive ? theme.sidebarBackground : theme.sidebarBackgroundInactive
         layer?.backgroundColor = bg.cgColor
         bottomFadeScrim.baseColor = bg
-        updateFilterContainerAppearance(theme: theme)
-        filterIcon.tintColor = theme.inkTertiary
-        let filterFont = DesignTokens.typography(for: typographyTier).controlFont
-        filterField.font = filterFont
+        let scale = DesignTokens.typography(for: typographyTier)
+        filterField.font = scale.controlFont
         filterField.textColor = theme.inkPrimary
-        filterField.placeholderAttributedString = NSAttributedString(
-            string: "筛选位置、工作区、标签…",
-            attributes: [
-                .font: filterFont,
-                .foregroundColor: theme.inkTertiary,
-            ]
-        )
+        filterField.recenterEditorIfNeeded()
+        filterCountLabel.font = scale.microMonoFont
+        updateFilterPlaceholder(forFieldWidth: max(80, filterField.bounds.width), force: true)
         filterTriggerBtn.applyTheme()
-        filterClearBtn.needsDisplay = true
+        filterEmptyStateView.applyTheme()
+        if let pop = compactFilterPopover {
+            pop.applyTheme()
+            if let popView = pop.viewIfLoaded {
+                DesignTokens.refreshFonts(in: popView)
+            }
+        }
+        refreshFilterUIState()
         scrollView.applyThemeToScrollers()
         outline.rowHeight = AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier)
         outline.reloadData()
         expandAllSections()
         updateBottomFadeVisibility()
+        needsLayout = true
         needsDisplay = true
     }
 
     private func updateFilterContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
         if isFilterFocused {
             filterContainer.backgroundColor = theme.surfaceRaised
-            filterContainer.borderColor = theme.accent.withAlphaComponent(0.85)
-            filterContainer.borderWidth = 1.5
+            filterContainer.borderColor = theme.accent.withAlphaComponent(0.82)
+            filterContainer.borderWidth = 1.25
+        } else if hasActiveFilter {
+            filterContainer.backgroundColor = theme.controlBg
+            filterContainer.borderColor = theme.accent.withAlphaComponent(0.35)
+            filterContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
         } else {
             filterContainer.backgroundColor = theme.controlBg
             filterContainer.borderColor = theme.hairline
@@ -440,17 +723,36 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func setCompactRail(_ compact: Bool) {
         guard isCompactRail != compact else { return }
+        let wasPopoverOpen = compactFilterPopover?.isShown == true
+        let wasInlineFocused = filterField.currentEditor() != nil
+
         isCompactRail = compact
         outline.isCompactRail = compact
         cancelHoverTimers()
         hoverExpandedSectionID = nil
         pendingHoverExpandSectionID = nil
         scrollView.configureCompactVerticalScroller(compact)
-        if compact && isFilterVisible && filterField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
+        if compact {
+            if wasInlineFocused {
+                window?.makeFirstResponder(outline)
+            }
             isFilterVisible = false
+            isFilterFocused = false
             filterContainer.isHidden = true
-            filterTriggerBtn.isHidden = false
+        } else {
+            if wasPopoverOpen {
+                compactFilterPopover?.closePopover()
+            }
+            let stateQuery = AppState.shared.sidebarFilter
+            if filterField.stringValue != stateQuery {
+                filterField.stringValue = stateQuery
+            }
+            if wasPopoverOpen || hasActiveFilter {
+                isFilterVisible = true
+            }
         }
+
         isSuppressingSelectionCallback = true
         outline.reloadData()
         expandAllSections()
@@ -458,12 +760,23 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if let selectedPath {
             highlightMatching(path: selectedPath)
         }
+        refreshFilterUIState()
         needsLayout = true
+        layoutSubtreeIfNeeded()
+
+        if !compact && wasPopoverOpen {
+            window?.makeFirstResponder(filterField)
+            if !filterField.stringValue.isEmpty, let editor = filterField.currentEditor() as? NSTextView {
+                editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
+            }
+            filterField.recenterEditorIfNeeded()
+        }
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            compactFilterPopover?.closePopover()
             cancelHoverTimers()
             pendingHoverExpandSectionID = nil
             if hoverExpandedSectionID != nil {
@@ -472,55 +785,104 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    public override func viewDidHide() {
+        super.viewDidHide()
+        compactFilterPopover?.closePopover()
+    }
+
     public override func layout() {
         super.layout()
         let h = bounds.height
         let w = bounds.width
         let headerH = headerHeight
         let footerH = DesignTokens.statusBarHeight + 2
+        let btnY = floor((footerH - 20) / 2)
 
-        let showFilter = isFilterVisible || !filterField.stringValue.isEmpty
-        filterTriggerBtn.isHidden = showFilter
-        filterContainer.isHidden = !showFilter
+        if usesCompactFilterChrome {
+            filterContainer.isHidden = true
+            filterEmptyStateView.isHidden = true
+            let active = hasActiveFilter
+            let trigW: CGFloat = 24
+            filterTriggerBtn.isHidden = false
+            filterTriggerBtn.compactIconOnly = true
+            filterTriggerBtn.horizontalPadding = 5
+            filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
 
-        if isCompactRail {
-            filterIcon.isHidden = true
-            if showFilter {
-                let filterH: CGFloat = 22
-                let fy: CGFloat = floor((footerH - filterH) / 2)
-                let fw = max(44, w - 10)
-                filterContainer.frame = NSRect(x: 5, y: fy, width: fw, height: filterH)
-                filterClearBtn.frame = NSRect(x: fw - 21, y: 1, width: 20, height: 20)
-                filterField.frame = NSRect(x: 6, y: 0, width: max(18, fw - 28), height: filterH)
+            if active {
+                let clearW: CGFloat = 20
+                let gap: CGFloat = 4
+                let totalW = trigW + gap + clearW
+                let startX = floor((w - totalW) / 2)
+                filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: 20)
+                compactFilterClearBtn.isHidden = false
+                compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: 20)
             } else {
-                filterTriggerBtn.compactIconOnly = true
-                filterTriggerBtn.horizontalPadding = 5
-                let trigW: CGFloat = 24
-                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: floor((footerH - 20) / 2), width: trigW, height: 20)
+                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: 20)
+                compactFilterClearBtn.isHidden = true
+                compactFilterClearBtn.frame = .zero
             }
         } else {
-            filterIcon.isHidden = false
+            compactFilterClearBtn.isHidden = true
+            compactFilterClearBtn.frame = .zero
+            filterTriggerBtn.isToggledOn = false
+
+            let showFilter = isFilterVisible || hasActiveFilter
+            filterTriggerBtn.isHidden = showFilter
+            filterContainer.isHidden = !showFilter
+            filterIcon.isHidden = !showFilter
+
             if showFilter {
                 let pad = DesignTokens.sidebarPillInset
-                let filterH: CGFloat = 22
+                let filterH: CGFloat = 24
                 let fy: CGFloat = floor((footerH - filterH) / 2)
-                let fw = max(60, w - pad * 2)
+                let fw = max(80, w - pad * 2)
+                filterContainer.cornerRadius = 7
                 filterContainer.frame = NSRect(x: pad, y: fy, width: fw, height: filterH)
                 filterIcon.frame = NSRect(x: 7, y: 0, width: 13, height: filterH)
-                filterClearBtn.frame = NSRect(x: fw - 21, y: (filterH - 20) / 2, width: 20, height: 20)
-                filterField.frame = NSRect(x: 24, y: 0, width: max(30, fw - 46), height: filterH)
+                filterClearBtn.frame = NSRect(x: fw - 21, y: floor((filterH - 18) / 2), width: 18, height: 18)
+
+                let showCount = hasActiveFilter && fw >= 148
+                let fieldRight: CGFloat
+                if showCount {
+                    filterCountLabel.isHidden = false
+                    let countW = max(14, ceil(filterCountLabel.intrinsicContentSize.width) + 2)
+                    let countX = max(46, filterClearBtn.frame.minX - 3 - countW)
+                    filterCountLabel.frame = NSRect(x: countX, y: 0, width: countW, height: filterH)
+                    fieldRight = countX - 4
+                } else {
+                    filterCountLabel.isHidden = true
+                    filterCountLabel.frame = .zero
+                    fieldRight = filterClearBtn.frame.minX - 3
+                }
+
+                let fieldW = max(36, fieldRight - 24)
+                let targetFieldFrame = NSRect(x: 24, y: 0, width: fieldW, height: filterH)
+                if filterField.frame != targetFieldFrame {
+                    filterField.frame = targetFieldFrame
+                }
+                updateFilterPlaceholder(forFieldWidth: fieldW)
+                filterField.recenterEditorIfNeeded()
             } else {
                 filterTriggerBtn.compactIconOnly = true
                 filterTriggerBtn.horizontalPadding = 5
                 let pad = DesignTokens.sidebarPillInset
-                filterTriggerBtn.frame = NSRect(x: pad, y: floor((footerH - 20) / 2), width: 24, height: 20)
+                filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: 24, height: 20)
             }
         }
 
         let scrollBottom = footerH + 4
-        scrollView.frame = NSRect(x: 0, y: scrollBottom, width: w, height: max(40, h - headerH - scrollBottom))
+        let scrollFrame = NSRect(x: 0, y: scrollBottom, width: w, height: max(40, h - headerH - scrollBottom))
+        scrollView.frame = scrollFrame
         scrollView.layoutSubtreeIfNeeded()
         bottomFadeScrim.frame = NSRect(x: 0, y: scrollBottom, width: w, height: min(24, scrollView.frame.height))
+
+        let showEmpty = !usesCompactFilterChrome && hasActiveFilter && matchedSelectableCount() == 0
+        filterEmptyStateView.isHidden = !showEmpty
+        if showEmpty {
+            filterEmptyStateView.frame = scrollFrame
+            filterEmptyStateView.layoutSubtreeIfNeeded()
+        }
+
         let contentW = max(isCompactRail ? 44 : 80, floor(scrollView.contentSize.width))
         if let col = outline.tableColumns.first {
             col.minWidth = 40
@@ -774,6 +1136,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
         nodes = newNodes
+        nodesFilterQuery = AppState.shared.sidebarFilter
+        let stateFilter = AppState.shared.sidebarFilter
+        if filterField.currentEditor() == nil && filterField.stringValue != stateFilter {
+            filterField.stringValue = stateFilter
+        }
         if let hoverID = hoverExpandedSectionID,
            !newNodes.contains(where: { $0.id == hoverID && !$0.children.isEmpty }) {
             hoverExpandedSectionID = nil
@@ -789,7 +1156,16 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         if let selectedPath {
             highlightMatching(path: selectedPath)
         }
+        if compactFilterPopover?.isShown == true {
+            compactFilterPopover?.updateResults(
+                sections: newNodes,
+                query: activeFilterQuery,
+                filterLocally: nodesFilterQuery != activeFilterQuery
+            )
+        }
+        refreshFilterUIState()
         updateBottomFadeVisibility()
+        needsLayout = true
     }
 
     public func preferredFullWidth() -> CGFloat {
@@ -928,24 +1304,59 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func firstSelectableRow() -> Int? {
+        for row in 0..<outline.numberOfRows {
+            if let node = outline.item(atRow: row) as? SidebarNode, node.isSelectable {
+                return row
+            }
+        }
+        return nil
+    }
+
     public func controlTextDidBeginEditing(_ obj: Notification) {
-        isFilterFocused = true
-        updateFilterContainerAppearance()
+        handleFilterFieldFocusChanged(true)
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
-        isFilterFocused = false
-        updateFilterContainerAppearance()
+        if filterField.isUpdatingPlaceholder { return }
+        handleFilterFieldFocusChanged(false)
     }
 
     public func controlTextDidChange(_ obj: Notification) {
         let q = filterField.stringValue
         AppState.shared.sidebarFilter = q
+        refreshFilterUIState()
+        needsLayout = true
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             clearAndCollapseFilter()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            if let firstRow = firstSelectableRow() {
+                isSuppressingSelectionCallback = true
+                outline.selectRowIndexes(IndexSet(integer: firstRow), byExtendingSelection: false)
+                isSuppressingSelectionCallback = false
+                hasTemporaryFocusSelection = true
+                outline.scrollRowToVisible(firstRow)
+            }
+            window?.makeFirstResponder(outline)
+            refreshRowSelectionAppearance()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if let row = firstSelectableRow(),
+               let node = outline.item(atRow: row) as? SidebarNode,
+               node.isSelectable {
+                isSuppressingSelectionCallback = true
+                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                isSuppressingSelectionCallback = false
+                outline.scrollRowToVisible(row)
+                refreshRowSelectionAppearance()
+                activateNode(node)
+            }
             return true
         }
         return false
@@ -1121,15 +1532,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     public func outlineViewSelectionDidChange(_ notification: Notification) {
         refreshRowSelectionAppearance()
         guard !isSuppressingSelectionCallback else { return }
-        hasTemporaryFocusSelection = false
         let row = outline.selectedRow
         guard row >= 0, let node = outline.item(atRow: row) as? SidebarNode, node.isSelectable else { return }
-        selectedPath = node.path
-        if let onSelectNode {
-            onSelectNode(node)
-        } else if node.kind == .cloudAccount, let accID = node.cloudAccountID {
-            onSelectCloudAccount?(accID)
-        }
+        activateNode(node)
     }
 
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
@@ -2612,5 +3017,77 @@ private final class SidebarOutlineView: NSOutlineView {
            node.isSelectable {
             onReselectNode?(node)
         }
+    }
+}
+
+@MainActor
+private final class SidebarFilterEmptyStateView: NSView {
+    var onClearFilter: (() -> Void)?
+
+    private let iconView = GotooCenteredSymbolView(
+        symbol: "line.3.horizontal.decrease.circle",
+        pointSize: 22,
+        weight: .regular,
+        accessibilityLabel: "无匹配项"
+    )
+    private let titleLabel = GotooCenteredLabel(
+        string: "无匹配项",
+        font: DesignTokens.fontMedium(12),
+        alignment: .center
+    )
+    private let clearBtn = GotooPillButton(
+        title: "清除筛选",
+        style: .ghost,
+        tooltip: "清除筛选 (Esc)"
+    )
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        clearBtn.font = DesignTokens.fontSmall(11)
+        clearBtn.cornerRadius = 6
+        clearBtn.horizontalPadding = 10
+        clearBtn.verticalPadding = 3
+        clearBtn.target = self
+        clearBtn.action = #selector(clearTapped)
+        for v: NSView in [iconView, titleLabel, clearBtn] {
+            addSubview(v)
+        }
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setTypographyTier(_ tier: TypographyTier) {
+        let scale = DesignTokens.typography(for: tier)
+        titleLabel.font = scale.controlMediumFont
+        clearBtn.font = scale.metaFont
+        needsLayout = true
+    }
+
+    func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        iconView.tintColor = theme.inkTertiary
+        titleLabel.textColor = theme.inkSecondary
+        clearBtn.applyTheme()
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        let iconH: CGFloat = 24
+        let titleH: CGFloat = 18
+        let btnH: CGFloat = 22
+        let totalH = iconH + 6 + titleH + 8 + btnH
+        let topY = floor((h + totalH) / 2)
+        iconView.frame = NSRect(x: floor((w - 28) / 2), y: topY - iconH, width: 28, height: iconH)
+        titleLabel.frame = NSRect(x: 12, y: iconView.frame.minY - 6 - titleH, width: max(40, w - 24), height: titleH)
+        let btnW = min(max(72, ceil(clearBtn.intrinsicContentSize.width)), max(72, w - 24))
+        clearBtn.frame = NSRect(x: floor((w - btnW) / 2), y: titleLabel.frame.minY - 8 - btnH, width: btnW, height: btnH)
+    }
+
+    @objc private func clearTapped() {
+        onClearFilter?()
     }
 }

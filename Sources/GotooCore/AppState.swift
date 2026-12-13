@@ -1625,7 +1625,10 @@ public final class AppState {
                 isUnavailable: !exists
             ))
         }
-        favChildren = favChildren.filter { matches($0.title) }
+        favChildren = favChildren.filter {
+            matches($0.title)
+                || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)
+        }
 
         // 2. 工作区
         let wsChildren = settings.workspaces.compactMap { ws -> SidebarNode? in
