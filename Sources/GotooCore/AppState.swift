@@ -156,9 +156,23 @@ public final class AppState {
     private var lastTailscaleRefresh: Date?
     private var tailscalePollTask: Task<Void, Never>?
 
+    private enum ObserverEntry {
+        case single(id: UUID, topic: ChangeTopic, callback: () -> Void)
+        case batch(id: UUID, topics: Set<ChangeTopic>, callback: (Set<ChangeTopic>) -> Void)
+
+        var id: UUID {
+            switch self {
+            case .single(let id, _, _), .batch(let id, _, _):
+                return id
+            }
+        }
+    }
+
     private let settingsURL: URL
     private let monitorVolumes: Bool
-    private var listeners: [(id: UUID, topic: ChangeTopic, callback: () -> Void)] = []
+    private var observers: [ObserverEntry] = []
+    private var batchDepth: Int = 0
+    private var pendingBatchTopicSet: Set<ChangeTopic> = []
     private var cachedVolumes: [(name: String, url: URL, freeText: String?)] = []
     private var cachedCloudFolders: [(name: String, url: URL)] = []
     private var cachedCloudProviderRoots: [(name: String, url: URL, isICloud: Bool)] = []
@@ -623,18 +637,62 @@ public final class AppState {
     @discardableResult
     public func observe(_ topic: ChangeTopic, fireImmediately: Bool = false, _ callback: @escaping () -> Void) -> UUID {
         let id = UUID()
-        listeners.append((id, topic, callback))
+        observers.append(.single(id: id, topic: topic, callback: callback))
         if fireImmediately { callback() }
         return id
     }
 
+    @discardableResult
+    public func observe(_ topics: Set<ChangeTopic>, _ callback: @escaping (Set<ChangeTopic>) -> Void) -> UUID {
+        let id = UUID()
+        observers.append(.batch(id: id, topics: topics, callback: callback))
+        return id
+    }
+
     public func removeObserver(_ id: UUID) {
-        listeners.removeAll { $0.id == id }
+        observers.removeAll { $0.id == id }
+    }
+
+    public func performBatch<T>(_ body: () throws -> T) rethrows -> T {
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            if batchDepth == 0 {
+                flushPendingBatchTopics()
+            }
+        }
+        return try body()
     }
 
     private func emit(_ topic: ChangeTopic) {
-        for item in listeners where item.topic == topic {
-            item.callback()
+        if batchDepth > 0 {
+            pendingBatchTopicSet.insert(topic)
+            return
+        }
+        notifyObservers(for: [topic])
+    }
+
+    private func flushPendingBatchTopics() {
+        guard !pendingBatchTopicSet.isEmpty else { return }
+        let topicSet = pendingBatchTopicSet
+        pendingBatchTopicSet.removeAll(keepingCapacity: true)
+        notifyObservers(for: topicSet)
+    }
+
+    private func notifyObservers(for topicSet: Set<ChangeTopic>) {
+        let currentObservers = observers
+        for entry in currentObservers {
+            switch entry {
+            case .single(_, let topic, let callback):
+                if topicSet.contains(topic) {
+                    callback()
+                }
+            case .batch(_, let topics, let callback):
+                let matched = topics.intersection(topicSet)
+                if !matched.isEmpty {
+                    callback(matched)
+                }
+            }
         }
     }
 
@@ -844,25 +902,29 @@ public final class AppState {
 
     @discardableResult
     public func addTab(url: URL? = nil, layout: PaneLayout = .single, activate: Bool = true) -> WindowTab {
-        let targetURL = url ?? settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
-        var panes: [PaneState] = []
-        for idx in 0..<layout.paneCount {
-            let pURL = idx == 0 ? targetURL : settings.panePath(at: idx, fallback: targetURL)
-            panes.append(makeInitialPane(url: pURL))
+        performBatch {
+            let targetURL = url ?? settings.panePath(at: 0, fallback: FileManager.default.homeDirectoryForCurrentUser)
+            var panes: [PaneState] = []
+            for idx in 0..<layout.paneCount {
+                let pURL = idx == 0 ? targetURL : settings.panePath(at: idx, fallback: targetURL)
+                panes.append(makeInitialPane(url: pURL))
+            }
+            let tab = WindowTab(layout: layout, panes: panes, activePaneID: panes.first?.id)
+            tabs.append(tab)
+            if activate {
+                activeTabID = tab.id
+            }
+            emit(.tabs)
+            return tab
         }
-        let tab = WindowTab(layout: layout, panes: panes, activePaneID: panes.first?.id)
-        tabs.append(tab)
-        if activate {
-            activeTabID = tab.id
-        }
-        emit(.tabs)
-        return tab
     }
 
     public func selectTab(id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
-        activeTabID = id
-        emit(.tabs)
+        performBatch {
+            activeTabID = id
+            emit(.tabs)
+        }
     }
 
     public func closeTab(id: UUID, force: Bool = false) {
@@ -871,42 +933,44 @@ public final class AppState {
             setStatus("标签页已固定，再次按 ⌘W 或右键取消固定后可关闭", severity: .info)
             return
         }
-        if tabs.count == 1 {
-            recordClosedTabSnapshot(tabs[idx])
-            // 保留最后一个标签页并回到主目录（重置全部窗格状态）
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            let pref = settings.resolvedSortPreference(for: home)
-            updateActiveTab { tab in
-                tab.customTitle = nil
-                tab.isPinned = false
-                for pIdx in tab.panes.indices {
-                    tab.panes[pIdx].currentURL = home
-                    tab.panes[pIdx].backStack.removeAll()
-                    tab.panes[pIdx].forwardStack.removeAll()
-                    tab.panes[pIdx].isSearching = false
-                    tab.panes[pIdx].searchQuery = ""
-                    tab.panes[pIdx].entries = []
-                    tab.panes[pIdx].selection = []
-                    tab.panes[pIdx].activeServerID = nil
-                    tab.panes[pIdx].remotePath = nil
-                    tab.panes[pIdx].activeCloudAccountID = nil
-                    tab.panes[pIdx].cloudFolderID = nil
-                    tab.panes[pIdx].cloudBreadcrumbs = []
-                    tab.panes[pIdx].cloudErrorMessage = nil
-                    tab.panes[pIdx].sortKey = pref.sortKey
-                    tab.panes[pIdx].sortAscending = pref.sortAscending
-                    tab.panes[pIdx].groupBy = pref.groupBy
+        performBatch {
+            if tabs.count == 1 {
+                recordClosedTabSnapshot(tabs[idx])
+                // 保留最后一个标签页并回到主目录（重置全部窗格状态）
+                let home = FileManager.default.homeDirectoryForCurrentUser
+                let pref = settings.resolvedSortPreference(for: home)
+                updateActiveTab { tab in
+                    tab.customTitle = nil
+                    tab.isPinned = false
+                    for pIdx in tab.panes.indices {
+                        tab.panes[pIdx].currentURL = home
+                        tab.panes[pIdx].backStack.removeAll()
+                        tab.panes[pIdx].forwardStack.removeAll()
+                        tab.panes[pIdx].isSearching = false
+                        tab.panes[pIdx].searchQuery = ""
+                        tab.panes[pIdx].entries = []
+                        tab.panes[pIdx].selection = []
+                        tab.panes[pIdx].activeServerID = nil
+                        tab.panes[pIdx].remotePath = nil
+                        tab.panes[pIdx].activeCloudAccountID = nil
+                        tab.panes[pIdx].cloudFolderID = nil
+                        tab.panes[pIdx].cloudBreadcrumbs = []
+                        tab.panes[pIdx].cloudErrorMessage = nil
+                        tab.panes[pIdx].sortKey = pref.sortKey
+                        tab.panes[pIdx].sortAscending = pref.sortAscending
+                        tab.panes[pIdx].groupBy = pref.groupBy
+                    }
                 }
+                return
             }
-            return
+            let closed = tabs.remove(at: idx)
+            recordClosedTabSnapshot(closed)
+            if activeTabID == id {
+                let nextIdx = min(idx, tabs.count - 1)
+                activeTabID = tabs[nextIdx].id
+            }
+            emit(.tabs)
         }
-        let closed = tabs.remove(at: idx)
-        recordClosedTabSnapshot(closed)
-        if activeTabID == id {
-            let nextIdx = min(idx, tabs.count - 1)
-            activeTabID = tabs[nextIdx].id
-        }
-        emit(.tabs)
     }
 
     private func recordClosedTabSnapshot(_ tab: WindowTab) {
@@ -946,60 +1010,68 @@ public final class AppState {
     @discardableResult
     public func reopenLastClosedTab() -> WindowTab? {
         guard let restored = closedTabs.popLast() else { return nil }
-        tabs.append(restored)
-        activeTabID = restored.id
-        emit(.tabs)
-        return restored
+        return performBatch {
+            tabs.append(restored)
+            activeTabID = restored.id
+            emit(.tabs)
+            return restored
+        }
     }
 
     public func selectNextTab() {
         guard tabs.count > 1,
               let curID = activeTabID,
               let idx = tabs.firstIndex(where: { $0.id == curID }) else { return }
-        let nextIdx = (idx + 1) % tabs.count
-        activeTabID = tabs[nextIdx].id
-        emit(.tabs)
+        performBatch {
+            let nextIdx = (idx + 1) % tabs.count
+            activeTabID = tabs[nextIdx].id
+            emit(.tabs)
+        }
     }
 
     public func selectPreviousTab() {
         guard tabs.count > 1,
               let curID = activeTabID,
               let idx = tabs.firstIndex(where: { $0.id == curID }) else { return }
-        let prevIdx = (idx - 1 + tabs.count) % tabs.count
-        activeTabID = tabs[prevIdx].id
-        emit(.tabs)
+        performBatch {
+            let prevIdx = (idx - 1 + tabs.count) % tabs.count
+            activeTabID = tabs[prevIdx].id
+            emit(.tabs)
+        }
     }
 
     public func duplicateTab(id: UUID) {
         guard let src = tabs.first(where: { $0.id == id }) else { return }
-        let copiedPanes = src.panes.map { p in
-            var copy = PaneState(
-                currentURL: p.currentURL,
-                viewMode: p.viewMode,
-                activeServerID: p.activeServerID,
-                remotePath: p.remotePath,
-                activeCloudAccountID: p.activeCloudAccountID,
-                cloudFolderID: p.cloudFolderID,
-                cloudBreadcrumbs: p.cloudBreadcrumbs,
-                cloudErrorMessage: p.cloudErrorMessage
+        performBatch {
+            let copiedPanes = src.panes.map { p in
+                var copy = PaneState(
+                    currentURL: p.currentURL,
+                    viewMode: p.viewMode,
+                    activeServerID: p.activeServerID,
+                    remotePath: p.remotePath,
+                    activeCloudAccountID: p.activeCloudAccountID,
+                    cloudFolderID: p.cloudFolderID,
+                    cloudBreadcrumbs: p.cloudBreadcrumbs,
+                    cloudErrorMessage: p.cloudErrorMessage
+                )
+                copy.sortKey = p.sortKey
+                copy.sortAscending = p.sortAscending
+                copy.groupBy = p.groupBy
+                copy.searchScope = p.searchScope
+                return copy
+            }
+            let dup = WindowTab(
+                customTitle: src.customTitle,
+                isPinned: false,
+                layout: src.layout,
+                panes: copiedPanes,
+                activePaneID: copiedPanes.first?.id,
+                syncBrowsing: src.syncBrowsing
             )
-            copy.sortKey = p.sortKey
-            copy.sortAscending = p.sortAscending
-            copy.groupBy = p.groupBy
-            copy.searchScope = p.searchScope
-            return copy
+            tabs.append(dup)
+            activeTabID = dup.id
+            emit(.tabs)
         }
-        let dup = WindowTab(
-            customTitle: src.customTitle,
-            isPinned: false,
-            layout: src.layout,
-            panes: copiedPanes,
-            activePaneID: copiedPanes.first?.id,
-            syncBrowsing: src.syncBrowsing
-        )
-        tabs.append(dup)
-        activeTabID = dup.id
-        emit(.tabs)
     }
 
     public func togglePinTab(id: UUID) {
@@ -1009,24 +1081,28 @@ public final class AppState {
     }
 
     public func closeOtherTabs(keeping id: UUID) {
-        tabs.removeAll { $0.id != id && !$0.isPinned }
-        if !tabs.contains(where: { $0.id == activeTabID }) {
-            activeTabID = tabs.first?.id
+        performBatch {
+            tabs.removeAll { $0.id != id && !$0.isPinned }
+            if !tabs.contains(where: { $0.id == activeTabID }) {
+                activeTabID = tabs.first?.id
+            }
+            emit(.tabs)
         }
-        emit(.tabs)
     }
 
     public func closeTabsToRight(of id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
-        var kept: [WindowTab] = []
-        for (i, t) in tabs.enumerated() {
-            if i <= idx || t.isPinned { kept.append(t) }
+        performBatch {
+            var kept: [WindowTab] = []
+            for (i, t) in tabs.enumerated() {
+                if i <= idx || t.isPinned { kept.append(t) }
+            }
+            tabs = kept
+            if !tabs.contains(where: { $0.id == activeTabID }) {
+                activeTabID = tabs.last?.id
+            }
+            emit(.tabs)
         }
-        tabs = kept
-        if !tabs.contains(where: { $0.id == activeTabID }) {
-            activeTabID = tabs.last?.id
-        }
-        emit(.tabs)
     }
 
     public func moveTab(from sourceIndex: Int, to destinationIndex: Int) {
@@ -1293,16 +1369,20 @@ public final class AppState {
     @discardableResult
     public func activateWorkspace(id: UUID) -> SavedWorkspace? {
         guard let ws = settings.workspaces.first(where: { $0.id == id }) else { return nil }
-        updateSettings { $0.activeWorkspaceID = ws.id }
-        restoreTabs(from: ws.tabs, activeTabIndex: ws.windowLayout?.activeTabIndex ?? 0)
-        emit(.workspace)
-        setStatus("已切换到工作区「\(ws.name)」", severity: .info)
-        return ws
+        return performBatch {
+            updateSettings { $0.activeWorkspaceID = ws.id }
+            restoreTabs(from: ws.tabs, activeTabIndex: ws.windowLayout?.activeTabIndex ?? 0)
+            emit(.workspace)
+            setStatus("已切换到工作区「\(ws.name)」", severity: .info)
+            return ws
+        }
     }
 
     public func revertToWorkspaceSnapshot(tabs savedTabs: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
-        restoreTabs(from: savedTabs, activeTabIndex: activeTabIndex)
-        emit(.workspace)
+        performBatch {
+            restoreTabs(from: savedTabs, activeTabIndex: activeTabIndex)
+            emit(.workspace)
+        }
     }
 
     public func deleteWorkspace(id: UUID) {
@@ -1415,8 +1495,10 @@ public final class AppState {
 
     public func restoreTabGroup(id: UUID) {
         guard let grp = settings.tabGroups.first(where: { $0.id == id }) else { return }
-        restoreTabs(from: grp.tabs)
-        setStatus("已恢复标签页组「\(grp.name)」", severity: .info)
+        performBatch {
+            restoreTabs(from: grp.tabs)
+            setStatus("已恢复标签页组「\(grp.name)」", severity: .info)
+        }
     }
 
     private func makeRestoredPane(from savedPath: String, viewMode: ViewMode, home: URL) -> PaneState {
@@ -1446,40 +1528,42 @@ public final class AppState {
 
     private func restoreTabs(from saved: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
         guard !saved.isEmpty else { return }
-        var restored: [WindowTab] = []
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        for item in saved {
-            var panes: [PaneState] = []
-            for (idx, path) in item.panePaths.enumerated() {
-                let mode = item.viewModes[safe: idx] ?? settings.defaultViewMode
-                panes.append(makeRestoredPane(from: path, viewMode: mode, home: home))
-            }
-            if panes.isEmpty {
-                panes.append(makeInitialPane(url: home))
-            }
-            while panes.count < item.layout.paneCount {
-                let mode = item.viewModes[safe: panes.count] ?? settings.defaultViewMode
-                if let last = panes.last {
-                    let fallbackPath = last.currentURL.isFileURL ? last.currentURL.path : last.currentURL.absoluteString
-                    panes.append(makeRestoredPane(from: fallbackPath, viewMode: mode, home: home))
-                } else {
-                    panes.append(makeInitialPane(url: home, viewMode: mode))
+        performBatch {
+            var restored: [WindowTab] = []
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            for item in saved {
+                var panes: [PaneState] = []
+                for (idx, path) in item.panePaths.enumerated() {
+                    let mode = item.viewModes[safe: idx] ?? settings.defaultViewMode
+                    panes.append(makeRestoredPane(from: path, viewMode: mode, home: home))
                 }
+                if panes.isEmpty {
+                    panes.append(makeInitialPane(url: home))
+                }
+                while panes.count < item.layout.paneCount {
+                    let mode = item.viewModes[safe: panes.count] ?? settings.defaultViewMode
+                    if let last = panes.last {
+                        let fallbackPath = last.currentURL.isFileURL ? last.currentURL.path : last.currentURL.absoluteString
+                        panes.append(makeRestoredPane(from: fallbackPath, viewMode: mode, home: home))
+                    } else {
+                        panes.append(makeInitialPane(url: home, viewMode: mode))
+                    }
+                }
+                let activePaneID = panes[safe: item.activePaneIndex]?.id ?? panes.first?.id
+                restored.append(WindowTab(
+                    customTitle: item.customTitle,
+                    isPinned: item.isPinned,
+                    layout: item.layout,
+                    panes: panes,
+                    activePaneID: activePaneID,
+                    syncBrowsing: item.syncBrowsing
+                ))
             }
-            let activePaneID = panes[safe: item.activePaneIndex]?.id ?? panes.first?.id
-            restored.append(WindowTab(
-                customTitle: item.customTitle,
-                isPinned: item.isPinned,
-                layout: item.layout,
-                panes: panes,
-                activePaneID: activePaneID,
-                syncBrowsing: item.syncBrowsing
-            ))
+            tabs = restored
+            activeTabID = restored[safe: activeTabIndex]?.id ?? restored.first?.id
+            emit(.tabs)
+            emit(.layout)
         }
-        tabs = restored
-        activeTabID = restored[safe: activeTabIndex]?.id ?? restored.first?.id
-        emit(.tabs)
-        emit(.layout)
     }
 
     public func recordRecentLocation(_ url: URL) {

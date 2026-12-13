@@ -101,11 +101,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
 
+    private struct PaneAIRequestKey: Equatable, Sendable {
+        let directoryPath: String
+        let entryCount: Int
+        let entrySignature: Int
+
+        init(directory: URL, entries: [FileEntry]) {
+            let normalizedDir = directory.standardizedFileURL.path
+            self.directoryPath = normalizedDir
+            self.entryCount = entries.count
+            var hasher = Hasher()
+            hasher.combine(normalizedDir)
+            hasher.combine(entries.count)
+            for entry in entries {
+                hasher.combine(entry.url.standardizedFileURL.path)
+                hasher.combine(entry.isDirectory)
+                hasher.combine(entry.fileSize)
+                hasher.combine(entry.modificationDate)
+            }
+            self.entrySignature = hasher.finalize()
+        }
+    }
+
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
     private var lastForegroundResyncAt: Date = .distantPast
     private var folderBriefGeneration: UInt64 = 0
+    nonisolated(unsafe) private var spatialClusterTasks: [UUID: Task<Void, Never>] = [:]
+    private var lastSpatialClusterKeyByPane: [UUID: PaneAIRequestKey] = [:]
+    nonisolated(unsafe) private var folderBriefTasks: [UUID: Task<Void, Never>] = [:]
+    private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
+
+    internal private(set) var syncWorkspaceCountForTesting: Int = 0
+    internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
+    internal private(set) var spatialClusterTaskSpawnCountForTesting: Int = 0
+    internal private(set) var folderBriefTaskSpawnCountForTesting: Int = 0
+    internal private(set) var spatialClusterTaskCancelCountForTesting: Int = 0
+    internal private(set) var folderBriefTaskCancelCountForTesting: Int = 0
+
+    internal func resetPerformanceCountersForTesting() {
+        syncWorkspaceCountForTesting = 0
+        reloadAllVisiblePanesCountForTesting = 0
+        spatialClusterTaskSpawnCountForTesting = 0
+        folderBriefTaskSpawnCountForTesting = 0
+        spatialClusterTaskCancelCountForTesting = 0
+        folderBriefTaskCancelCountForTesting = 0
+    }
 
     public init() {
         let size = DesignTokens.defaultWindowSize
@@ -157,6 +199,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarSnapTimer = nil
         bottomAIAnimTimer?.cancel()
         bottomAIAnimTimer = nil
+        for task in spatialClusterTasks.values {
+            task.cancel()
+        }
+        spatialClusterTasks.removeAll()
+        for task in folderBriefTasks.values {
+            task.cancel()
+        }
+        folderBriefTasks.removeAll()
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -931,39 +981,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         tabBarView.onCloseTab = { [weak self] id in
             guard let self else { return }
-            self.state.closeTab(id: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.closeTab(id: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onDuplicateTab = { [weak self] id in
             guard let self else { return }
-            self.state.duplicateTab(id: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.duplicateTab(id: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onPinTab = { [weak self] id in self?.state.togglePinTab(id: id) }
         tabBarView.onCloseOtherTabs = { [weak self] id in
             guard let self else { return }
-            self.state.closeOtherTabs(keeping: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.closeOtherTabs(keeping: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onCloseTabsToRight = { [weak self] id in
             guard let self else { return }
-            self.state.closeTabsToRight(of: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.closeTabsToRight(of: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onSaveTabGroup = { [weak self] in self?.promptSaveTabGroup() }
         tabBarView.onRestoreTabGroup = { [weak self] id in
             guard let self else { return }
             self.state.restoreTabGroup(id: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onNewTab = { [weak self] in self?.newTab() }
@@ -1372,21 +1424,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.sidebarView.setNodes(self.state.sidebarNodes)
         })
-        observerIDs.append(state.observe(.tabs) { [weak self] in
-            self?.syncTabBar()
-            self?.syncWorkspace()
-            self?.syncToolbarAndStatus()
-        })
-        observerIDs.append(state.observe(.activeTab) { [weak self] in
-            self?.syncTabBar()
-            self?.syncWorkspace()
-            self?.syncToolbarAndStatus()
-        })
-        observerIDs.append(state.observe(.layout) { [weak self] in
-            self?.reloadAllVisiblePanes()
-            self?.syncTabBar()
-            self?.syncWorkspace()
-            self?.syncToolbarAndStatus()
+        observerIDs.append(state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
+            guard let self else { return }
+            if topics.contains(.layout) {
+                self.reloadAllVisiblePanes()
+            }
+            self.syncTabBar()
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
         })
         observerIDs.append(state.observe(.workspace) { [weak self] in
             self?.syncWorkspaceSwitcher()
@@ -1569,6 +1614,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncWorkspace() {
+        syncWorkspaceCountForTesting += 1
         guard let tab = state.activeTab else { return }
         workspaceGrid.sync(
             tab: tab,
@@ -1598,16 +1644,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func refreshSpatialClustersIfNeeded(tab: WindowTab) {
-        for pane in tab.panes.prefix(tab.layout.paneCount)
-        where pane.viewMode == .spatial && pane.activeCloudAccountID == nil && pane.activeServerID == nil && pane.currentURL.isFileURL {
+        let visiblePanes = Array(tab.panes.prefix(tab.layout.paneCount))
+        var activeSpatialPaneIDs = Set<UUID>()
+        for pane in visiblePanes
+        where pane.viewMode == .spatial
+            && pane.activeCloudAccountID == nil
+            && pane.activeServerID == nil
+            && pane.currentURL.isFileURL
+            && !pane.entries.isEmpty {
+            activeSpatialPaneIDs.insert(pane.id)
+        }
+
+        for pid in Array(spatialClusterTasks.keys) where !activeSpatialPaneIDs.contains(pid) {
+            if let task = spatialClusterTasks.removeValue(forKey: pid) {
+                task.cancel()
+                spatialClusterTaskCancelCountForTesting += 1
+            }
+        }
+        for pid in Array(lastSpatialClusterKeyByPane.keys) where !activeSpatialPaneIDs.contains(pid) {
+            lastSpatialClusterKeyByPane.removeValue(forKey: pid)
+        }
+
+        for pane in visiblePanes where activeSpatialPaneIDs.contains(pane.id) {
             let pid = pane.id
             let dir = pane.currentURL
+            let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
+            if lastSpatialClusterKeyByPane[pid] == key {
+                continue
+            }
+            if let existing = spatialClusterTasks.removeValue(forKey: pid) {
+                existing.cancel()
+                spatialClusterTaskCancelCountForTesting += 1
+            }
+            lastSpatialClusterKeyByPane[pid] = key
             let urls = pane.entries.map(\.url)
-            Task { [weak self] in
-                guard let self else { return }
+            spatialClusterTaskSpawnCountForTesting += 1
+            spatialClusterTasks[pid] = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 let clusters = await self.state.aiCoordinator.clusterFiles(urls: urls)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.path == dir.path else { return }
+                    guard !Task.isCancelled,
+                          self.lastSpatialClusterKeyByPane[pid] == key,
+                          self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.standardizedFileURL.path == key.directoryPath else {
+                        return
+                    }
+                    self.spatialClusterTasks.removeValue(forKey: pid)
                     self.workspaceGrid.paneView(for: pid)?.browserView.spatialView.applyAsyncClusters(clusters)
                 }
             }
@@ -1684,8 +1766,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func refreshFolderBriefForVisiblePanes(tab: WindowTab) {
-        folderBriefGeneration &+= 1
-        let gen = folderBriefGeneration
         guard state.settings.ai.showFolderBrief,
               let pane = tab.activePane,
               !pane.isSearching,
@@ -1693,20 +1773,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
               pane.activeCloudAccountID == nil,
               pane.currentURL.isFileURL,
               !pane.entries.isEmpty else {
+            for task in folderBriefTasks.values {
+                task.cancel()
+                folderBriefTaskCancelCountForTesting += 1
+            }
+            folderBriefTasks.removeAll()
+            lastFolderBriefKeyByPane.removeAll()
+            folderBriefGeneration &+= 1
             statusBar.updateFolderBrief(nil)
             return
         }
+
         let pid = pane.id
+        for otherID in Array(folderBriefTasks.keys) where otherID != pid {
+            if let task = folderBriefTasks.removeValue(forKey: otherID) {
+                task.cancel()
+                folderBriefTaskCancelCountForTesting += 1
+            }
+        }
+        for otherID in Array(lastFolderBriefKeyByPane.keys) where otherID != pid {
+            lastFolderBriefKeyByPane.removeValue(forKey: otherID)
+        }
+
         let dir = pane.currentURL
+        let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
+        if lastFolderBriefKeyByPane[pid] == key {
+            return
+        }
+
+        if let existing = folderBriefTasks.removeValue(forKey: pid) {
+            existing.cancel()
+            folderBriefTaskCancelCountForTesting += 1
+        }
+        lastFolderBriefKeyByPane[pid] = key
+        folderBriefGeneration &+= 1
+        let gen = folderBriefGeneration
         let urls = pane.entries.map(\.url)
-        Task { [weak self] in
-            guard let self else { return }
+        folderBriefTaskSpawnCountForTesting += 1
+        folderBriefTasks[pid] = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
             let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard self.folderBriefGeneration == gen,
+                guard !Task.isCancelled,
+                      self.folderBriefGeneration == gen,
+                      self.lastFolderBriefKeyByPane[pid] == key,
                       let active = self.state.activePane,
                       active.id == pid,
-                      active.currentURL.path == dir.path else { return }
+                      active.currentURL.standardizedFileURL.path == key.directoryPath else { return }
+                self.folderBriefTasks.removeValue(forKey: pid)
                 self.statusBar.updateFolderBrief(brief)
             }
         }
@@ -1971,6 +2086,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reloadAllVisiblePanes() {
+        reloadAllVisiblePanesCountForTesting += 1
         guard let tab = state.activeTab else { return }
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             if pane.activeCloudAccountID != nil {
@@ -3091,31 +3207,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func newTab() {
-        let active = state.activePane
-        let cur = active?.currentURL
-        let tab = state.addTab(url: cur)
-        if let active, let firstPaneID = tab.panes.first?.id {
-            if active.activeCloudAccountID != nil || active.activeServerID != nil {
-                state.updatePane(id: firstPaneID) { p in
-                    p.activeCloudAccountID = active.activeCloudAccountID
-                    p.cloudFolderID = active.cloudFolderID
-                    p.cloudBreadcrumbs = active.cloudBreadcrumbs
-                    p.cloudErrorMessage = active.cloudErrorMessage
-                    p.activeServerID = active.activeServerID
-                    p.remotePath = active.remotePath
-                    p.entries = active.entries
+        state.performBatch {
+            let active = state.activePane
+            let cur = active?.currentURL
+            let tab = state.addTab(url: cur)
+            if let active, let firstPaneID = tab.panes.first?.id {
+                if active.activeCloudAccountID != nil || active.activeServerID != nil {
+                    state.updatePane(id: firstPaneID) { p in
+                        p.activeCloudAccountID = active.activeCloudAccountID
+                        p.cloudFolderID = active.cloudFolderID
+                        p.cloudBreadcrumbs = active.cloudBreadcrumbs
+                        p.cloudErrorMessage = active.cloudErrorMessage
+                        p.activeServerID = active.activeServerID
+                        p.remotePath = active.remotePath
+                        p.entries = active.entries
+                    }
                 }
             }
+            reloadAllVisiblePanes()
         }
-        reloadAllVisiblePanes()
-        syncWorkspace()
     }
 
     public func closeCurrentTab() {
         guard let id = state.activeTabID else { return }
-        state.closeTab(id: id)
-        reloadAllVisiblePanes()
-        syncWorkspace()
+        state.performBatch {
+            state.closeTab(id: id)
+            reloadAllVisiblePanes()
+        }
         restoreActivePaneFirstResponder()
     }
 
@@ -3126,30 +3244,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reopenClosedTab() {
-        guard state.reopenLastClosedTab() != nil else {
-            state.setStatus("没有可恢复的已关闭标签页", severity: .info)
-            return
+        state.performBatch {
+            guard state.reopenLastClosedTab() != nil else {
+                state.setStatus("没有可恢复的已关闭标签页", severity: .info)
+                return
+            }
+            reloadAllVisiblePanes()
         }
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
     }
 
     public func selectNextTab() {
-        state.selectNextTab()
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
+        guard state.tabs.count > 1 else { return }
+        state.performBatch {
+            state.selectNextTab()
+            reloadAllVisiblePanes()
+        }
     }
 
     public func selectPreviousTab() {
-        state.selectPreviousTab()
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
+        guard state.tabs.count > 1 else { return }
+        state.performBatch {
+            state.selectPreviousTab()
+            reloadAllVisiblePanes()
+        }
     }
 
     public func newFolder() {
@@ -6126,15 +6243,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func activateWorkspace(id: UUID) {
-        guard let ws = state.activateWorkspace(id: id) else { return }
-        if let wl = ws.windowLayout {
-            applyWorkspaceWindowLayout(wl)
+        state.performBatch {
+            guard let ws = state.activateWorkspace(id: id) else { return }
+            if let wl = ws.windowLayout {
+                applyWorkspaceWindowLayout(wl)
+            }
         }
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
-        syncWorkspaceSwitcher()
     }
 
     @discardableResult
@@ -6156,28 +6270,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func restoreWorkspaceChanges() {
         if let activeWS = state.activeWorkspace {
             let activeTabIndex = activeWS.windowLayout?.activeTabIndex ?? 0
-            state.revertToWorkspaceSnapshot(tabs: activeWS.tabs, activeTabIndex: activeTabIndex)
-            if let wl = activeWS.windowLayout {
-                applyWorkspaceWindowLayout(wl)
+            state.performBatch {
+                state.revertToWorkspaceSnapshot(tabs: activeWS.tabs, activeTabIndex: activeTabIndex)
+                if let wl = activeWS.windowLayout {
+                    applyWorkspaceWindowLayout(wl)
+                }
+                state.setStatus("已恢复工作区「\(activeWS.name)」的初始布局", severity: .info)
             }
-            reloadAllVisiblePanes()
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            syncWorkspaceSwitcher()
-            state.setStatus("已恢复工作区「\(activeWS.name)」的初始布局", severity: .info)
         } else if !sessionBaselineTabs.isEmpty {
             let activeTabIndex = sessionBaselineLayout?.activeTabIndex ?? 0
-            state.revertToWorkspaceSnapshot(tabs: sessionBaselineTabs, activeTabIndex: activeTabIndex)
-            if let wl = sessionBaselineLayout {
-                applyWorkspaceWindowLayout(wl)
+            state.performBatch {
+                state.revertToWorkspaceSnapshot(tabs: sessionBaselineTabs, activeTabIndex: activeTabIndex)
+                if let wl = sessionBaselineLayout {
+                    applyWorkspaceWindowLayout(wl)
+                }
+                state.setStatus("已恢复到初始窗口布局", severity: .info)
             }
-            reloadAllVisiblePanes()
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            syncWorkspaceSwitcher()
-            state.setStatus("已恢复到初始窗口布局", severity: .info)
         }
     }
 
