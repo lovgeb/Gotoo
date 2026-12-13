@@ -735,13 +735,12 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private func reloadTailscaleNodes() {
         let tsStatus = AppState.shared.tailscaleStatus
         let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
-        tailscaleNodes = tsStatus.peers.sorted { lhs, rhs in
-            let lLocal = localIdentity.classify(tailscaleNode: lhs).isLocal
-            let rLocal = localIdentity.classify(tailscaleNode: rhs).isLocal
-            if lLocal != rLocal { return !lLocal && rLocal }
-            if lhs.isOnline != rhs.isOnline { return lhs.isOnline && !rhs.isOnline }
-            return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
-        }
+        tailscaleNodes = tsStatus.peers
+            .filter { !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0) }
+            .sorted { lhs, rhs in
+                if lhs.isOnline != rhs.isOnline { return lhs.isOnline && !rhs.isOnline }
+                return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
+            }
         var titles = ["从 Tailscale 节点快速填入…"]
         if tailscaleNodes.isEmpty {
             switch tsStatus.state {
@@ -750,16 +749,14 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             case .needsLogin:
                 titles[0] = "Tailscale 等待登录（点击右侧设置完成登录）"
             default:
-                titles[0] = "暂无可用 Tailscale 节点"
+                titles[0] = "暂无可用远程 Tailscale 节点"
             }
             tailscalePopUp.setItems(titles, selectedIndex: 0)
             return
         }
         for node in tailscaleNodes {
-            let isLocal = localIdentity.classify(tailscaleNode: node).isLocal
             let status = node.isOnline ? (node.ipv4 ?? "在线") : "离线"
-            let prefix = isLocal ? "[本机] " : ""
-            titles.append("\(prefix)\(node.hostName)  [\(status)]")
+            titles.append("\(node.hostName)  [\(status)]")
         }
         tailscalePopUp.setItems(titles, selectedIndex: 0)
     }
@@ -1210,16 +1207,14 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
 
         let tsStatus = AppState.shared.tailscaleStatus
         let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
-        let sortedOnlinePeers = tsStatus.onlinePeers.sorted { lhs, rhs in
-            let lLocal = localIdentity.classify(tailscaleNode: lhs).isLocal
-            let rLocal = localIdentity.classify(tailscaleNode: rhs).isLocal
-            if lLocal != rLocal { return !lLocal && rLocal }
-            return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
-        }
+        let sortedOnlinePeers = tsStatus.onlinePeers
+            .filter { !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0) }
+            .sorted { lhs, rhs in
+                lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
+            }
 
         for node in sortedOnlinePeers {
-            let isLocal = localIdentity.classify(tailscaleNode: node).isLocal
-            let tag = isLocal ? "本机" : (node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "Tailscale"))
+            let tag = node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "Tailscale")
             let target = SSHLaunchTarget.tailscaleNode(node, username: nil, useTailscaleSSH: node.supportsTailscaleSSH)
             presetTargets.append(("\(node.hostName) (\(tag))", target))
             titles.append("Tailscale · \(node.hostName) (\(tag))")
@@ -1230,11 +1225,10 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
             presetTargets.append((srv.name, target))
             titles.append("已存 · \(srv.name) (\(suffix))")
         }
-        for entry in AppState.shared.sshConfigHosts {
+        for entry in AppState.shared.sshConfigHosts where !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: entry) {
             let target = SSHLaunchTarget.sshConfigHost(entry)
-            let suffix = localIdentity.classify(sshConfigHost: entry).isLocal ? "本机 · \(entry.subtitle)" : entry.subtitle
             presetTargets.append((entry.alias, target))
-            titles.append("SSH Config · \(entry.alias) (\(suffix))")
+            titles.append("SSH Config · \(entry.alias) (\(entry.subtitle))")
         }
         presetPopUp.setItems(titles, selectedIndex: 0)
 

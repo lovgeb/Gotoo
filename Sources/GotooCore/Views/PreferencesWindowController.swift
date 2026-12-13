@@ -40,6 +40,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         updateBodyBottomFade()
     }
 
+    public func toggleMaxYInBodyForTesting(accessibilityLabel: String) -> CGFloat? {
+        bodyDoc.layoutSubtreeIfNeeded()
+        func findSwitch(in view: NSView) -> GotooToggleSwitch? {
+            if let sw = view as? GotooToggleSwitch, sw.accessibilityLabel() == accessibilityLabel {
+                return sw
+            }
+            for sub in view.subviews {
+                if let hit = findSwitch(in: sub) { return hit }
+            }
+            return nil
+        }
+        guard let sw = findSwitch(in: bodyDoc) else { return nil }
+        return sw.convert(sw.bounds, to: bodyDoc).maxY
+    }
+
     private let settingsSearchField = GotooCapsuleSearchField(frame: .zero)
     private let serviceStatusCard = PrefsServiceStatusCard(frame: .zero)
     private let searchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("未找到匹配的设置项", font: DesignTokens.fontSmall(12), alignment: .center)
@@ -121,6 +136,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var isUpdatingDefaultFileManager = false
     private var automationObserverID: UUID?
     private var tailscaleObserverID: UUID?
+    private var sidebarObserverID: UUID?
+    private var isApplyingSidebarToggle = false
     private var fontPickerButtons: [GotooFontPickerButton] = []
     private var tsHostnameField: GotooCapsuleTextField?
     private var tsControlURLField: GotooCapsuleTextField?
@@ -198,6 +215,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             guard !self.isEditingTailscaleTextField() else { return }
             self.showPage(self.selectedPage, preserveScroll: true)
         }
+        sidebarObserverID = AppState.shared.observe(.sidebar) { [weak self] in
+            guard let self,
+                  !self.isApplyingSidebarToggle,
+                  self.window?.isVisible == true,
+                  (self.selectedPage == .locations || self.selectedPage == .remoteHosts || self.selectedPage == .interface) else { return }
+            guard !self.isEditingTailscaleTextField() else { return }
+            self.showPage(self.selectedPage, preserveScroll: true)
+        }
+    }
+
+    private func setSidebarSectionVisibleFromPreferences(_ section: SidebarToggleableSection, visible: Bool) {
+        isApplyingSidebarToggle = true
+        AppState.shared.setSidebarSectionVisible(section, visible: visible)
+        isApplyingSidebarToggle = false
+    }
+
+    private func setShowHiddenSidebarItemsFromPreferences(_ show: Bool) {
+        isApplyingSidebarToggle = true
+        AppState.shared.setShowHiddenSidebarItems(show)
+        isApplyingSidebarToggle = false
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1057,10 +1094,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.updateSettings { $0.autoCloseListColumns.toggle() }
                 AppState.shared.applyDensity(AppState.shared.settings.density)
             },
-            .toggle(title: "单窗格模式下也显示窗格顶栏", subtitle: "始终显示当前窗格导航与快捷互传控制按钮", isOn: settings.alwaysShowPaneHeaders) { _ in
-                AppState.shared.updateSettings { $0.alwaysShowPaneHeaders.toggle() }
-                AppState.shared.applyDensity(AppState.shared.settings.density)
-            },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("位置高亮与侧栏分组", to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -1086,17 +1119,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.rebuildSidebarNodes()
                 AppState.shared.applyDensity(AppState.shared.settings.density)
             },
-            .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { _ in
-                AppState.shared.updateSettings { $0.showCloudLocations.toggle() }
-                AppState.shared.rebuildSidebarNodes()
+            .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.cloud, visible: visible)
             },
-            .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { _ in
-                AppState.shared.updateSettings { $0.showVolumesSection.toggle() }
-                AppState.shared.rebuildSidebarNodes()
+            .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.volumes, visible: visible)
             },
-            .toggle(title: "在侧栏显示「远程服务器」分组", subtitle: nil, isOn: settings.showRemoteLocations) { _ in
-                AppState.shared.updateSettings { $0.showRemoteLocations.toggle() }
-                AppState.shared.rebuildSidebarNodes()
+            .toggle(title: "在侧栏显示「远程服务器」分组", subtitle: nil, isOn: settings.showRemoteLocations) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.remoteServers, visible: visible)
+            },
+            .toggle(title: "在侧栏显示「Tailscale」分组", subtitle: nil, isOn: settings.showTailscaleInSidebar) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.tailscale, visible: visible)
             },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -1163,6 +1196,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSectionHeading("操作与冲突策略", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         y = addSettingGroup([
+            .toggle(
+                title: "悬停工具栏与底栏按钮自动展开菜单",
+                subtitle: "鼠标悬停在工作区、排序、布局、主题、终端与任务队列按钮上时自动弹出功能菜单；关闭后恢复为仅点击展开",
+                isOn: settings.hoverBarMenusEnabled
+            ) { _ in
+                AppState.shared.updateSettings { $0.hoverBarMenusEnabled.toggle() }
+            },
             .toggle(title: "删除到废纸篓前弹窗确认", subtitle: "防止误触快捷键直接移除文件", isOn: settings.confirmDelete) { _ in
                 AppState.shared.updateSettings { $0.confirmDelete.toggle() }
             },
@@ -1547,6 +1587,49 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
 
+        y = addSectionHeading("侧栏分组显示与隐藏", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        var sidebarVisRows: [SettingRow] = [
+            .toggle(
+                title: "在侧栏显示「远程服务器」分组",
+                subtitle: "关闭即可隐藏左栏的远程服务器分组（可随时在此或右键菜单重新开启）",
+                isOn: settings.showRemoteLocations
+            ) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.remoteServers, visible: visible)
+            },
+            .toggle(
+                title: "在侧栏显示「Tailscale」分组",
+                subtitle: "关闭即可隐藏左栏的 Tailscale 分组（已自动过滤本机节点）",
+                isOn: settings.showTailscaleInSidebar
+            ) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.tailscale, visible: visible)
+            },
+            .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.cloud, visible: visible)
+            },
+            .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.volumes, visible: visible)
+            },
+            .toggle(
+                title: "在侧栏显示已隐藏的单条项目",
+                subtitle: "开启后以半透明方式显示已单独隐藏的主机/设备，右键可取消隐藏",
+                isOn: settings.showHiddenSidebarItems
+            ) { [weak self] visible in
+                self?.setShowHiddenSidebarItemsFromPreferences(visible)
+            },
+        ]
+        if !settings.hiddenSidebarItemIDs.isEmpty {
+            let restoreAllBtn = GotooPillButton(title: "全部恢复显示", style: .neutral)
+            restoreAllBtn.controlSize = .small
+            restoreAllBtn.target = self
+            restoreAllBtn.action = #selector(unhideAllSidebarItemsClicked)
+            sidebarVisRows.append(.action(
+                title: "已单独隐藏的侧栏项目",
+                subtitle: "当前隐藏了 \(settings.hiddenSidebarItemIDs.count) 项，可开启上方开关查看或一键全部恢复",
+                buttons: [restoreAllBtn]
+            ))
+        }
+        y = addSettingGroup(sidebarVisRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         let gCount = settings.cloudAccounts.filter { $0.provider == .googleDrive }.count
         let pCount = settings.cloudAccounts.filter { $0.provider == .cloud123 }.count
         let cloudSub: String
@@ -1867,7 +1950,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let modes = TailscaleConnectionMode.allCases
         let modeIdx = modes.firstIndex(of: settings.tailscaleConnectionMode) ?? 0
-        y = addSettingGroup([
+        var remoteTopRows: [SettingRow] = [
             .statusAction(title: "当前服务状态", statusLabel: statusLbl, buttons: statusButtons),
             .popup(
                 title: "连接模式",
@@ -1880,7 +1963,40 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.refreshTailscaleAndSSHAsync(force: true)
                 self?.showPage(.remoteHosts, preserveScroll: true)
             },
-        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+            .toggle(
+                title: "在侧栏显示「远程服务器」分组",
+                subtitle: "控制左侧边栏是否展示已保存服务器与 ~/.ssh/config 远程主机",
+                isOn: settings.showRemoteLocations
+            ) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.remoteServers, visible: visible)
+            },
+            .toggle(
+                title: "在侧栏显示「Tailscale」分组",
+                subtitle: "在左侧边栏展示远程 Tailscale 设备（自动过滤本机与同机伴生节点）",
+                isOn: settings.showTailscaleInSidebar
+            ) { [weak self] visible in
+                self?.setSidebarSectionVisibleFromPreferences(.tailscale, visible: visible)
+            },
+            .toggle(
+                title: "在侧栏显示已隐藏的单条项目",
+                subtitle: "开启后以半透明方式显示已单独隐藏的主机/设备，右键可取消隐藏",
+                isOn: settings.showHiddenSidebarItems
+            ) { [weak self] visible in
+                self?.setShowHiddenSidebarItemsFromPreferences(visible)
+            },
+        ]
+        if !settings.hiddenSidebarItemIDs.isEmpty {
+            let restoreAllBtn = GotooPillButton(title: "全部恢复显示", style: .neutral)
+            restoreAllBtn.controlSize = .small
+            restoreAllBtn.target = self
+            restoreAllBtn.action = #selector(unhideAllSidebarItemsClicked)
+            remoteTopRows.append(.action(
+                title: "已单独隐藏的侧栏项目",
+                subtitle: "当前隐藏了 \(settings.hiddenSidebarItemIDs.count) 项，可开启上方开关查看或一键全部恢复",
+                buttons: [restoreAllBtn]
+            ))
+        }
+        y = addSettingGroup(remoteTopRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("内置 Tailscale 服务（不依赖独立 Tailscale.app）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -2054,17 +2170,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup([
             .info(
                 title: "本机地址与同机节点识别",
-                subtitle: "已识别本机 (\(selfLabelText) · 本机 Tailscale IP: \(selfTSIP))，避免将本机或同机伴生节点误判为远程服务器",
-                valueText: "本机 \(localPeerCount) · 远程 \(remotePeerCount)"
+                subtitle: "已识别本机 (\(selfLabelText) · 本机 Tailscale IP: \(selfTSIP))，自动过滤本机及同机伴生节点（不显示在远程与 Tailscale 列表中）",
+                valueText: "已过滤本机 \(localPeerCount) · 远程 \(remotePeerCount)"
             ),
-            .toggle(
-                title: "侧边栏显示 Tailscale 设备分区",
-                subtitle: "自动区分本机节点与远程设备，支持一键 SSH / TS-SSH / SFTP / SMB 连接",
-                isOn: settings.showTailscaleInSidebar
-            ) { _ in
-                AppState.shared.updateSettings { $0.showTailscaleInSidebar.toggle() }
-                AppState.shared.rebuildSidebarNodes()
-            },
             .toggle(
                 title: "自动发现 ~/.ssh/config 主机",
                 subtitle: "解析本地 SSH 配置别名并在侧边栏、命令面板与终端连接器中展示",
@@ -3943,6 +4051,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .failure(let err):
             AppState.shared.setStatus(err.message, severity: .error)
         }
+    }
+
+    @objc private func unhideAllSidebarItemsClicked() {
+        isApplyingSidebarToggle = true
+        AppState.shared.unhideAllSidebarItems()
+        isApplyingSidebarToggle = false
+        showPage(selectedPage, preserveScroll: true)
     }
 
     @objc private func copyMCPConfig() {

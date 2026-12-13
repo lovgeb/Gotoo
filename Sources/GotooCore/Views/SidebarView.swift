@@ -94,6 +94,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
     private var isContextMenuOpen = false
+    private var pendingContextMenuRow: Int?
     public private(set) var isCompactRail: Bool = false
     public var activeHoverExpandedSectionID: String? { hoverExpandedSectionID }
     public private(set) var isWindowActive: Bool = true
@@ -270,6 +271,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         outline.registerForDraggedTypes([.fileURL])
         outline.menu = NSMenu()
         outline.menu?.delegate = self
+        outline.onPrepareContextMenuForRow = { [weak self] targetRow in
+            guard let self else { return }
+            self.pendingContextMenuRow = targetRow
+            if let menu = self.outline.menu {
+                let node = targetRow >= 0 ? (self.outline.item(atRow: targetRow) as? SidebarNode) : nil
+                self.populateContextMenu(menu, for: node)
+            }
+        }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sidebar"))
         column.resizingMask = .autoresizingMask
@@ -719,6 +728,22 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             return
         }
         super.rightMouseDown(with: event)
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        let pt = convert(event.locationInWindow, from: nil)
+        if pt.y >= bounds.height - headerHeight {
+            return nil
+        }
+        if scrollView.frame.contains(pt), let menu = outline.menu {
+            let outlinePt = outline.convert(event.locationInWindow, from: nil)
+            let targetRow = outline.bounds.contains(outlinePt) ? outline.row(at: outlinePt) : -1
+            pendingContextMenuRow = targetRow
+            let node = targetRow >= 0 ? (outline.item(atRow: targetRow) as? SidebarNode) : nil
+            populateContextMenu(menu, for: node)
+            return menu
+        }
+        return super.menu(for: event)
     }
 
     public func setCompactRail(_ compact: Bool) {
@@ -1202,7 +1227,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 } else {
                     subTextW = 0
                 }
-                let rowW = rail * 2 + iconAndGapW + titleW + subTextW + ejectW + 4
+                let rowW: CGFloat
+                if child.usesStackedSubtitleLayout {
+                    let rawStackedSubW = (child.subtitle.map { ceil(($0 as NSString).size(withAttributes: [.font: subFont]).width) + 2 }) ?? 0
+                    rowW = rail * 2 + iconAndGapW + max(titleW, min(140, rawStackedSubW)) + ejectW + 4
+                } else {
+                    rowW = rail * 2 + iconAndGapW + titleW + subTextW + ejectW + 4
+                }
                 requiredWidth = max(requiredWidth, rowW)
             }
         }
@@ -1411,6 +1442,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                node.usageFraction != nil {
                 return max(36, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 10)
             }
+            if node.usesStackedSubtitleLayout {
+                return max(38, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 12)
+            }
         }
         return AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier)
     }
@@ -1615,6 +1649,7 @@ extension SidebarView: NSMenuDelegate {
 
     public func menuDidClose(_ menu: NSMenu) {
         isContextMenuOpen = false
+        pendingContextMenuRow = nil
         guard isCompactRail, let expandedID = hoverExpandedSectionID else { return }
         if let win = window {
             let ptInOutline = outline.convert(win.mouseLocationOutsideOfEventStream, from: nil)
@@ -1629,9 +1664,14 @@ extension SidebarView: NSMenuDelegate {
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) {
+        let row = pendingContextMenuRow ?? outline.clickedRow
+        let node = row >= 0 ? (outline.item(atRow: row) as? SidebarNode) : nil
+        populateContextMenu(menu, for: node)
+    }
+
+    internal func populateContextMenu(_ menu: NSMenu, for node: SidebarNode?) {
         menu.removeAllItems()
-        let row = outline.clickedRow
-        guard row >= 0, let node = outline.item(atRow: row) as? SidebarNode else {
+        guard let node else {
             let addCloud = NSMenuItem(title: "连接云盘…", action: #selector(ctxAddCloudDrive), keyEquivalent: "")
             addCloud.target = self
             addCloud.applyShortcut(.connectCloudDrive)
@@ -1643,6 +1683,12 @@ extension SidebarView: NSMenuDelegate {
             let saveWs = NSMenuItem(title: "保存当前工作区…", action: #selector(ctxSaveWorkspace), keyEquivalent: "")
             saveWs.target = self
             menu.addItem(saveWs)
+            menu.addItem(.separator())
+            menu.addItem(makeShowHiddenItemsMenuItem())
+            if let restoreAll = makeUnhideAllMenuItem() {
+                menu.addItem(restoreAll)
+            }
+            menu.addItem(makeSidebarSectionsSubmenu())
             return
         }
 
@@ -1703,6 +1749,12 @@ extension SidebarView: NSMenuDelegate {
                 infoItem.representedObject = volURL
                 menu.addItem(infoItem)
             }
+            menu.addItem(.separator())
+            if let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(toggleItem)
+            }
+            menu.addItem(makeHideSectionMenuItem(.volumes))
+            menu.addItem(makeSidebarSectionsSubmenu())
 
         case .cloudAccount:
             guard let accID = node.cloudAccountID else { break }
@@ -1737,6 +1789,13 @@ extension SidebarView: NSMenuDelegate {
             signOutItem.target = self
             signOutItem.representedObject = accID
             menu.addItem(signOutItem)
+
+            menu.addItem(.separator())
+            if let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(toggleItem)
+            }
+            menu.addItem(makeHideSectionMenuItem(.cloud))
+            menu.addItem(makeSidebarSectionsSubmenu())
 
         case .server:
             if let sid = node.serverID {
@@ -1784,6 +1843,12 @@ extension SidebarView: NSMenuDelegate {
                 del.representedObject = sid
                 menu.addItem(del)
             }
+            menu.addItem(.separator())
+            if let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(toggleItem)
+            }
+            menu.addItem(makeHideSectionMenuItem(.remoteServers))
+            menu.addItem(makeSidebarSectionsSubmenu())
         case .sshConfigHost:
             if let alias = node.sshConfigAlias {
                 let sshItem = NSMenuItem(title: "在内置终端中 SSH 连接", action: #selector(ctxConnectSSHConfig(_:)), keyEquivalent: "")
@@ -1802,6 +1867,12 @@ extension SidebarView: NSMenuDelegate {
                 copyItem.representedObject = alias
                 menu.addItem(copyItem)
             }
+            menu.addItem(.separator())
+            if let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(toggleItem)
+            }
+            menu.addItem(makeHideSectionMenuItem(.remoteServers))
+            menu.addItem(makeSidebarSectionsSubmenu())
         case .tailscaleNode:
             if let tid = node.tailscaleNodeID,
                let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
@@ -1877,6 +1948,12 @@ extension SidebarView: NSMenuDelegate {
                     menu.addItem(saveItem)
                 }
             }
+            menu.addItem(.separator())
+            if let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(toggleItem)
+            }
+            menu.addItem(makeHideSectionMenuItem(.tailscale))
+            menu.addItem(makeSidebarSectionsSubmenu())
         case .tailscaleStatus:
             let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
             cfgTS.target = self
@@ -1889,6 +1966,13 @@ extension SidebarView: NSMenuDelegate {
                 openTS.target = self
                 menu.addItem(openTS)
             }
+            menu.addItem(.separator())
+            menu.addItem(makeShowHiddenItemsMenuItem(in: .tailscale))
+            if let restoreAll = makeUnhideAllMenuItem() {
+                menu.addItem(restoreAll)
+            }
+            menu.addItem(makeHideSectionMenuItem(.tailscale))
+            menu.addItem(makeSidebarSectionsSubmenu())
         case .trash:
             let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
             openItem.target = self
@@ -1914,13 +1998,44 @@ extension SidebarView: NSMenuDelegate {
                 reveal.representedObject = path
                 menu.addItem(reveal)
             }
+            if node.kind == .cloud {
+                menu.addItem(.separator())
+                if let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                    menu.addItem(toggleItem)
+                }
+                menu.addItem(makeHideSectionMenuItem(.cloud))
+                menu.addItem(makeSidebarSectionsSubmenu())
+            }
         case .section:
-            if node.id == "sec-vol" {
+            switch node.id {
+            case "sec-cloud":
+                let addCloud = NSMenuItem(title: "连接云盘…", action: #selector(ctxAddCloudDrive), keyEquivalent: "")
+                addCloud.target = self
+                addCloud.applyShortcut(.connectCloudDrive)
+                menu.addItem(addCloud)
+                menu.addItem(.separator())
+                menu.addItem(makeShowHiddenItemsMenuItem(in: .cloud))
+                if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
+                menu.addItem(makeHideSectionMenuItem(.cloud))
+            case "sec-vol":
                 let ejectAllItem = NSMenuItem(title: "推出临时磁盘", action: #selector(ctxEjectAllAppDiskImages), keyEquivalent: "")
                 ejectAllItem.target = self
                 ejectAllItem.applyShortcut(.ejectAllAppDiskImages)
                 menu.addItem(ejectAllItem)
-            } else if node.id == "sec-tailscale" {
+                menu.addItem(.separator())
+                menu.addItem(makeShowHiddenItemsMenuItem(in: .volumes))
+                if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
+                menu.addItem(makeHideSectionMenuItem(.volumes))
+            case "sec-srv", "sec-loc":
+                let addSrv = NSMenuItem(title: "连接服务器…", action: #selector(ctxAddServer), keyEquivalent: "")
+                addSrv.target = self
+                addSrv.applyShortcut(.connectServer)
+                menu.addItem(addSrv)
+                menu.addItem(.separator())
+                menu.addItem(makeShowHiddenItemsMenuItem(in: .remoteServers))
+                if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
+                menu.addItem(makeHideSectionMenuItem(.remoteServers))
+            case "sec-tailscale":
                 let cfgTS = NSMenuItem(title: "Tailscale 设置…", action: #selector(ctxOpenTailscaleSettings), keyEquivalent: "")
                 cfgTS.target = self
                 menu.addItem(cfgTS)
@@ -1930,10 +2045,91 @@ extension SidebarView: NSMenuDelegate {
                 let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
                 openTS.target = self
                 menu.addItem(openTS)
+                menu.addItem(.separator())
+                menu.addItem(makeShowHiddenItemsMenuItem(in: .tailscale))
+                if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
+                menu.addItem(makeHideSectionMenuItem(.tailscale))
+            default:
+                menu.addItem(makeShowHiddenItemsMenuItem())
+                if let restoreAll = makeUnhideAllMenuItem() { menu.addItem(restoreAll) }
             }
+            menu.addItem(makeSidebarSectionsSubmenu())
         default:
             break
         }
+    }
+
+    private func makeHideOrUnhideItemMenuItem(for node: SidebarNode) -> NSMenuItem? {
+        guard let key = node.hideableItemKey else { return nil }
+        let payload = SidebarHideItemPayload(key: key, title: node.title)
+        let isHidden = node.isHiddenItem || AppState.shared.isSidebarItemHidden(key: key)
+        let item = NSMenuItem(
+            title: isHidden ? "取消隐藏「\(node.title)」" : "隐藏「\(node.title)」",
+            action: isHidden ? #selector(ctxUnhideSidebarItem(_:)) : #selector(ctxHideSidebarItem(_:)),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.representedObject = payload
+        return item
+    }
+
+    private func makeShowHiddenItemsMenuItem(in section: SidebarToggleableSection? = nil) -> NSMenuItem {
+        let count = AppState.shared.hiddenSidebarItemCount(in: section)
+        let title = count > 0 ? "显示隐藏项 (\(count))" : "显示隐藏项"
+        let item = NSMenuItem(
+            title: title,
+            action: #selector(ctxToggleShowHiddenSidebarItems),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.state = AppState.shared.settings.showHiddenSidebarItems ? .on : .off
+        return item
+    }
+
+    private func makeUnhideAllMenuItem() -> NSMenuItem? {
+        let total = AppState.shared.settings.hiddenSidebarItemIDs.count
+        guard total > 0 else { return nil }
+        let item = NSMenuItem(
+            title: "恢复全部隐藏项 (\(total))",
+            action: #selector(ctxUnhideAllSidebarItems),
+            keyEquivalent: ""
+        )
+        item.target = self
+        return item
+    }
+
+    private func makeHideSectionMenuItem(_ section: SidebarToggleableSection) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "隐藏「\(section.displayTitle)」分组",
+            action: #selector(ctxHideSidebarSection(_:)),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.representedObject = section.rawValue
+        return item
+    }
+
+    private func makeSidebarSectionsSubmenu() -> NSMenuItem {
+        let root = NSMenuItem(title: "侧栏分组", action: nil, keyEquivalent: "")
+        let sub = NSMenu(title: "侧栏分组")
+        for sec in SidebarToggleableSection.allCases {
+            let item = NSMenuItem(
+                title: sec.displayTitle,
+                action: #selector(ctxToggleSidebarSection(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = sec.rawValue
+            item.state = AppState.shared.isSidebarSectionVisible(sec) ? .on : .off
+            sub.addItem(item)
+        }
+        sub.addItem(.separator())
+        sub.addItem(makeShowHiddenItemsMenuItem())
+        if let restoreAll = makeUnhideAllMenuItem() {
+            sub.addItem(restoreAll)
+        }
+        root.submenu = sub
+        return root
     }
 
     private func makeLocationColorMenuItem(locationKey: String, currentHex: String?) -> NSMenuItem {
@@ -2146,6 +2342,48 @@ extension SidebarView: NSMenuDelegate {
             DefaultFileManagerService.shared.revealInFinder([URL(fileURLWithPath: p)])
         }
     }
+
+    @objc private func ctxHideSidebarSection(_ s: NSMenuItem) {
+        guard let raw = s.representedObject as? String,
+              let section = SidebarToggleableSection(rawValue: raw) else { return }
+        AppState.shared.setSidebarSectionVisible(section, visible: false)
+        AppState.shared.setStatus("已隐藏侧栏「\(section.displayTitle)」分组（可在「显示 › 侧栏分组」或侧栏右键重新开启）", severity: .info)
+    }
+
+    @objc private func ctxToggleSidebarSection(_ s: NSMenuItem) {
+        guard let raw = s.representedObject as? String,
+              let section = SidebarToggleableSection(rawValue: raw) else { return }
+        let visible = AppState.shared.toggleSidebarSection(section)
+        let actionWord = visible ? "已显示" : "已隐藏"
+        AppState.shared.setStatus("\(actionWord)侧栏「\(section.displayTitle)」分组", severity: .info)
+    }
+
+    @objc private func ctxHideSidebarItem(_ s: NSMenuItem) {
+        guard let payload = s.representedObject as? SidebarHideItemPayload else { return }
+        AppState.shared.hideSidebarItem(key: payload.key, title: payload.title)
+    }
+
+    @objc private func ctxUnhideSidebarItem(_ s: NSMenuItem) {
+        guard let payload = s.representedObject as? SidebarHideItemPayload else { return }
+        AppState.shared.unhideSidebarItem(key: payload.key, title: payload.title)
+    }
+
+    @objc private func ctxToggleShowHiddenSidebarItems() {
+        AppState.shared.toggleShowHiddenSidebarItems()
+    }
+
+    @objc private func ctxUnhideAllSidebarItems() {
+        AppState.shared.unhideAllSidebarItems()
+    }
+}
+
+private final class SidebarHideItemPayload: NSObject {
+    let key: String
+    let title: String
+    init(key: String, title: String) {
+        self.key = key
+        self.title = title
+    }
 }
 
 private final class LocationColorPayload: NSObject {
@@ -2176,6 +2414,10 @@ public final class SidebarRowView: NSTableRowView {
     }
 
     public override var isSelected: Bool { didSet { needsDisplay = true } }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        (superview as? NSOutlineView)?.menu(for: event) ?? super.menu(for: event)
+    }
 
     public override func prepareForReuse() {
         super.prepareForReuse()
@@ -2259,16 +2501,22 @@ public final class SidebarCellView: NSTableCellView {
     public var onEjectVolume: ((URL) -> Void)?
     private var currentNode: SidebarNode?
     private var usesUsageBarLayout = false
+    private var usesStackedSubtitleLayout = false
     private var isFirstSection = false
     private var isSectionExpanded = true
     private var isCompactRail = false
     private var typographyTier: TypographyTier = .standard
 
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let subLabel = NSTextField(labelWithString: "")
+    internal var titleFrameForTesting: NSRect { titleLabel.frame }
+    internal var subtitleFrameForTesting: NSRect { subLabel.frame }
+    internal var subtitleAlignmentForTesting: NSTextAlignment { subLabel.alignment }
+    internal var usesStackedSubtitleLayoutForTesting: Bool { usesStackedSubtitleLayout }
+
+    private let iconView = SidebarNonInteractiveImageView()
+    private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
+    private let subLabel = SidebarNonInteractiveTextField(labelWithString: "")
     private let actionBtn = GotooHoverButton(title: "", target: nil, action: nil)
-    private let disclosureView = NSImageView()
+    private let disclosureView = SidebarNonInteractiveImageView()
     private let ejectBtn = GotooHoverButton(frame: .zero)
     private let usageTrackView = NSView(frame: .zero)
     private let usageFillView = NSView(frame: .zero)
@@ -2422,6 +2670,10 @@ public final class SidebarCellView: NSTableCellView {
         super.mouseDown(with: event)
     }
 
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        superview?.menu(for: event) ?? super.menu(for: event)
+    }
+
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
@@ -2522,6 +2774,15 @@ public final class SidebarCellView: NSTableCellView {
             usageTrackView.frame = NSRect(x: textX, y: 8, width: trackW, height: 3)
             let frac = min(1.0, max(0.04, currentNode?.usageFraction ?? 0))
             usageFillView.frame = NSRect(x: 0, y: 0, width: max(3, trackW * CGFloat(frac)), height: 3)
+        } else if usesStackedSubtitleLayout && !subLabel.isHidden {
+            let fullTextW = max(36, subAvailableRight - textX)
+            let titleH: CGFloat = 16
+            let subH: CGFloat = 13
+            let lineGap: CGFloat = 1
+            let blockH = titleH + lineGap + subH
+            let blockBottom = round(((h - blockH) / 2) * 2) / 2
+            subLabel.frame = NSRect(x: textX, y: blockBottom, width: fullTextW, height: subH)
+            titleLabel.frame = NSRect(x: textX, y: blockBottom + subH + lineGap, width: fullTextW, height: titleH)
         } else {
             let titleW: CGFloat = max(36, subAvailableRight - textX - (subW > 0 ? subW + 6 : 0))
             titleLabel.frame = NSRect(x: textX, y: 0, width: titleW, height: h)
@@ -2549,10 +2810,12 @@ public final class SidebarCellView: NSTableCellView {
         let state = AppState.shared
         let theme = state.resolvedTheme
         let isTailscaleRow = (node.kind == .tailscaleNode)
-        alphaValue = (!isTailscaleRow && node.isUnavailable) ? 0.52 : 1.0
+        alphaValue = (node.isHiddenItem || (!isTailscaleRow && node.isUnavailable)) ? 0.50 : 1.0
 
         if isCompactRail {
             usesUsageBarLayout = false
+            usesStackedSubtitleLayout = false
+            toolTip = nil
             subLabel.isHidden = true
             ejectBtn.isHidden = true
             usageTrackView.isHidden = true
@@ -2603,6 +2866,8 @@ public final class SidebarCellView: NSTableCellView {
         titleLabel.alignment = .left
         if node.kind == .section {
             usesUsageBarLayout = false
+            usesStackedSubtitleLayout = false
+            toolTip = nil
             iconView.isHidden = true
             subLabel.isHidden = true
             ejectBtn.isHidden = true
@@ -2704,6 +2969,12 @@ public final class SidebarCellView: NSTableCellView {
             let isCapacityNode = (node.kind == .volume || node.kind == .cloudAccount)
             let spaceMode = state.settings.volumeSpaceDisplay
             if isCapacityNode {
+                usesStackedSubtitleLayout = false
+                subLabel.alignment = .right
+                (subLabel.cell as? NSTextFieldCell)?.alignment = .right
+                subLabel.lineBreakMode = .byTruncatingTail
+                (subLabel.cell as? NSTextFieldCell)?.lineBreakMode = .byTruncatingTail
+                toolTip = nil
                 switch spaceMode {
                 case .off:
                     usesUsageBarLayout = false
@@ -2748,12 +3019,20 @@ public final class SidebarCellView: NSTableCellView {
             } else {
                 usesUsageBarLayout = false
                 usageTrackView.isHidden = true
+                let stacked = node.usesStackedSubtitleLayout
+                usesStackedSubtitleLayout = stacked
+                subLabel.alignment = stacked ? .left : .right
+                (subLabel.cell as? NSTextFieldCell)?.alignment = stacked ? .left : .right
+                subLabel.lineBreakMode = stacked ? .byTruncatingMiddle : .byTruncatingTail
+                (subLabel.cell as? NSTextFieldCell)?.lineBreakMode = stacked ? .byTruncatingMiddle : .byTruncatingTail
                 if let sub = node.subtitle, !sub.isEmpty {
                     subLabel.isHidden = false
                     subLabel.stringValue = sub
                     subLabel.textColor = theme.inkTertiary
+                    toolTip = stacked ? "\(node.title)\n\(sub)" : nil
                 } else {
                     subLabel.isHidden = true
+                    toolTip = nil
                 }
             }
         }
@@ -2789,6 +3068,7 @@ private final class SidebarOutlineView: NSOutlineView {
     var onNavigateRight: (() -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
     var onActivateSelected: (() -> Void)?
+    var onPrepareContextMenuForRow: ((Int) -> Void)?
     private(set) var hoveredRow: Int = -1
     private var hoverTrackingArea: NSTrackingArea?
     private weak var observedWindow: NSWindow?
@@ -2975,6 +3255,13 @@ private final class SidebarOutlineView: NSOutlineView {
         }
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let pt = convert(event.locationInWindow, from: nil)
+        let targetRow = row(at: pt)
+        onPrepareContextMenuForRow?(targetRow)
+        return self.menu
+    }
+
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: pt)
@@ -3089,5 +3376,17 @@ private final class SidebarFilterEmptyStateView: NSView {
 
     @objc private func clearTapped() {
         onClearFilter?()
+    }
+}
+
+private final class SidebarNonInteractiveTextField: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+private final class SidebarNonInteractiveImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
     }
 }

@@ -133,11 +133,28 @@ if [ -d "$ROOT/Resources/AppIcon.icon" ] && xcrun actool --version >/dev/null 2>
   rm -rf "$TMP_ACTOOL"
 fi
 
-echo "==> 临时签名（ad-hoc）"
-if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
-  codesign --force --sign - "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+SIGN_IDENTITY="${GOTOO_SIGN_IDENTITY:-}"
+SIGN_LABEL=""
+if [ -z "$SIGN_IDENTITY" ]; then
+  APPLE_DEV_LINE="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development:/ {print; exit}' || true)"
+  if [ -n "$APPLE_DEV_LINE" ]; then
+    SIGN_IDENTITY="$(printf '%s\n' "$APPLE_DEV_LINE" | awk '{print $2}')"
+    SIGN_LABEL="$(printf '%s\n' "$APPLE_DEV_LINE" | sed -E 's/.*"([^"]+)".*/\1/')"
+  else
+    SIGN_IDENTITY="-"
+    SIGN_LABEL="ad-hoc（未找到 Apple Development 证书）"
+  fi
+elif [ "$SIGN_IDENTITY" = "-" ]; then
+  SIGN_LABEL="ad-hoc（GOTOO_SIGN_IDENTITY=-）"
+else
+  SIGN_LABEL="$SIGN_IDENTITY"
 fi
-codesign --force --deep --sign - "$APP" 2>&1 | tail -2
+
+echo "==> 代码签名（${SIGN_LABEL}）"
+if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
+  codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+fi
+codesign --force --sign "$SIGN_IDENTITY" "$APP" 2>&1 | tail -2
 
 echo "==> 完成: $APP"
 du -sh "$APP"
@@ -167,6 +184,6 @@ if [ "$INSTALL" -eq 1 ]; then
   if [ -x "$LSREG" ]; then
     "$LSREG" -f "/Applications/Gotoo.app" >/dev/null 2>&1 || true
   fi
-  codesign -vvv "/Applications/Gotoo.app"
+  codesign --verify --deep --strict -vvv "/Applications/Gotoo.app"
   echo "==> 已安装新版: /Applications/Gotoo.app"
 fi

@@ -1,10 +1,27 @@
 import AppKit
+import GotooAI
+
+public enum StatusBarHoverTrigger: Equatable, Hashable, Sendable {
+    case tasks
+}
 
 /// 底部状态栏（26pt 高，融入画布底色）：项目统计、选中大小、隐藏文件开关、任务队列状态、磁盘可用空间。
 @MainActor
 public final class StatusBarView: NSView {
 
-    public var onToggleHidden: (() -> Void)?
+    public static let taskHoverOpenDelay: TimeInterval = 0.18
+
+    public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
+
+    public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
+        didSet {
+            if !hoverMenusEnabled {
+                hoverCoordinator.dismiss()
+            }
+        }
+    }
+
+    public var onOrganizeFolder: (() -> Void)?
     public var onOpenTasks: (() -> Void)?
     public var onOpenAIInbox: (() -> Void)?
     public var onOpenAIDedupe: (() -> Void)?
@@ -12,7 +29,8 @@ public final class StatusBarView: NSView {
 
     private let summaryLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11))
     private let messageLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .center)
-    private let hiddenButton = GotooPillButton(title: "", symbol: "eye.slash", style: .ghost, compactIconOnly: true, tooltip: "隐藏文件：已隐藏 (⇧⌘.)")
+    private let aiBriefLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
     private let taskButton = GotooPillButton(title: "", symbol: "checklist", style: .ghost, compactIconOnly: true, tooltip: "任务队列 (⇧⌘L)")
     private let freeSpaceLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
@@ -20,6 +38,7 @@ public final class StatusBarView: NSView {
     private let aiDedupeBtn = GotooPillButton(title: "", symbol: "square.on.square.dashed", style: .ghost, compactIconOnly: true, tooltip: "视觉与字节去重 (⌥⌘U)")
     private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
     private let aiClusterSep = HairlineView(frame: .zero)
+    private var currentBrief: FolderBrief?
     private var lastPendingInboxCount = 0
     private var lastCapacityPath: String = ""
     private var capacityGeneration: UInt64 = 0
@@ -28,7 +47,6 @@ public final class StatusBarView: NSView {
     private var activeAIMode: BottomAIPanelMode?
     private var lastActiveTasks = 0
     private var lastTotalTasks = 0
-    private var lastShowHidden = false
     private var lastActiveTaskTooltipSummary: String?
     public private(set) var typographyTier: TypographyTier = .standard
 
@@ -37,19 +55,19 @@ public final class StatusBarView: NSView {
         typographyTier = tier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
-        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
             l.font = labelFont
             l.needsDisplay = true
         }
         let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
-        hiddenButton.font = btnFont
+        aiOrganizeBtn.font = btnFont
         taskButton.font = taskFont
         for btn in [aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.font = btnFont
             btn.needsDisplay = true
         }
-        hiddenButton.needsDisplay = true
+        aiOrganizeBtn.needsDisplay = true
         taskButton.needsDisplay = true
         needsLayout = true
         needsDisplay = true
@@ -57,7 +75,9 @@ public final class StatusBarView: NSView {
 
     public var visibleSummaryFrame: NSRect { .zero }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
-    public var visibleHiddenButtonFrame: NSRect { hiddenButton.frame }
+    public var visibleAIBriefLabelFrame: NSRect { aiBriefLabel.isHidden ? .zero : aiBriefLabel.frame }
+    public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
+    public var visibleAIBriefTextForTesting: String { aiBriefLabel.stringValue }
     public var visibleTaskButtonFrame: NSRect { taskButton.frame }
     public var visibleFreeSpaceFrame: NSRect { freeSpaceLabel.isHidden ? .zero : freeSpaceLabel.frame }
     public var visibleAIInboxButtonFrame: NSRect { aiInboxBtn.isHidden ? .zero : aiInboxBtn.frame }
@@ -93,22 +113,26 @@ public final class StatusBarView: NSView {
         wantsLayer = true
         clipsToBounds = true
 
-        for l in [summaryLabel, messageLabel, freeSpaceLabel] {
+        for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
             l.font = DesignTokens.fontMonoDigits(11)
             l.lineBreakMode = .byTruncatingMiddle
         }
         summaryLabel.isHidden = true
         messageLabel.alignment = .center
+        aiBriefLabel.alignment = .right
+        aiBriefLabel.lineBreakMode = .byTruncatingTail
+        aiBriefLabel.isHidden = true
         freeSpaceLabel.alignment = .right
 
-        hiddenButton.font = DesignTokens.fontMicro(10.5)
-        hiddenButton.cornerRadius = 5
-        hiddenButton.compactIconOnly = true
-        hiddenButton.horizontalPadding = 5
-        hiddenButton.verticalPadding = 2
-        hiddenButton.symbolPointSize = 10.5
-        hiddenButton.target = self
-        hiddenButton.action = #selector(toggleHidden)
+        aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
+        aiOrganizeBtn.cornerRadius = 5
+        aiOrganizeBtn.compactIconOnly = false
+        aiOrganizeBtn.horizontalPadding = 6
+        aiOrganizeBtn.verticalPadding = 2
+        aiOrganizeBtn.symbolPointSize = 10
+        aiOrganizeBtn.isHidden = true
+        aiOrganizeBtn.target = self
+        aiOrganizeBtn.action = #selector(organizeFolder)
 
         taskProgress.style = .bar
         taskProgress.controlSize = .small
@@ -124,6 +148,35 @@ public final class StatusBarView: NSView {
         taskButton.symbolPointSize = 10.5
         taskButton.target = self
         taskButton.action = #selector(openTasks)
+        taskButton.tracksHoverWhenInactive = true
+        taskButton.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .tasks,
+                anchor: self.taskButton,
+                alignment: .trailing,
+                isHovered: hovered,
+                customOpenDelay: Self.taskHoverOpenDelay
+            ) { [weak self] in
+                self?.makeTasksHoverMenuController()
+            }
+        }
+        taskButton.onRightClick = { [weak self] _ in
+            guard let self else { return }
+            self.hoverCoordinator.presentPinned(
+                self.makeTasksHoverMenuController(),
+                for: .tasks,
+                anchor: self.taskButton,
+                alignment: .trailing
+            )
+        }
+        hoverCoordinator.openDelay = Self.taskHoverOpenDelay
+        hoverCoordinator.closeDelay = 0.22
+        hoverCoordinator.registerTriggerView(taskButton)
+        hoverCoordinator.onActiveTriggerChanged = { [weak self] active in
+            guard let self else { return }
+            self.taskButton.isToggledOn = (self.lastActiveTasks > 0) || (active == .tasks)
+        }
 
         for (btn, sel) in [
             (aiInboxBtn, #selector(openAIInbox)),
@@ -140,7 +193,7 @@ public final class StatusBarView: NSView {
             btn.action = sel
         }
         aiClusterSep.isHidden = true
-        for v: NSView in [summaryLabel, messageLabel, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, hiddenButton, taskProgress, taskButton, freeSpaceLabel] {
+        for v: NSView in [summaryLabel, messageLabel, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, taskProgress, taskButton, freeSpaceLabel] {
             addSubview(v)
         }
         applyTheme()
@@ -151,15 +204,21 @@ public final class StatusBarView: NSView {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
         summaryLabel.textColor = theme.inkSecondary
+        aiBriefLabel.textColor = theme.inkSecondary
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
-        hiddenButton.needsDisplay = true
+        aiOrganizeBtn.needsDisplay = true
         aiInboxBtn.needsDisplay = true
         aiDedupeBtn.needsDisplay = true
         aiTimelineBtn.needsDisplay = true
         taskButton.needsDisplay = true
+        hoverCoordinator.applyTheme()
         updateMessageColor()
         needsDisplay = true
+    }
+
+    public func dismissHoverMenus() {
+        hoverCoordinator.dismiss()
     }
 
     private func updateMessageColor() {
@@ -172,7 +231,7 @@ public final class StatusBarView: NSView {
     }
 
     private func applyCompactButtonAppearance() {
-        for btn in [hiddenButton, taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
+        for btn in [taskButton, aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.compactIconOnly = true
             btn.horizontalPadding = 5
             btn.title = ""
@@ -181,6 +240,34 @@ public final class StatusBarView: NSView {
         aiInboxBtn.isToggledOn = (activeAIMode == .inbox)
         aiDedupeBtn.isToggledOn = (activeAIMode == .dedupe)
         aiTimelineBtn.isToggledOn = (activeAIMode == .timeline)
+    }
+
+    public static func compactBriefText(for brief: FolderBrief) -> String {
+        if brief.visualDuplicateHintCount > 0 {
+            return "\(brief.totalCount) 项 · \(brief.visualDuplicateHintCount) 组相似"
+        }
+        if brief.recentCount > 0 {
+            return "\(brief.totalCount) 项 · 近 7 天 \(brief.recentCount) 项"
+        }
+        if let top = brief.topCategories.first {
+            return "\(brief.totalCount) 项 · \(top.count) \(top.label)"
+        }
+        return "\(brief.totalCount) 项"
+    }
+
+    public func updateFolderBrief(_ brief: FolderBrief?) {
+        if let brief, brief.totalCount > 0 {
+            currentBrief = brief
+            aiBriefLabel.stringValue = Self.compactBriefText(for: brief)
+            aiBriefLabel.toolTip = brief.summaryText
+        } else {
+            currentBrief = nil
+            aiBriefLabel.stringValue = ""
+            aiBriefLabel.toolTip = nil
+        }
+        refreshShortcutTooltips()
+        needsLayout = true
+        needsDisplay = true
     }
 
     public func setActiveAIMode(_ mode: BottomAIPanelMode?) {
@@ -203,6 +290,45 @@ public final class StatusBarView: NSView {
         let iconBtnW: CGFloat = 24
         let aiGap: CGFloat = 4
 
+        func layoutAIBriefCluster(minX: CGFloat, rightEdge: CGFloat, btnY: CGFloat) -> CGFloat {
+            let avail = rightEdge - minX
+            guard currentBrief != nil, avail >= iconBtnW else {
+                aiOrganizeBtn.isHidden = true
+                aiOrganizeBtn.frame = .zero
+                aiBriefLabel.isHidden = true
+                aiBriefLabel.frame = .zero
+                return rightEdge
+            }
+
+            aiOrganizeBtn.compactIconOnly = false
+            aiOrganizeBtn.horizontalPadding = 6
+            aiOrganizeBtn.title = "AI 整理"
+            let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
+            if avail >= fullBtnW {
+                aiOrganizeBtn.isHidden = false
+                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: 20)
+            } else {
+                aiOrganizeBtn.compactIconOnly = true
+                aiOrganizeBtn.horizontalPadding = 5
+                aiOrganizeBtn.title = ""
+                aiOrganizeBtn.isHidden = false
+                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: 20)
+            }
+
+            let maxBriefW = aiOrganizeBtn.frame.minX - 6 - minX
+            if !aiBriefLabel.stringValue.isEmpty && maxBriefW >= 54 {
+                let desiredBriefW = min(180, ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
+                let briefW = min(maxBriefW, desiredBriefW)
+                aiBriefLabel.isHidden = false
+                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: 20)
+                return aiBriefLabel.frame.minX
+            } else {
+                aiBriefLabel.isHidden = true
+                aiBriefLabel.frame = .zero
+                return aiOrganizeBtn.frame.minX
+            }
+        }
+
         if let m = columnSplitMetrics, m.hasRightColumn, let rightMinX = m.rightMinX, let rightMaxX = m.rightMaxX {
             let centerMinX = floor(m.centerMinX)
             let centerMaxX = floor(m.centerMaxX)
@@ -215,16 +341,15 @@ public final class StatusBarView: NSView {
 
             super.layout()
 
-            // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置隐藏文件纯图标开关，中间留给状态消息
+            // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置简化目录简报与「AI 整理」，中间留给状态消息
             aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: 20)
             aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
             aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
 
-            let hidX = max(aiTimelineBtn.frame.maxX + 6, centerMaxX - iconBtnW)
-            hiddenButton.frame = NSRect(x: hidX, y: btnY, width: min(iconBtnW, max(iconBtnW, centerMaxX - hidX)), height: 20)
-
             let msgX = aiTimelineBtn.frame.maxX + 8
-            let msgMaxW = hiddenButton.frame.minX - 8 - msgX
+            let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
+            let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: centerMaxX, btnY: btnY)
+            let msgMaxW = clusterLeftX - 8 - msgX
             if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
                 messageLabel.isHidden = false
                 messageLabel.frame = NSRect(x: msgX, y: btnY, width: msgMaxW, height: 20)
@@ -255,7 +380,7 @@ public final class StatusBarView: NSView {
             return
         }
 
-        // 双栏或独立模式：AI 三纯图标按钮依然左顶格对齐，其余纯图标控件依次靠右
+        // 双栏或独立模式：AI 三纯图标按钮依然左顶格对齐，简化 AI 简报 + 整理按钮右对齐于任务按钮左侧
         let leftEdge = floor(columnSplitMetrics?.centerMinX ?? 4)
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (w - DesignTokens.windowEdgeMargin))
         let compactBar = w > 0 && w < 680
@@ -283,11 +408,12 @@ public final class StatusBarView: NSView {
             taskProgress.frame = NSRect(x: taskX - 52, y: floor((h - 10) / 2), width: 46, height: 10)
         }
 
-        let hidX = taskX - iconBtnW - 6 - (progW > 0 ? progW + 4 : 0)
-        hiddenButton.frame = NSRect(x: hidX, y: btnY, width: iconBtnW, height: 20)
-
+        let clusterRightEdge = taskX - 6 - (progW > 0 ? progW + 4 : 0)
         let msgX = aiTimelineBtn.frame.maxX + 8
-        let msgMaxW = hiddenButton.frame.minX - 8 - msgX
+        let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
+        let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: clusterRightEdge, btnY: btnY)
+
+        let msgMaxW = clusterLeftX - 8 - msgX
         if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
             messageLabel.isHidden = false
             messageLabel.frame = NSRect(x: msgX, y: btnY, width: msgMaxW, height: 20)
@@ -297,7 +423,7 @@ public final class StatusBarView: NSView {
         }
     }
 
-    public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool) {
+    public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool = false) {
         if let pane {
             lastPaneSummaryText = PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: pane.selectedEntries)
 
@@ -354,13 +480,9 @@ public final class StatusBarView: NSView {
         messageLabel.stringValue = isRedundantSummary ? "" : statusText
         updateMessageColor()
 
-        lastShowHidden = showHidden
         lastActiveTasks = activeTasks
         lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
         lastTotalTasks = totalTasks
-
-        hiddenButton.isToggledOn = showHidden
-        hiddenButton.symbolName = showHidden ? "eye" : "eye.slash"
 
         let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
         if activeTasks > 0 {
@@ -379,7 +501,7 @@ public final class StatusBarView: NSView {
             lastActiveTaskTooltipSummary = activeItems.first?.transferSummary ?? "进行中任务 (\(activeTasks))"
         } else {
             taskButton.style = .ghost
-            taskButton.isToggledOn = false
+            taskButton.isToggledOn = (hoverCoordinator.activeTrigger == .tasks)
             taskButton.alphaValue = 1.0
             taskProgress.stopAnimation(nil)
             taskProgress.isHidden = true
@@ -387,14 +509,14 @@ public final class StatusBarView: NSView {
         }
         refreshShortcutTooltips()
         applyCompactButtonAppearance()
+        if hoverCoordinator.activeTrigger == .tasks {
+            hoverCoordinator.replaceActiveContent(with: makeTasksHoverMenuController(), for: .tasks)
+        }
         needsLayout = true
     }
 
     public func refreshShortcutTooltips() {
-        hiddenButton.toolTip = GotooTooltipController.tooltipText(
-            lastShowHidden ? "隐藏文件：已显示" : "隐藏文件：已隐藏",
-            action: .toggleHidden
-        )
+        aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
         if lastActiveTasks > 0 {
             taskButton.toolTip = GotooTooltipController.tooltipText(
                 lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))",
@@ -420,9 +542,185 @@ public final class StatusBarView: NSView {
         )
     }
 
-    @objc private func toggleHidden() { onToggleHidden?() }
+    @objc private func organizeFolder() { onOrganizeFolder?() }
     @objc private func openAIInbox() { onOpenAIInbox?() }
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
-    @objc private func openTasks() { onOpenTasks?() }
+    @objc private func openTasks() {
+        hoverCoordinator.handleDualModePrimaryClick { [weak self] in
+            self?.onOpenTasks?()
+        }
+    }
+
+    // MARK: - 任务队列轻量悬停预览菜单
+
+    private static func symbolName(for kind: TaskQueue.Kind) -> String {
+        switch kind {
+        case .copy: return "doc.on.doc"
+        case .move: return "arrow.right.doc.on.clipboard"
+        case .compress: return "archivebox"
+        case .extract: return "doc.zipper"
+        case .download: return "arrow.down.circle"
+        case .upload: return "arrow.up.circle"
+        }
+    }
+
+    private func makeTasksHoverMenuController() -> HoverActionMenuController {
+        let allTasks = TaskQueue.shared.tasks
+        let activeItems = allTasks.filter { $0.state.isActive }
+        let finishedItems = Array(allTasks.filter { !$0.state.isActive }.suffix(4).reversed())
+        let hasFinished = allTasks.contains { !$0.state.isActive }
+
+        var sections: [HoverMenuActionSection] = []
+
+        if !activeItems.isEmpty {
+            let activeMenuItems = activeItems.map { task in
+                let badge: String
+                switch task.state {
+                case .waiting:
+                    badge = "等待中"
+                case .running:
+                    badge = task.progress > 0.01 ? "\(Int(round(task.progress * 100)))%" : "进行中"
+                default:
+                    badge = task.stateText
+                }
+                return HoverMenuActionItem(
+                    id: "task-active-\(task.id.uuidString)",
+                    title: task.title,
+                    symbol: Self.symbolName(for: task.kind),
+                    badgeText: badge,
+                    isToggledOn: true,
+                    keepsOpenOnTrigger: true,
+                    subtitle: "\(task.stateText) · 点击取消任务"
+                ) { [weak self] in
+                    TaskQueue.shared.cancel(task)
+                    if let self, self.hoverCoordinator.activeTrigger == .tasks {
+                        self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                    }
+                }
+            }
+            sections.append(HoverMenuActionSection(title: "进行中任务", items: activeMenuItems))
+        }
+
+        if !finishedItems.isEmpty {
+            let recentMenuItems = finishedItems.map { task in
+                let badge: String
+                let isFailed: Bool
+                switch task.state {
+                case .finished:
+                    badge = "已完成"
+                    isFailed = false
+                case .cancelled:
+                    badge = "已取消"
+                    isFailed = false
+                case .failed:
+                    badge = "失败"
+                    isFailed = true
+                default:
+                    badge = task.stateText
+                    isFailed = false
+                }
+                return HoverMenuActionItem(
+                    id: "task-recent-\(task.id.uuidString)",
+                    title: task.title,
+                    symbol: Self.symbolName(for: task.kind),
+                    badgeText: badge,
+                    isEnabled: false,
+                    isDestructive: isFailed,
+                    subtitle: task.durationText == "—" ? task.stateText : "\(task.stateText) · \(task.durationText)"
+                ) {}
+            }
+            sections.append(HoverMenuActionSection(title: "最近记录", items: recentMenuItems))
+        } else if activeItems.isEmpty {
+            sections.append(
+                HoverMenuActionSection(
+                    title: "任务状态",
+                    items: [
+                        HoverMenuActionItem(
+                            id: "task-empty",
+                            title: "当前无后台任务",
+                            symbol: "checkmark.circle",
+                            isEnabled: false
+                        ) {}
+                    ]
+                )
+            )
+        }
+
+        let sc = AppState.shared.binding(for: .showTasks).displayString
+        var actionItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "task-open-window",
+                title: "打开任务队列窗口",
+                symbol: "checklist",
+                shortcut: sc.isEmpty ? nil : sc
+            ) { [weak self] in
+                self?.onOpenTasks?()
+            }
+        ]
+        if hasFinished {
+            actionItems.append(
+                HoverMenuActionItem(
+                    id: "task-clear-finished",
+                    title: "清除已完成记录",
+                    symbol: "trash",
+                    keepsOpenOnTrigger: true
+                ) { [weak self] in
+                    TaskQueue.shared.clearFinished()
+                    if let self, self.hoverCoordinator.activeTrigger == .tasks {
+                        self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                    }
+                }
+            )
+        }
+        sections.append(HoverMenuActionSection(items: actionItems))
+
+        return HoverActionMenuController(
+            sections: sections,
+            width: 288,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
+    }
+
+    // MARK: - 悬停测试钩子
+
+    public var activeHoverTriggerForTesting: StatusBarHoverTrigger? {
+        hoverCoordinator.activeTrigger
+    }
+
+    public func simulateTaskHoverForTesting(_ hovered: Bool, immediate: Bool = true) {
+        guard hoverMenusEnabled || !hovered else { return }
+        hoverCoordinator.handleTriggerHoverChanged(
+            trigger: .tasks,
+            anchor: taskButton,
+            alignment: .trailing,
+            isHovered: hovered,
+            customOpenDelay: Self.taskHoverOpenDelay,
+            immediateForTesting: immediate
+        ) { [weak self] in
+            self?.makeTasksHoverMenuController()
+        }
+    }
+
+    public func clickTaskButtonForTesting() {
+        openTasks()
+    }
+
+    public func rightClickTaskButtonForTesting() {
+        taskButton.onRightClick?(NSEvent())
+    }
+
+    public func hoverMenuItemsForTesting() -> [HoverMenuActionItem] {
+        (hoverCoordinator.activeContentControllerForTesting as? HoverActionMenuController)?.menuItemsForTesting ?? []
+    }
+
+    public func simulateNonHoverButtonHoverForTesting(_ id: String) {
+        switch id {
+        case "aiOrganize": aiOrganizeBtn.onHoverChanged?(true)
+        case "aiInbox": aiInboxBtn.onHoverChanged?(true)
+        case "aiDedupe": aiDedupeBtn.onHoverChanged?(true)
+        case "aiTimeline": aiTimelineBtn.onHoverChanged?(true)
+        default: break
+        }
+    }
 }

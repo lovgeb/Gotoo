@@ -37,6 +37,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var appearanceMenuItems: [(AppearanceMode, NSMenuItem)] = []
     private let layoutSubMenu = NSMenu(title: "窗格布局")
     private var layoutMenuItems: [(PaneLayout, NSMenuItem)] = []
+    private let sidebarSectionsSubMenu = NSMenu(title: "侧栏分组")
+    private var sidebarSectionMenuItems: [(SidebarToggleableSection, NSMenuItem)] = []
+    private var showHiddenSidebarItemsMenuItem: NSMenuItem?
+    private var unhideAllSidebarItemsMenuItem: NSMenuItem?
     private var systemAppearanceObservation: NSKeyValueObservation?
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
@@ -291,6 +295,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         viewMenu.addItem(makeItem("双窗格同步浏览", #selector(toggleSyncBrowsing), key: "d", mods: [.command, .option], actionID: .toggleSyncBrowsing))
         viewMenu.addItem(.separator())
         viewMenu.addItem(makeItem("显示/隐藏侧栏", #selector(toggleSidebar), key: "s", mods: [.command, .option], actionID: .toggleSidebar))
+        sidebarSectionsSubMenu.removeAllItems()
+        sidebarSectionMenuItems.removeAll()
+        sidebarSectionsSubMenu.autoenablesItems = false
+        sidebarSectionsSubMenu.delegate = self
+        for sec in SidebarToggleableSection.allCases {
+            let item = makeItem(sec.displayTitle, #selector(toggleSidebarSectionMenuItem(_:)))
+            item.representedObject = sec.rawValue
+            sidebarSectionMenuItems.append((sec, item))
+            sidebarSectionsSubMenu.addItem(item)
+        }
+        sidebarSectionsSubMenu.addItem(.separator())
+        let showHiddenItem = makeItem("显示隐藏项", #selector(toggleShowHiddenSidebarItems))
+        showHiddenSidebarItemsMenuItem = showHiddenItem
+        sidebarSectionsSubMenu.addItem(showHiddenItem)
+        let unhideAllItem = makeItem("恢复全部隐藏项", #selector(unhideAllSidebarItems))
+        unhideAllSidebarItemsMenuItem = unhideAllItem
+        sidebarSectionsSubMenu.addItem(unhideAllItem)
+        let sidebarSectionsMenuItem = NSMenuItem(title: "侧栏分组", action: nil, keyEquivalent: "")
+        sidebarSectionsMenuItem.submenu = sidebarSectionsSubMenu
+        viewMenu.addItem(sidebarSectionsMenuItem)
         viewMenu.addItem(makeItem("显示/隐藏预览检查器", #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
         viewMenu.addItem(makeItem("显示/隐藏右栏终端", #selector(toggleRightTerminal), key: "`", mods: [.control, .shift], actionID: .toggleRightTerminal))
         viewMenu.addItem(makeItem("显示/隐藏暂存架", #selector(toggleStash), key: "s", mods: [.command, .shift], actionID: .toggleStash))
@@ -417,8 +441,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         goMenu.addItem(makeItem("电脑", #selector(goComputer), key: "c", mods: [.command, .shift], actionID: .goComputer))
         goMenu.addItem(makeItem("废纸篓", #selector(goTrash)))
         goMenu.addItem(.separator())
-        goMenu.addItem(makeItem("前往路径…", #selector(focusPath), key: "g", mods: [.command, .shift], actionID: .focusPath))
-        goMenu.addItem(makeItem("编辑地址栏", #selector(focusPath), key: "l", mods: [.command]))
+        goMenu.addItem(makeItem("编辑路径", #selector(focusPath), key: "l", mods: [.command], actionID: .focusPath))
+        goMenu.addItem(makeItem("前往路径…", #selector(focusPath), key: "g", mods: [.command, .shift]))
         goMenu.addItem(makeItem("连接服务器…", #selector(connectServer), key: "k", mods: [.command, .shift], actionID: .connectServer))
         goMenu.addItem(makeItem("连接云盘…", #selector(connectCloudDrive), key: "k", mods: [.command, .option, .shift], actionID: .connectCloudDrive))
         goMenu.addItem(makeItem("推出临时磁盘", #selector(ejectAllAppDiskImages), key: "e", mods: [.command, .shift], actionID: .ejectAllAppDiskImages))
@@ -550,6 +574,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             for (appMode, item) in appearanceMenuItems {
                 item.state = (appMode == settings.appearanceMode) ? .on : .off
             }
+        } else if menu === sidebarSectionsSubMenu {
+            for (sec, item) in sidebarSectionMenuItems {
+                item.state = state.isSidebarSectionVisible(sec) ? .on : .off
+            }
+            let hiddenCount = state.settings.hiddenSidebarItemIDs.count
+            showHiddenSidebarItemsMenuItem?.title = hiddenCount > 0 ? "显示隐藏项 (\(hiddenCount))" : "显示隐藏项"
+            showHiddenSidebarItemsMenuItem?.state = state.settings.showHiddenSidebarItems ? .on : .off
+            unhideAllSidebarItemsMenuItem?.title = hiddenCount > 0 ? "恢复全部隐藏项 (\(hiddenCount))" : "恢复全部隐藏项"
+            unhideAllSidebarItemsMenuItem?.isEnabled = hiddenCount > 0
         }
     }
 
@@ -792,6 +825,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func maximizePane() { mainController?.toggleMaximizeActivePane() }
     @objc private func toggleSyncBrowsing() { state.toggleSyncBrowsing() }
     @objc private func toggleSidebar() { mainController?.toggleSidebar() }
+    @objc private func toggleSidebarSectionMenuItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let sec = SidebarToggleableSection(rawValue: raw) else { return }
+        let visible = state.toggleSidebarSection(sec)
+        state.setStatus("\(visible ? "已显示" : "已隐藏")侧栏「\(sec.displayTitle)」分组", severity: .info)
+    }
+    @objc private func toggleShowHiddenSidebarItems() {
+        state.toggleShowHiddenSidebarItems()
+    }
+    @objc private func unhideAllSidebarItems() {
+        state.unhideAllSidebarItems()
+    }
     @objc private func togglePreview() { mainController?.togglePreview() }
     @objc private func toggleRightTerminal() { mainController?.toggleRightTerminal() }
     @objc private func toggleStash() { mainController?.toggleStashShelf() }

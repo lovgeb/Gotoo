@@ -209,6 +209,15 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
         classifyHost(rawHost).isLocal
     }
 
+    /// 远程主机自动发现（侧栏、快速连接、命令行面板）应排除本机地址与本机托管的本地 VM（如 Colima/Lima）。
+    public func shouldExcludeFromRemoteDiscovery(sshConfigHost entry: SSHConfigHostEntry) -> Bool {
+        classify(sshConfigHost: entry).isLocal || entry.isLocalManagedVM
+    }
+
+    public func shouldExcludeFromRemoteDiscovery(tailscaleNode node: TailscaleNode) -> Bool {
+        classify(tailscaleNode: node).isLocal
+    }
+
     // MARK: - Helpers
 
     private func matchingColocatedServiceLabel(forNormalizedHost host: String) -> String? {
@@ -275,7 +284,7 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
         return out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
     }
 
-    private static func isLoopbackAddress(_ host: String) -> Bool {
+    public static func isLoopbackAddress(_ host: String) -> Bool {
         if host == "localhost" || host == "localhost.localdomain" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host == "0.0.0.0" {
             return true
         }
@@ -418,5 +427,20 @@ public enum LocalHostIdentity {
             }
         }
         return ips
+    }
+}
+
+extension SSHConfigHostEntry {
+    /// 判断是否为本机托管容器/虚拟机（如 Colima、Lima、OrbStack、Rancher Desktop、Multipass）的回环 SSH 入口。
+    public var isLocalManagedVM: Bool {
+        let host = LocalMachineIdentitySnapshot.normalizeHostToken(effectiveHost)
+        guard LocalMachineIdentitySnapshot.isLoopbackAddress(host) else { return false }
+        let markers = ["/.colima/", "/.lima/", "/.orbstack/", "/.rd/", "/.multipass/"]
+        let paths = [sourceFilePath, identityFile].compactMap { $0?.lowercased() }
+        if paths.contains(where: { p in markers.contains(where: { p.contains($0) }) }) {
+            return true
+        }
+        let lowerAlias = alias.lowercased()
+        return lowerAlias == "colima" || lowerAlias.hasPrefix("lima-")
     }
 }

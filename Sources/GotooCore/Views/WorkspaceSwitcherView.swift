@@ -6,6 +6,15 @@ import AppKit
 public final class WorkspaceSwitcherButton: NSView {
 
     public var onClick: (() -> Void)?
+    public var onHoverChanged: ((Bool) -> Void)?
+    public var suppressesHoverTooltip: Bool = false
+    public var tracksHoverWhenInactive: Bool = true {
+        didSet {
+            if tracksHoverWhenInactive != oldValue {
+                updateTrackingAreas()
+            }
+        }
+    }
 
     public var isPopoverOpen: Bool = false {
         didSet {
@@ -182,9 +191,10 @@ public final class WorkspaceSwitcherButton: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
+        let activeOption: NSTrackingArea.Options = tracksHoverWhenInactive ? .activeAlways : .activeInKeyWindow
         addTrackingArea(NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseEnteredAndExited, activeOption, .inVisibleRect],
             owner: self,
             userInfo: nil
         ))
@@ -193,13 +203,17 @@ public final class WorkspaceSwitcherButton: NSView {
     public override func mouseEntered(with event: NSEvent) {
         hovered = true
         needsDisplay = true
-        GotooTooltipController.shared.schedule(text: customTooltipText, for: self, anchorRect: bounds)
+        onHoverChanged?(true)
+        if !suppressesHoverTooltip {
+            GotooTooltipController.shared.schedule(text: customTooltipText, for: self, anchorRect: bounds)
+        }
     }
 
     public override func mouseExited(with event: NSEvent) {
         hovered = false
         pressed = false
         needsDisplay = true
+        onHoverChanged?(false)
         GotooTooltipController.shared.hide(for: self)
     }
 
@@ -225,6 +239,11 @@ public final class WorkspaceSwitcherButton: NSView {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            if hovered {
+                hovered = false
+                needsDisplay = true
+                onHoverChanged?(false)
+            }
             GotooTooltipController.shared.hide(for: self)
         }
     }
@@ -283,9 +302,17 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var onDeleteWorkspace: ((UUID) -> Void)?
     public var onLayoutSummaryRequested: (() -> String)?
     public var onChangeSummaryRequested: (() -> WorkspaceChangeSummary)?
+    public var onPopoverOpened: (() -> Void)?
     public var onPopoverClosed: (() -> Void)?
 
     public private(set) var visibleWorkspaceIDs: [UUID] = []
+    public private(set) var isPinned: Bool = false
+    public private(set) var isHoverPreview: Bool = false
+    public var openDelay: TimeInterval = 0.09
+    public var closeDelay: TimeInterval = 0.22
+    public var clickAfterHoverDebounce: TimeInterval = 0.30
+    public var bypassAppActiveCheckForTesting: Bool = false
+    public var panelForTesting: NSPanel? { panel }
 
     public var isShown: Bool {
         panel?.isVisible == true
@@ -299,7 +326,26 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private var panel: WorkspaceDropdownPanel?
     private weak var anchorView: NSView?
     private var lastDismissUptime: TimeInterval = 0
+    private var hoverOpenedUptime: TimeInterval = 0
     private var isContextMenuOpen = false
+    private var isAnchorHovered = false
+    private var isPointerInsidePanel = false
+    private var openTask: Task<Void, Never>?
+    private var closeTask: Task<Void, Never>?
+    nonisolated(unsafe) private var localEventMonitor: Any?
+
+    deinit {
+        openTask?.cancel()
+        closeTask?.cancel()
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+        let id = ObjectIdentifier(self)
+        Task { @MainActor in
+            HoverMenuPresentationRegistry.shared.didDismiss(id: id)
+        }
+    }
 
     // 1. 顶部一体化搜索栏
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 12, weight: .medium, accessibilityLabel: "搜索工作区")
@@ -357,6 +403,16 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         let root = WorkspacePopupSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 220))
         root.onDidLayout = { [weak self] in
             self?.layoutContent(resizePanel: false)
+        }
+        root.onPointerHoverChanged = { [weak self] inside in
+            guard let self else { return }
+            self.isPointerInsidePanel = inside
+            if inside {
+                self.closeTask?.cancel()
+                self.closeTask = nil
+            } else {
+                self.scheduleHoverCloseIfNeeded()
+            }
         }
         self.view = root
     }
@@ -574,11 +630,97 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         return p
     }
 
+    public func handleAnchorHoverChanged(
+        isHovered: Bool,
+        from anchor: NSView,
+        immediateForTesting: Bool = false
+    ) {
+        isAnchorHovered = isHovered
+        anchorView = anchor
+        if isHovered {
+            closeTask?.cancel()
+            closeTask = nil
+            guard canAutoOpenHover(for: anchor) else { return }
+            if isShown { return }
+            if immediateForTesting || openDelay <= 0 {
+                openTask?.cancel()
+                openTask = nil
+                present(from: anchor, stealFocus: false)
+                return
+            }
+            if openTask != nil { return }
+            let delayNs = UInt64(max(0.01, openDelay) * 1_000_000_000)
+            openTask = Task { @MainActor [weak self, weak anchor] in
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled, let self, let anchor else { return }
+                guard self.isAnchorHovered, !self.isShown else { return }
+                guard self.canAutoOpenHover(for: anchor) else { return }
+                self.openTask = nil
+                self.present(from: anchor, stealFocus: false)
+            }
+        } else {
+            openTask?.cancel()
+            openTask = nil
+            scheduleHoverCloseIfNeeded()
+        }
+    }
+
+    public func handleAnchorClicked(from anchor: NSView) {
+        openTask?.cancel()
+        openTask = nil
+        closeTask?.cancel()
+        closeTask = nil
+
+        if isShown {
+            let elapsed = ProcessInfo.processInfo.systemUptime - hoverOpenedUptime
+            if !isPinned && isHoverPreview && elapsed < clickAfterHoverDebounce {
+                pinAndFocusIfNeeded()
+                return
+            }
+            closePopover()
+            return
+        }
+        if shouldSuppressImmediateReopen {
+            onPopoverClosed?()
+            return
+        }
+        present(from: anchor, stealFocus: true)
+    }
+
+    public func pinAndFocusIfNeeded() {
+        guard isShown else { return }
+        closeTask?.cancel()
+        closeTask = nil
+        isPinned = true
+        isHoverPreview = false
+        if let panel {
+            panel.hidesOnDeactivate = true
+            panel.makeKeyAndOrderFront(nil)
+            if !isFormVisible {
+                panel.makeFirstResponder(searchField)
+            }
+        }
+    }
+
     public func present(from positioningView: NSView) {
+        present(from: positioningView, stealFocus: true)
+    }
+
+    public func present(from positioningView: NSView, stealFocus: Bool) {
         if isShown {
             closePopover()
             return
         }
+        openTask?.cancel()
+        openTask = nil
+        closeTask?.cancel()
+        closeTask = nil
+
+        GotooTooltipController.shared.hide(for: positioningView)
+        HoverMenuPresentationRegistry.shared.willPresent(id: ObjectIdentifier(self)) { [weak self] in
+            self?.closePopover()
+        }
+
         anchorView = positioningView
         isFormVisible = false
         editingWorkspaceID = nil
@@ -589,13 +731,36 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         let p = ensurePanel()
         p.appearance = AppState.shared.resolvedTheme.appearance
+        p.hidesOnDeactivate = stealFocus
         applyTheme()
         positionPanel(p, relativeTo: positioningView, size: preferredContentSize)
-        p.makeKeyAndOrderFront(nil)
-        p.makeFirstResponder(searchField)
+
+        if stealFocus {
+            isPinned = true
+            isHoverPreview = false
+            p.makeKeyAndOrderFront(nil)
+            p.makeFirstResponder(searchField)
+        } else {
+            isPinned = false
+            isHoverPreview = true
+            hoverOpenedUptime = ProcessInfo.processInfo.systemUptime
+            p.orderFront(nil)
+        }
+        installLocalEventMonitorIfNeeded()
+        onPopoverOpened?()
     }
 
     public func closePopover() {
+        openTask?.cancel()
+        openTask = nil
+        closeTask?.cancel()
+        closeTask = nil
+        isPointerInsidePanel = false
+        isAnchorHovered = false
+        isPinned = false
+        isHoverPreview = false
+        removeLocalEventMonitor()
+        HoverMenuPresentationRegistry.shared.didDismiss(id: ObjectIdentifier(self))
         guard let panel, panel.isVisible else { return }
         lastDismissUptime = ProcessInfo.processInfo.systemUptime
         panel.orderOut(nil)
@@ -603,8 +768,100 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     public func windowDidResignKey(_ notification: Notification) {
-        guard !isContextMenuOpen else { return }
+        guard !isContextMenuOpen, isPinned else { return }
         closePopover()
+    }
+
+    private func canAutoOpenHover(for anchor: NSView) -> Bool {
+        if bypassAppActiveCheckForTesting {
+            return true
+        }
+        if NSApp?.isActive ?? true {
+            return true
+        }
+        guard let hostWin = anchor.window,
+              hostWin.isVisible,
+              !hostWin.isMiniaturized,
+              hostWin.alphaValue > 0.05 else {
+            return false
+        }
+        let topWinNum = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        return topWinNum == hostWin.windowNumber || topWinNum == panel?.windowNumber
+    }
+
+    private func scheduleHoverCloseIfNeeded() {
+        guard isShown, isHoverPreview, !isPinned, !isContextMenuOpen else { return }
+        closeTask?.cancel()
+        let delayNs = UInt64(max(0.02, closeDelay) * 1_000_000_000)
+        closeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self else { return }
+            self.evaluateHoverCloseAfterGraceDelay()
+        }
+    }
+
+    private func evaluateHoverCloseAfterGraceDelay() {
+        guard isShown, isHoverPreview, !isPinned, !isContextMenuOpen else { return }
+        if isAnchorHovered || isPointerInsidePanel { return }
+
+        if let panel, let anchor = anchorView, let hostWin = anchor.window {
+            let anchorScreen = hostWin.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+            let panelFrame = panel.frame
+            let mousePt = NSEvent.mouseLocation
+            if panelFrame.insetBy(dx: -2, dy: -2).contains(mousePt)
+                || anchorScreen.insetBy(dx: -2, dy: -2).contains(mousePt) {
+                scheduleHoverCloseIfNeeded()
+                return
+            }
+            let minGapY = min(anchorScreen.maxY, panelFrame.maxY) - 2
+            let maxGapY = max(anchorScreen.minY, panelFrame.minY) + 2
+            let minGapX = min(anchorScreen.minX, panelFrame.minX)
+            let maxGapX = max(anchorScreen.maxX, panelFrame.maxX)
+            let corridor = NSRect(x: minGapX, y: minGapY, width: max(0, maxGapX - minGapX), height: max(0, maxGapY - minGapY))
+            if corridor.contains(mousePt) {
+                scheduleHoverCloseIfNeeded()
+                return
+            }
+        }
+        closePopover()
+    }
+
+    private func installLocalEventMonitorIfNeeded() {
+        guard localEventMonitor == nil else { return }
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.isShown else { return event }
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown:
+                if event.window === self.panel {
+                    self.pinAndFocusIfNeeded()
+                    return event
+                }
+                if let anchor = self.anchorView,
+                   event.window === anchor.window,
+                   anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil)) {
+                    return event
+                }
+                if !self.isContextMenuOpen {
+                    self.closePopover()
+                }
+                return event
+            case .keyDown:
+                if event.keyCode == 53, !self.isPinned {
+                    self.closePopover()
+                    return nil
+                }
+                return event
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeLocalEventMonitor() {
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
     }
 
     private func positionPanel(_ panel: NSPanel, relativeTo anchor: NSView, size: NSSize) {
@@ -819,6 +1076,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     private func openCreateForm() {
+        pinAndFocusIfNeeded()
         editingWorkspaceID = nil
         isFormVisible = true
         formCard.isHidden = false
@@ -835,6 +1093,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     private func openEditForm(for ws: SavedWorkspace) {
+        pinAndFocusIfNeeded()
         editingWorkspaceID = ws.id
         isFormVisible = true
         formCard.isHidden = false
@@ -1174,6 +1433,8 @@ private final class WorkspaceDropdownPanel: NSPanel {
 @MainActor
 private final class WorkspacePopupSurfaceView: NSView {
     var onDidLayout: (() -> Void)?
+    var onPointerHoverChanged: ((Bool) -> Void)?
+    private var isPointerInside = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1183,6 +1444,35 @@ private final class WorkspacePopupSurfaceView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isPointerInside = true
+        onPointerHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isPointerInside = false
+        onPointerHoverChanged?(false)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isPointerInside {
+            isPointerInside = false
+            onPointerHoverChanged?(false)
+        }
+    }
 
     override func layout() {
         super.layout()

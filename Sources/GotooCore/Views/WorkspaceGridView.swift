@@ -83,6 +83,9 @@ public final class PaneView: NSView {
         header.onCopyOther = { [weak self] in guard let self else { return }; self.onCopyToOtherPane?(self.paneID) }
         header.onMoveOther = { [weak self] in guard let self else { return }; self.onMoveToOtherPane?(self.paneID) }
         header.onToggleMaximize = { [weak self] in guard let self else { return }; self.onToggleMaximize?(self.paneID) }
+        header.onNavigate = { [weak self] url in guard let self else { return }; self.onNavigate?(self.paneID, url) }
+        header.onActivatePane = { [weak self] in guard let self else { return }; self.onActivated?(self.paneID) }
+        header.onPathEditingEnded = { [weak self] in self?.browserView.focusContentView() }
 
         browserView.onOpen = { [weak self] e in guard let self else { return }; self.onOpenEntry?(self.paneID, e) }
         browserView.onOpenSelectedEntries = { [weak self] ents in guard let self else { return }; self.onOpenSelectedEntries?(self.paneID, ents) }
@@ -144,8 +147,8 @@ public final class PaneView: NSView {
         cardContainer.frame = shadowHost.bounds
         let hh: CGFloat = headerVisible ? DesignTokens.paneHeaderHeight : 0
         header.isHidden = !headerVisible
-        header.frame = NSRect(x: 0, y: bounds.height - hh, width: bounds.width, height: hh)
-        browserView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - hh))
+        header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hh)
+        browserView.frame = NSRect(x: 0, y: hh, width: bounds.width, height: max(0, bounds.height - hh))
         inactiveOverlay.frame = bounds
         innerRimLayer.frame = cardContainer.bounds.insetBy(dx: 0.75, dy: 0.75)
         glowBorderLayer.frame = cardContainer.bounds.insetBy(dx: 1, dy: 1)
@@ -159,6 +162,18 @@ public final class PaneView: NSView {
         CATransaction.commit()
     }
 
+    public func beginPathEditing() {
+        headerVisible = true
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        header.beginPathEditing()
+    }
+
+    public func refreshShortcutTooltips() {
+        header.refreshShortcutTooltips()
+        browserView.folderBriefBar.refreshShortcutTooltips()
+    }
+
     public func configure(
         pane: PaneState,
         isActive: Bool,
@@ -168,16 +183,31 @@ public final class PaneView: NSView {
         syncOn: Bool
     ) {
         self.isActivePane = isActive
-        self.headerVisible = showHeader
+        self.headerVisible = true
 
+        let state = AppState.shared
+        let cloudProvider = pane.activeCloudAccountID.flatMap { state.cloudAccount(id: $0)?.provider }
+        let locationSymbol: String
         let displayPath: String?
+        let editablePath: String
         if pane.activeCloudAccountID != nil {
+            locationSymbol = cloudProvider?.symbolName ?? "icloud.fill"
             let crumbs = pane.cloudBreadcrumbs.map(\.name)
             displayPath = crumbs.isEmpty ? pane.currentURL.absoluteString : crumbs.joined(separator: " / ")
-        } else if pane.activeServerID != nil {
-            displayPath = pane.remotePath ?? pane.currentURL.absoluteString
+            editablePath = pane.currentURL.absoluteString
+        } else if let sid = pane.activeServerID {
+            locationSymbol = "server.rack"
+            let server = state.settings.savedServers.first(where: { $0.id == sid })
+            let serverTitle = (server?.name.isEmpty == false ? server!.name : nil)
+            let remotePath = pane.remotePath ?? "/"
+            displayPath = serverTitle.map { "\($0):\(remotePath)" } ?? remotePath
+            editablePath = remotePath
         } else {
+            locationSymbol = "folder"
             displayPath = nil
+            editablePath = pane.currentURL.isFileURL
+                ? pane.currentURL.standardizedFileURL.path
+                : pane.currentURL.absoluteString
         }
 
         let canUp: Bool
@@ -199,7 +229,10 @@ public final class PaneView: NSView {
             syncOn: syncOn,
             hasSelection: !pane.selectedEntries.isEmpty,
             displayPath: displayPath,
-            canUp: canUp
+            canUp: canUp,
+            editablePath: editablePath,
+            locationSymbol: locationSymbol,
+            activeServerID: pane.activeServerID
         )
         isMultiPaneLayout = isMultiPane
         browserView.setActivePane(isActive)
@@ -212,7 +245,6 @@ public final class PaneView: NSView {
             watcher.stop()
         }
 
-        let state = AppState.shared
         let locKey = state.locationKey(forPane: pane)
         let colorHex = locKey.flatMap { state.locationColorHex(forLocationKey: $0) }
         updateLocationAppearance(
@@ -338,9 +370,9 @@ public final class PaneView: NSView {
     }
 }
 
-/// 窗格顶栏（激活指示条 + 微型导航 + 跨窗格传输 + 最大化）。
+/// 中栏底部实时路径状态栏与多窗格控制条（支持点击或 ⌘L 原地编辑路径、Tab 补全、拖拽目录直达）。
 @MainActor
-public final class PaneHeaderBar: NSView {
+public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
 
     public var onBack: (() -> Void)?
     public var onForward: (() -> Void)?
@@ -348,26 +380,49 @@ public final class PaneHeaderBar: NSView {
     public var onCopyOther: (() -> Void)?
     public var onMoveOther: (() -> Void)?
     public var onToggleMaximize: (() -> Void)?
+    public var onNavigate: ((URL) -> Void)?
+    public var onActivatePane: (() -> Void)?
+    public var onPathEditingEnded: (() -> Void)?
 
     private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "窗格后退 (⌘[)")
     private let fwdBtn = IconToolButton(symbol: "chevron.right", tooltip: "窗格前进 (⌘])")
     private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级 (⌘↑)")
-    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel("", lineBreakMode: .byTruncatingHead)
+    private let locationIconView = GotooCenteredSymbolView(symbol: "folder", pointSize: 11.5, weight: .medium, accessibilityLabel: "当前路径")
+    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.typography(for: .standard).controlFont, lineBreakMode: .byTruncatingMiddle)
+    private let pathEditor = NSTextField(frame: .zero)
+    private let shortcutHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.typography(for: .standard).microFont, alignment: .right)
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
     private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
 
+    private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    private var editablePathString: String = FileManager.default.homeDirectoryForCurrentUser.path
+    private var activeServerID: UUID?
+    private var typographyTier: TypographyTier = .standard
+    private var pathTooltipText: String = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+    private var pathInteractiveRect: NSRect = .zero
+    private var isPathHovered = false
+    private var isDropHighlighted = false
     private var isActive = true
     private var isMultiPane = false
     private var syncOn = false
+    private var isStartingPathEdit = false
+    public private(set) var isEditingPath = false
     public var locationColorHex: String?
     public var isExternalOrRemoteLocation: Bool = false
+
+    public var currentDisplayPath: String { pathLabel.stringValue }
+    public var pathEditorText: String { pathEditor.stringValue }
+    public var shortcutHintText: String { shortcutHintLabel.stringValue }
+    public var pathTextFieldForTesting: NSTextField { pathEditor }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         clipsToBounds = true
+        registerForDraggedTypes([.fileURL])
+
         backBtn.onClick = { [weak self] in self?.onBack?() }
         fwdBtn.onClick = { [weak self] in self?.onForward?() }
         upBtn.onClick = { [weak self] in self?.onUp?() }
@@ -375,27 +430,61 @@ public final class PaneHeaderBar: NSView {
         moveOtherBtn.onClick = { [weak self] in self?.onMoveOther?() }
         maxBtn.onClick = { [weak self] in self?.onToggleMaximize?() }
 
-        pathLabel.font = DesignTokens.fontSmall(11)
-        pathLabel.lineBreakMode = .byTruncatingHead
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.setAccessibilityLabel("当前工作路径")
+
+        pathEditor.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        pathEditor.isEditable = true
+        pathEditor.isSelectable = true
+        pathEditor.isBordered = false
+        pathEditor.drawsBackground = false
+        pathEditor.focusRingType = .none
+        pathEditor.cell?.lineBreakMode = .byTruncatingHead
+        pathEditor.font = DesignTokens.typography(for: .standard).controlFont
+        pathEditor.isHidden = true
+        pathEditor.delegate = self
+        pathEditor.setAccessibilityLabel("工作路径输入框")
+
+        shortcutHintLabel.font = DesignTokens.typography(for: .standard).microFont
         syncBadge.font = DesignTokens.fontMicro(10)
         syncBadge.isHidden = true
-        for v: NSView in [backBtn, fwdBtn, upBtn, pathLabel, syncBadge, copyOtherBtn, moveOtherBtn, maxBtn] {
+
+        for v: NSView in [backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, syncBadge, copyOtherBtn, moveOtherBtn, maxBtn] {
             addSubview(v)
         }
+        refreshShortcutTooltips()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func refreshShortcutTooltips() {
+        backBtn.toolTip = GotooTooltipController.tooltipText("窗格后退", action: .goBack)
+        fwdBtn.toolTip = GotooTooltipController.tooltipText("窗格前进", action: .goForward)
+        upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+        shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
+        needsLayout = true
+        needsDisplay = true
+    }
 
     public func applyTheme() {
         for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, maxBtn] {
             btn.needsDisplay = true
         }
+        let theme = AppState.shared.resolvedTheme
+        if isEditingPath {
+            pathEditor.textColor = theme.inkPrimary
+        }
+        locationIconView.needsDisplay = true
         needsDisplay = true
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
+        typographyTier = tier
         let scale = DesignTokens.typography(for: tier)
-        pathLabel.font = scale.metaFont
+        pathLabel.font = scale.controlFont
+        pathEditor.font = scale.controlFont
+        shortcutHintLabel.font = scale.microFont
         syncBadge.font = scale.microFont
         needsLayout = true
     }
@@ -416,21 +505,37 @@ public final class PaneHeaderBar: NSView {
         syncOn: Bool,
         hasSelection: Bool = true,
         displayPath: String? = nil,
-        canUp: Bool = true
+        canUp: Bool = true,
+        editablePath: String? = nil,
+        locationSymbol: String = "folder",
+        activeServerID: UUID? = nil
     ) {
+        self.currentURL = url
+        self.activeServerID = activeServerID
         self.isActive = isActive
         self.isMultiPane = isMultiPane
         self.syncOn = syncOn
 
+        let resolvedDisplay: String
         if let displayPath, !displayPath.isEmpty {
-            pathLabel.stringValue = displayPath
+            resolvedDisplay = displayPath
         } else if !url.isFileURL {
-            pathLabel.stringValue = url.absoluteString
+            resolvedDisplay = url.absoluteString
         } else {
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            let p = url.path
-            pathLabel.stringValue = p.hasPrefix(home) ? ("~" + p.dropFirst(home.count)) : p
+            resolvedDisplay = url.standardizedFileURL.path
         }
+
+        if let editablePath, !editablePath.isEmpty {
+            self.editablePathString = editablePath
+        } else if !url.isFileURL {
+            self.editablePathString = url.absoluteString
+        } else {
+            self.editablePathString = url.standardizedFileURL.path
+        }
+
+        pathLabel.stringValue = resolvedDisplay
+        locationIconView.symbolName = locationSymbol
+
         backBtn.isEnabled = canBack
         fwdBtn.isEnabled = canForward
         upBtn.isEnabled = canUp
@@ -438,6 +543,9 @@ public final class PaneHeaderBar: NSView {
         fwdBtn.toolTip = GotooTooltipController.tooltipText("窗格前进", action: .goForward)
         upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
         maxBtn.toolTip = GotooTooltipController.tooltipText(isMaximized ? "还原窗格" : "最大化窗格", action: .maximizePane)
+        pathTooltipText = GotooTooltipController.tooltipText("点击编辑路径", action: .focusPath)
+        shortcutHintLabel.stringValue = AppState.shared.binding(for: .focusPath).displayString
+
         let showTransferBtns = isMultiPane && isActive
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
@@ -457,11 +565,240 @@ public final class PaneHeaderBar: NSView {
         needsDisplay = true
     }
 
+    public func beginPathEditing() {
+        isStartingPathEdit = true
+        defer { isStartingPathEdit = false }
+        GotooTooltipController.shared.hide(for: self)
+        isEditingPath = true
+        isPathHovered = false
+        pathLabel.isHidden = true
+        shortcutHintLabel.isHidden = true
+        pathEditor.isHidden = false
+        pathEditor.stringValue = editablePathString
+        pathEditor.font = DesignTokens.typography(for: typographyTier).controlFont
+        pathEditor.textColor = AppState.shared.resolvedTheme.inkPrimary
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+        if let window {
+            window.makeFirstResponder(pathEditor)
+            if let editor = pathEditor.currentEditor() {
+                editor.selectAll(nil)
+            } else {
+                pathEditor.selectText(nil)
+            }
+        }
+    }
+
+    public func endPathEditing(restoreBrowserFocus: Bool = false) {
+        isEditingPath = false
+        pathEditor.isHidden = true
+        pathLabel.isHidden = false
+        needsLayout = true
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+        if restoreBrowserFocus {
+            onPathEditingEnded?()
+        }
+    }
+
+    public func submitEditedPath(_ rawInput: String) {
+        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        endPathEditing(restoreBrowserFocus: true)
+        guard !raw.isEmpty else { return }
+
+        if raw.hasPrefix("\(CloudLocationURL.scheme)://"), let cloudURL = URL(string: raw) {
+            onNavigate?(cloudURL)
+        } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
+            onNavigate?(remoteURL)
+        } else if let serverID = activeServerID, raw.hasPrefix("/") {
+            onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
+        } else {
+            let expanded = (raw as NSString).expandingTildeInPath
+            guard !expanded.isEmpty else { return }
+            let targetURL: URL
+            if expanded.hasPrefix("/") {
+                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            } else if currentURL.isFileURL {
+                targetURL = currentURL.appendingPathComponent(expanded).standardizedFileURL
+            } else {
+                targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+            }
+            onNavigate?(targetURL)
+        }
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === pathEditor else { return false }
+        if commandSelector == #selector(NSResponder.insertTab(_:)) {
+            if let completed = PathBarView.completePathPrefix(pathEditor.stringValue) {
+                pathEditor.stringValue = completed
+                if let editor = window?.fieldEditor(false, for: pathEditor) {
+                    editor.selectedRange = NSRange(location: (completed as NSString).length, length: 0)
+                }
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submitEditedPath(pathEditor.stringValue)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            endPathEditing(restoreBrowserFocus: true)
+            return true
+        }
+        return false
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if (obj.object as? NSTextField) === pathEditor, isEditingPath, !isStartingPathEdit {
+            endPathEditing(restoreBrowserFocus: false)
+        }
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let superview else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if isEditingPath {
+            return super.hitTest(point)
+        }
+        for btn in [copyOtherBtn, moveOtherBtn, maxBtn] where !btn.isHidden && btn.frame.contains(local) {
+            return super.hitTest(point)
+        }
+        return self
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        GotooTooltipController.shared.hide(for: self)
+        onActivatePane?()
+        if !isEditingPath {
+            beginPathEditing()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        if !isEditingPath && pathInteractiveRect.width > 0 && pathInteractiveRect.height > 0 {
+            addCursorRect(pathInteractiveRect, cursor: .iBeam)
+        }
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        updateHoverState(for: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updateHoverState(for: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if isPathHovered {
+            isPathHovered = false
+            needsDisplay = true
+        }
+        GotooTooltipController.shared.hide(for: self)
+    }
+
+    private func updateHoverState(for point: NSPoint) {
+        let nextHover = !isEditingPath && pathInteractiveRect.contains(point)
+        if isPathHovered != nextHover {
+            isPathHovered = nextHover
+            needsDisplay = true
+            if nextHover {
+                GotooTooltipController.shared.schedule(text: pathTooltipText, for: self, anchorRect: pathInteractiveRect)
+            } else {
+                GotooTooltipController.shared.hide(for: self)
+            }
+        }
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            isPathHovered = false
+            GotooTooltipController.shared.hide(for: self)
+        }
+    }
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateFolderDrop(sender)
+    }
+
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        validateFolderDrop(sender)
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropHighlighted = false
+        needsDisplay = true
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == 1,
+              let dir = urls.first else {
+            return false
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        onNavigate?(dir)
+        return true
+    }
+
+    private func validateFolderDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == 1,
+              let first = urls.first else {
+            isDropHighlighted = false
+            needsDisplay = true
+            return []
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: first.path, isDirectory: &isDir), isDir.boolValue else {
+            isDropHighlighted = false
+            needsDisplay = true
+            return []
+        }
+        if !isDropHighlighted {
+            isDropHighlighted = true
+            needsDisplay = true
+        }
+        return .link
+    }
+
     public override func layout() {
         super.layout()
         let h = bounds.height
-        let y = (h - 20) / 2
-        let x: CGFloat = 12
+        let btnY = round(((h - 20) / 2) * 2) / 2
         for b in [backBtn, fwdBtn, upBtn] {
             b.frame = .zero
         }
@@ -469,20 +806,51 @@ public final class PaneHeaderBar: NSView {
         var rx = bounds.width - 10
         if isMultiPane {
             rx -= 22
-            maxBtn.frame = NSRect(x: rx, y: y, width: 20, height: 20)
+            maxBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
             if isActive {
                 rx -= 24
-                moveOtherBtn.frame = NSRect(x: rx, y: y, width: 20, height: 20)
+                moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
                 rx -= 22
-                copyOtherBtn.frame = NSRect(x: rx, y: y, width: 20, height: 20)
+                copyOtherBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
             }
             if syncOn {
                 rx -= 30
                 syncBadge.frame = NSRect(x: rx, y: 0, width: 26, height: h)
             }
         }
-        let dotOffset: CGFloat = isExternalOrRemoteLocation ? 12 : 0
-        pathLabel.frame = NSRect(x: x + dotOffset, y: 0, width: max(40, rx - x - 8 - dotOffset), height: h)
+
+        let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
+        let pillX = max(6, leftPad - 6)
+        let rightBoundary = max(pillX + 40, rx - (isMultiPane ? 6 : 0))
+        pathInteractiveRect = NSRect(x: pillX, y: 3, width: max(40, rightBoundary - pillX), height: max(18, h - 6))
+
+        locationIconView.frame = NSRect(x: leftPad, y: 0, width: 14, height: h)
+        let textX = leftPad + 14 + 6
+
+        if isEditingPath {
+            pathLabel.isHidden = true
+            shortcutHintLabel.isHidden = true
+            pathEditor.isHidden = false
+            pathEditor.frame = NSRect(x: textX, y: 0, width: max(40, rightBoundary - textX - 6), height: h)
+        } else {
+            pathEditor.isHidden = true
+            pathLabel.isHidden = false
+
+            let hint = shortcutHintLabel.stringValue
+            let showHint = isActive && !hint.isEmpty && (rightBoundary - textX) >= 180
+            shortcutHintLabel.isHidden = !showHint
+            if showHint {
+                let hintFont = shortcutHintLabel.font ?? DesignTokens.typography(for: typographyTier).microFont
+                let hintW = ceil((hint as NSString).size(withAttributes: [.font: hintFont]).width) + 4
+                let hintX = rightBoundary - 6 - hintW
+                shortcutHintLabel.frame = NSRect(x: hintX, y: 0, width: hintW, height: h)
+                pathLabel.frame = NSRect(x: textX, y: 0, width: max(40, hintX - textX - 8), height: h)
+            } else {
+                shortcutHintLabel.frame = .zero
+                pathLabel.frame = NSRect(x: textX, y: 0, width: max(40, rightBoundary - textX - 6), height: h)
+            }
+        }
+        window?.invalidateCursorRects(for: self)
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -490,26 +858,48 @@ public final class PaneHeaderBar: NSView {
         (isActive ? theme.surfaceBackground : theme.surfaceBackground.withAlphaComponent(0.65)).setFill()
         bounds.fill()
 
+        if pathInteractiveRect.width > 0 && pathInteractiveRect.height > 0 {
+            let capsule = NSBezierPath(roundedRect: pathInteractiveRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+            if isEditingPath {
+                theme.surfaceRaised.setFill()
+                capsule.fill()
+                theme.accent.setStroke()
+                capsule.lineWidth = 1.2
+                capsule.stroke()
+            } else if isDropHighlighted {
+                theme.accent.withAlphaComponent(0.16).setFill()
+                capsule.fill()
+                theme.accent.setStroke()
+                capsule.lineWidth = 1.2
+                capsule.stroke()
+            } else if isPathHovered {
+                theme.controlHover.setFill()
+                capsule.fill()
+            }
+        }
+
         pathLabel.textColor = isActive ? theme.inkPrimary : theme.inkSecondary
+        shortcutHintLabel.textColor = theme.inkTertiary
         syncBadge.textColor = theme.accent
 
-        // 位置颜色精致圆点指示器 + 柔和顶部柔线（外接磁盘 / 云端 / 远程服务器 / 多窗格焦点）
+        let baseAccent = locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+            ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
+
         if isExternalOrRemoteLocation {
-            let accentColor = locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
-                ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
-            accentColor.withAlphaComponent(isActive ? 0.95 : 0.55).setFill()
-            let dotY = (bounds.height - 6) / 2
-            let dotX: CGFloat = 12
-            NSBezierPath(ovalIn: NSRect(x: dotX, y: dotY, width: 6, height: 6)).fill()
-            accentColor.withAlphaComponent(isActive ? 0.60 : 0.25).setFill()
-            let topH: CGFloat = (isMultiPane && isActive) ? 2.0 : 1.5
-            NSRect(x: 0, y: bounds.height - topH, width: bounds.width, height: topH).fill()
-        } else if isMultiPane && isActive {
-            theme.accent.withAlphaComponent(theme.isDark ? 0.65 : 0.68).setFill()
-            NSRect(x: 0, y: bounds.height - 2.0, width: bounds.width, height: 2.0).fill()
+            locationIconView.tintColor = baseAccent.withAlphaComponent(isActive ? 0.95 : 0.55)
+            baseAccent.withAlphaComponent(isActive ? 0.60 : 0.25).setFill()
+            let accentH: CGFloat = (isMultiPane && isActive) ? 2.0 : 1.5
+            NSRect(x: 0, y: 0, width: bounds.width, height: accentH).fill()
+        } else {
+            locationIconView.tintColor = isEditingPath ? theme.accent : (isActive ? theme.inkSecondary : theme.inkTertiary)
+            if isMultiPane && isActive {
+                theme.accent.withAlphaComponent(theme.isDark ? 0.65 : 0.68).setFill()
+                NSRect(x: 0, y: 0, width: bounds.width, height: 2.0).fill()
+            }
         }
+
         theme.hairline.setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: 0.5).fill()
+        NSRect(x: 0, y: max(0, bounds.height - 0.5), width: bounds.width, height: 0.5).fill()
     }
 }
 
@@ -651,11 +1041,17 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             pv.configure(
                 pane: pane,
                 isActive: pane.id == tab.activePaneID,
-                showHeader: isMulti || alwaysShowHeaders,
+                showHeader: true,
                 isMultiPane: isMulti,
                 isMaximized: maximizedPaneID == pane.id,
                 syncOn: tab.syncBrowsing
             )
+        }
+    }
+
+    public func refreshShortcutTooltips() {
+        for pv in paneViews.values {
+            pv.refreshShortcutTooltips()
         }
     }
 

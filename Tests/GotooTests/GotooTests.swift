@@ -1618,14 +1618,17 @@ struct GotooTests {
         #expect(overflowBtn.isHidden == true)
         #expect(syncBtn.isHidden == true)
 
+        #expect(!toolbar.subviews.contains(where: { $0 is PathBarView }))
+
         let orderedViews: [NSView] = [
-            backBtn, forwardBtn, upBtn, toolbar.pathBar,
+            backBtn, forwardBtn, upBtn,
             viewModeSeg, sortBtn, layoutBtn, stashBtn, appearanceBtn,
             searchContainer, terminalBtn, previewBtn
         ]
         for pair in zip(orderedViews, orderedViews.dropFirst()) {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
+        #expect(upBtn.frame.maxX < viewModeSeg.frame.minX)
         #expect(terminalBtn.frame.minX > searchContainer.frame.maxX)
         #expect(previewBtn.frame.minX > searchContainer.frame.maxX)
     }
@@ -1641,7 +1644,7 @@ struct GotooTests {
         let tab = WindowTab(layout: .vertical, panes: panes)
 
         func visiblePrimaryControls(in toolbar: ToolbarView) -> [NSView] {
-            var views: [NSView] = [toolbar.pathBar]
+            var views: [NSView] = []
             for sub in toolbar.subviews {
                 if sub.isHidden { continue }
                 if sub is IconToolButton || sub is GotooSegmentedPill {
@@ -1653,8 +1656,19 @@ struct GotooTests {
             return views.sorted { $0.frame.minX < $1.frame.minX }
         }
 
-        // Tier 2: 680pt multi-pane -> 视图模式折叠为单按钮，工作区完整保留
-        let toolbar2 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 680, height: DesignTokens.titleToolbarHeight))
+        // Tier 1 (expanded): 680pt multi-pane -> 顶部留白后仍保留完整分段视图按钮
+        let toolbar1 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 680, height: DesignTokens.titleToolbarHeight))
+        toolbar1.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 2)
+        toolbar1.layoutSubtreeIfNeeded()
+        let seg1 = try #require(toolbar1.subviews.compactMap { $0 as? GotooSegmentedPill }.first)
+        #expect(seg1.isHidden == false)
+        let vis1 = visiblePrimaryControls(in: toolbar1)
+        for pair in zip(vis1, vis1.dropFirst()) {
+            #expect(pair.0.frame.maxX <= pair.1.frame.minX)
+        }
+
+        // Tier 2: 500pt multi-pane -> 视图模式折叠为单按钮，工作区完整保留
+        let toolbar2 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 500, height: DesignTokens.titleToolbarHeight))
         toolbar2.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 2)
         toolbar2.layoutSubtreeIfNeeded()
 
@@ -1667,15 +1681,14 @@ struct GotooTests {
         #expect(compact2.isHidden == false)
         #expect(overflow2.isHidden == true)
         #expect(sync2.isHidden == false)
-        #expect(toolbar2.pathBar.frame.width >= 80)
 
         let vis2 = visiblePrimaryControls(in: toolbar2)
         for pair in zip(vis2, vis2.dropFirst()) {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
         }
 
-        // Tier 3: 520pt multi-pane -> 次要工具折叠入更多按钮并同步徽章数量
-        let toolbar3 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 520, height: DesignTokens.titleToolbarHeight))
+        // Tier 3: 430pt multi-pane -> 次要工具折叠入更多按钮并同步徽章数量
+        let toolbar3 = ToolbarView(frame: NSRect(x: 0, y: 0, width: 430, height: DesignTokens.titleToolbarHeight))
         toolbar3.sync(pane: panes[0], tab: tab, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 3)
         toolbar3.layoutSubtreeIfNeeded()
 
@@ -1691,7 +1704,6 @@ struct GotooTests {
         #expect(overflow3.badgeCount == 3)
         #expect(stash3.isHidden == true)
         #expect(sync3.isHidden == true)
-        #expect(toolbar3.pathBar.frame.width >= 80)
 
         let vis3 = visiblePrimaryControls(in: toolbar3)
         for pair in zip(vis3, vis3.dropFirst()) {
@@ -3756,14 +3768,23 @@ struct GotooTests {
         #expect(preview.isActionBarCompactIconOnly == true)
         #expect(preview.tagBarFittingMaxX <= preview.cardContainerWidth - 10)
 
-        // 4. 窄版底部状态栏 (580×26)：AI 三按钮左顶格，项目计数已移至窗格，各区块互不重叠
+        // 4. 窄版底部状态栏 (580×26)：AI 三按钮左顶格，右侧显示简化目录简报与 AI 整理，各区块互不重叠
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
+        statusBar.updateFolderBrief(FolderBrief(
+            directoryURL: URL(fileURLWithPath: "/tmp"),
+            summaryText: "含 5 个文件 · 近 7 天更新 2 项",
+            totalCount: 5,
+            recentCount: 2,
+            visualDuplicateHintCount: 0,
+            topCategories: [("文档", 5)]
+        ))
         statusBar.update(pane: state.activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
         statusBar.layoutSubtreeIfNeeded()
         #expect(statusBar.visibleSummaryFrame == .zero)
         let aiClusterF = statusBar.visibleAIClusterFrame
         let msgF = statusBar.visibleMessageFrame
-        let hidF = statusBar.visibleHiddenButtonFrame
+        let briefF = statusBar.visibleAIBriefLabelFrame
+        let orgF = statusBar.visibleAIOrganizeButtonFrame
         let taskF = statusBar.visibleTaskButtonFrame
         let spaceF = statusBar.visibleFreeSpaceFrame
         #expect(aiClusterF.minX <= 10)
@@ -3771,11 +3792,16 @@ struct GotooTests {
         #expect(statusBar.visibleAIDedupeButtonFrame.maxX < statusBar.visibleAITimelineButtonFrame.minX)
         if msgF.width > 0 {
             #expect(aiClusterF.maxX < msgF.minX)
-            #expect(msgF.maxX < hidF.minX)
-        } else {
-            #expect(aiClusterF.maxX < hidF.minX)
+            if briefF.width > 0 {
+                #expect(msgF.maxX < briefF.minX)
+            } else {
+                #expect(msgF.maxX < orgF.minX)
+            }
         }
-        #expect(hidF.maxX < taskF.minX)
+        if briefF.width > 0 {
+            #expect(briefF.maxX < orgF.minX)
+        }
+        #expect(orgF.maxX < taskF.minX)
         if spaceF.width > 0 {
             #expect(taskF.maxX < spaceF.minX)
         }
@@ -4778,7 +4804,8 @@ struct GotooTests {
         browser.setMultiPane(false)
         browser.setActivePane(true)
         browser.layoutSubtreeIfNeeded()
-        #expect(browser.listView.frame.height == 374)
+        #expect(browser.folderBriefBar.isHidden == true)
+        #expect(browser.listView.frame.height == 400)
 
         browser.setMultiPane(true)
         browser.layoutSubtreeIfNeeded()
@@ -5729,10 +5756,8 @@ struct GotooTests {
             let appearanceBtn = try #require(tbButtons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
 
             let navInWin = controller.toolbarView.convert(navBg.frame, to: nil)
-            let pathInWin = controller.toolbarView.convert(controller.toolbarView.pathBar.frame, to: nil)
             let appearanceInWin = controller.toolbarView.convert(appearanceBtn.frame, to: nil)
             #expect(abs(navInWin.minX - centerBoundsInWin.minX) <= 1.5)
-            #expect(pathInWin.maxX <= centerBoundsInWin.maxX + 0.5)
             #expect(appearanceInWin.maxX <= centerBoundsInWin.maxX + 1.0)
 
             // 顶栏右栏控件严格位于右栏区间内（搜索框左对齐右栏起点，检查器右对齐右栏终点）
@@ -5743,16 +5768,32 @@ struct GotooTests {
             #expect(searchInWin.maxX < terminalInWin.minX)
             #expect(abs(previewInWin.maxX - rightCardBoundsInWin.maxX) <= 1.5)
 
-            // 底栏 AI 三按钮左顶格对齐中栏起点，隐藏开关右对齐中栏终点
+            // 底栏 AI 三按钮左顶格对齐中栏起点，简化简报与「AI 整理」右对齐中栏终点
+            controller.statusBar.updateFolderBrief(FolderBrief(
+                directoryURL: URL(fileURLWithPath: "/tmp"),
+                summaryText: "含 6 个文档 · 近 7 天更新 2 项",
+                totalCount: 6,
+                recentCount: 2,
+                visualDuplicateHintCount: 0,
+                topCategories: [("文档", 6)]
+            ))
+            controller.statusBar.layoutSubtreeIfNeeded()
+
             let inboxInWin = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
             let dedupeInWin = controller.statusBar.convert(controller.statusBar.visibleAIDedupeButtonFrame, to: nil)
             let timelineInWin = controller.statusBar.convert(controller.statusBar.visibleAITimelineButtonFrame, to: nil)
-            let hiddenInWin = controller.statusBar.convert(controller.statusBar.visibleHiddenButtonFrame, to: nil)
+            let briefInWin = controller.statusBar.convert(controller.statusBar.visibleAIBriefLabelFrame, to: nil)
+            let organizeInWin = controller.statusBar.convert(controller.statusBar.visibleAIOrganizeButtonFrame, to: nil)
             #expect(abs(inboxInWin.minX - centerBoundsInWin.minX) <= 1.5)
             #expect(inboxInWin.maxX < dedupeInWin.minX)
             #expect(dedupeInWin.maxX < timelineInWin.minX)
-            #expect(timelineInWin.maxX < hiddenInWin.minX)
-            #expect(abs(hiddenInWin.maxX - centerBoundsInWin.maxX) <= 1.5)
+            if briefInWin.width > 0 {
+                #expect(timelineInWin.maxX < briefInWin.minX)
+                #expect(briefInWin.maxX < organizeInWin.minX)
+            } else {
+                #expect(timelineInWin.maxX < organizeInWin.minX)
+            }
+            #expect(abs(organizeInWin.maxX - centerBoundsInWin.maxX) <= 1.5)
 
             // 底栏右栏控件严格位于右栏区间内（任务左对齐右栏起点，磁盘可用空间右对齐右栏终点）
             let taskInWin = controller.statusBar.convert(controller.statusBar.visibleTaskButtonFrame, to: nil)
@@ -5784,9 +5825,9 @@ struct GotooTests {
         let centerWinAfterHide = activePVAfterHide.convert(activePVAfterHide.bounds, to: nil)
         let inboxAfterHide = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
         let taskAfterHide = controller.statusBar.convert(controller.statusBar.visibleTaskButtonFrame, to: nil)
-        let hiddenAfterHide = controller.statusBar.convert(controller.statusBar.visibleHiddenButtonFrame, to: nil)
+        let organizeAfterHide = controller.statusBar.convert(controller.statusBar.visibleAIOrganizeButtonFrame, to: nil)
         #expect(abs(inboxAfterHide.minX - centerWinAfterHide.minX) <= 1.5)
-        #expect(hiddenAfterHide.maxX < taskAfterHide.minX)
+        #expect(organizeAfterHide.maxX < taskAfterHide.minX)
     }
 
     @MainActor

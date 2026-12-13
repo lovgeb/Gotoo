@@ -238,17 +238,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public override func layout() {
         super.layout()
         let barH: CGFloat = isQuickFilterOpen ? 30 : 0
-        let showBrief = AppState.shared.settings.ai.showFolderBrief
-            && isActivePane
-            && !isMultiPane
-            && currentMode != .spatial
-            && bounds.width >= 460
-            && !briefDismissedForDir
-            && (currentBrief?.totalCount ?? 0) > 0
-            && !(lastPane?.isSearching ?? false)
-        let briefH: CGFloat = showBrief ? 26 : 0
-        folderBriefBar.isHidden = !showBrief
-        folderBriefBar.frame = NSRect(x: 0, y: bounds.height - briefH, width: bounds.width, height: briefH)
+        folderBriefBar.isHidden = true
+        folderBriefBar.frame = .zero
 
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
@@ -264,7 +255,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, bounds.width - 64), height: barH)
             }
         }
-        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - briefH))
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH))
         for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
             v.frame = contentFrame
         }

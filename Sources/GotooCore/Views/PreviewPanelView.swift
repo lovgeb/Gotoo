@@ -5,10 +5,7 @@ import Quartz
 @MainActor
 public final class PreviewPanelView: NSView {
 
-    public var onOpenEntry: ((FileEntry) -> Void)?
-    public var onQuickLook: (() -> Void)?
     public var onCalculateHash: ((FileEntry) -> Void)?
-    public var onShowInfo: ((FileEntry) -> Void)?
     public var onSetTag: (([FileEntry], String?) -> Void)?
     public var onBatchRename: (([FileEntry]) -> Void)?
     public var onCompress: (([FileEntry]) -> Void)?
@@ -62,14 +59,9 @@ public final class PreviewPanelView: NSView {
     private var dotButtons: [(button: GotooHoverButton, color: NSColor)] = []
     private let clearTagBtn = GotooPillButton(title: "清除", style: .neutral, tooltip: "清除标签")
     private let actionBar = NSStackView()
-    private let openBtn = GotooPillButton(title: "打开", symbol: "arrow.up.forward.square", style: .neutral, tooltip: "打开 (⌘O)")
-    private let qlBtn = GotooPillButton(title: "预览", symbol: "eye", style: .neutral, tooltip: "快速查看 (Space)")
-    private let infoBtn = GotooPillButton(title: "", symbol: "info.circle", style: .neutral, compactIconOnly: true, tooltip: "简介 (⌘I)")
-    private let hashBtn = GotooPillButton(title: "", symbol: "number", style: .neutral, compactIconOnly: true, tooltip: "哈希 (⌥⌘H)")
-    private let similarBtn = GotooPillButton(title: "", symbol: "sparkles", style: .neutral, compactIconOnly: true, tooltip: "查找相似文件")
-    private var actionIconWidthConstraints: [NSLayoutConstraint] = []
+    private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
+    private let similarBtn = GotooPillButton(title: "查找相似", symbol: "sparkles", style: .neutral, tooltip: "查找相似文件")
     private var actionBarHeightConstraints: [NSLayoutConstraint] = []
-    private var openQlEqualWidthConstraint: NSLayoutConstraint?
     private var headerIconTopConstraint: NSLayoutConstraint?
     private var headerIconWidthConstraint: NSLayoutConstraint?
     private var headerIconHeightConstraint: NSLayoutConstraint?
@@ -135,7 +127,7 @@ public final class PreviewPanelView: NSView {
         if !actionBar.isHidden { frames.append(actionBar.frame) }
         return frames
     }
-    public var isActionBarCompactIconOnly: Bool { openBtn.compactIconOnly }
+    public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
     public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
     public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
@@ -388,48 +380,28 @@ public final class PreviewPanelView: NSView {
 
         actionBar.orientation = .horizontal
         actionBar.spacing = 5
-        actionBar.distribution = .fill
+        actionBar.distribution = .fillEqually
         actionBar.setContentHuggingPriority(.required, for: .vertical)
         actionBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        var barHeights: [NSLayoutConstraint] = []
         for (btn, sel) in [
-            (openBtn, #selector(actOpen)),
-            (qlBtn, #selector(actQuickLook)),
-            (infoBtn, #selector(actInfo)),
             (hashBtn, #selector(actHash)),
             (similarBtn, #selector(actSimilar)),
         ] {
             btn.font = DesignTokens.fontMedium(11)
             btn.cornerRadius = 7
             btn.verticalPadding = 4
+            btn.horizontalPadding = 8
+            btn.symbolPointSize = 11.5
             btn.target = self
             btn.action = sel
             btn.translatesAutoresizingMaskIntoConstraints = false
             actionBar.addArrangedSubview(btn)
-        }
-        openBtn.horizontalPadding = 8
-        qlBtn.horizontalPadding = 8
-        var barHeights: [NSLayoutConstraint] = []
-        actionIconWidthConstraints = [infoBtn, hashBtn, similarBtn].map { iconBtn in
-            iconBtn.horizontalPadding = 6
-            iconBtn.symbolPointSize = 11.5
-            let w = iconBtn.widthAnchor.constraint(equalToConstant: 28)
-            let h = iconBtn.heightAnchor.constraint(equalToConstant: 26)
+            let h = btn.heightAnchor.constraint(equalToConstant: 26)
             barHeights.append(h)
-            NSLayoutConstraint.activate([w, h])
-            return w
         }
-        let eqWidth = openBtn.widthAnchor.constraint(equalTo: qlBtn.widthAnchor)
-        openQlEqualWidthConstraint = eqWidth
-        let openH = openBtn.heightAnchor.constraint(equalToConstant: 26)
-        let qlH = qlBtn.heightAnchor.constraint(equalToConstant: 26)
-        barHeights.append(openH)
-        barHeights.append(qlH)
         actionBarHeightConstraints = barHeights
-        NSLayoutConstraint.activate([
-            openH,
-            qlH,
-            eqWidth,
-        ])
+        NSLayoutConstraint.activate(barHeights)
 
         for v: NSView in [headerIcon, titleLabel, subtitleLabel, quickLookContainer, metaDivider, metaCard, tagBar, actionDivider, actionBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -501,9 +473,6 @@ public final class PreviewPanelView: NSView {
     }
 
     public func refreshShortcutTooltips() {
-        openBtn.toolTip = GotooTooltipController.tooltipText("打开", action: .openSelected)
-        qlBtn.toolTip = GotooTooltipController.tooltipText("快速查看", action: .quickLook)
-        infoBtn.toolTip = GotooTooltipController.tooltipText("简介", action: .showInfo)
         hashBtn.toolTip = GotooTooltipController.tooltipText("哈希", action: .calcHash)
         similarBtn.toolTip = "查找相似文件"
     }
@@ -585,7 +554,7 @@ public final class PreviewPanelView: NSView {
         clearTagBtn.font = scale.microFont
 
         let symPt: CGFloat = (tier == .standard) ? 11.5 : 11.0
-        for btn in [openBtn, qlBtn, infoBtn, hashBtn, similarBtn] {
+        for btn in [hashBtn, similarBtn] {
             btn.font = btnFont
             btn.symbolPointSize = symPt
             btn.needsDisplay = true
@@ -983,15 +952,10 @@ public final class PreviewPanelView: NSView {
             clearTagBtn.compactIconOnly = true
             clearTagBtn.horizontalPadding = 4
 
-            for c in actionIconWidthConstraints { c.isActive = false }
-            openQlEqualWidthConstraint?.isActive = false
             actionBar.distribution = .fillEqually
-            openBtn.compactIconOnly = true
-            openBtn.horizontalPadding = 5
-            qlBtn.compactIconOnly = true
-            qlBtn.horizontalPadding = 5
-            for iconBtn in [infoBtn, hashBtn, similarBtn] {
-                iconBtn.horizontalPadding = 5
+            for btn in [hashBtn, similarBtn] {
+                btn.compactIconOnly = true
+                btn.horizontalPadding = 5
             }
         } else {
             tagBar.spacing = 6
@@ -1002,15 +966,10 @@ public final class PreviewPanelView: NSView {
             clearTagBtn.compactIconOnly = false
             clearTagBtn.horizontalPadding = 6
 
-            actionBar.distribution = .fill
-            for c in actionIconWidthConstraints { c.isActive = true }
-            openQlEqualWidthConstraint?.isActive = true
-            openBtn.compactIconOnly = false
-            openBtn.horizontalPadding = 8
-            qlBtn.compactIconOnly = false
-            qlBtn.horizontalPadding = 8
-            for iconBtn in [infoBtn, hashBtn, similarBtn] {
-                iconBtn.horizontalPadding = 6
+            actionBar.distribution = .fillEqually
+            for btn in [hashBtn, similarBtn] {
+                btn.compactIconOnly = false
+                btn.horizontalPadding = 8
             }
         }
     }
@@ -1076,7 +1035,7 @@ public final class PreviewPanelView: NSView {
             row.applyTheme()
         }
         updateTagBarEnabled(!currentEntries.isEmpty)
-        for btn in [downloadPreviewBtn, clearTagBtn, openBtn, qlBtn, infoBtn, hashBtn, similarBtn] {
+        for btn in [downloadPreviewBtn, clearTagBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
         needsDisplay = true
@@ -1107,9 +1066,6 @@ public final class PreviewPanelView: NSView {
             }
             refreshAdaptiveVerticalLayout()
             updateTagBarEnabled(false)
-            openBtn.isEnabled = false
-            qlBtn.isEnabled = false
-            infoBtn.isEnabled = false
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             return
@@ -1152,9 +1108,6 @@ public final class PreviewPanelView: NSView {
             pathRow.setValue(entries[0].parent.map { Self.displayPath(for: $0) } ?? "—")
             setMetaRow(pathRow, dataVisible: true)
             refreshAdaptiveVerticalLayout()
-            openBtn.isEnabled = false
-            qlBtn.isEnabled = true
-            infoBtn.isEnabled = false
             hashBtn.isEnabled = false
             similarBtn.isEnabled = false
             return
@@ -1199,9 +1152,6 @@ public final class PreviewPanelView: NSView {
         let localMaterializedURL = resolvedLocalMaterializedURL(for: entry)
         let isUncachedCloudOrRemote = (localMaterializedURL == nil)
 
-        openBtn.isEnabled = true
-        qlBtn.isEnabled = (localMaterializedURL != nil) && !entry.isDirectory
-        infoBtn.isEnabled = !entry.isRemote
         hashBtn.isEnabled = !entry.isDirectory && (localMaterializedURL != nil)
         similarBtn.isEnabled = !entry.isDirectory && !entry.isRemote
 
@@ -1394,9 +1344,6 @@ public final class PreviewPanelView: NSView {
         onSetTag?(currentEntries, nil)
     }
 
-    @objc private func actOpen() { if let first = currentEntries.first { onOpenEntry?(first) } }
-    @objc private func actQuickLook() { onQuickLook?() }
-    @objc private func actInfo() { if let first = currentEntries.first { onShowInfo?(first) } }
     @objc private func actHash() { if let first = currentEntries.first { onCalculateHash?(first) } }
     @objc private func actSimilar() { if let first = currentEntries.first { onFindSimilar?(first) } }
     @objc private func actDownloadForPreview() { if let first = currentEntries.first { onDownloadForPreview?(first) } }

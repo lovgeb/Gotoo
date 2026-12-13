@@ -295,6 +295,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ("SSH 快速连接…", "输入 user@host 或挑选 Tailscale / SSH Config 主机", "bolt.shield", sc(.sshQuickConnect), "sshQuickConnect"),
             ("终端命令历史搜索", "在当前终端搜索历史与记忆命令", "clock.arrow.circlepath", "⌃R", "terminalHistorySearch"),
             ("刷新 Tailscale 服务器列表", "重新读取 Tailscale 设备在线状态与 ~/.ssh/config", "bolt.horizontal.circle", "", "refreshTailscale"),
+            ("显示/隐藏侧栏「远程服务器」分组", "切换左侧栏远程服务器分组可见性", "server.rack", "", "toggleRemoteSidebarSection"),
+            ("显示/隐藏侧栏「Tailscale」分组", "切换左侧栏 Tailscale 分组可见性", "bolt.horizontal.circle", "", "toggleTailscaleSidebarSection"),
+            ("显示/隐藏侧栏已屏蔽的单条项目", "临时显示或收起右键单独隐藏的侧栏项目", "eye.slash", "", "toggleShowHiddenSidebarItems"),
+            ("恢复全部已隐藏的侧栏项目", "取消所有侧栏单条项目的隐藏状态", "arrow.uturn.backward.circle", "", "unhideAllSidebarItems"),
             ("显示/隐藏右栏内置终端", "展开或切换右侧面板为当前目录内置终端", "terminal.fill", sc(.toggleRightTerminal), "toggleRightTerminal"),
             ("在外部终端中打开当前目录", "使用所选外部终端应用打开当前文件夹", "arrow.up.forward.app", "", "openExternalTerminal"),
             ("在编辑器中打开当前项目", "使用偏好设置中选定的代码/文本编辑器打开", "chevron.left.forwardslash.chevron.right", "", "openEditor"),
@@ -375,8 +379,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ))
         }
 
-        // 2.6 Tailscale / SSH 主机直连
-        for node in state.tailscaleStatus.onlinePeers {
+        // 2.6 Tailscale / SSH 主机直连（自动排除本机、同机伴生节点与 Colima/Lima 本地 VM）
+        let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
+        for node in state.tailscaleStatus.onlinePeers where !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: node) {
             let tag = node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "在线")
             list.append(Command(
                 title: "Tailscale SSH · \(node.hostName)",
@@ -396,7 +401,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             ))
         }
         if state.settings.showSSHConfigHosts {
-            for entry in state.sshConfigHosts {
+            for entry in state.sshConfigHosts where !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: entry) {
                 list.append(Command(
                     title: "SSH · \(entry.alias)",
                     subtitle: entry.subtitle,

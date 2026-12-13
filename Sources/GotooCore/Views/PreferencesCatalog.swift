@@ -160,6 +160,13 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .general,
             sectionTitle: "操作与冲突策略",
+            itemTitle: "悬停工具栏与底栏按钮自动展开菜单",
+            subtitle: "控制工作区、排序、布局、主题、终端与任务队列按钮是否支持悬停自动弹出功能菜单",
+            keywords: ["hover", "menu", "toolbar", "statusbar", "悬停", "菜单", "工具栏", "状态栏", "底栏"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: "操作与冲突策略",
             itemTitle: "删除确认、拖拽移动与冲突处理",
             subtitle: "配置移到废纸篓弹窗确认、同磁盘移动、同名冲突策略",
             keywords: ["delete", "trash", "conflict", "删除", "废纸篓", "冲突", "拖拽"]
@@ -187,6 +194,13 @@ public enum PreferenceSearchIndex {
         ),
 
         // 分区 1：位置与工作区
+        PreferenceSearchEntry(
+            pageID: .locations,
+            sectionTitle: "侧栏分组显示与隐藏",
+            itemTitle: "隐藏或显示侧栏「远程服务器」「Tailscale」分组",
+            subtitle: "控制左侧边栏远程服务器、Tailscale、云端存储与磁盘卷分组的显示与隐藏",
+            keywords: ["隐藏", "显示", "侧栏", "侧边栏", "远程服务器", "tailscale", "云端存储", "磁盘卷", "sidebar", "hide", "remote"]
+        ),
         PreferenceSearchEntry(
             pageID: .locations,
             sectionTitle: "云端存储与远程连接",
@@ -234,9 +248,9 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .remoteHosts,
             sectionTitle: "Tailscale 状态与连接模式",
-            itemTitle: "Tailscale 运行状态与连接模式",
-            subtitle: "切换自动（内置优先）、内置 Tailscale 服务或系统 Tailscale.app",
-            keywords: ["remote", "tailscale", "tsnet", "vpn", "远程主机", "组网"]
+            itemTitle: "Tailscale 运行状态、连接模式与侧栏显隐开关",
+            subtitle: "切换自动/内置/系统 Tailscale，并隐藏或显示侧栏「远程服务器」与「Tailscale」分组",
+            keywords: ["remote", "tailscale", "tsnet", "vpn", "远程主机", "组网", "隐藏", "侧栏", "远程服务器"]
         ),
         PreferenceSearchEntry(
             pageID: .remoteHosts,
@@ -248,9 +262,9 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .remoteHosts,
             sectionTitle: "本机与远程识别、系统客户端与 SSH",
-            itemTitle: "SSH 配置主机发现与默认用户名",
-            subtitle: "自动解析 ~/.ssh/config、设置默认 SSH 用户名与 CLI 路径",
-            keywords: ["ssh", "sftp", "ssh config", "username", "主机", "用户名"]
+            itemTitle: "侧栏远程服务器 / Tailscale 显隐、本机过滤与 SSH 参数",
+            subtitle: "隐藏或显示远程服务器与 Tailscale 侧栏分组、自动过滤本机与 Colima/Lima 本地 VM、配置默认 SSH 用户名",
+            keywords: ["ssh", "sftp", "ssh config", "username", "主机", "用户名", "本机", "隐藏", "侧栏", "侧边栏", "tailscale", "远程服务器"]
         ),
 
         // 分区 2：界面与浏览
@@ -271,16 +285,16 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .interface,
             sectionTitle: "文件列表与窗格栏",
-            itemTitle: "隐藏文件、扩展名、自动列宽与窗格顶栏",
+            itemTitle: "隐藏文件、扩展名与自动列宽",
             subtitle: "控制点文件显示、扩展名展示与窄窗格自动隐藏次要列",
-            keywords: ["extension", "column", "header", "扩展名", "列头", "窗格顶栏"]
+            keywords: ["extension", "column", "扩展名", "列头"]
         ),
         PreferenceSearchEntry(
             pageID: .interface,
             sectionTitle: "位置高亮与侧栏分组",
             itemTitle: "位置高亮样式、磁盘容量条与侧栏可见分组",
-            subtitle: "控制云盘/磁盘卷/远程服务器侧栏分组开关与容量条风格",
-            keywords: ["sidebar", "volumes", "space", "侧栏", "磁盘", "空间", "高亮"]
+            subtitle: "控制云盘/磁盘卷/远程服务器/Tailscale 侧栏分组显隐与容量条风格",
+            keywords: ["sidebar", "volumes", "space", "tailscale", "remote", "侧栏", "侧边栏", "隐藏", "远程服务器", "磁盘", "空间", "高亮"]
         ),
 
         // 分区 2：主题与字体

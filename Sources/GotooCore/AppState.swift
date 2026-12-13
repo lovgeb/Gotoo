@@ -12,6 +12,42 @@ public enum StashOrigin: String, Codable, Sendable {
     case autoDetected
 }
 
+/// 侧栏支持显隐切换的分组标识。
+public enum SidebarToggleableSection: String, CaseIterable, Sendable {
+    case cloud
+    case volumes
+    case remoteServers
+    case tailscale
+
+    public var sectionID: String {
+        switch self {
+        case .cloud: return "sec-cloud"
+        case .volumes: return "sec-vol"
+        case .remoteServers: return "sec-srv"
+        case .tailscale: return "sec-tailscale"
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .cloud: return "云端存储"
+        case .volumes: return "磁盘卷"
+        case .remoteServers: return "远程服务器"
+        case .tailscale: return "Tailscale"
+        }
+    }
+
+    public init?(sectionID: String) {
+        switch sectionID {
+        case "sec-cloud": self = .cloud
+        case "sec-vol": self = .volumes
+        case "sec-srv", "sec-loc": self = .remoteServers
+        case "sec-tailscale": self = .tailscale
+        default: return nil
+        }
+    }
+}
+
 public struct StashItem: Identifiable, Equatable, Sendable {
     public var id: String { entry.id }
     public let entry: FileEntry
@@ -78,6 +114,7 @@ public final class AppState {
         case shortcuts
         case terminalSettings
         case automationSettings
+        case interactionSettings
         case tailscale
     }
 
@@ -264,6 +301,104 @@ public final class AppState {
             secretStore: secretStore,
             cacheManager: cacheManager
         )
+    }
+
+    internal func setRemoteDiscoveryForTesting(
+        tailscale: TailscaleStatusSnapshot,
+        sshConfigHosts: [SSHConfigHostEntry]
+    ) {
+        self.tailscaleStatus = tailscale
+        self.sshConfigHosts = sshConfigHosts
+        rebuildSidebarNodes()
+        emit(.tailscale)
+    }
+
+    public func isSidebarSectionVisible(_ section: SidebarToggleableSection) -> Bool {
+        switch section {
+        case .cloud: return settings.showCloudLocations
+        case .volumes: return settings.showVolumesSection
+        case .remoteServers: return settings.showRemoteLocations
+        case .tailscale: return settings.showTailscaleInSidebar
+        }
+    }
+
+    public func setSidebarSectionVisible(_ section: SidebarToggleableSection, visible: Bool) {
+        updateSettings {
+            switch section {
+            case .cloud: $0.showCloudLocations = visible
+            case .volumes: $0.showVolumesSection = visible
+            case .remoteServers: $0.showRemoteLocations = visible
+            case .tailscale: $0.showTailscaleInSidebar = visible
+            }
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func toggleSidebarSection(_ section: SidebarToggleableSection) -> Bool {
+        let next = !isSidebarSectionVisible(section)
+        setSidebarSectionVisible(section, visible: next)
+        return next
+    }
+
+    public func isSidebarItemHidden(key: String) -> Bool {
+        settings.hiddenSidebarItemIDs.contains(key)
+    }
+
+    public func hideSidebarItem(key: String, title: String? = nil) {
+        updateSettings {
+            if !$0.hiddenSidebarItemIDs.contains(key) {
+                $0.hiddenSidebarItemIDs.append(key)
+            }
+        }
+        rebuildSidebarNodes()
+        setStatus("已隐藏「\(title ?? key)」（右键或「显示 › 侧栏分组」可显示隐藏项或恢复）", severity: .info)
+    }
+
+    public func unhideSidebarItem(key: String, title: String? = nil) {
+        updateSettings {
+            $0.hiddenSidebarItemIDs.removeAll { $0 == key }
+        }
+        rebuildSidebarNodes()
+        setStatus("已恢复显示「\(title ?? key)」", severity: .info)
+    }
+
+    public func unhideAllSidebarItems() {
+        updateSettings {
+            $0.hiddenSidebarItemIDs.removeAll()
+            $0.showHiddenSidebarItems = false
+        }
+        rebuildSidebarNodes()
+        setStatus("已恢复全部隐藏的侧栏项目", severity: .info)
+    }
+
+    public func setShowHiddenSidebarItems(_ show: Bool) {
+        updateSettings {
+            $0.showHiddenSidebarItems = show
+        }
+        rebuildSidebarNodes()
+    }
+
+    @discardableResult
+    public func toggleShowHiddenSidebarItems() -> Bool {
+        let next = !settings.showHiddenSidebarItems
+        setShowHiddenSidebarItems(next)
+        setStatus(next ? "已显示侧栏已隐藏项目" : "已收起侧栏已隐藏项目", severity: .info)
+        return next
+    }
+
+    public func hiddenSidebarItemCount(in section: SidebarToggleableSection? = nil) -> Int {
+        guard let section else { return settings.hiddenSidebarItemIDs.count }
+        switch section {
+        case .cloud:
+            return settings.hiddenSidebarItemIDs.filter { $0.hasPrefix("cloud-acc:") || $0.hasPrefix("cloud:") }.count
+        case .volumes:
+            return settings.hiddenSidebarItemIDs.filter { $0.hasPrefix("vol:") }.count
+        case .remoteServers:
+            return settings.hiddenSidebarItemIDs.filter { $0.hasPrefix("server:") || $0.hasPrefix("sshcfg:") }.count
+        case .tailscale:
+            return settings.hiddenSidebarItemIDs.filter { $0.hasPrefix("tailscale:") }.count
+        }
     }
 
     public func refreshVolumesAndCloudsAsync(force: Bool = false) {
@@ -510,6 +645,7 @@ public final class AppState {
         let prevAutoEject = settings.autoEjectAfterAppInstall
         let prevAutoStash = settings.autoStashNewItems
         let prevAutoStashDirs = settings.autoStashDirectories
+        let prevHoverBarMenus = settings.hoverBarMenusEnabled
         mutate(&settings)
         SettingsStore.save(settings, to: settingsURL)
         if settings.autoInstallAppPackages != prevAutoInstall
@@ -517,6 +653,9 @@ public final class AppState {
             || settings.autoStashNewItems != prevAutoStash
             || settings.autoStashDirectories != prevAutoStashDirs {
             emit(.automationSettings)
+        }
+        if settings.hoverBarMenusEnabled != prevHoverBarMenus {
+            emit(.interactionSettings)
         }
     }
 
@@ -1648,27 +1787,34 @@ public final class AppState {
             refreshVolumesAndCloudsAsync(force: false)
         }
 
+        let hiddenItemSet = Set(settings.hiddenSidebarItemIDs)
+        let showHiddenItems = settings.showHiddenSidebarItems
+
         var cloudChildren: [SidebarNode] = []
         if settings.showCloudLocations {
             let orderedAccounts = settings.cloudAccounts.filter { $0.provider == .googleDrive }
                 + settings.cloudAccounts.filter { $0.provider != .googleDrive }
             for acc in orderedAccounts where matches(acc.displayName) || matches(acc.provider.rawValue) {
+                let hideKey = SidebarNode.cloudAccountHideKey(id: acc.id)
+                let isHidden = hiddenItemSet.contains(hideKey)
+                if isHidden && !showHiddenItems { continue }
                 let locKey = "cloud:\(acc.id.uuidString)"
                 let quota = cloudQuotas[acc.id] ?? acc.lastQuota
-                let sub: String
+                let baseSub: String
                 if let quota {
                     let usedStr = Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
                         .replacingOccurrences(of: " GB", with: "")
                         .replacingOccurrences(of: " MB", with: "")
                     if let total = quota.totalBytes, total > 0 {
                         let totalStr = Self.compactByteFormatter.string(fromByteCount: total)
-                        sub = "已用 \(usedStr)/\(totalStr)"
+                        baseSub = "已用 \(usedStr)/\(totalStr)"
                     } else {
-                        sub = "已用 " + Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                        baseSub = "已用 " + Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
                     }
                 } else {
-                    sub = acc.provider.rawValue
+                    baseSub = acc.provider.rawValue
                 }
+                let sub = isHidden ? "已隐藏 · \(baseSub)" : baseSub
                 let rootURL = CloudLocationURL.make(provider: acc.provider, accountID: acc.id, remoteID: acc.rootFolderID)
                 cloudChildren.append(SidebarNode(
                     id: "cloud-acc-\(acc.id.uuidString)",
@@ -1681,7 +1827,8 @@ public final class AppState {
                     locationKey: locKey,
                     locationColorHex: locationColorHex(forLocationKey: locKey),
                     usageFraction: quota?.usageFraction,
-                    isUnavailable: !acc.isEnabled
+                    isUnavailable: !acc.isEnabled,
+                    isHiddenItem: isHidden
                 ))
             }
 
@@ -1690,13 +1837,18 @@ public final class AppState {
                 return false
             }
             for root in sortedRoots where matches(root.name) {
+                let hideKey = SidebarNode.cloudPathHideKey(path: root.url.path)
+                let isHidden = hiddenItemSet.contains(hideKey)
+                if isHidden && !showHiddenItems { continue }
                 cloudChildren.append(SidebarNode(
                     id: "cloud-\(root.url.path)",
                     kind: .cloud,
                     title: root.name,
                     iconName: root.isICloud ? "icloud.fill" : "externaldrive.badge.icloud",
                     path: root.url.path,
-                    isUnavailable: !pathExists(root.url.path)
+                    subtitle: isHidden ? "已隐藏" : nil,
+                    isUnavailable: !pathExists(root.url.path),
+                    isHiddenItem: isHidden
                 ))
             }
         }
@@ -1708,16 +1860,22 @@ public final class AppState {
                 return false
             }
             for vol in orderedVolumes where matches(vol.name) {
+                let hideKey: String? = vol.isStartupDisk ? nil : SidebarNode.volumeHideKey(locationKey: vol.locationKey)
+                let isHidden = hideKey.map { hiddenItemSet.contains($0) } ?? false
+                if isHidden && !showHiddenItems { continue }
                 let locKey: String? = vol.isStartupDisk ? nil : vol.locationKey
                 let colorHex: String? = locKey.flatMap { locationColorHex(forLocationKey: $0) }
-                let freeText: String?
+                let baseFreeText: String?
                 if let avail = vol.availableBytes, avail > 0 {
-                    freeText = "可用 " + Self.compactByteFormatter.string(fromByteCount: avail)
+                    baseFreeText = "可用 " + Self.compactByteFormatter.string(fromByteCount: avail)
                 } else if vol.isReadOnly {
-                    freeText = "只读"
+                    baseFreeText = "只读"
                 } else {
-                    freeText = nil
+                    baseFreeText = nil
                 }
+                let freeText: String? = isHidden
+                    ? (baseFreeText.map { "已隐藏 · \($0)" } ?? "已隐藏")
+                    : baseFreeText
                 volumeChildren.append(SidebarNode(
                     id: "vol-\(vol.url.path)",
                     kind: .volume,
@@ -1730,7 +1888,8 @@ public final class AppState {
                     locationColorHex: colorHex,
                     usageFraction: vol.usageFraction,
                     isEjectable: vol.isEjectable && !vol.isStartupDisk,
-                    isUnavailable: !pathExists(vol.url.path)
+                    isUnavailable: !pathExists(vol.url.path),
+                    isHiddenItem: isHidden
                 ))
             }
         }
@@ -1740,10 +1899,20 @@ public final class AppState {
         var serverChildren: [SidebarNode] = []
         if settings.showRemoteLocations {
             for srv in settings.savedServers where matches(srv.name) || matches(srv.host) {
+                let hideKey = SidebarNode.serverHideKey(id: srv.id)
+                let isHidden = hiddenItemSet.contains(hideKey)
+                if isHidden && !showHiddenItems { continue }
                 let locKey = "server:\(srv.id.uuidString)"
                 let icon = (srv.kind == .ssh) ? "terminal" : "server.rack"
                 let isLocal = localIdentity.classify(serverConfig: srv).isLocal
-                let subtitle = isLocal ? "本机 · \(srv.kind.rawValue)" : srv.kind.rawValue
+                let cleanHost = srv.host.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hostSuffix = (!cleanHost.isEmpty && cleanHost.caseInsensitiveCompare(srv.name) != .orderedSame)
+                    ? " · \(cleanHost)"
+                    : ""
+                let baseSub = isLocal
+                    ? "本机 · \(srv.kind.rawValue)\(hostSuffix)"
+                    : "\(srv.kind.rawValue)\(hostSuffix)"
+                let subtitle = isHidden ? "已隐藏 · \(baseSub)" : baseSub
                 serverChildren.append(SidebarNode(
                     id: "srv-\(srv.id.uuidString)",
                     kind: .server,
@@ -1753,15 +1922,19 @@ public final class AppState {
                     serverID: srv.id,
                     locationKey: locKey,
                     locationColorHex: locationColorHex(forLocationKey: locKey),
-                    isLocalMachine: isLocal
+                    isLocalMachine: isLocal,
+                    isHiddenItem: isHidden
                 ))
             }
             if settings.showSSHConfigHosts {
                 let savedAliases = Set(settings.savedServers.map { $0.name.lowercased() })
                 for hostEntry in sshConfigHosts where !savedAliases.contains(hostEntry.alias.lowercased()) {
+                    guard !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: hostEntry) else { continue }
                     guard matches(hostEntry.alias) || matches(hostEntry.effectiveHost) else { continue }
-                    let isLocal = localIdentity.classify(sshConfigHost: hostEntry).isLocal
-                    let subtitle = isLocal ? "本机 · \(hostEntry.subtitle)" : hostEntry.subtitle
+                    let hideKey = SidebarNode.sshConfigHideKey(alias: hostEntry.alias)
+                    let isHidden = hiddenItemSet.contains(hideKey)
+                    if isHidden && !showHiddenItems { continue }
+                    let subtitle = isHidden ? "已隐藏 · \(hostEntry.subtitle)" : hostEntry.subtitle
                     serverChildren.append(SidebarNode(
                         id: "sshcfg-\(hostEntry.alias)",
                         kind: .sshConfigHost,
@@ -1769,7 +1942,8 @@ public final class AppState {
                         iconName: "terminal.fill",
                         subtitle: subtitle,
                         sshConfigAlias: hostEntry.alias,
-                        isLocalMachine: isLocal
+                        isLocalMachine: false,
+                        isHiddenItem: isHidden
                     ))
                 }
             }
@@ -1778,37 +1952,43 @@ public final class AppState {
         var tailscaleChildren: [SidebarNode] = []
         if settings.showTailscaleInSidebar {
             if tailscaleStatus.state.isRunning {
-                let matchingPeers = tailscaleStatus.peers.filter {
-                    matches($0.hostName) || matches($0.dnsName) || matches($0.ipv4 ?? "")
+                let remotePeers = tailscaleStatus.peers.filter {
+                    !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0)
                 }
-                let classifiedPeers: [(peer: TailscaleNode, isLocal: Bool)] = matchingPeers.map {
-                    ($0, localIdentity.classify(tailscaleNode: $0).isLocal)
+                var hiddenRemotePeerCount = 0
+                let matchingPeers = remotePeers.filter { peer in
+                    guard matches(peer.hostName) || matches(peer.dnsName) || matches(peer.ipv4 ?? "") else { return false }
+                    let isHidden = hiddenItemSet.contains(SidebarNode.tailscaleHideKey(nodeID: peer.id))
+                    if isHidden && !showHiddenItems {
+                        hiddenRemotePeerCount += 1
+                        return false
+                    }
+                    return true
                 }.sorted { lhs, rhs in
-                    if lhs.isLocal != rhs.isLocal { return !lhs.isLocal && rhs.isLocal }
-                    if lhs.peer.isOnline != rhs.peer.isOnline { return lhs.peer.isOnline && !rhs.peer.isOnline }
-                    if lhs.peer.isActive != rhs.peer.isActive { return lhs.peer.isActive && !rhs.peer.isActive }
-                    return lhs.peer.hostName.localizedStandardCompare(rhs.peer.hostName) == .orderedAscending
+                    if lhs.isOnline != rhs.isOnline { return lhs.isOnline && !rhs.isOnline }
+                    if lhs.isActive != rhs.isActive { return lhs.isActive && !rhs.isActive }
+                    return lhs.hostName.localizedStandardCompare(rhs.hostName) == .orderedAscending
                 }
-                if classifiedPeers.isEmpty {
+                if matchingPeers.isEmpty {
                     if filter.isEmpty {
+                        let emptySub = hiddenRemotePeerCount > 0
+                            ? "已隐藏 \(hiddenRemotePeerCount) 项"
+                            : (tailscaleStatus.source == .embedded ? "内置已连" : "已连接")
                         tailscaleChildren.append(SidebarNode(
                             id: "ts-empty",
                             kind: .tailscaleStatus,
                             title: "暂无其他 Tailscale 设备",
                             iconName: "bolt.horizontal.circle",
-                            subtitle: tailscaleStatus.source == .embedded ? "内置已连" : "已连接",
+                            subtitle: emptySub,
                             isUnavailable: false
                         ))
                     }
                 } else {
-                    for (peer, isLocal) in classifiedPeers {
+                    for peer in matchingPeers {
+                        let hideKey = SidebarNode.tailscaleHideKey(nodeID: peer.id)
+                        let isHidden = hiddenItemSet.contains(hideKey)
                         let locKey = "tailscale:\(peer.id)"
-                        let subtitle: String
-                        if isLocal {
-                            subtitle = "本机 · \(peer.ipv4 ?? "本地")"
-                        } else {
-                            subtitle = peer.shortSubtitle
-                        }
+                        let subtitle = isHidden ? "已隐藏 · \(peer.shortSubtitle)" : peer.shortSubtitle
                         tailscaleChildren.append(SidebarNode(
                             id: "ts-\(peer.id)",
                             kind: .tailscaleNode,
@@ -1821,7 +2001,8 @@ public final class AppState {
                             tailscaleNodeID: peer.id,
                             isOnline: peer.isOnline,
                             supportsTailscaleSSH: peer.supportsTailscaleSSH,
-                            isLocalMachine: isLocal
+                            isLocalMachine: false,
+                            isHiddenItem: isHidden
                         ))
                     }
                 }

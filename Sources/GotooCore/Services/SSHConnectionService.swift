@@ -8,6 +8,7 @@ public struct SSHConfigHostEntry: Equatable, Hashable, Sendable {
     public var identityFile: String?
     public var proxyJump: String?
     public var forwardAgent: Bool
+    public var sourceFilePath: String?
 
     public init(
         alias: String,
@@ -16,7 +17,8 @@ public struct SSHConfigHostEntry: Equatable, Hashable, Sendable {
         port: Int? = nil,
         identityFile: String? = nil,
         proxyJump: String? = nil,
-        forwardAgent: Bool = false
+        forwardAgent: Bool = false,
+        sourceFilePath: String? = nil
     ) {
         self.alias = alias
         self.hostName = hostName
@@ -25,6 +27,7 @@ public struct SSHConfigHostEntry: Equatable, Hashable, Sendable {
         self.identityFile = identityFile
         self.proxyJump = proxyJump
         self.forwardAgent = forwardAgent
+        self.sourceFilePath = sourceFilePath
     }
 
     public var effectiveHost: String {
@@ -52,7 +55,11 @@ public enum SSHConfigParser {
         guard let content = try? String(contentsOf: configURL, encoding: .utf8) else {
             return []
         }
-        return parse(content: content, baseDirectory: dir)
+        return parse(
+            content: content,
+            baseDirectory: dir,
+            sourceFilePath: configURL.standardizedFileURL.path
+        )
     }
 
     private struct HostBlock {
@@ -63,20 +70,27 @@ public enum SSHConfigParser {
     public static func parse(
         content: String,
         baseDirectory: URL? = nil,
-        maxIncludeDepth: Int = 2
+        maxIncludeDepth: Int = 2,
+        sourceFilePath: String? = nil
     ) -> [SSHConfigHostEntry] {
         var visitedFiles = Set<String>()
+        if let sourceFilePath {
+            visitedFiles.insert(sourceFilePath)
+        }
         var orderedAliases: [String] = []
         var aliasSet = Set<String>()
+        var aliasSourceFiles: [String: String] = [:]
         var blocks: [HostBlock] = []
         collectBlocks(
             content: content,
             baseDirectory: baseDirectory,
+            currentFilePath: sourceFilePath,
             depth: 0,
             maxIncludeDepth: maxIncludeDepth,
             visitedFiles: &visitedFiles,
             orderedAliases: &orderedAliases,
             aliasSet: &aliasSet,
+            aliasSourceFiles: &aliasSourceFiles,
             blocks: &blocks
         )
 
@@ -119,6 +133,7 @@ public enum SSHConfigParser {
                 }
             }
             entry.forwardAgent = resolvedForwardAgent ?? false
+            entry.sourceFilePath = aliasSourceFiles[alias]
             entries.append(entry)
         }
         return entries
@@ -127,11 +142,13 @@ public enum SSHConfigParser {
     private static func collectBlocks(
         content: String,
         baseDirectory: URL?,
+        currentFilePath: String?,
         depth: Int,
         maxIncludeDepth: Int,
         visitedFiles: inout Set<String>,
         orderedAliases: inout [String],
         aliasSet: inout Set<String>,
+        aliasSourceFiles: inout [String: String],
         blocks: inout [HostBlock]
     ) {
         var currentBlockIndex: Int?
@@ -158,11 +175,13 @@ public enum SSHConfigParser {
                         collectBlocks(
                             content: included,
                             baseDirectory: baseDir,
+                            currentFilePath: stdPath,
                             depth: depth + 1,
                             maxIncludeDepth: maxIncludeDepth,
                             visitedFiles: &visitedFiles,
                             orderedAliases: &orderedAliases,
                             aliasSet: &aliasSet,
+                            aliasSourceFiles: &aliasSourceFiles,
                             blocks: &blocks
                         )
                     }
@@ -182,6 +201,9 @@ public enum SSHConfigParser {
                     if !aliasSet.contains(token) {
                         aliasSet.insert(token)
                         orderedAliases.append(token)
+                        if let currentFilePath {
+                            aliasSourceFiles[token] = currentFilePath
+                        }
                     }
                 }
                 if !tokens.isEmpty {

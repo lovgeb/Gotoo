@@ -2209,20 +2209,22 @@ public final class EmbeddedTerminalPanelView: NSView {
         quickSSH.applyShortcut(.sshQuickConnect)
         menu.addItem(quickSSH)
 
-        // Tailscale 节点
+        // Tailscale 节点（自动过滤本机与同机伴生节点）
         let tsStatus = AppState.shared.tailscaleStatus
+        let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
         menu.addItem(.separator())
         let tsHeader = NSMenuItem(title: "Tailscale 服务器", action: nil, keyEquivalent: "")
         tsHeader.isEnabled = false
         menu.addItem(tsHeader)
 
         if tsStatus.state.isRunning {
-            if tsStatus.peers.isEmpty {
+            let remotePeers = tsStatus.peers.filter { !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0) }
+            if remotePeers.isEmpty {
                 let emptyItem = NSMenuItem(title: "  暂无可用 Tailscale 设备", action: nil, keyEquivalent: "")
                 emptyItem.isEnabled = false
                 menu.addItem(emptyItem)
             } else {
-                for node in tsStatus.peers.prefix(12) {
+                for node in remotePeers.prefix(12) {
                     let statusTag = node.isOnline ? (node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")) : "离线"
                     let item = makeItem("  \(node.hostName)  (\(statusTag))", symbol: node.symbolName) { [weak self] in
                         self?.openSSHSession(
@@ -2258,8 +2260,10 @@ public final class EmbeddedTerminalPanelView: NSView {
             }
         }
 
-        // ~/.ssh/config 主机
-        let cfgHosts = AppState.shared.sshConfigHosts
+        // ~/.ssh/config 主机（自动过滤本机与本地 VM）
+        let cfgHosts = AppState.shared.sshConfigHosts.filter {
+            !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: $0)
+        }
         if AppState.shared.settings.showSSHConfigHosts && !cfgHosts.isEmpty {
             menu.addItem(.separator())
             let cfgHeader = NSMenuItem(title: "~/.ssh/config 主机", action: nil, keyEquivalent: "")

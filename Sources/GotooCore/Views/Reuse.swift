@@ -1648,6 +1648,7 @@ public final class GotooPillButton: NSButton {
         }
     }
     public var onHoverChanged: ((Bool) -> Void)?
+    public var onRightClick: ((NSEvent) -> Void)?
 
     private var isHovered = false
     private var showsKeyboardFocusRing = false
@@ -1772,6 +1773,15 @@ public final class GotooPillButton: NSButton {
         showsKeyboardFocusRing = false
         GotooTooltipController.shared.hide(for: self)
         super.mouseDown(with: event)
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        GotooTooltipController.shared.hide(for: self)
+        if let onRightClick {
+            onRightClick(event)
+        } else {
+            super.rightMouseDown(with: event)
+        }
     }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {

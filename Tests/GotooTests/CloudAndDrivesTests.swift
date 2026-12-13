@@ -2338,19 +2338,34 @@ struct CloudAndDrivesTests {
         toolbar.sync(pane: subPane, tab: nil, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 0)
         #expect(toolbar.isUpButtonEnabled == true)
 
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
         var selectedCrumb: (UUID, String)?
-        toolbar.pathBar.onSelectCloudFolder = { id, folder in
+        pathBar.onSelectCloudFolder = { id, folder in
             selectedCrumb = (id, folder)
         }
-        toolbar.pathBar.setLocation(
+        pathBar.setLocation(
             url: subPane.currentURL,
             cloudAccountID: accountID,
             cloudProvider: .googleDrive,
             cloudBreadcrumbs: subPane.cloudBreadcrumbs
         )
-        toolbar.pathBar.layoutSubtreeIfNeeded()
-        #expect(toolbar.pathBar.subviews.first?.subviews.count == 3) // icon + 2 breadcrumb segments
+        pathBar.layoutSubtreeIfNeeded()
+        #expect(pathBar.subviews.first?.subviews.count == 3) // icon + 2 breadcrumb segments
         #expect(selectedCrumb == nil)
+
+        let paneView = PaneView(paneID: subPane.id)
+        paneView.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        paneView.configure(
+            pane: subPane,
+            isActive: true,
+            showHeader: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false
+        )
+        paneView.layoutSubtreeIfNeeded()
+        #expect(paneView.header.isHidden == false)
+        #expect(paneView.header.currentDisplayPath == "我的云端硬盘 / Reports")
     }
 
     // MARK: - 7. Gate 2 Regression Tests

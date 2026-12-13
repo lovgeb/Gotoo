@@ -1,16 +1,33 @@
 import AppKit
 
+public enum ToolbarHoverTrigger: Equatable, Hashable, Sendable {
+    case viewModeCompact
+    case sort
+    case layout
+    case appearance
+    case overflow
+    case terminal
+}
+
 /// 顶部统一标题工具栏（40pt 高，对齐 macOS unifiedCompact 交通灯轴线；侧栏隐藏时左侧动态避让交通灯）。
 /// 集合三档响应式分组控件、全圆角搜索框与低 alpha 胶囊视觉。
 @MainActor
 public final class ToolbarView: NSView, NSTextFieldDelegate {
 
+    public static let pureMenuOpenDelay: TimeInterval = 0.09
+    public static let dualModeOpenDelay: TimeInterval = 0.18
+
+    public let hoverCoordinator = HoverMenuCoordinator<ToolbarHoverTrigger>(preferAbove: false)
+
+    public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
+        didSet {
+            syncHoverMenuMode()
+        }
+    }
+
     public var onBack: (() -> Void)?
     public var onForward: (() -> Void)?
     public var onUp: (() -> Void)?
-    public var onNavigate: ((URL) -> Void)?
-    public var onSelectCloudFolder: ((UUID, String) -> Void)?
-    public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
     public var onViewModeChanged: ((ViewMode) -> Void)?
     public var onSortChanged: ((SortKey) -> Void)?
     public var onSortDirectionChanged: ((Bool) -> Void)?
@@ -45,8 +62,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级 (⌘↑)")
     private let navSep1 = HairlineView(frame: .zero)
     private let navSep2 = HairlineView(frame: .zero)
-
-    public let pathBar = PathBarView(frame: .zero)
 
     private let viewModeSeg = GotooSegmentedPill(frame: .zero)
     private let viewModeCompactBtn = IconToolButton(symbol: "list.bullet", tooltip: "视图")
@@ -90,7 +105,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchField.font = scale.controlFont
         searchScopeBtn.font = scale.microFont
         searchScopeBtn.needsDisplay = true
-        pathBar.setTypographyTier(tier)
         applyTheme()
         needsLayout = true
     }
@@ -112,13 +126,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         backBtn.onClick = { [weak self] in self?.onBack?() }
         forwardBtn.onClick = { [weak self] in self?.onForward?() }
         upBtn.onClick = { [weak self] in self?.onUp?() }
-        pathBar.onNavigate = { [weak self] url in self?.onNavigate?(url) }
-        pathBar.onSelectCloudFolder = { [weak self] accountID, folderID in
-            self?.onSelectCloudFolder?(accountID, folderID)
-        }
-        pathBar.onDropURLsToDirectory = { [weak self] urls, dest, isCopy in
-            self?.onDropURLsToDirectory?(urls, dest, isCopy)
-        }
 
         viewModeSeg.iconItemWidth = 26
         viewModeSeg.configure(items: ViewMode.allCases.map {
@@ -129,23 +136,172 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             self?.onViewModeChanged?(mode)
         }
         viewModeCompactBtn.isHidden = true
-        viewModeCompactBtn.onClick = { [weak self] in self?.showViewModeMenu() }
+        viewModeCompactBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleTriggerClicked(
+                trigger: .viewModeCompact,
+                anchor: self.viewModeCompactBtn,
+                alignment: .center
+            ) { [weak self] in
+                self?.makeViewModeMenuController()
+            }
+        }
+        viewModeCompactBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .viewModeCompact,
+                anchor: self.viewModeCompactBtn,
+                alignment: .center,
+                isHovered: hovered,
+                customOpenDelay: Self.pureMenuOpenDelay
+            ) { [weak self] in
+                self?.makeViewModeMenuController()
+            }
+        }
 
         navGroupBg.cornerRadius = 7.5
         navGroupBg.borderWidth = DesignTokens.strokeHairline
 
-        sortBtn.onClick = { [weak self] in self?.showSortMenu() }
-        layoutBtn.onClick = { [weak self] in self?.showLayoutMenu() }
+        sortBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleTriggerClicked(
+                trigger: .sort,
+                anchor: self.sortBtn,
+                alignment: .center
+            ) { [weak self] in
+                self?.makeSortMenuController()
+            }
+        }
+        sortBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .sort,
+                anchor: self.sortBtn,
+                alignment: .center,
+                isHovered: hovered,
+                customOpenDelay: Self.pureMenuOpenDelay
+            ) { [weak self] in
+                self?.makeSortMenuController()
+            }
+        }
+
+        layoutBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleTriggerClicked(
+                trigger: .layout,
+                anchor: self.layoutBtn,
+                alignment: .center
+            ) { [weak self] in
+                self?.makeLayoutMenuController()
+            }
+        }
+        layoutBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .layout,
+                anchor: self.layoutBtn,
+                alignment: .center,
+                isHovered: hovered,
+                customOpenDelay: Self.pureMenuOpenDelay
+            ) { [weak self] in
+                self?.makeLayoutMenuController()
+            }
+        }
+
         syncBtn.onClick = { [weak self] in self?.onToggleSyncBrowsing?() }
         syncBtn.isHidden = true
         stashBtn.onClick = { [weak self] in self?.onToggleStash?() }
-        terminalBtn.onClick = { [weak self] in self?.onOpenTerminal?() }
-        terminalBtn.onRightClick = { [weak self] _ in self?.showTerminalMenu() }
-        appearanceBtn.onClick = { [weak self] in self?.onToggleDarkMode?() }
-        appearanceBtn.onRightClick = { [weak self] _ in self?.showAppearanceMenu() }
+
+        terminalBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleDualModePrimaryClick { [weak self] in
+                self?.onOpenTerminal?()
+            }
+        }
+        terminalBtn.onRightClick = { [weak self] _ in
+            guard let self else { return }
+            let vc = self.makeTerminalMenuController()
+            self.hoverCoordinator.presentPinned(vc, for: .terminal, anchor: self.terminalBtn, alignment: .trailing)
+        }
+        terminalBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .terminal,
+                anchor: self.terminalBtn,
+                alignment: .trailing,
+                isHovered: hovered,
+                customOpenDelay: Self.dualModeOpenDelay
+            ) { [weak self] in
+                self?.makeTerminalMenuController()
+            }
+        }
+
+        appearanceBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleDualModePrimaryClick { [weak self] in
+                self?.onToggleDarkMode?()
+            }
+        }
+        appearanceBtn.onRightClick = { [weak self] _ in
+            guard let self else { return }
+            let vc = self.makeAppearanceMenuController()
+            self.hoverCoordinator.presentPinned(vc, for: .appearance, anchor: self.appearanceBtn, alignment: .trailing)
+        }
+        appearanceBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .appearance,
+                anchor: self.appearanceBtn,
+                alignment: .trailing,
+                isHovered: hovered,
+                customOpenDelay: Self.dualModeOpenDelay
+            ) { [weak self] in
+                self?.makeAppearanceMenuController()
+            }
+        }
+
         overflowBtn.isHidden = true
-        overflowBtn.onClick = { [weak self] in self?.showOverflowMenu() }
+        overflowBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleTriggerClicked(
+                trigger: .overflow,
+                anchor: self.overflowBtn,
+                alignment: .trailing
+            ) { [weak self] in
+                self?.makeOverflowMenuController()
+            }
+        }
+        overflowBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .overflow,
+                anchor: self.overflowBtn,
+                alignment: .trailing,
+                isHovered: hovered,
+                customOpenDelay: Self.pureMenuOpenDelay
+            ) { [weak self] in
+                self?.makeOverflowMenuController()
+            }
+        }
+
         previewBtn.onClick = { [weak self] in self?.onTogglePreview?() }
+
+        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, appearanceBtn, overflowBtn, terminalBtn] {
+            btn.tracksHoverWhenInactive = true
+            hoverCoordinator.registerTriggerView(btn)
+        }
+        hoverCoordinator.openDelay = Self.pureMenuOpenDelay
+        hoverCoordinator.closeDelay = 0.22
+        hoverCoordinator.onActiveTriggerChanged = { [weak self] active in
+            guard let self else { return }
+            self.viewModeCompactBtn.isHoverMenuOpen = (active == .viewModeCompact)
+            self.sortBtn.isHoverMenuOpen = (active == .sort)
+            self.layoutBtn.isHoverMenuOpen = (active == .layout)
+            self.appearanceBtn.isHoverMenuOpen = (active == .appearance)
+            self.overflowBtn.isHoverMenuOpen = (active == .overflow)
+            self.terminalBtn.isHoverMenuOpen = (active == .terminal)
+        }
+        syncHoverMenuMode()
 
         // 全圆角搜索框 + 低 alpha 胶囊范围标签
         searchContainer.cornerRadius = 13
@@ -187,7 +343,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         for v: NSView in [
             navGroupBg, backBtn, navSep1, forwardBtn, navSep2, upBtn,
-            pathBar,
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
             layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, groupSep2,
             searchContainer, groupSep3,
@@ -204,7 +359,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         backBtn.toolTip = GotooTooltipController.tooltipText("后退", action: .goBack)
         forwardBtn.toolTip = GotooTooltipController.tooltipText("前进", action: .goForward)
         upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
-        pathBar.toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
         viewModeSeg.configure(items: ViewMode.allCases.map {
             GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
         })
@@ -291,8 +445,113 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         for b in [backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, terminalBtn, previewBtn, searchClearBtn] {
             b.needsDisplay = true
         }
-        pathBar.needsDisplay = true
+        hoverCoordinator.applyTheme()
         needsDisplay = true
+    }
+
+    public func dismissHoverMenus() {
+        hoverCoordinator.dismiss()
+    }
+
+    private func syncHoverMenuMode() {
+        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, overflowBtn] {
+            btn.suppressesHoverTooltip = hoverMenusEnabled
+        }
+        if !hoverMenusEnabled {
+            hoverCoordinator.dismiss()
+        }
+    }
+
+    private func shortcutDisplay(_ action: ShortcutActionID) -> String? {
+        let s = AppState.shared.binding(for: action).displayString
+        return s.isEmpty ? nil : s
+    }
+
+    // MARK: - 悬停测试钩子
+
+    public var activeHoverTriggerForTesting: ToolbarHoverTrigger? {
+        hoverCoordinator.activeTrigger
+    }
+
+    public func simulateHoverTriggerForTesting(
+        _ trigger: ToolbarHoverTrigger,
+        hovered: Bool,
+        immediate: Bool = true
+    ) {
+        guard hoverMenusEnabled || !hovered else { return }
+        let (anchor, align, delay) = triggerConfig(for: trigger)
+        hoverCoordinator.handleTriggerHoverChanged(
+            trigger: trigger,
+            anchor: anchor,
+            alignment: align,
+            isHovered: hovered,
+            customOpenDelay: delay,
+            immediateForTesting: immediate
+        ) { [weak self] in
+            self?.buildMenuController(for: trigger)
+        }
+    }
+
+    public func clickTriggerForTesting(_ trigger: ToolbarHoverTrigger) {
+        triggerButton(for: trigger).onClick?()
+    }
+
+    public func rightClickTriggerForTesting(_ trigger: ToolbarHoverTrigger) {
+        let btn = triggerButton(for: trigger)
+        if let onRightClick = btn.onRightClick {
+            onRightClick(NSEvent())
+        } else {
+            btn.onClick?()
+        }
+    }
+
+    public func hoverMenuItemsForTesting() -> [HoverMenuActionItem] {
+        (hoverCoordinator.activeContentControllerForTesting as? HoverActionMenuController)?.menuItemsForTesting ?? []
+    }
+
+    public func clickNonHoverButtonForTesting(_ id: String) {
+        switch id {
+        case "back": backBtn.onHoverChanged?(true)
+        case "forward": forwardBtn.onHoverChanged?(true)
+        case "up": upBtn.onHoverChanged?(true)
+        case "sync": syncBtn.onHoverChanged?(true)
+        case "stash": stashBtn.onHoverChanged?(true)
+        case "preview": previewBtn.onHoverChanged?(true)
+        default: break
+        }
+    }
+
+    private func triggerButton(for trigger: ToolbarHoverTrigger) -> IconToolButton {
+        switch trigger {
+        case .viewModeCompact: return viewModeCompactBtn
+        case .sort: return sortBtn
+        case .layout: return layoutBtn
+        case .appearance: return appearanceBtn
+        case .overflow: return overflowBtn
+        case .terminal: return terminalBtn
+        }
+    }
+
+    private func triggerConfig(for trigger: ToolbarHoverTrigger) -> (IconToolButton, HoverMenuHorizontalAlignment, TimeInterval) {
+        switch trigger {
+        case .viewModeCompact: return (viewModeCompactBtn, .center, Self.pureMenuOpenDelay)
+        case .sort: return (sortBtn, .center, Self.pureMenuOpenDelay)
+        case .layout: return (layoutBtn, .center, Self.pureMenuOpenDelay)
+        case .appearance: return (appearanceBtn, .trailing, Self.dualModeOpenDelay)
+        case .overflow: return (overflowBtn, .trailing, Self.pureMenuOpenDelay)
+        case .terminal: return (terminalBtn, .trailing, Self.dualModeOpenDelay)
+        }
+    }
+
+    private func buildMenuController(for trigger: ToolbarHoverTrigger) -> HoverActionMenuController? {
+        switch trigger {
+        case .viewModeCompact: return makeViewModeMenuController()
+        case .sort: return makeSortMenuController()
+        case .layout: return makeLayoutMenuController()
+        case .appearance: return makeAppearanceMenuController()
+        case .overflow: return makeOverflowMenuController()
+        case .terminal: return makeTerminalMenuController()
+        }
     }
 
     private func updateSearchContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
@@ -329,19 +588,19 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             forwardBtn.frame = NSRect(x: centerStartX + 28, y: midY + 2, width: 24, height: 22)
             navSep2.frame = NSRect(x: centerStartX + 53, y: midY + 7, width: 0.5, height: 12)
             upBtn.frame = NSRect(x: centerStartX + 54, y: midY + 2, width: 24, height: 22)
-            let pathStartX = navGroupBg.frame.maxX + 8
+            let trailingStartMinX = navGroupBg.frame.maxX + 8
 
-            let centerAvail = centerEndX - pathStartX - 8
+            let centerAvail = centerEndX - trailingStartMinX
             let tier1CenterTrailing = fullGroupBWidth + sepWidth + (segW + 4 + 26)
             let tier2CenterTrailing = fullGroupBWidth + sepWidth + (26 + 4 + 26)
             let tier3CenterTrailing = (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
 
             let tier: Int
-            if centerAvail - tier1CenterTrailing >= 120 {
+            if centerAvail >= tier1CenterTrailing {
                 tier = 1
-            } else if centerAvail - tier2CenterTrailing >= 100 {
+            } else if centerAvail >= tier2CenterTrailing {
                 tier = 2
-            } else if centerAvail - tier3CenterTrailing >= 72 {
+            } else if centerAvail >= tier3CenterTrailing {
                 tier = 3
             } else {
                 tier = 4
@@ -395,9 +654,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 viewModeCompactBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
             }
 
-            let pathW = max(48, rx - pathStartX - 8)
-            pathBar.frame = NSRect(x: pathStartX, y: midY, width: pathW, height: 26)
-
             // 右栏区域：搜索框左端对齐右栏，终端/检查器右端对齐右栏
             let rightStartX = floor(rightMinX)
             let rightEndX = floor(rightMaxX)
@@ -431,7 +687,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         forwardBtn.frame = NSRect(x: startX + 28, y: midY + 2, width: 24, height: 22)
         navSep2.frame = NSRect(x: startX + 53, y: midY + 7, width: 0.5, height: 12)
         upBtn.frame = NSRect(x: startX + 54, y: midY + 2, width: 24, height: 22)
-        let pathStartX = navGroupBg.frame.maxX + 8
+        let trailingStartMinX = navGroupBg.frame.maxX + 8
 
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
         let groupCWidth: CGFloat = 55 // terminalBtn(26) + 3 + previewBtn(26)
@@ -445,15 +701,16 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let tier2Trailing = groupCWidth + sepWidth + searchW2 + sepWidth + fullGroupBWidth + sepWidth + (26 + 4 + 26)
         let tier3Trailing = groupCWidth + sepWidth + searchW3 + sepWidth + (26 + 3 + 26) + sepWidth + (26 + 4 + 26)
 
+        let avail = rightEdge - trailingStartMinX
         let tier: Int
         let searchW: CGFloat
-        if (rightEdge - tier1Trailing) - pathStartX - 8 >= 148 {
+        if avail >= tier1Trailing {
             tier = 1
             searchW = searchW1
-        } else if (rightEdge - tier2Trailing) - pathStartX - 8 >= 120 {
+        } else if avail >= tier2Trailing {
             tier = 2
             searchW = searchW2
-        } else if (rightEdge - tier3Trailing) - pathStartX - 8 >= 88 {
+        } else if avail >= tier3Trailing {
             tier = 3
             searchW = searchW3
         } else {
@@ -530,9 +787,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             rx -= 26
             viewModeCompactBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
         }
-
-        let pathW = max(60, rx - pathStartX - 8)
-        pathBar.frame = NSRect(x: pathStartX, y: midY, width: pathW, height: 26)
     }
 
     private func layoutSearchContainerSubviews(searchW: CGFloat) {
@@ -555,13 +809,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     public func sync(pane: PaneState?, tab: WindowTab?, sidebarVisible: Bool, previewVisible: Bool, stashVisible: Bool, stashCount: Int, rightPanelMode: RightPanelMode = .preview) {
         if let pane {
-            let cloudProvider = pane.activeCloudAccountID.flatMap { AppState.shared.cloudAccount(id: $0)?.provider }
-            pathBar.setLocation(
-                url: pane.currentURL,
-                cloudAccountID: pane.activeCloudAccountID,
-                cloudProvider: cloudProvider,
-                cloudBreadcrumbs: pane.cloudBreadcrumbs
-            )
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
             currentViewMode = pane.viewMode
             viewModeCompactBtn.symbolName = pane.viewMode.symbol
@@ -615,10 +862,6 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public func focusSearch() {
         window?.makeFirstResponder(searchField)
         searchField.selectText(nil)
-    }
-
-    public func focusPathEditor() {
-        pathBar.beginEditing()
     }
 
     // MARK: - 事件
@@ -676,9 +919,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         return false
     }
 
-    private func showSortMenu() {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
+    private func makeSortMenuController() -> HoverActionMenuController {
         let state = AppState.shared
         let settings = state.settings
         let activePane = state.activePane
@@ -692,154 +933,157 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             .date: .sortByDate,
             .size: .sortBySize,
         ]
-        for key in SortKey.allCases {
-            let item = NSMenuItem(title: key.rawValue, action: #selector(sortItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = key.rawValue
-            item.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)
-            if let aid = sortShortcutMap[key] { item.applyShortcut(aid) }
-            if currentSort == key {
-                item.state = .on
+        let sortItems = SortKey.allCases.map { key in
+            HoverMenuActionItem(
+                id: "sort-\(key.rawValue)",
+                title: key.rawValue,
+                symbol: key.symbolName,
+                shortcut: sortShortcutMap[key].flatMap { shortcutDisplay($0) },
+                isToggledOn: currentSort == key,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSortChanged?(key)
             }
-            menu.addItem(item)
         }
 
-        menu.addItem(.separator())
-        let ascItem = NSMenuItem(title: currentSort.ascendingLabel, action: #selector(sortDirectionClicked(_:)), keyEquivalent: "")
-        ascItem.target = self
-        ascItem.tag = 1
-        ascItem.state = currentAsc ? .on : .off
-        menu.addItem(ascItem)
+        let dirItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "sort-asc",
+                title: currentSort.ascendingLabel,
+                symbol: "arrow.up",
+                isToggledOn: currentAsc,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSortDirectionChanged?(true)
+            },
+            HoverMenuActionItem(
+                id: "sort-desc",
+                title: currentSort.descendingLabel,
+                symbol: "arrow.down",
+                isToggledOn: !currentAsc,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSortDirectionChanged?(false)
+            },
+            HoverMenuActionItem(
+                id: "sort-reverse",
+                title: "反转排序方向",
+                symbol: "arrow.up.arrow.down",
+                shortcut: shortcutDisplay(.toggleSortDirection)
+            ) { [weak self] in
+                self?.onSortDirectionChanged?(!currentAsc)
+            },
+        ]
 
-        let descItem = NSMenuItem(title: currentSort.descendingLabel, action: #selector(sortDirectionClicked(_:)), keyEquivalent: "")
-        descItem.target = self
-        descItem.tag = 0
-        descItem.state = !currentAsc ? .on : .off
-        menu.addItem(descItem)
-
-        let reverseDirItem = NSMenuItem(title: "反转排序方向", action: #selector(sortReverseDirectionClicked), keyEquivalent: "")
-        reverseDirItem.target = self
-        reverseDirItem.tag = currentAsc ? 0 : 1
-        reverseDirItem.applyShortcut(.toggleSortDirection)
-        menu.addItem(reverseDirItem)
-
-        menu.addItem(.separator())
-        let groupItem = NSMenuItem(title: "分组显示", action: nil, keyEquivalent: "")
-        let groupSub = NSMenu()
-        for g in GroupByKey.allCases {
-            let gi = NSMenuItem(title: g.rawValue, action: #selector(groupByClicked(_:)), keyEquivalent: "")
-            gi.target = self
-            gi.representedObject = g.rawValue
-            gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.rawValue)
-            if g == .kind { gi.applyShortcut(.toggleGroupByKind) }
-            if currentGroup == g { gi.state = .on }
-            groupSub.addItem(gi)
+        let groupItems = GroupByKey.allCases.map { g in
+            HoverMenuActionItem(
+                id: "group-\(g.rawValue)",
+                title: g.rawValue,
+                symbol: g.symbolName,
+                shortcut: g == .kind ? shortcutDisplay(.toggleGroupByKind) : nil,
+                isToggledOn: currentGroup == g,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onGroupByChanged?(g)
+            }
         }
-        groupItem.submenu = groupSub
-        menu.addItem(groupItem)
 
-        let placeItem = NSMenuItem(title: "文件夹位置", action: nil, keyEquivalent: "")
-        let placeSub = NSMenu()
-        for fp in FolderPlacement.allCases {
-            let fi = NSMenuItem(title: fp.rawValue, action: #selector(folderPlacementClicked(_:)), keyEquivalent: "")
-            fi.target = self
-            fi.representedObject = fp.rawValue
-            if settings.folderPlacement == fp { fi.state = .on }
-            placeSub.addItem(fi)
+        let placeItems = FolderPlacement.allCases.map { fp in
+            HoverMenuActionItem(
+                id: "place-\(fp.rawValue)",
+                title: fp.rawValue,
+                symbol: "",
+                isToggledOn: settings.folderPlacement == fp,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onFolderPlacementChanged?(fp)
+            }
         }
-        placeItem.submenu = placeSub
-        menu.addItem(placeItem)
 
-        menu.addItem(.separator())
-        let rememberItem = NSMenuItem(title: "按文件夹记住排序", action: #selector(toggleRememberFolderSortClicked), keyEquivalent: "")
-        rememberItem.target = self
-        rememberItem.state = settings.rememberFolderSort ? .on : .off
-        menu.addItem(rememberItem)
+        let canResetFolderSort = activePane.map { settings.hasCustomSortPreference(for: $0.currentURL) } ?? false
+        let ruleItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "sort-remember-folder",
+                title: "按文件夹记住排序",
+                symbol: "folder.badge.gearshape",
+                isToggledOn: settings.rememberFolderSort,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onToggleRememberFolderSort?()
+            },
+            HoverMenuActionItem(
+                id: "sort-save-default",
+                title: "将当前排序设为全局默认",
+                symbol: "square.and.arrow.down"
+            ) { [weak self] in
+                self?.onSaveCurrentSortAsDefault?()
+            },
+            HoverMenuActionItem(
+                id: "sort-reset-folder",
+                title: "恢复此目录为默认排序",
+                symbol: "arrow.uturn.backward",
+                isEnabled: canResetFolderSort
+            ) { [weak self] in
+                self?.onResetFolderSortToDefault?()
+            },
+        ]
 
-        let saveDefItem = NSMenuItem(title: "将当前排序设为全局默认", action: #selector(saveSortAsDefaultClicked), keyEquivalent: "")
-        saveDefItem.target = self
-        menu.addItem(saveDefItem)
-
-        let resetItem = NSMenuItem(title: "恢复此目录为默认排序", action: #selector(resetFolderSortClicked), keyEquivalent: "")
-        resetItem.target = self
-        if let pane = activePane {
-            resetItem.isEnabled = settings.hasCustomSortPreference(for: pane.currentURL)
-        } else {
-            resetItem.isEnabled = false
-        }
-        menu.addItem(resetItem)
-
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: sortBtn)
+        return HoverActionMenuController(
+            sections: [
+                HoverMenuActionSection(title: "排序依据", items: sortItems),
+                HoverMenuActionSection(title: "排序方向", items: dirItems),
+                HoverMenuActionSection(title: "分组显示", items: groupItems),
+                HoverMenuActionSection(title: "文件夹位置", items: placeItems),
+                HoverMenuActionSection(title: "目录规则", items: ruleItems),
+            ],
+            width: 274,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
     }
 
-    @objc private func sortItemClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let key = SortKey(rawValue: raw) else { return }
-        onSortChanged?(key)
-    }
-
-    @objc private func sortDirectionClicked(_ sender: NSMenuItem) {
-        onSortDirectionChanged?(sender.tag == 1)
-    }
-
-    @objc private func sortReverseDirectionClicked(_ sender: NSMenuItem) {
-        onSortDirectionChanged?(sender.tag == 1)
-    }
-
-    @objc private func groupByClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let group = GroupByKey(rawValue: raw) else { return }
-        onGroupByChanged?(group)
-    }
-
-    @objc private func folderPlacementClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let fp = FolderPlacement(rawValue: raw) else { return }
-        onFolderPlacementChanged?(fp)
-    }
-
-    @objc private func toggleRememberFolderSortClicked() {
-        onToggleRememberFolderSort?()
-    }
-
-    @objc private func saveSortAsDefaultClicked() {
-        onSaveCurrentSortAsDefault?()
-    }
-
-    @objc private func resetFolderSortClicked() {
-        onResetFolderSortToDefault?()
-    }
-
-    private func showLayoutMenu() {
-        let menu = NSMenu()
+    private func makeLayoutMenuController() -> HoverActionMenuController {
         let current = AppState.shared.activeTab?.layout
-        for layout in PaneLayout.allCases {
-            if layout == .leftOneRightTwo {
-                menu.addItem(.separator())
+        let primaryLayouts = PaneLayout.allCases.prefix(while: { $0 != .leftOneRightTwo }).map { layout in
+            HoverMenuActionItem(
+                id: "layout-\(layout.rawValue)",
+                title: layout.displayName,
+                symbol: layout.symbol,
+                isToggledOn: current == layout,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onLayoutSelected?(layout)
             }
-            let item = NSMenuItem(title: layout.displayName, action: #selector(layoutItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = layout.rawValue
-            if let img = GotooSymbolMetrics.configuredImage(
-                layout.symbol,
-                pointSize: 13,
-                weight: .medium,
-                accessibilityDescription: layout.rawValue
-            ) {
-                img.isTemplate = true
-                item.image = img
-            }
-            if current == layout { item.state = .on }
-            menu.addItem(item)
         }
-        menu.addItem(.separator())
-        let cycleItem = NSMenuItem(title: "切换下一窗格布局", action: #selector(layoutCycleClicked), keyEquivalent: "")
-        cycleItem.target = self
-        cycleItem.applyShortcut(.cycleLayout)
-        menu.addItem(cycleItem)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: layoutBtn)
-    }
-
-    @objc private func layoutItemClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let layout = PaneLayout(rawValue: raw) else { return }
-        onLayoutSelected?(layout)
+        let asymmetricLayouts = PaneLayout.allCases.drop(while: { $0 != .leftOneRightTwo }).map { layout in
+            HoverMenuActionItem(
+                id: "layout-\(layout.rawValue)",
+                title: layout.displayName,
+                symbol: layout.symbol,
+                isToggledOn: current == layout,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onLayoutSelected?(layout)
+            }
+        }
+        let cycleSection = [
+            HoverMenuActionItem(
+                id: "layout-cycle",
+                title: "切换下一窗格布局",
+                symbol: "arrow.triangle.2.circlepath",
+                shortcut: shortcutDisplay(.cycleLayout)
+            ) { [weak self] in
+                self?.layoutCycleClicked()
+            }
+        ]
+        return HoverActionMenuController(
+            sections: [
+                HoverMenuActionSection(title: "窗格布局", items: primaryLayouts),
+                HoverMenuActionSection(items: asymmetricLayouts),
+                HoverMenuActionSection(items: cycleSection),
+            ],
+            width: 256,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
     }
 
     @objc private func layoutCycleClicked() {
@@ -855,167 +1099,192 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         appearanceBtn.toolTip = GotooTooltipController.tooltipText(isDark ? "切换为浅色模式" : "切换为深色模式", action: .toggleDarkMode)
     }
 
-    private func showAppearanceMenu() {
-        let menu = NSMenu()
+    private func makeAppearanceMenuController() -> HoverActionMenuController {
         let isDark = AppState.shared.resolvedTheme.isDark
-        let toggleItem = NSMenuItem(
-            title: isDark ? "切换为浅色模式" : "切换为深色模式",
-            action: #selector(overflowToggleDarkModeClicked),
-            keyEquivalent: ""
+        let settings = AppState.shared.settings
+        let quickToggle = [
+            HoverMenuActionItem(
+                id: "appearance-toggle-dark",
+                title: isDark ? "切换为浅色模式" : "切换为深色模式",
+                symbol: isDark ? "sun.max" : "moon",
+                shortcut: shortcutDisplay(.toggleDarkMode)
+            ) { [weak self] in
+                self?.onToggleDarkMode?()
+            }
+        ]
+        let modeItems = AppearanceMode.allCases.map { mode in
+            HoverMenuActionItem(
+                id: "appearance-mode-\(mode.rawValue)",
+                title: "外观：\(mode.rawValue)",
+                symbol: "",
+                isToggledOn: settings.appearanceMode == mode,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSelectAppearance?(mode)
+            }
+        }
+        let presetItems = ThemePreset.allCases.map { preset in
+            HoverMenuActionItem(
+                id: "theme-preset-\(preset.rawValue)",
+                title: preset.rawValue,
+                symbol: "",
+                isToggledOn: settings.themePreset == preset,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSelectThemePreset?(preset)
+            }
+        }
+        return HoverActionMenuController(
+            sections: [
+                HoverMenuActionSection(items: quickToggle),
+                HoverMenuActionSection(title: "外观模式", items: modeItems),
+                HoverMenuActionSection(title: "主题预设", items: presetItems),
+            ],
+            width: 248,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
         )
-        toggleItem.target = self
-        toggleItem.applyShortcut(.toggleDarkMode)
-        menu.addItem(toggleItem)
-        menu.addItem(.separator())
+    }
+
+    private func makeTerminalMenuController() -> HoverActionMenuController {
         let settings = AppState.shared.settings
-        for mode in AppearanceMode.allCases {
-            let item = NSMenuItem(title: "外观：\(mode.rawValue)", action: #selector(appearanceItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            if settings.appearanceMode == mode { item.state = .on }
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-        for preset in ThemePreset.allCases {
-            let item = NSMenuItem(title: preset.rawValue, action: #selector(themePresetItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = preset.rawValue
-            if settings.themePreset == preset { item.state = .on }
-            menu.addItem(item)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: appearanceBtn)
-    }
-
-    @objc private func appearanceItemClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let mode = AppearanceMode(rawValue: raw) else { return }
-        onSelectAppearance?(mode)
-    }
-
-    @objc private func themePresetItemClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let preset = ThemePreset(rawValue: raw) else { return }
-        onSelectThemePreset?(preset)
-    }
-
-    private func showTerminalMenu() {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let settings = AppState.shared.settings
-
-        let openEmbItem = NSMenuItem(title: "在右栏内置终端打开", action: #selector(terminalOpenEmbeddedClicked), keyEquivalent: "")
-        openEmbItem.target = self
-        openEmbItem.applyShortcut(.toggleRightTerminal)
-        openEmbItem.image = NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: nil)
-        menu.addItem(openEmbItem)
-
         let extName = TerminalService.displayNameForApp(at: settings.customTerminalApp)
-        let openExtItem = NSMenuItem(title: "在外部终端中打开 (\(extName))", action: #selector(terminalOpenExternalClicked(_:)), keyEquivalent: "")
-        openExtItem.target = self
-        openExtItem.applyShortcut(.openTerminal)
-        openExtItem.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: nil)
-        menu.addItem(openExtItem)
 
-        let sshQuickItem = NSMenuItem(title: "SSH 快速连接…", action: #selector(terminalSSHQuickConnectClicked), keyEquivalent: "")
-        sshQuickItem.target = self
-        sshQuickItem.applyShortcut(.sshQuickConnect)
-        sshQuickItem.image = NSImage(systemSymbolName: "bolt.shield", accessibilityDescription: nil)
-        menu.addItem(sshQuickItem)
+        let launchItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "terminal-embedded",
+                title: "在右栏内置终端打开",
+                symbol: "terminal.fill",
+                shortcut: shortcutDisplay(.toggleRightTerminal)
+            ) { [weak self] in
+                self?.onOpenEmbeddedTerminal?()
+            },
+            HoverMenuActionItem(
+                id: "terminal-external",
+                title: "在外部终端中打开 (\(extName))",
+                symbol: "arrow.up.forward.app",
+                shortcut: shortcutDisplay(.openTerminal)
+            ) { [weak self] in
+                self?.onOpenExternalTerminal?(nil)
+            },
+            HoverMenuActionItem(
+                id: "terminal-ssh-quick",
+                title: "SSH 快速连接…",
+                symbol: "bolt.shield",
+                shortcut: shortcutDisplay(.sshQuickConnect)
+            ) { [weak self] in
+                self?.onSSHQuickConnect?()
+            },
+        ]
 
+        var tsItems: [HoverMenuActionItem] = []
         let tsStatus = AppState.shared.tailscaleStatus
         if tsStatus.state.isRunning {
             let localIdentity = LocalHostIdentity.current(tailscale: tsStatus)
-            let remoteOnlinePeers = tsStatus.onlinePeers.filter { !localIdentity.classify(tailscaleNode: $0).isLocal }
+            let remoteOnlinePeers = tsStatus.onlinePeers.filter { !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: $0) }
             if !remoteOnlinePeers.isEmpty {
-                let tsRoot = NSMenuItem(title: "Tailscale 在线服务器", action: nil, keyEquivalent: "")
-                tsRoot.image = NSImage(systemSymbolName: "bolt.horizontal.circle", accessibilityDescription: nil)
-                let tsSub = NSMenu()
-                tsSub.autoenablesItems = false
-                for node in remoteOnlinePeers.prefix(12) {
-                    let title = "\(node.hostName)  (\(node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")))"
-                    let item = NSMenuItem(title: title, action: #selector(terminalTailscaleNodeClicked(_:)), keyEquivalent: "")
-                    item.target = self
-                    item.representedObject = node.id
-                    item.image = NSImage(systemSymbolName: node.symbolName, accessibilityDescription: nil)
-                    tsSub.addItem(item)
+                for node in remoteOnlinePeers.prefix(10) {
+                    tsItems.append(
+                        HoverMenuActionItem(
+                            id: "ts-\(node.id)",
+                            title: node.hostName,
+                            symbol: node.symbolName,
+                            badgeText: node.supportsTailscaleSSH ? "TS-SSH" : (node.ipv4 ?? "在线")
+                        ) { [weak self] in
+                            self?.onConnectTailscaleNode?(node)
+                        }
+                    )
                 }
-                tsRoot.submenu = tsSub
-                menu.addItem(tsRoot)
             } else {
-                let emptyTS = NSMenuItem(title: "Tailscale 已连接 · 暂无在线远程设备", action: nil, keyEquivalent: "")
-                emptyTS.isEnabled = false
-                emptyTS.image = NSImage(systemSymbolName: "bolt.horizontal.circle", accessibilityDescription: nil)
-                menu.addItem(emptyTS)
+                tsItems.append(
+                    HoverMenuActionItem(
+                        id: "ts-empty",
+                        title: "Tailscale 已连接 · 暂无在线远程设备",
+                        symbol: "bolt.horizontal.circle",
+                        isEnabled: false
+                    ) {}
+                )
             }
         } else {
-            let diagTitle = "\(tsStatus.state.statusDescription) · 配置 Tailscale"
-            let diagItem = NSMenuItem(title: diagTitle, action: #selector(terminalOpenTailscaleClicked), keyEquivalent: "")
-            diagItem.target = self
-            diagItem.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
-            menu.addItem(diagItem)
-
-            let refreshTSItem = NSMenuItem(title: "刷新 Tailscale 状态", action: #selector(terminalRefreshTailscaleClicked), keyEquivalent: "")
-            refreshTSItem.target = self
-            refreshTSItem.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
-            menu.addItem(refreshTSItem)
+            tsItems.append(
+                HoverMenuActionItem(
+                    id: "ts-config",
+                    title: "\(tsStatus.state.statusDescription) · 配置 Tailscale",
+                    symbol: "exclamationmark.triangle"
+                ) { [weak self] in
+                    self?.terminalOpenTailscaleClicked()
+                }
+            )
+            tsItems.append(
+                HoverMenuActionItem(
+                    id: "ts-refresh",
+                    title: "刷新 Tailscale 状态",
+                    symbol: "arrow.clockwise",
+                    keepsOpenOnTrigger: true
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.terminalRefreshTailscaleClicked()
+                    if self.hoverCoordinator.activeTrigger == .terminal {
+                        self.hoverCoordinator.replaceActiveContent(with: self.makeTerminalMenuController(), for: .terminal)
+                    }
+                }
+            )
         }
 
-        menu.addItem(.separator())
-        let modeHeader = NSMenuItem(title: "默认调用方式", action: nil, keyEquivalent: "")
-        modeHeader.isEnabled = false
-        menu.addItem(modeHeader)
-        for mode in TerminalLaunchMode.allCases {
-            let item = NSMenuItem(title: mode.rawValue, action: #selector(terminalModeClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            if settings.terminalLaunchMode == mode { item.state = .on }
-            menu.addItem(item)
+        let modeItems = TerminalLaunchMode.allCases.map { mode in
+            HoverMenuActionItem(
+                id: "terminal-mode-\(mode.rawValue)",
+                title: mode.rawValue,
+                symbol: "",
+                isToggledOn: settings.terminalLaunchMode == mode,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSelectTerminalLaunchMode?(mode)
+            }
         }
 
-        menu.addItem(.separator())
-        let extSubRoot = NSMenuItem(title: "切换外部终端应用", action: nil, keyEquivalent: "")
-        let extSub = NSMenu()
-        extSub.autoenablesItems = false
-        for choice in TerminalService.installedTerminalApps(including: settings.customTerminalApp) {
-            let ci = NSMenuItem(title: choice.name, action: #selector(terminalAppChoiceClicked(_:)), keyEquivalent: "")
-            ci.target = self
-            ci.representedObject = choice.path
-            if choice.path == settings.customTerminalApp { ci.state = .on }
-            let icon = NSWorkspace.shared.icon(forFile: choice.path)
-            icon.size = NSSize(width: 15, height: 15)
-            ci.image = icon
-            extSub.addItem(ci)
+        var extAppItems = TerminalService.installedTerminalApps(including: settings.customTerminalApp).map { choice in
+            let appIcon = NSWorkspace.shared.icon(forFile: choice.path)
+            appIcon.size = NSSize(width: 15, height: 15)
+            return HoverMenuActionItem(
+                id: "terminal-app-\(choice.path)",
+                title: choice.name,
+                symbol: "terminal",
+                isToggledOn: choice.path == settings.customTerminalApp,
+                iconImage: appIcon,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSelectExternalTerminalApp?(choice.path)
+            }
         }
-        extSub.addItem(.separator())
-        let browseItem = NSMenuItem(title: "选择其他终端应用 (.app)…", action: #selector(terminalBrowseAppClicked), keyEquivalent: "")
-        browseItem.target = self
-        extSub.addItem(browseItem)
-        extSubRoot.submenu = extSub
-        menu.addItem(extSubRoot)
+        extAppItems.append(
+            HoverMenuActionItem(
+                id: "terminal-browse-app",
+                title: "选择其他终端应用 (.app)…",
+                symbol: "folder"
+            ) { [weak self] in
+                self?.onBrowseCustomTerminalApp?()
+            }
+        )
+        extAppItems.append(
+            HoverMenuActionItem(
+                id: "terminal-prefs",
+                title: "终端自定义设置…",
+                symbol: "gearshape"
+            ) { [weak self] in
+                self?.onOpenTerminalPreferences?()
+            }
+        )
 
-        menu.addItem(.separator())
-        let prefsItem = NSMenuItem(title: "终端自定义设置…", action: #selector(terminalPrefsClicked), keyEquivalent: "")
-        prefsItem.target = self
-        prefsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        menu.addItem(prefsItem)
-
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: terminalBtn)
-    }
-
-    @objc private func terminalOpenEmbeddedClicked() {
-        onOpenEmbeddedTerminal?()
-    }
-
-    @objc private func terminalOpenExternalClicked(_ sender: NSMenuItem) {
-        onOpenExternalTerminal?(sender.representedObject as? String)
-    }
-
-    @objc private func terminalSSHQuickConnectClicked() {
-        onSSHQuickConnect?()
-    }
-
-    @objc private func terminalTailscaleNodeClicked(_ sender: NSMenuItem) {
-        guard let tid = sender.representedObject as? String,
-              let node = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) else { return }
-        onConnectTailscaleNode?(node)
+        return HoverActionMenuController(
+            sections: [
+                HoverMenuActionSection(title: "打开终端", items: launchItems),
+                HoverMenuActionSection(title: "Tailscale 在线服务器", items: tsItems),
+                HoverMenuActionSection(title: "默认调用方式", items: modeItems),
+                HoverMenuActionSection(title: "外部终端应用", items: extAppItems),
+            ],
+            width: 286,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
     }
 
     @objc private func terminalOpenTailscaleClicked() {
@@ -1034,157 +1303,130 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
     }
 
-    @objc private func terminalModeClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let mode = TerminalLaunchMode(rawValue: raw) else { return }
-        onSelectTerminalLaunchMode?(mode)
-    }
-
-    @objc private func terminalAppChoiceClicked(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String else { return }
-        onSelectExternalTerminalApp?(path)
-    }
-
-    @objc private func terminalBrowseAppClicked() {
-        onBrowseCustomTerminalApp?()
-    }
-
-    @objc private func terminalPrefsClicked() {
-        onOpenTerminalPreferences?()
-    }
-
-    private func showViewModeMenu() {
-        let menu = NSMenu()
-        for mode in ViewMode.allCases {
-            let item = NSMenuItem(title: mode.rawValue, action: #selector(viewModeItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.applyShortcut(mode.shortcutActionID)
-            item.representedObject = mode.rawValue
-            if let img = GotooSymbolMetrics.configuredImage(
-                mode.symbol,
-                pointSize: 13,
-                weight: .medium,
-                accessibilityDescription: mode.rawValue
-            ) {
-                img.isTemplate = true
-                item.image = img
+    private func makeViewModeMenuController() -> HoverActionMenuController {
+        let items = ViewMode.allCases.map { mode in
+            HoverMenuActionItem(
+                id: "viewmode-\(mode.rawValue)",
+                title: mode.rawValue,
+                symbol: mode.symbol,
+                shortcut: shortcutDisplay(mode.shortcutActionID),
+                isToggledOn: currentViewMode == mode,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onViewModeChanged?(mode)
             }
-            if currentViewMode == mode { item.state = .on }
-            menu.addItem(item)
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: viewModeCompactBtn)
+        return HoverActionMenuController(
+            sections: [HoverMenuActionSection(title: "视图模式", items: items)],
+            width: 236,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
     }
 
-    @objc private func viewModeItemClicked(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let mode = ViewMode(rawValue: raw) else { return }
-        onViewModeChanged?(mode)
-    }
-
-    private func showOverflowMenu() {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
+    private func makeOverflowMenuController() -> HoverActionMenuController {
+        var sections: [HoverMenuActionSection] = []
 
         if currentLayoutTier == 4 {
-            let layoutRoot = NSMenuItem(title: "窗格布局", action: nil, keyEquivalent: "")
-            let layoutSub = NSMenu()
             let currentLayout = AppState.shared.activeTab?.layout
-            for layout in PaneLayout.allCases {
-                if layout == .leftOneRightTwo {
-                    layoutSub.addItem(.separator())
+            var layoutItems = PaneLayout.allCases.map { layout in
+                HoverMenuActionItem(
+                    id: "overflow-layout-\(layout.rawValue)",
+                    title: layout.displayName,
+                    symbol: layout.symbol,
+                    isToggledOn: currentLayout == layout,
+                    showsCheckmark: true
+                ) { [weak self] in
+                    self?.onLayoutSelected?(layout)
                 }
-                let item = NSMenuItem(title: layout.displayName, action: #selector(layoutItemClicked(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = layout.rawValue
-                if let img = GotooSymbolMetrics.configuredImage(
-                    layout.symbol,
-                    pointSize: 13,
-                    weight: .medium,
-                    accessibilityDescription: layout.rawValue
-                ) {
-                    img.isTemplate = true
-                    item.image = img
-                }
-                if currentLayout == layout { item.state = .on }
-                layoutSub.addItem(item)
             }
-            layoutRoot.submenu = layoutSub
-            let cycleLayoutItem = NSMenuItem(title: "切换下一窗格布局", action: #selector(layoutCycleClicked), keyEquivalent: "")
-            cycleLayoutItem.target = self
-            cycleLayoutItem.applyShortcut(.cycleLayout)
-            layoutSub.addItem(.separator())
-            layoutSub.addItem(cycleLayoutItem)
-            menu.addItem(layoutRoot)
-            menu.addItem(.separator())
+            layoutItems.append(
+                HoverMenuActionItem(
+                    id: "overflow-layout-cycle",
+                    title: "切换下一窗格布局",
+                    symbol: "arrow.triangle.2.circlepath",
+                    shortcut: shortcutDisplay(.cycleLayout)
+                ) { [weak self] in
+                    self?.layoutCycleClicked()
+                }
+            )
+            sections.append(HoverMenuActionSection(title: "窗格布局", items: layoutItems))
         }
 
+        var toolItems: [HoverMenuActionItem] = []
         if isSyncButtonVisible {
-            let syncItem = NSMenuItem(title: "双窗格同步浏览", action: #selector(overflowToggleSyncClicked), keyEquivalent: "")
-            syncItem.target = self
-            syncItem.applyShortcut(.toggleSyncBrowsing)
-            syncItem.state = currentSyncBrowsing ? .on : .off
-            if let img = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: nil) {
-                img.isTemplate = true
-                syncItem.image = img
+            toolItems.append(
+                HoverMenuActionItem(
+                    id: "overflow-sync",
+                    title: "双窗格同步浏览",
+                    symbol: "arrow.left.arrow.right",
+                    shortcut: shortcutDisplay(.toggleSyncBrowsing),
+                    isToggledOn: currentSyncBrowsing,
+                    showsCheckmark: true
+                ) { [weak self] in
+                    self?.onToggleSyncBrowsing?()
+                }
+            )
+        }
+        toolItems.append(
+            HoverMenuActionItem(
+                id: "overflow-stash",
+                title: "暂存架",
+                symbol: "tray.and.arrow.down",
+                shortcut: currentStashCount > 0 ? nil : shortcutDisplay(.toggleStash),
+                badgeText: currentStashCount > 0 ? "\(currentStashCount)" : nil,
+                isToggledOn: currentStashVisible,
+                showsCheckmark: currentStashVisible
+            ) { [weak self] in
+                self?.onToggleStash?()
             }
-            menu.addItem(syncItem)
-            menu.addItem(.separator())
-        }
-
-        let stashTitle = currentStashCount > 0 ? "暂存架 (\(currentStashCount))" : "暂存架"
-        let stashItem = NSMenuItem(title: stashTitle, action: #selector(overflowToggleStashClicked), keyEquivalent: "")
-        stashItem.target = self
-        stashItem.applyShortcut(.toggleStash)
-        stashItem.state = currentStashVisible ? .on : .off
-        if let img = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil) {
-            img.isTemplate = true
-            stashItem.image = img
-        }
-        menu.addItem(stashItem)
-        menu.addItem(.separator())
+        )
+        sections.append(HoverMenuActionSection(title: "工具与面板", items: toolItems))
 
         let isDark = AppState.shared.resolvedTheme.isDark
-        let darkItem = NSMenuItem(title: isDark ? "切换浅色模式" : "切换深色模式", action: #selector(overflowToggleDarkModeClicked), keyEquivalent: "")
-        darkItem.target = self
-        darkItem.applyShortcut(.toggleDarkMode)
-        if let img = NSImage(systemSymbolName: isDark ? "sun.max" : "moon", accessibilityDescription: nil) {
-            img.isTemplate = true
-            darkItem.image = img
-        }
-        menu.addItem(darkItem)
-
-        let themeRoot = NSMenuItem(title: "外观与主题", action: nil, keyEquivalent: "")
-        let themeSub = NSMenu()
         let settings = AppState.shared.settings
+        var themeItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "overflow-toggle-dark",
+                title: isDark ? "切换浅色模式" : "切换深色模式",
+                symbol: isDark ? "sun.max" : "moon",
+                shortcut: shortcutDisplay(.toggleDarkMode)
+            ) { [weak self] in
+                self?.onToggleDarkMode?()
+            }
+        ]
         for mode in AppearanceMode.allCases {
-            let item = NSMenuItem(title: "外观：\(mode.rawValue)", action: #selector(appearanceItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            if settings.appearanceMode == mode { item.state = .on }
-            themeSub.addItem(item)
+            themeItems.append(
+                HoverMenuActionItem(
+                    id: "overflow-appearance-\(mode.rawValue)",
+                    title: "外观：\(mode.rawValue)",
+                    symbol: "",
+                    isToggledOn: settings.appearanceMode == mode,
+                    showsCheckmark: true
+                ) { [weak self] in
+                    self?.onSelectAppearance?(mode)
+                }
+            )
         }
-        themeSub.addItem(.separator())
-        for preset in ThemePreset.allCases {
-            let item = NSMenuItem(title: preset.rawValue, action: #selector(themePresetItemClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = preset.rawValue
-            if settings.themePreset == preset { item.state = .on }
-            themeSub.addItem(item)
+        sections.append(HoverMenuActionSection(title: "外观模式", items: themeItems))
+
+        let presetItems = ThemePreset.allCases.map { preset in
+            HoverMenuActionItem(
+                id: "overflow-preset-\(preset.rawValue)",
+                title: preset.rawValue,
+                symbol: "",
+                isToggledOn: settings.themePreset == preset,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSelectThemePreset?(preset)
+            }
         }
-        themeRoot.submenu = themeSub
-        menu.addItem(themeRoot)
+        sections.append(HoverMenuActionSection(title: "主题预设", items: presetItems))
 
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: overflowBtn)
-    }
-
-    @objc private func overflowToggleSyncClicked() {
-        onToggleSyncBrowsing?()
-    }
-
-    @objc private func overflowToggleStashClicked() {
-        onToggleStash?()
-    }
-
-    @objc private func overflowToggleDarkModeClicked() {
-        onToggleDarkMode?()
+        return HoverActionMenuController(
+            sections: sections,
+            width: 268,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
     }
 }
 
@@ -1193,6 +1435,15 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 public final class IconToolButton: NSView {
     public var onClick: (() -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
+    public var onHoverChanged: ((Bool) -> Void)?
+    public var suppressesHoverTooltip: Bool = false
+    public var tracksHoverWhenInactive: Bool = false {
+        didSet {
+            if tracksHoverWhenInactive != oldValue {
+                updateTrackingAreas()
+            }
+        }
+    }
     public var symbolName: String {
         didSet { needsDisplay = true }
     }
@@ -1204,6 +1455,13 @@ public final class IconToolButton: NSView {
     }
     public var isToggledOn: Bool = false {
         didSet { needsDisplay = true }
+    }
+    public var isHoverMenuOpen: Bool = false {
+        didSet {
+            if isHoverMenuOpen != oldValue {
+                needsDisplay = true
+            }
+        }
     }
     public var badgeCount: Int = 0 {
         didSet { needsDisplay = true }
@@ -1254,19 +1512,24 @@ public final class IconToolButton: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+        let activeOption: NSTrackingArea.Options = tracksHoverWhenInactive ? .activeAlways : .activeInKeyWindow
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, activeOption, .inVisibleRect], owner: self, userInfo: nil))
     }
 
     public override func mouseEntered(with event: NSEvent) {
         hovered = true
         needsDisplay = true
-        GotooTooltipController.shared.schedule(text: customTooltipText, for: self, anchorRect: bounds)
+        onHoverChanged?(true)
+        if !suppressesHoverTooltip {
+            GotooTooltipController.shared.schedule(text: customTooltipText, for: self, anchorRect: bounds)
+        }
     }
 
     public override func mouseExited(with event: NSEvent) {
         hovered = false
         pressed = false
         needsDisplay = true
+        onHoverChanged?(false)
         GotooTooltipController.shared.hide(for: self)
     }
 
@@ -1289,6 +1552,11 @@ public final class IconToolButton: NSView {
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            if hovered {
+                hovered = false
+                needsDisplay = true
+                onHoverChanged?(false)
+            }
             GotooTooltipController.shared.hide(for: self)
         }
     }
@@ -1310,6 +1578,9 @@ public final class IconToolButton: NSView {
         } else if pressed && isEnabled {
             theme.controlPressed.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+        } else if isHoverMenuOpen && isEnabled {
+            theme.accentSoft.withAlphaComponent(theme.isDark ? 0.45 : 0.35).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
         } else if hovered && isEnabled {
             theme.controlHover.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
@@ -1317,7 +1588,7 @@ public final class IconToolButton: NSView {
 
         let tint: NSColor = !isEnabled
             ? theme.inkTertiary
-            : (isToggledOn ? theme.accent : theme.inkPrimary)
+            : ((isToggledOn || isHoverMenuOpen) ? theme.accent : theme.inkPrimary)
 
         GotooSymbolMetrics.drawCenteredSymbol(
             symbolName,

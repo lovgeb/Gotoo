@@ -1,541 +1,23 @@
 import AppKit
 import Foundation
 
-// MARK: - 智能上下悬浮位置引擎与触发枚举
+// MARK: - 智能上下悬浮位置引擎与触发枚举（复用通用 HoverMenuEngine）
 
-public enum StashHoverDirection: Equatable, Sendable {
-    case above
-    case below
-}
-
-public enum StashHoverHorizontalAlignment: Equatable, Sendable {
-    case leading
-    case center
-    case trailing
-}
+public typealias StashHoverDirection = HoverMenuDirection
+public typealias StashHoverHorizontalAlignment = HoverMenuHorizontalAlignment
+public typealias StashHoverPanelPlacement = HoverMenuPanelPlacement
+public typealias StashHoverResizableContent = HoverMenuResizableContent
+public typealias StashHoverKeyboardNavigable = HoverMenuKeyboardNavigable
+public typealias StashMenuActionItem = HoverMenuActionItem
+public typealias StashMenuActionSection = HoverMenuActionSection
+public typealias StashHoverActionRowView = HoverActionRowView
+public typealias StashHoverActionMenuController = HoverActionMenuController
 
 public enum StashHoverTrigger: Equatable, Hashable, Sendable {
     case files
     case smartClassify
     case putHere
     case more
-}
-
-public struct StashHoverPanelPlacement: Equatable, Sendable {
-    public let frame: NSRect
-    public let direction: StashHoverDirection
-    public let availableVerticalSpace: CGFloat
-
-    public init(frame: NSRect, direction: StashHoverDirection, availableVerticalSpace: CGFloat) {
-        self.frame = frame
-        self.direction = direction
-        self.availableVerticalSpace = availableVerticalSpace
-    }
-
-    public static func compute(
-        contentSize: NSSize,
-        anchorScreenRect: NSRect,
-        visibleScreenFrame: NSRect,
-        preferAbove: Bool = true,
-        horizontalAlignment: StashHoverHorizontalAlignment = .center,
-        gap: CGFloat = 6,
-        screenMargin: CGFloat = 8,
-        minHeight: CGFloat = 110
-    ) -> StashHoverPanelPlacement {
-        let usableMinX = visibleScreenFrame.minX + screenMargin
-        let usableMaxX = max(usableMinX + 120, visibleScreenFrame.maxX - screenMargin)
-        let usableMinY = visibleScreenFrame.minY + screenMargin
-        let usableMaxY = max(usableMinY + 80, visibleScreenFrame.maxY - screenMargin)
-
-        let maxAllowedW = max(120, usableMaxX - usableMinX)
-        let width = min(ceil(contentSize.width), floor(maxAllowedW))
-        let maxAllowedH = max(80, usableMaxY - usableMinY)
-        let desiredH = ceil(contentSize.height)
-
-        let spaceAbove = max(0, usableMaxY - (anchorScreenRect.maxY + gap))
-        let spaceBelow = max(0, (anchorScreenRect.minY - gap) - usableMinY)
-
-        let fitsAbove = spaceAbove >= desiredH
-        let fitsBelow = spaceBelow >= desiredH
-
-        let direction: StashHoverDirection
-        if preferAbove {
-            if fitsAbove {
-                direction = .above
-            } else if fitsBelow {
-                direction = .below
-            } else {
-                direction = spaceAbove >= spaceBelow ? .above : .below
-            }
-        } else {
-            if fitsBelow {
-                direction = .below
-            } else if fitsAbove {
-                direction = .above
-            } else {
-                direction = spaceBelow >= spaceAbove ? .below : .above
-            }
-        }
-
-        let availableSpace = (direction == .above) ? spaceAbove : spaceBelow
-        let clampedHeight: CGFloat
-        if availableSpace >= desiredH {
-            clampedHeight = desiredH
-        } else if availableSpace >= minHeight {
-            clampedHeight = floor(availableSpace)
-        } else {
-            let floorH = min(desiredH, min(minHeight, maxAllowedH))
-            clampedHeight = min(desiredH, min(floorH, floor(maxAllowedH)))
-        }
-        let height = min(clampedHeight, floor(maxAllowedH))
-
-        let rawY: CGFloat
-        switch direction {
-        case .above:
-            rawY = anchorScreenRect.maxY + gap
-        case .below:
-            rawY = anchorScreenRect.minY - gap - height
-        }
-        let maxOriginY = max(usableMinY, usableMaxY - height)
-        let y = min(max(round(rawY), ceil(usableMinY)), floor(maxOriginY))
-
-        let rawX: CGFloat
-        switch horizontalAlignment {
-        case .leading:
-            rawX = anchorScreenRect.minX
-        case .center:
-            rawX = anchorScreenRect.midX - width / 2.0
-        case .trailing:
-            rawX = anchorScreenRect.maxX - width
-        }
-        let maxOriginX = max(usableMinX, usableMaxX - width)
-        let x = min(max(round(rawX), ceil(usableMinX)), floor(maxOriginX))
-
-        return StashHoverPanelPlacement(
-            frame: NSRect(x: x, y: y, width: width, height: height),
-            direction: direction,
-            availableVerticalSpace: availableSpace
-        )
-    }
-}
-
-// MARK: - 悬浮菜单内容大小自适应协议
-
-@MainActor
-public protocol StashHoverResizableContent: AnyObject {
-    func applyHostedSize(_ size: NSSize)
-}
-
-@MainActor
-public protocol StashHoverKeyboardNavigable: AnyObject {
-    func moveSelection(delta: Int)
-    func activateKeyboardSelection() -> Bool
-}
-
-// MARK: - 分组动作菜单模型与自绘行视图
-
-@MainActor
-public struct StashMenuActionItem {
-    public let id: String
-    public let title: String
-    public let symbol: String
-    public let shortcut: String?
-    public let badgeText: String?
-    public let isToggledOn: Bool
-    public let isEnabled: Bool
-    public let isDestructive: Bool
-    public let keepsOpenOnTrigger: Bool
-    public let action: @MainActor () -> Void
-
-    public init(
-        id: String,
-        title: String,
-        symbol: String,
-        shortcut: String? = nil,
-        badgeText: String? = nil,
-        isToggledOn: Bool = false,
-        isEnabled: Bool = true,
-        isDestructive: Bool = false,
-        keepsOpenOnTrigger: Bool = false,
-        action: @escaping @MainActor () -> Void
-    ) {
-        self.id = id
-        self.title = title
-        self.symbol = symbol
-        self.shortcut = shortcut
-        self.badgeText = badgeText
-        self.isToggledOn = isToggledOn
-        self.isEnabled = isEnabled
-        self.isDestructive = isDestructive
-        self.keepsOpenOnTrigger = keepsOpenOnTrigger
-        self.action = action
-    }
-}
-
-@MainActor
-public struct StashMenuActionSection {
-    public let items: [StashMenuActionItem]
-
-    public init(items: [StashMenuActionItem]) {
-        self.items = items
-    }
-}
-
-/// 光学居中的悬浮动作行（图标与文字中心严格对齐 `<= 0.5px`）。
-@MainActor
-public final class StashHoverActionRowView: NSView {
-
-    public static let rowHeight: CGFloat = 32
-
-    public var item: StashMenuActionItem {
-        didSet { needsDisplay = true }
-    }
-    public var isKeyboardSelected: Bool = false {
-        didSet { needsDisplay = true }
-    }
-    public var onHoverChanged: ((Bool) -> Void)?
-    public var onTrigger: ((StashMenuActionItem) -> Void)?
-
-    private var isHovered = false
-    private var isPressed = false
-
-    public override var isFlipped: Bool { true }
-
-    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    public init(item: StashMenuActionItem) {
-        self.item = item
-        super.init(frame: .zero)
-        wantsLayer = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
-    }
-
-    public override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        needsDisplay = true
-        onHoverChanged?(true)
-    }
-
-    public override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        isPressed = false
-        needsDisplay = true
-        onHoverChanged?(false)
-    }
-
-    public override func mouseDown(with event: NSEvent) {
-        guard item.isEnabled else { return }
-        isPressed = true
-        needsDisplay = true
-    }
-
-    public override func mouseUp(with event: NSEvent) {
-        let wasPressed = isPressed
-        isPressed = false
-        needsDisplay = true
-        guard wasPressed, item.isEnabled else { return }
-        let pt = convert(event.locationInWindow, from: nil)
-        if bounds.contains(pt) {
-            onTrigger?(item)
-        }
-    }
-
-    public override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
-
-        let activeHover = item.isEnabled && (isHovered || isKeyboardSelected)
-        if item.isEnabled && (isPressed || activeHover) {
-            let pillRect = bounds.insetBy(dx: 6, dy: 1.5)
-            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
-            if item.isDestructive {
-                theme.danger.withAlphaComponent(isPressed ? (theme.isDark ? 0.24 : 0.16) : (theme.isDark ? 0.16 : 0.10)).setFill()
-            } else if isPressed {
-                theme.controlPressed.setFill()
-            } else {
-                theme.rowHover.setFill()
-            }
-            pillPath.fill()
-        }
-
-        let titleColor: NSColor
-        let iconColor: NSColor
-        if !item.isEnabled {
-            titleColor = theme.inkTertiary.withAlphaComponent(0.58)
-            iconColor = theme.inkTertiary.withAlphaComponent(0.55)
-        } else if item.isDestructive {
-            titleColor = theme.danger
-            iconColor = theme.danger
-        } else {
-            titleColor = theme.inkPrimary
-            iconColor = item.isToggledOn ? theme.accent : theme.inkSecondary
-        }
-
-        let rightInset: CGFloat = 14
-        var trailingReserve: CGFloat = rightInset
-
-        var badgeWidth: CGFloat = 0
-        let badgeFont = DesignTokens.fontSmall(10.5)
-        let badgeAttrs: [NSAttributedString.Key: Any] = [
-            .font: badgeFont,
-            .foregroundColor: item.isToggledOn ? theme.accent : theme.inkSecondary,
-        ]
-        if let badgeText = item.badgeText, !badgeText.isEmpty {
-            let bw = ceil((badgeText as NSString).size(withAttributes: badgeAttrs).width)
-            badgeWidth = bw + 12
-            trailingReserve += badgeWidth + 8
-        }
-
-        var shortcutWidth: CGFloat = 0
-        let shortcutFont = DesignTokens.fontMonoDigits(10.5)
-        let shortcutAttrs: [NSAttributedString.Key: Any] = [
-            .font: shortcutFont,
-            .foregroundColor: item.isEnabled ? theme.inkTertiary : theme.inkTertiary.withAlphaComponent(0.50),
-        ]
-        if let shortcut = item.shortcut, !shortcut.isEmpty, badgeWidth == 0 {
-            shortcutWidth = ceil((shortcut as NSString).size(withAttributes: shortcutAttrs).width)
-            trailingReserve += shortcutWidth + 8
-        }
-
-        let titleX: CGFloat = 34
-        let titleW = max(48, bounds.width - titleX - trailingReserve)
-        let titlePara = NSMutableParagraphStyle()
-        titlePara.lineBreakMode = .byTruncatingTail
-        let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: DesignTokens.fontMedium(12),
-            .foregroundColor: titleColor,
-            .paragraphStyle: titlePara,
-        ]
-        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
-            item.title,
-            attributes: titleAttrs,
-            in: NSRect(x: titleX, y: 0, width: titleW, height: bounds.height),
-            alignment: .left,
-            isFlipped: isFlipped,
-            backingScale: scale
-        )
-
-        let iconRect = NSRect(x: 13, y: textMidY - 9, width: 18, height: 18)
-        GotooSymbolMetrics.drawCenteredSymbol(
-            item.symbol,
-            pointSize: 12.5,
-            weight: .medium,
-            tint: iconColor,
-            in: iconRect,
-            accessibilityDescription: item.title,
-            backingScale: scale,
-            isFlipped: isFlipped
-        )
-
-        if let badgeText = item.badgeText, !badgeText.isEmpty, badgeWidth > 0 {
-            let pillH: CGFloat = 18
-            let pillY = round((textMidY - pillH / 2.0) * scale) / scale
-            let pillRect = NSRect(x: bounds.width - rightInset - badgeWidth, y: pillY, width: badgeWidth, height: pillH)
-            let badgePath = NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2.0, yRadius: pillH / 2.0)
-            (item.isToggledOn ? theme.accentSoft : theme.controlBg).setFill()
-            badgePath.fill()
-            (item.isToggledOn ? theme.accent.withAlphaComponent(0.35) : theme.hairline).setStroke()
-            badgePath.lineWidth = DesignTokens.strokeHairline
-            badgePath.stroke()
-
-            _ = GotooTextMetrics.drawOpticallyCenteredText(
-                badgeText,
-                attributes: badgeAttrs,
-                in: pillRect,
-                alignment: .center,
-                isFlipped: isFlipped,
-                backingScale: scale
-            )
-        } else if let shortcut = item.shortcut, !shortcut.isEmpty, shortcutWidth > 0 {
-            let sRect = NSRect(x: bounds.width - rightInset - shortcutWidth - 4, y: 0, width: shortcutWidth + 4, height: bounds.height)
-            _ = GotooTextMetrics.drawOpticallyCenteredText(
-                shortcut,
-                attributes: shortcutAttrs,
-                in: sRect,
-                alignment: .right,
-                isFlipped: isFlipped,
-                backingScale: scale
-            )
-        }
-    }
-}
-
-/// 分组式悬浮动作面板（用于「放入此处」与「更多」）。
-@MainActor
-public final class StashHoverActionMenuController: NSViewController, StashHoverKeyboardNavigable {
-
-    private var sections: [StashMenuActionSection]
-    private let panelWidth: CGFloat
-    private let footerHintText: String
-    private let onDismissRequested: () -> Void
-    private let onItemTriggered: ((StashMenuActionItem) -> Void)?
-
-    private var rowViews: [StashHoverActionRowView] = []
-    private var separatorViews: [HairlineView] = []
-    private let footerDivider = HairlineView(frame: .zero)
-    private let footerLabel: NSTextField
-    private var keyboardSelectedRowIndex: Int?
-
-    public var menuItemsForTesting: [StashMenuActionItem] {
-        sections.flatMap(\.items)
-    }
-
-    public init(
-        sections: [StashMenuActionSection],
-        width: CGFloat = 264,
-        footerHint: String = "↑↓ 选择 · ↵ 执行 · Esc 关闭",
-        onDismissRequested: @escaping () -> Void = {},
-        onItemTriggered: ((StashMenuActionItem) -> Void)? = nil
-    ) {
-        self.sections = sections
-        self.panelWidth = width
-        self.footerHintText = footerHint
-        self.onDismissRequested = onDismissRequested
-        self.onItemTriggered = onItemTriggered
-        self.footerLabel = NSTextField.gotooOpticallyCenteredLabel(
-            footerHint,
-            font: DesignTokens.fontSmall(10.5),
-            alignment: .left,
-            lineBreakMode: .byTruncatingTail
-        )
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    public override func loadView() {
-        let totalH = computeTotalHeight(for: sections)
-        let root = FlippedPopoverDocView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: totalH))
-        self.view = root
-        self.preferredContentSize = NSSize(width: panelWidth, height: totalH)
-        rebuildContents()
-    }
-
-    public func updateSections(_ nextSections: [StashMenuActionSection]) {
-        self.sections = nextSections
-        guard isViewLoaded else { return }
-        let totalH = computeTotalHeight(for: sections)
-        view.frame.size = NSSize(width: panelWidth, height: totalH)
-        preferredContentSize = NSSize(width: panelWidth, height: totalH)
-        rebuildContents()
-    }
-
-    private func computeTotalHeight(for sections: [StashMenuActionSection]) -> CGFloat {
-        let nonEmpty = sections.filter { !$0.items.isEmpty }
-        let itemCount = nonEmpty.reduce(0) { $0 + $1.items.count }
-        let sectionGaps = max(0, nonEmpty.count - 1)
-        let topPad: CGFloat = 6
-        let listPad: CGFloat = 6
-        let footerH: CGFloat = 26
-        return topPad + CGFloat(itemCount) * StashHoverActionRowView.rowHeight + CGFloat(sectionGaps) * 7 + listPad + footerH
-    }
-
-    private func rebuildContents() {
-        let theme = AppState.shared.resolvedTheme
-        view.subviews.forEach { $0.removeFromSuperview() }
-        rowViews.removeAll()
-        separatorViews.removeAll()
-        keyboardSelectedRowIndex = nil
-
-        let nonEmpty = sections.filter { !$0.items.isEmpty }
-        var y: CGFloat = 6
-        for (secIdx, section) in nonEmpty.enumerated() {
-            for item in section.items {
-                let row = StashHoverActionRowView(item: item)
-                row.frame = NSRect(x: 0, y: y, width: panelWidth, height: StashHoverActionRowView.rowHeight)
-                row.onHoverChanged = { [weak self, weak row] hovered in
-                    guard let self, hovered, let row else { return }
-                    if let idx = self.rowViews.firstIndex(where: { $0 === row }) {
-                        self.setKeyboardSelection(idx)
-                    }
-                }
-                row.onTrigger = { [weak self] triggered in
-                    guard let self else { return }
-                    triggered.action()
-                    self.onItemTriggered?(triggered)
-                    if !triggered.keepsOpenOnTrigger {
-                        self.onDismissRequested()
-                    }
-                }
-                view.addSubview(row)
-                rowViews.append(row)
-                y += StashHoverActionRowView.rowHeight
-            }
-            if secIdx < nonEmpty.count - 1 {
-                let sep = HairlineView(frame: NSRect(x: 12, y: y + 3, width: panelWidth - 24, height: 0.5))
-                sep.lineColor = theme.hairline
-                view.addSubview(sep)
-                separatorViews.append(sep)
-                y += 7
-            }
-        }
-
-        y += 6
-        footerDivider.frame = NSRect(x: 12, y: y, width: panelWidth - 24, height: 0.5)
-        footerDivider.lineColor = theme.hairline
-        view.addSubview(footerDivider)
-
-        footerLabel.stringValue = footerHintText
-        footerLabel.textColor = theme.inkTertiary
-        footerLabel.frame = NSRect(x: 14, y: y, width: panelWidth - 28, height: 26)
-        view.addSubview(footerLabel)
-    }
-
-    public func applyTheme() {
-        guard isViewLoaded else { return }
-        let theme = AppState.shared.resolvedTheme
-        separatorViews.forEach { $0.lineColor = theme.hairline }
-        footerDivider.lineColor = theme.hairline
-        footerLabel.textColor = theme.inkTertiary
-        rowViews.forEach { $0.needsDisplay = true }
-    }
-
-    private func setKeyboardSelection(_ index: Int?) {
-        keyboardSelectedRowIndex = index
-        for (idx, row) in rowViews.enumerated() {
-            row.isKeyboardSelected = (index == idx)
-        }
-    }
-
-    public func moveSelection(delta: Int) {
-        let enabledIndices = rowViews.indices.filter { rowViews[$0].item.isEnabled }
-        guard !enabledIndices.isEmpty else { return }
-        if let current = keyboardSelectedRowIndex,
-           let pos = enabledIndices.firstIndex(of: current) {
-            let nextPos = (pos + delta + enabledIndices.count) % enabledIndices.count
-            setKeyboardSelection(enabledIndices[nextPos])
-        } else {
-            let target = delta >= 0 ? enabledIndices.first : enabledIndices.last
-            setKeyboardSelection(target)
-        }
-    }
-
-    public func activateKeyboardSelection() -> Bool {
-        guard let idx = keyboardSelectedRowIndex,
-              rowViews.indices.contains(idx),
-              rowViews[idx].item.isEnabled else {
-            return false
-        }
-        let item = rowViews[idx].item
-        item.action()
-        onItemTriggered?(item)
-        if !item.keepsOpenOnTrigger {
-            onDismissRequested()
-        }
-        return true
-    }
 }
 
 // MARK: - 暂存架悬浮加载态占位视图
@@ -1347,75 +829,82 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
 // MARK: - 统一悬浮浮窗协调器（单一面板、上下智能弹出、走廊防误关、点击防抖）
 
+/// 暂存架悬停菜单统一协调器（复用通用 HoverMenuCoordinator 并保留暂存架专有防误触策略）。
 @MainActor
 public final class StashHoverCoordinator {
 
-    public var openDelay: TimeInterval = 0.08
-    public var closeDelay: TimeInterval = 0.22
-    public var clickAfterHoverDebounce: TimeInterval = 0.30
-    public var bypassAppActiveCheckForTesting: Bool = false
-    public var inactiveWindowTopmostCheckerForTesting: ((NSWindow) -> Bool)?
+    private let core: HoverMenuCoordinator<StashHoverTrigger>
 
-    public private(set) var activeTrigger: StashHoverTrigger?
-    public private(set) var activeDirection: StashHoverDirection?
-    public private(set) var isPinned: Bool = false
-    public private(set) var isPointerInsidePanel: Bool = false
-    public private(set) var isModalChildActive: Bool = false
-    public var isPanelVisible: Bool { activeTrigger != nil }
+    public var openDelay: TimeInterval {
+        get { core.openDelay }
+        set { core.openDelay = newValue }
+    }
+    public var closeDelay: TimeInterval {
+        get { core.closeDelay }
+        set { core.closeDelay = newValue }
+    }
+    public var clickAfterHoverDebounce: TimeInterval {
+        get { core.clickAfterHoverDebounce }
+        set { core.clickAfterHoverDebounce = newValue }
+    }
+    public var bypassAppActiveCheckForTesting: Bool {
+        get { core.bypassAppActiveCheckForTesting }
+        set { core.bypassAppActiveCheckForTesting = newValue }
+    }
+    public var inactiveWindowTopmostCheckerForTesting: ((NSWindow) -> Bool)? {
+        get { core.inactiveWindowTopmostCheckerForTesting }
+        set { core.inactiveWindowTopmostCheckerForTesting = newValue }
+    }
 
-    public var panelForTesting: NSPanel? { panel }
-    public var activeContentControllerForTesting: NSViewController? { activeContentController }
-    public var pendingOpenTriggerForTesting: StashHoverTrigger? { pendingOpenTrigger }
-    public var onActiveTriggerChanged: ((StashHoverTrigger?) -> Void)?
+    public var activeTrigger: StashHoverTrigger? { core.activeTrigger }
+    public var activeDirection: StashHoverDirection? { core.activeDirection }
+    public var isPinned: Bool { core.isPinned }
+    public var isPointerInsidePanel: Bool { core.isPointerInsidePanel }
+    public var isModalChildActive: Bool { core.isModalChildActive }
+    public var isPanelVisible: Bool { core.isPanelVisible }
 
-    private var panel: StashHoverFloatingPanel?
-    private var surfaceView: StashHoverSurfaceView?
-    private var activeContentController: NSViewController?
-    private weak var activeAnchorView: NSView?
-    private var activeAlignment: StashHoverHorizontalAlignment = .center
-    private weak var hostWindow: NSWindow?
+    public var panelForTesting: NSPanel? { core.panelForTesting }
+    public var activeContentControllerForTesting: NSViewController? { core.activeContentControllerForTesting }
+    public var pendingOpenTriggerForTesting: StashHoverTrigger? { core.pendingOpenTriggerForTesting }
+    public var onActiveTriggerChanged: ((StashHoverTrigger?) -> Void)? {
+        get { core.onActiveTriggerChanged }
+        set { core.onActiveTriggerChanged = newValue }
+    }
 
-    private var registeredTriggerViews: [WeakViewBox] = []
-    private var hoveredTriggers: Set<StashHoverTrigger> = []
-    private var pendingOpenTrigger: StashHoverTrigger?
-    private var activeAnchorScreenRect: NSRect = .zero
-    private var hoverOpenedUptime: TimeInterval = 0
-    private var openTask: Task<Void, Never>?
-    private var closeTask: Task<Void, Never>?
-    nonisolated(unsafe) private var localEventMonitor: Any?
-    nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
-
-    public init() {}
-
-    deinit {
-        openTask?.cancel()
-        closeTask?.cancel()
-        if let localEventMonitor {
-            NSEvent.removeMonitor(localEventMonitor)
-            self.localEventMonitor = nil
+    public init() {
+        let c = HoverMenuCoordinator<StashHoverTrigger>(preferAbove: true)
+        c.openDelay = 0.08
+        c.closeDelay = 0.22
+        c.clickAfterHoverDebounce = 0.30
+        c.shouldBlockHorizontalSwitch = { active, pinned in
+            pinned && active == .smartClassify
         }
-        let nc = NotificationCenter.default
-        for obs in windowObservers {
-            nc.removeObserver(obs)
+        c.onPrepareController = { controller in
+            if let smartVC = controller as? StashSmartClassifyPopoverController {
+                smartVC.managesKeyEventsExternally = true
+            }
         }
-        windowObservers.removeAll()
+        c.onHandleReturnKey = { controller, isPinned, isPointerInsidePanel in
+            if let smartVC = controller as? StashSmartClassifyPopoverController,
+               (isPinned || isPointerInsidePanel),
+               smartVC.triggerConfirmFromHover() {
+                return true
+            }
+            return false
+        }
+        self.core = c
     }
 
     public func registerTriggerView(_ view: NSView) {
-        if !registeredTriggerViews.contains(where: { $0.view === view }) {
-            registeredTriggerViews.append(WeakViewBox(view: view))
-        }
+        core.registerTriggerView(view)
     }
 
     public func setModalChildActive(_ active: Bool) {
-        isModalChildActive = active
+        core.setModalChildActive(active)
     }
 
     public func pinActivePanel() {
-        guard activeTrigger != nil else { return }
-        isPinned = true
-        closeTask?.cancel()
-        closeTask = nil
+        core.pinActivePanel()
     }
 
     public func handleTriggerHoverChanged(
@@ -1426,67 +915,14 @@ public final class StashHoverCoordinator {
         immediateForTesting: Bool = false,
         contentProvider: @escaping @MainActor () -> NSViewController?
     ) {
-        registerTriggerView(anchor)
-        if isHovered {
-            hoveredTriggers.insert(trigger)
-            closeTask?.cancel()
-            closeTask = nil
-
-            guard canAutoOpenHover(for: anchor) else { return }
-
-            if activeTrigger == trigger {
-                return
-            }
-
-            if activeTrigger != nil {
-                if isPinned && activeTrigger == .smartClassify {
-                    return
-                }
-                // 已有面板展开时横向平滑切换，零延迟切换避免闪烁
-                openTask?.cancel()
-                openTask = nil
-                pendingOpenTrigger = nil
-                if let vc = contentProvider() {
-                    presentContent(vc, for: trigger, anchor: anchor, alignment: alignment, pinned: false, isHoverOpen: true)
-                }
-                return
-            }
-
-            if immediateForTesting || openDelay <= 0 {
-                openTask?.cancel()
-                openTask = nil
-                pendingOpenTrigger = nil
-                if let vc = contentProvider() {
-                    presentContent(vc, for: trigger, anchor: anchor, alignment: alignment, pinned: false, isHoverOpen: true)
-                }
-                return
-            }
-
-            if pendingOpenTrigger == trigger, openTask != nil {
-                return
-            }
-            openTask?.cancel()
-            pendingOpenTrigger = trigger
-            let delayNs = UInt64(max(0.01, openDelay) * 1_000_000_000)
-            openTask = Task { @MainActor [weak self, weak anchor] in
-                try? await Task.sleep(nanoseconds: delayNs)
-                guard !Task.isCancelled, let self, let anchor else { return }
-                guard self.hoveredTriggers.contains(trigger), self.pendingOpenTrigger == trigger else { return }
-                guard self.canAutoOpenHover(for: anchor) else { return }
-                self.pendingOpenTrigger = nil
-                if let vc = contentProvider() {
-                    self.presentContent(vc, for: trigger, anchor: anchor, alignment: alignment, pinned: false, isHoverOpen: true)
-                }
-            }
-        } else {
-            hoveredTriggers.remove(trigger)
-            if pendingOpenTrigger == trigger {
-                openTask?.cancel()
-                openTask = nil
-                pendingOpenTrigger = nil
-            }
-            scheduleCloseIfNeeded()
-        }
+        core.handleTriggerHoverChanged(
+            trigger: trigger,
+            anchor: anchor,
+            alignment: alignment,
+            isHovered: isHovered,
+            immediateForTesting: immediateForTesting,
+            contentProvider: contentProvider
+        )
     }
 
     public func handleTriggerClicked(
@@ -1495,26 +931,12 @@ public final class StashHoverCoordinator {
         alignment: StashHoverHorizontalAlignment = .center,
         contentProvider: @escaping @MainActor () -> NSViewController?
     ) {
-        registerTriggerView(anchor)
-        openTask?.cancel()
-        openTask = nil
-        pendingOpenTrigger = nil
-        closeTask?.cancel()
-        closeTask = nil
-
-        if activeTrigger == trigger {
-            let elapsed = ProcessInfo.processInfo.systemUptime - hoverOpenedUptime
-            if !isPinned && elapsed < clickAfterHoverDebounce {
-                pinActivePanel()
-                return
-            }
-            dismiss()
-            return
-        }
-
-        if let vc = contentProvider() {
-            presentContent(vc, for: trigger, anchor: anchor, alignment: alignment, pinned: true, isHoverOpen: false)
-        }
+        core.handleTriggerClicked(
+            trigger: trigger,
+            anchor: anchor,
+            alignment: alignment,
+            contentProvider: contentProvider
+        )
     }
 
     public func presentContent(
@@ -1525,457 +947,26 @@ public final class StashHoverCoordinator {
         pinned: Bool,
         isHoverOpen: Bool = false
     ) {
-        registerTriggerView(anchor)
-        openTask?.cancel()
-        openTask = nil
-        pendingOpenTrigger = nil
-        closeTask?.cancel()
-        closeTask = nil
-
-        let previousTrigger = activeTrigger
-        activeAnchorView = anchor
-        activeAlignment = alignment
-        activeTrigger = trigger
-        isPinned = pinned
-        if isHoverOpen {
-            hoverOpenedUptime = ProcessInfo.processInfo.systemUptime
-        }
-
-        let p = ensurePanel()
-        let surface = surfaceView!
-        if let smartVC = controller as? StashSmartClassifyPopoverController {
-            smartVC.managesKeyEventsExternally = true
-        }
-        activeContentController?.view.removeFromSuperview()
-        activeContentController = controller
-        _ = controller.view
-        let desiredSize = resolvedContentSize(for: controller)
-
-        let placement = computePlacement(desiredSize: desiredSize, anchor: anchor, alignment: alignment)
-        activeDirection = placement.direction
-        p.appearance = AppState.shared.resolvedTheme.appearance
-        surface.needsDisplay = true
-
-        controller.view.frame = NSRect(origin: .zero, size: placement.frame.size)
-        controller.view.autoresizingMask = [.width, .height]
-        if let resizable = controller as? StashHoverResizableContent {
-            resizable.applyHostedSize(placement.frame.size)
-        }
-        surface.setHostedContentView(controller.view)
-
-        p.setFrame(placement.frame, display: true)
-        p.orderFront(nil)
-        if let hostWin = anchor.window, hostWindow !== hostWin {
-            hostWindow = hostWin
-            installObserversIfNeeded(for: hostWin)
-        }
-        installLocalEventMonitorIfNeeded()
-
-        if previousTrigger != trigger {
-            onActiveTriggerChanged?(trigger)
-        }
+        core.presentContent(
+            controller,
+            for: trigger,
+            anchor: anchor,
+            alignment: alignment,
+            pinned: pinned,
+            isHoverOpen: isHoverOpen
+        )
     }
 
     public func replaceActiveContent(with controller: NSViewController, for trigger: StashHoverTrigger) {
-        guard activeTrigger == trigger, let anchor = activeAnchorView else { return }
-        let pinned = isPinned
-        presentContent(controller, for: trigger, anchor: anchor, alignment: activeAlignment, pinned: pinned, isHoverOpen: !pinned)
+        core.replaceActiveContent(with: controller, for: trigger)
     }
 
     public func applyTheme() {
-        panel?.appearance = AppState.shared.resolvedTheme.appearance
-        surfaceView?.needsDisplay = true
-        (activeContentController as? StashHoverActionMenuController)?.applyTheme()
+        core.applyTheme()
     }
 
     public func dismiss() {
-        openTask?.cancel()
-        openTask = nil
-        pendingOpenTrigger = nil
-        closeTask?.cancel()
-        closeTask = nil
-        isPointerInsidePanel = false
-        isPinned = false
-        isModalChildActive = false
-
-        let hadActive = activeTrigger != nil
-        activeTrigger = nil
-        activeDirection = nil
-        activeAnchorScreenRect = .zero
-        activeAnchorView = nil
-        hostWindow = nil
-        activeContentController?.view.removeFromSuperview()
-        activeContentController = nil
-        panel?.orderOut(nil)
-        removeLocalEventMonitor()
-        removeWindowObservers()
-
-        if hadActive {
-            onActiveTriggerChanged?(nil)
-        }
-    }
-
-    private func resolvedContentSize(for controller: NSViewController) -> NSSize {
-        let pref = controller.preferredContentSize
-        if pref.width > 10, pref.height > 10 {
-            return pref
-        }
-        let bounds = controller.view.bounds.size
-        return NSSize(width: max(220, bounds.width), height: max(80, bounds.height))
-    }
-
-    private func computePlacement(
-        desiredSize: NSSize,
-        anchor: NSView,
-        alignment: StashHoverHorizontalAlignment
-    ) -> StashHoverPanelPlacement {
-        let screenRect = screenRectForView(anchor)
-        activeAnchorScreenRect = screenRect
-        let visibleFrame = (anchor.window?.screen ?? NSScreen.main)?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return StashHoverPanelPlacement.compute(
-            contentSize: desiredSize,
-            anchorScreenRect: screenRect,
-            visibleScreenFrame: visibleFrame,
-            preferAbove: true,
-            horizontalAlignment: alignment
-        )
-    }
-
-    private func screenRectForView(_ view: NSView) -> NSRect {
-        guard let hostWin = view.window else {
-            return NSRect(x: 500, y: 120, width: max(40, view.bounds.width), height: max(24, view.bounds.height))
-        }
-        let inWin = view.convert(view.bounds, to: nil)
-        return hostWin.convertToScreen(inWin)
-    }
-
-    private func ensurePanel() -> StashHoverFloatingPanel {
-        if let panel { return panel }
-        let p = StashHoverFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 260, height: 180),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isFloatingPanel = true
-        p.level = .floating
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = true
-        p.hidesOnDeactivate = false
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-
-        let surface = StashHoverSurfaceView(frame: NSRect(x: 0, y: 0, width: 260, height: 180))
-        surface.onPointerHoverChanged = { [weak self] inside in
-            guard let self else { return }
-            self.isPointerInsidePanel = inside
-            if inside {
-                self.closeTask?.cancel()
-                self.closeTask = nil
-            } else {
-                self.scheduleCloseIfNeeded()
-            }
-        }
-        p.contentView = surface
-        self.panel = p
-        self.surfaceView = surface
-        return p
-    }
-
-    private func scheduleCloseIfNeeded() {
-        guard activeTrigger != nil, !isPinned else { return }
-        closeTask?.cancel()
-        let delayNs = UInt64(max(0.02, closeDelay) * 1_000_000_000)
-        closeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
-            guard !Task.isCancelled, let self else { return }
-            self.evaluateCloseAfterGraceDelay()
-        }
-    }
-
-    private func evaluateCloseAfterGraceDelay() {
-        guard let activeTrigger, !isPinned, !isModalChildActive else { return }
-        if let anchor = activeAnchorView, !(NSApp?.isActive ?? true) {
-            if !canAutoOpenHover(for: anchor) {
-                dismiss()
-                return
-            }
-        }
-        if isPointerInsidePanel { return }
-        if hoveredTriggers.contains(activeTrigger) { return }
-
-        if let panel, let anchor = activeAnchorView {
-            let liveAnchor = screenRectForView(anchor)
-            let panelFrame = panel.frame
-            let mousePt = NSEvent.mouseLocation
-            if panelFrame.insetBy(dx: -2, dy: -2).contains(mousePt)
-                || liveAnchor.insetBy(dx: -2, dy: -2).contains(mousePt) {
-                scheduleCloseIfNeeded()
-                return
-            }
-
-            let minGapY = min(liveAnchor.maxY, panelFrame.maxY) - 2
-            let maxGapY = max(liveAnchor.minY, panelFrame.minY) + 2
-            let minGapX = min(liveAnchor.minX, panelFrame.minX)
-            let maxGapX = max(liveAnchor.maxX, panelFrame.maxX)
-            let corridor = NSRect(x: minGapX, y: minGapY, width: max(0, maxGapX - minGapX), height: max(0, maxGapY - minGapY))
-            if corridor.contains(mousePt) {
-                scheduleCloseIfNeeded()
-                return
-            }
-        }
-
-        dismiss()
-    }
-
-    private func installLocalEventMonitorIfNeeded() {
-        guard localEventMonitor == nil else { return }
-        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self, self.isPanelVisible else { return event }
-            if self.isModalChildActive {
-                return event
-            }
-
-            switch event.type {
-            case .leftMouseDown, .rightMouseDown:
-                if event.window === self.panel {
-                    return event
-                }
-                if let win = event.window, self.isPointInRegisteredTrigger(windowPoint: event.locationInWindow, in: win) {
-                    return event
-                }
-                self.dismiss()
-                return event
-
-            case .keyDown:
-                if event.keyCode == 53 { // Escape
-                    self.dismiss()
-                    return nil
-                }
-                if event.keyCode == 125 { // Down arrow
-                    if let nav = self.activeContentController as? StashHoverKeyboardNavigable {
-                        nav.moveSelection(delta: 1)
-                        return nil
-                    }
-                }
-                if event.keyCode == 126 { // Up arrow
-                    if let nav = self.activeContentController as? StashHoverKeyboardNavigable {
-                        nav.moveSelection(delta: -1)
-                        return nil
-                    }
-                }
-                if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
-                    if let nav = self.activeContentController as? StashHoverKeyboardNavigable {
-                        if nav.activateKeyboardSelection() {
-                            return nil
-                        }
-                    } else if let smartVC = self.activeContentController as? StashSmartClassifyPopoverController {
-                        if (self.isPinned || self.isPointerInsidePanel), smartVC.triggerConfirmFromHover() {
-                            return nil
-                        }
-                    }
-                }
-                return event
-
-            default:
-                return event
-            }
-        }
-    }
-
-    private func removeLocalEventMonitor() {
-        if let localEventMonitor {
-            NSEvent.removeMonitor(localEventMonitor)
-            self.localEventMonitor = nil
-        }
-    }
-
-    private func canAutoOpenHover(for anchor: NSView) -> Bool {
-        if bypassAppActiveCheckForTesting {
-            return true
-        }
-        if NSApp?.isActive ?? true {
-            return true
-        }
-        guard let hostWin = anchor.window,
-              hostWin.isVisible,
-              !hostWin.isMiniaturized,
-              hostWin.alphaValue > 0.05 else {
-            return false
-        }
-        if let checker = inactiveWindowTopmostCheckerForTesting {
-            return checker(hostWin)
-        }
-        let topWinNum = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
-        if topWinNum == hostWin.windowNumber {
-            return true
-        }
-        if let panel, topWinNum == panel.windowNumber {
-            return true
-        }
-        return false
-    }
-
-    private func installObserversIfNeeded(for window: NSWindow) {
-        removeWindowObservers()
-        let nc = NotificationCenter.default
-        let names: [Notification.Name] = [
-            NSWindow.didMoveNotification,
-            NSWindow.didResizeNotification,
-            NSWindow.didResignKeyNotification,
-            NSWindow.willMiniaturizeNotification,
-            NSWindow.willCloseNotification,
-            NSApplication.didResignActiveNotification,
-        ]
-        for name in names {
-            let sender: Any? = (name == NSApplication.didResignActiveNotification) ? NSApp : window
-            let obs = nc.addObserver(forName: name, object: sender, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if self.isModalChildActive && name == NSWindow.didResignKeyNotification {
-                        return
-                    }
-                    if name == NSApplication.didResignActiveNotification {
-                        if let hostWin = self.hostWindow,
-                           !self.isPinned,
-                           let anchor = self.activeAnchorView ?? hostWin.contentView,
-                           self.canAutoOpenHover(for: anchor) {
-                            let mousePt = NSEvent.mouseLocation
-                            if self.panel?.frame.insetBy(dx: -2, dy: -2).contains(mousePt) == true
-                                || self.activeAnchorScreenRect.insetBy(dx: -2, dy: -2).contains(mousePt) {
-                                return
-                            }
-                        }
-                    }
-                    self.dismiss()
-                }
-            }
-            windowObservers.append(obs)
-        }
-    }
-
-    private func removeWindowObservers() {
-        let nc = NotificationCenter.default
-        for obs in windowObservers {
-            nc.removeObserver(obs)
-        }
-        windowObservers.removeAll()
-    }
-
-    private func isPointInRegisteredTrigger(windowPoint: NSPoint, in window: NSWindow) -> Bool {
-        registeredTriggerViews.removeAll { $0.view == nil }
-        for box in registeredTriggerViews {
-            guard let view = box.view, view.window === window, !view.isHidden else { continue }
-            let localPt = view.convert(windowPoint, from: nil)
-            if view.bounds.contains(localPt) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private final class WeakViewBox {
-        weak var view: NSView?
-        init(view: NSView) { self.view = view }
-    }
-}
-
-// MARK: - 悬浮卡片窗口与表面视图
-
-@MainActor
-private final class StashHoverFloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-}
-
-@MainActor
-private final class StashHoverSurfaceView: NSView {
-
-    var onPointerHoverChanged: ((Bool) -> Void)?
-    private var isPointerInside = false
-    private let rimOverlay = StashHoverRimOverlayView(frame: .zero)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = DesignTokens.radiusCard
-        layer?.masksToBounds = true
-        rimOverlay.wantsLayer = true
-        rimOverlay.autoresizingMask = [.width, .height]
-        addSubview(rimOverlay)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func setHostedContentView(_ view: NSView) {
-        view.frame = bounds
-        view.autoresizingMask = [.width, .height]
-        addSubview(view, positioned: .below, relativeTo: rimOverlay)
-        rimOverlay.frame = bounds
-        rimOverlay.needsDisplay = true
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isPointerInside = true
-        onPointerHoverChanged?(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isPointerInside = false
-        onPointerHoverChanged?(false)
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil && isPointerInside {
-            isPointerInside = false
-            onPointerHoverChanged?(false)
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let radius = DesignTokens.radiusCard
-        let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-        theme.surfaceRaised.setFill()
-        path.fill()
-    }
-}
-
-@MainActor
-private final class StashHoverRimOverlayView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let radius = DesignTokens.radiusCard
-        let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let outerPath = NSBezierPath(roundedRect: outerRect, xRadius: radius, yRadius: radius)
-        outerPath.lineWidth = DesignTokens.strokeHairline
-        theme.sheetOuterStroke.setStroke()
-        outerPath.stroke()
-
-        if theme.isDark {
-            let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
-            let innerPath = NSBezierPath(roundedRect: innerRect, xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
-            innerPath.lineWidth = 1.0
-            theme.sheetInnerStroke.setStroke()
-            innerPath.stroke()
-        }
+        core.dismiss()
     }
 }
 

@@ -1196,6 +1196,7 @@ public final class SidebarNode: Identifiable {
     public var isOnline: Bool?
     public var supportsTailscaleSSH: Bool
     public var isLocalMachine: Bool
+    public var isHiddenItem: Bool
 
     public init(
         id: String,
@@ -1220,7 +1221,8 @@ public final class SidebarNode: Identifiable {
         tailscaleNodeID: String? = nil,
         isOnline: Bool? = nil,
         supportsTailscaleSSH: Bool = false,
-        isLocalMachine: Bool = false
+        isLocalMachine: Bool = false,
+        isHiddenItem: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -1245,9 +1247,47 @@ public final class SidebarNode: Identifiable {
         self.isOnline = isOnline
         self.supportsTailscaleSSH = supportsTailscaleSSH
         self.isLocalMachine = isLocalMachine
+        self.isHiddenItem = isHiddenItem
     }
 
     public var isSelectable: Bool { kind != .section }
+
+    /// 远程服务器与 Tailscale 节点采用两行堆叠布局（名称在上、IP/地址在下），节省侧栏横向空间。
+    public var usesStackedSubtitleLayout: Bool {
+        switch kind {
+        case .server, .sshConfigHost, .tailscaleNode, .tailscaleStatus:
+            return !(subtitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        default:
+            return false
+        }
+    }
+
+    public var hideableItemKey: String? {
+        switch kind {
+        case .server:
+            return serverID.map(Self.serverHideKey(id:))
+        case .sshConfigHost:
+            return sshConfigAlias.map(Self.sshConfigHideKey(alias:))
+        case .tailscaleNode:
+            return tailscaleNodeID.map(Self.tailscaleHideKey(nodeID:))
+        case .cloudAccount:
+            return cloudAccountID.map(Self.cloudAccountHideKey(id:))
+        case .cloud:
+            return path.map(Self.cloudPathHideKey(path:))
+        case .volume:
+            guard let vol = volumeInfo, !vol.isStartupDisk else { return nil }
+            return Self.volumeHideKey(locationKey: vol.locationKey)
+        default:
+            return nil
+        }
+    }
+
+    public static func serverHideKey(id: UUID) -> String { "server:\(id.uuidString.lowercased())" }
+    public static func sshConfigHideKey(alias: String) -> String { "sshcfg:\(alias.lowercased())" }
+    public static func tailscaleHideKey(nodeID: String) -> String { "tailscale:\(nodeID.lowercased())" }
+    public static func cloudAccountHideKey(id: UUID) -> String { "cloud-acc:\(id.uuidString.lowercased())" }
+    public static func cloudPathHideKey(path: String) -> String { "cloud:\(path)" }
+    public static func volumeHideKey(locationKey: String) -> String { "vol:\(locationKey)" }
 }
 
 // MARK: - 窗格与标签页状态

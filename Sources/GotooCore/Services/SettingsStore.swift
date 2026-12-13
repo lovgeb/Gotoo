@@ -247,6 +247,8 @@ public struct UserSettings: Codable, Sendable {
     public var showCloudLocations: Bool = true
     public var showVolumesSection: Bool = true
     public var showRemoteLocations: Bool = true
+    public var hiddenSidebarItemIDs: [String] = []
+    public var showHiddenSidebarItems: Bool = false
     public var visibleListColumns: [String] = ["name", "size", "kind", "date"]
     public var autoCloseListColumns: Bool = true
 
@@ -264,6 +266,7 @@ public struct UserSettings: Codable, Sendable {
     public var stashAutoHideSeconds: Int = 5
     public var stashAutoExpireMinutes: Int = 30
     public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
+    public var hoverBarMenusEnabled: Bool = true
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()
 
@@ -281,12 +284,14 @@ public struct UserSettings: Codable, Sendable {
         case bookmarks, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
+        case hiddenSidebarItemIDs, showHiddenSidebarItems
         case visibleListColumns, autoCloseListColumns
         case newFileTemplates, customEditorApp, quickLaunchItems
         case fileColoringEnabled, fileColoringIgnoreSelected, fileColorRules
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
+        case hoverBarMenusEnabled
         case pluginSystem, notifications
     }
 
@@ -384,6 +389,8 @@ public struct UserSettings: Codable, Sendable {
         showCloudLocations = try c.decodeIfPresent(Bool.self, forKey: .showCloudLocations) ?? true
         showVolumesSection = try c.decodeIfPresent(Bool.self, forKey: .showVolumesSection) ?? true
         showRemoteLocations = try c.decodeIfPresent(Bool.self, forKey: .showRemoteLocations) ?? true
+        hiddenSidebarItemIDs = try c.decodeIfPresent([String].self, forKey: .hiddenSidebarItemIDs) ?? []
+        showHiddenSidebarItems = try c.decodeIfPresent(Bool.self, forKey: .showHiddenSidebarItems) ?? false
         let decodedColumns = try c.decodeIfPresent([String].self, forKey: .visibleListColumns) ?? ["name", "size", "kind", "date"]
         visibleListColumns = decodedColumns.isEmpty ? ["name", "size", "kind", "date"] : decodedColumns
         autoCloseListColumns = try c.decodeIfPresent(Bool.self, forKey: .autoCloseListColumns) ?? true
@@ -403,6 +410,7 @@ public struct UserSettings: Codable, Sendable {
         let decodedExpireMin = try c.decodeIfPresent(Int.self, forKey: .stashAutoExpireMinutes) ?? 30
         stashAutoExpireMinutes = max(0, min(1440, decodedExpireMin))
         stashSmartClassifyScope = try c.decodeIfPresent(StashClassifyScope.self, forKey: .stashSmartClassifyScope) ?? .systemFolders
+        hoverBarMenusEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverBarMenusEnabled) ?? true
         pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
     }

@@ -1,7 +1,7 @@
 import AppKit
 import GotooAI
 
-/// 克制的单行 Living Folder Brief 摘要条：嵌入浏览器顶部，惰性显示目录构成与重复提示。
+/// 克制的单行 Living Folder Brief 摘要条：嵌入浏览器底部，惰性显示目录构成与重复提示。
 @MainActor
 public final class FolderBriefBarView: NSView {
 
@@ -23,7 +23,7 @@ public final class FolderBriefBarView: NSView {
     private let organizeBtn = GotooPillButton(title: "AI 整理", style: .ghost)
     private let dedupeBtn = GotooPillButton(title: "去重", style: .ghost)
     private let closeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "收起")
-    private let bottomHairline = HairlineView(frame: .zero)
+    private let topHairline = HairlineView(frame: .zero)
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -58,7 +58,7 @@ public final class FolderBriefBarView: NSView {
         closeBtn.symbolPointSize = 9.5
         closeBtn.horizontalPadding = 4
 
-        for v: NSView in [iconView, summaryLabel, organizeBtn, dedupeBtn, closeBtn, bottomHairline] {
+        for v: NSView in [iconView, summaryLabel, organizeBtn, dedupeBtn, closeBtn, topHairline] {
             addSubview(v)
         }
         applyTheme()
@@ -78,7 +78,7 @@ public final class FolderBriefBarView: NSView {
         let h = bounds.height
         let w = bounds.width
         let left = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        bottomHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
+        topHairline.frame = NSRect(x: 0, y: max(0, h - 0.5), width: w, height: 0.5)
         iconView.frame = NSRect(x: left, y: 0, width: 14, height: h)
         let btnY = round(((h - 20) / 2) * 2) / 2
         closeBtn.frame = NSRect(x: w - 30, y: btnY, width: 20, height: 20)
@@ -111,7 +111,7 @@ public final class FolderBriefBarView: NSView {
         closeBtn.needsDisplay = true
         organizeBtn.needsDisplay = true
         dedupeBtn.needsDisplay = true
-        bottomHairline.lineColor = theme.hairline
+        topHairline.lineColor = theme.hairline
         needsDisplay = true
     }
 

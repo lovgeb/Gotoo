@@ -104,6 +104,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
     private var lastForegroundResyncAt: Date = .distantPast
+    private var folderBriefGeneration: UInt64 = 0
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
 
     public init() {
@@ -326,6 +327,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
         stashSmartClassifyRequestGeneration += 1
+        toolbarView.dismissHoverMenus()
+        statusBar.dismissHoverMenus()
+        workspacePopover?.closePopover()
         stashShelf.dismissAllHoverPanels()
     }
 
@@ -861,19 +865,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.toggleSidebarOptimalWidth()
         }
         workspaceSwitcher.onClick = { [weak self] in
-            self?.toggleWorkspacePopover()
+            self?.handleWorkspaceSwitcherClicked()
         }
+        workspaceSwitcher.onHoverChanged = { [weak self] hovered in
+            guard let self, self.state.settings.hoverBarMenusEnabled else { return }
+            let pop = self.ensureWorkspacePopover()
+            pop.handleAnchorHoverChanged(isHovered: hovered, from: self.workspaceSwitcher)
+        }
+        syncHoverBarMenusEnabled()
         toolbarView.onBack = { [weak self] in self?.goBack() }
         toolbarView.onForward = { [weak self] in self?.goForward() }
         toolbarView.onUp = { [weak self] in self?.goUp() }
-        toolbarView.onNavigate = { [weak self] url in self?.navigate(to: url) }
-        toolbarView.onSelectCloudFolder = { [weak self] accountID, folderID in
-            self?.navigateToCloudFolder(accountID: accountID, folderID: folderID)
-        }
-        toolbarView.onDropURLsToDirectory = { [weak self] urls, dest, isCopy in
-            guard let self, let pid = self.state.activePane?.id else { return }
-            self.handleDrop(urls: urls, to: dest, forceCopy: isCopy, paneID: pid)
-        }
         toolbarView.onViewModeChanged = { [weak self] mode in self?.setViewMode(mode) }
         toolbarView.onSortChanged = { [weak self] key in self?.sortBy(key) }
         toolbarView.onSortDirectionChanged = { [weak self] asc in self?.setSortAscending(asc) }
@@ -1145,12 +1147,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
         workspaceGrid.paneActionProxy = paneProxy
 
-        previewPanel.onOpenEntry = { [weak self] entry in
-            guard let self, let pid = self.state.activePane?.id else { return }
-            self.openEntry(entry, inPane: pid)
-        }
-        previewPanel.onQuickLook = { [weak self] in self?.toggleQuickLookPanel() }
-        previewPanel.onShowInfo = { [weak self] entry in self?.showInfoDialog(for: entry) }
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
         previewPanel.onSetTag = { [weak self] entries, tag in self?.applyTag(tag, to: entries) }
         previewPanel.onBatchRename = { [weak self] entries in self?.showBatchRename(entries: entries) }
@@ -1258,7 +1254,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.loadSmartClassifyHoverController(anchoredTo: anchor, pinned: pinned, onReady: onReady)
         }
 
-        statusBar.onToggleHidden = { [weak self] in self?.state.toggleShowHiddenFiles() }
+        statusBar.onOrganizeFolder = { [weak self] in self?.promptAIOrganizeActiveFolder() }
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
 
         palette.onCommand = { [weak self] cmd in self?.executePaletteCommand(cmd) }
@@ -1360,6 +1356,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.terminalPanel.refreshShortcutTooltips()
             self.stashShelf.refreshShortcutTooltips()
             self.sidebarView.refreshShortcutTooltips()
+            self.workspaceGrid.refreshShortcutTooltips()
             self.syncSidebarZoomButton()
             self.syncWorkspace()
         })
@@ -1367,6 +1364,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.stashShelf.setAutoStashEnabled(self.state.settings.autoStashNewItems)
             self.syncAutoStashService()
+        })
+        observerIDs.append(state.observe(.interactionSettings) { [weak self] in
+            self?.syncHoverBarMenusEnabled()
         })
         observerIDs.append(state.observe(.sidebar, fireImmediately: true) { [weak self] in
             guard let self else { return }
@@ -1684,19 +1684,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func refreshFolderBriefForVisiblePanes(tab: WindowTab) {
-        guard state.settings.ai.showFolderBrief else { return }
-        for pane in tab.panes.prefix(tab.layout.paneCount)
-        where !pane.isSearching && pane.activeServerID == nil && pane.activeCloudAccountID == nil && pane.currentURL.isFileURL {
-            let pid = pane.id
-            let dir = pane.currentURL
-            let urls = pane.entries.map(\.url)
-            Task { [weak self] in
-                guard let self else { return }
-                let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
-                await MainActor.run {
-                    guard self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.path == dir.path else { return }
-                    self.workspaceGrid.paneView(for: pid)?.browserView.updateFolderBrief(brief)
-                }
+        folderBriefGeneration &+= 1
+        let gen = folderBriefGeneration
+        guard state.settings.ai.showFolderBrief,
+              let pane = tab.activePane,
+              !pane.isSearching,
+              pane.activeServerID == nil,
+              pane.activeCloudAccountID == nil,
+              pane.currentURL.isFileURL,
+              !pane.entries.isEmpty else {
+            statusBar.updateFolderBrief(nil)
+            return
+        }
+        let pid = pane.id
+        let dir = pane.currentURL
+        let urls = pane.entries.map(\.url)
+        Task { [weak self] in
+            guard let self else { return }
+            let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
+            await MainActor.run {
+                guard self.folderBriefGeneration == gen,
+                      let active = self.state.activePane,
+                      active.id == pid,
+                      active.currentURL.path == dir.path else { return }
+                self.statusBar.updateFolderBrief(brief)
             }
         }
     }
@@ -2888,7 +2899,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 搜索
 
     public func focusSearchField() { toolbarView.focusSearch() }
-    public func focusPathEditor() { toolbarView.focusPathEditor() }
+    public func focusPathEditor() {
+        workspaceGrid.activePaneView(for: state.activeTab)?.beginPathEditing()
+    }
 
     public func performSearch(query: String, scope: SearchScope) {
         guard let pane = state.activePane else { return }
@@ -5236,6 +5249,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 terminalPanel.openHistorySearch()
             case "refreshTailscale": refreshTailscaleServers()
+            case "toggleRemoteSidebarSection":
+                let visible = state.toggleSidebarSection(.remoteServers)
+                state.setStatus("\(visible ? "已显示" : "已隐藏")侧栏「远程服务器」分组", severity: .info)
+            case "toggleTailscaleSidebarSection":
+                let visible = state.toggleSidebarSection(.tailscale)
+                state.setStatus("\(visible ? "已显示" : "已隐藏")侧栏「Tailscale」分组", severity: .info)
+            case "toggleShowHiddenSidebarItems":
+                state.toggleShowHiddenSidebarItems()
+            case "unhideAllSidebarItems":
+                state.unhideAllSidebarItems()
             case "toggleRightTerminal": toggleRightTerminal()
             case "openExternalTerminal": openExternalTerminal()
             case "openEditor": openActiveOrSelectionInEditor()
@@ -5472,6 +5495,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             preferencesWindow = ctrl
         }
+        preferencesDockedToMainWindow = true
+        positionDockedWindow(preferencesWindow?.window)
+        preferencesWindow?.applyTheme()
         if let page {
             if let scrollToSection {
                 preferencesWindow?.showPage(page, scrollToSection: scrollToSection)
@@ -5479,9 +5505,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 preferencesWindow?.selectPage(page)
             }
         }
-        preferencesDockedToMainWindow = true
-        positionDockedWindow(preferencesWindow?.window)
-        preferencesWindow?.applyTheme()
         preferencesWindow?.showWindow(nil)
         preferencesWindow?.window?.makeKeyAndOrderFront(nil)
     }
@@ -6219,43 +6242,65 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspacePopover?.reloadData()
     }
 
-    private func toggleWorkspacePopover() {
-        let pop: WorkspacePopoverController
-        if let existing = workspacePopover {
-            pop = existing
-        } else {
-            pop = WorkspacePopoverController()
-            pop.onActivateWorkspace = { [weak self] id in
-                self?.activateWorkspace(id: id)
-            }
-            pop.onSaveNewWorkspace = { [weak self] name, iconName in
-                self?.saveCurrentWorkspace(name: name, iconName: iconName)
-            }
-            pop.onUpdateActiveWorkspace = { [weak self] in
-                self?.updateActiveWorkspace()
-            }
-            pop.onRestoreChanges = { [weak self] in
-                self?.restoreWorkspaceChanges()
-            }
-            pop.onRenameWorkspace = { [weak self] id, name, iconName in
-                self?.state.renameWorkspace(id: id, name: name, iconName: iconName)
-                self?.syncWorkspaceSwitcher()
-            }
-            pop.onDeleteWorkspace = { [weak self] id in
-                self?.state.deleteWorkspace(id: id)
-                self?.syncWorkspaceSwitcher()
-            }
-            pop.onLayoutSummaryRequested = { [weak self] in
-                self?.currentLayoutSummaryText() ?? ""
-            }
-            pop.onChangeSummaryRequested = { [weak self] in
-                self?.currentWorkspaceChangeSummary() ?? WorkspaceChangeSummary()
-            }
-            pop.onPopoverClosed = { [weak self] in
-                self?.workspaceSwitcher.isPopoverOpen = false
-            }
-            workspacePopover = pop
+    private func syncHoverBarMenusEnabled() {
+        let enabled = state.settings.hoverBarMenusEnabled
+        toolbarView.hoverMenusEnabled = enabled
+        statusBar.hoverMenusEnabled = enabled
+        workspaceSwitcher.suppressesHoverTooltip = enabled
+        if !enabled {
+            workspacePopover?.closePopover()
         }
+    }
+
+    private func ensureWorkspacePopover() -> WorkspacePopoverController {
+        if let existing = workspacePopover {
+            return existing
+        }
+        let pop = WorkspacePopoverController()
+        pop.onActivateWorkspace = { [weak self] id in
+            self?.activateWorkspace(id: id)
+        }
+        pop.onSaveNewWorkspace = { [weak self] name, iconName in
+            self?.saveCurrentWorkspace(name: name, iconName: iconName)
+        }
+        pop.onUpdateActiveWorkspace = { [weak self] in
+            self?.updateActiveWorkspace()
+        }
+        pop.onRestoreChanges = { [weak self] in
+            self?.restoreWorkspaceChanges()
+        }
+        pop.onRenameWorkspace = { [weak self] id, name, iconName in
+            self?.state.renameWorkspace(id: id, name: name, iconName: iconName)
+            self?.syncWorkspaceSwitcher()
+        }
+        pop.onDeleteWorkspace = { [weak self] id in
+            self?.state.deleteWorkspace(id: id)
+            self?.syncWorkspaceSwitcher()
+        }
+        pop.onLayoutSummaryRequested = { [weak self] in
+            self?.currentLayoutSummaryText() ?? ""
+        }
+        pop.onChangeSummaryRequested = { [weak self] in
+            self?.currentWorkspaceChangeSummary() ?? WorkspaceChangeSummary()
+        }
+        pop.onPopoverOpened = { [weak self] in
+            self?.workspaceSwitcher.isPopoverOpen = true
+        }
+        pop.onPopoverClosed = { [weak self] in
+            self?.workspaceSwitcher.isPopoverOpen = false
+        }
+        workspacePopover = pop
+        return pop
+    }
+
+    private func handleWorkspaceSwitcherClicked() {
+        let pop = ensureWorkspacePopover()
+        pop.handleAnchorClicked(from: workspaceSwitcher)
+        workspaceSwitcher.isPopoverOpen = pop.isShown
+    }
+
+    private func toggleWorkspacePopover() {
+        let pop = ensureWorkspacePopover()
         if pop.isShown {
             pop.closePopover()
             workspaceSwitcher.isPopoverOpen = false
@@ -6266,7 +6311,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         workspaceSwitcher.isPopoverOpen = true
-        pop.present(from: workspaceSwitcher)
+        pop.present(from: workspaceSwitcher, stealFocus: true)
     }
 
     public func promptSaveTabGroup() {

@@ -285,7 +285,7 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .goUtilities, title: "实用工具", category: "导航", defaultBinding: KeyBinding(key: "u", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .goComputer, title: "电脑 (根目录)", category: "导航", defaultBinding: KeyBinding(key: "c", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .refresh, title: "刷新", category: "导航", defaultBinding: KeyBinding(key: "r", modifiers: [.command])),
-        ShortcutDescriptor(action: .focusPath, title: "前往路径", category: "导航", defaultBinding: KeyBinding(key: "g", modifiers: [.command, .shift])),
+        ShortcutDescriptor(action: .focusPath, title: "编辑路径", category: "导航", defaultBinding: KeyBinding(key: "l", modifiers: [.command])),
         ShortcutDescriptor(action: .connectServer, title: "连接服务器", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .connectCloudDrive, title: "连接云盘…", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .option, .shift])),
         ShortcutDescriptor(action: .commandPalette, title: "命令面板 (Omnibar)", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command])),

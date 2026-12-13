@@ -341,4 +341,584 @@ struct RemoteAndTailscaleTests {
         #expect(ctrl.lastValidationError == nil)
         #expect(ctrl.statusLabel.stringValue.contains("本机"))
     }
+
+    @Test("SSHConfigParser tracks sourceFilePath and excludes Colima/Lima local VM loopback hosts while keeping SSH tunnels")
+    func sshConfigLocalManagedVMExclusion() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sshcfg-vm-\(UUID().uuidString)", isDirectory: true)
+        let colimaDir = dir.appendingPathComponent(".colima", isDirectory: true)
+        let sshDir = dir.appendingPathComponent(".ssh", isDirectory: true)
+        try FileManager.default.createDirectory(at: colimaDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sshDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let colimaCfg = colimaDir.appendingPathComponent("ssh_config")
+        try """
+        Host colima
+          Hostname 127.0.0.1
+          Port 49342
+          User henri
+          IdentityFile /Users/henri/.colima/_lima/_config/user
+        """.write(to: colimaCfg, atomically: true, encoding: .utf8)
+
+        let mainCfg = sshDir.appendingPathComponent("config")
+        try """
+        Include \(colimaCfg.path)
+
+        Host studio
+          HostName henris-studio.tail2f2fd0.ts.net
+          User henri
+
+        Host dev-tunnel
+          HostName 127.0.0.1
+          Port 2222
+          User dev
+
+        Host local-self
+          HostName 127.0.0.1
+          Port 22
+          User henri
+        """.write(to: mainCfg, atomically: true, encoding: .utf8)
+
+        let parsed = SSHConfigParser.loadUserSSHConfig(sshDirectory: sshDir)
+        let byAlias = Dictionary(uniqueKeysWithValues: parsed.map { ($0.alias, $0) })
+
+        let colima = try #require(byAlias["colima"])
+        #expect(colima.sourceFilePath == colimaCfg.standardizedFileURL.path)
+        #expect(colima.isLocalManagedVM == true)
+
+        let tunnel = try #require(byAlias["dev-tunnel"])
+        #expect(tunnel.sourceFilePath == mainCfg.standardizedFileURL.path)
+        #expect(tunnel.isLocalManagedVM == false)
+
+        let studio = try #require(byAlias["studio"])
+        #expect(studio.isLocalManagedVM == false)
+
+        let identity = LocalMachineIdentitySnapshot(
+            hostNames: ["localhost", "henri3mbp", "henri3mbp.local"],
+            localDNSLabel: "henri3mbp",
+            interfaceIPs: ["127.0.0.1", "::1", "192.168.1.8"]
+        )
+        #expect(identity.shouldExcludeFromRemoteDiscovery(sshConfigHost: colima) == true)
+        #expect(identity.shouldExcludeFromRemoteDiscovery(sshConfigHost: byAlias["local-self"]!) == true)
+        #expect(identity.shouldExcludeFromRemoteDiscovery(sshConfigHost: tunnel) == false)
+        #expect(identity.shouldExcludeFromRemoteDiscovery(sshConfigHost: studio) == false)
+    }
+
+    @MainActor
+    @Test("AppState.rebuildSidebarNodes hides local SSH/Tailscale entries and toggles sec-srv & sec-tailscale visibility")
+    func sidebarExcludesLocalAndTogglesVisibility() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-sidebar-remote-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState(
+            settingsURL: dir.appendingPathComponent("settings.json"),
+            initialSettings: UserSettings(),
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+
+        let localLabel = LocalHostIdentity.current().localDNSLabel
+        let effectiveLabel = localLabel.isEmpty ? "macbook" : localLabel
+
+        let selfNode = TailscaleNode(
+            id: "self-1",
+            hostName: effectiveLabel,
+            dnsName: "\(effectiveLabel).tail2f2fd0.ts.net",
+            ipv4: "100.118.55.110",
+            ipv6: nil,
+            os: "macOS",
+            isOnline: true,
+            isActive: true,
+            isExitNode: false,
+            supportsTailscaleSSH: false,
+            tags: [],
+            lastSeen: nil
+        )
+        let colocatedPeer = TailscaleNode(
+            id: "peer-colocated",
+            hostName: "\(effectiveLabel)-rex",
+            dnsName: "\(effectiveLabel)-rex.tail2f2fd0.ts.net",
+            ipv4: "100.106.170.50",
+            ipv6: nil,
+            os: "macOS",
+            isOnline: true,
+            isActive: false,
+            isExitNode: false,
+            supportsTailscaleSSH: false,
+            tags: [],
+            lastSeen: nil,
+            curAddr: nil
+        )
+        let remotePeer = TailscaleNode(
+            id: "peer-remote",
+            hostName: "Henri's Studio",
+            dnsName: "henris-studio.tail2f2fd0.ts.net",
+            ipv4: "100.114.12.67",
+            ipv6: nil,
+            os: "macOS",
+            isOnline: true,
+            isActive: true,
+            isExitNode: false,
+            supportsTailscaleSSH: true,
+            tags: [],
+            lastSeen: nil,
+            curAddr: "183.23.108.105:28856"
+        )
+
+        let sshHosts: [SSHConfigHostEntry] = [
+            SSHConfigHostEntry(
+                alias: "colima",
+                hostName: "127.0.0.1",
+                user: "henri",
+                port: 49342,
+                identityFile: "/Users/henri/.colima/_lima/_config/user",
+                sourceFilePath: "/Users/henri/.colima/ssh_config"
+            ),
+            SSHConfigHostEntry(
+                alias: "local-box",
+                hostName: "127.0.0.1",
+                user: "henri",
+                port: 22
+            ),
+            SSHConfigHostEntry(
+                alias: "dev-tunnel",
+                hostName: "127.0.0.1",
+                user: "dev",
+                port: 2222
+            ),
+            SSHConfigHostEntry(
+                alias: "studio",
+                hostName: "henris-studio.tail2f2fd0.ts.net",
+                user: "henri",
+                port: 22
+            ),
+        ]
+
+        let snapshotWithRemote = TailscaleStatusSnapshot(
+            state: .running,
+            source: .systemCLI,
+            cliPath: "/usr/local/bin/tailscale",
+            tailnetName: "tail2f2fd0.ts.net",
+            magicDNSSuffix: "tail2f2fd0.ts.net",
+            selfNode: selfNode,
+            peers: [selfNode, colocatedPeer, remotePeer]
+        )
+        state.setRemoteDiscoveryForTesting(tailscale: snapshotWithRemote, sshConfigHosts: sshHosts)
+
+        let srvSection = try #require(state.sidebarNodes.first(where: { $0.id == "sec-srv" }))
+        let srvTitles = Set(srvSection.children.map(\.title))
+        #expect(!srvTitles.contains("colima"))
+        #expect(!srvTitles.contains("local-box"))
+        #expect(srvTitles.contains("dev-tunnel"))
+        #expect(srvTitles.contains("studio"))
+
+        let tsSection = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" }))
+        #expect(tsSection.children.map(\.title) == ["Henri's Studio"])
+
+        // When only local/colocated Tailscale nodes exist, show placeholder instead of local entries
+        let snapshotLocalOnly = TailscaleStatusSnapshot(
+            state: .running,
+            source: .systemCLI,
+            cliPath: "/usr/local/bin/tailscale",
+            tailnetName: "tail2f2fd0.ts.net",
+            magicDNSSuffix: "tail2f2fd0.ts.net",
+            selfNode: selfNode,
+            peers: [selfNode, colocatedPeer]
+        )
+        state.setRemoteDiscoveryForTesting(tailscale: snapshotLocalOnly, sshConfigHosts: sshHosts)
+        let tsEmptySection = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" }))
+        #expect(tsEmptySection.children.count == 1)
+        #expect(tsEmptySection.children.first?.kind == .tailscaleStatus)
+        #expect(tsEmptySection.children.first?.title == "暂无其他 Tailscale 设备")
+
+        // Hide and restore sec-srv and sec-tailscale via API
+        #expect(state.toggleSidebarSection(.remoteServers) == false)
+        #expect(!state.sidebarNodes.contains(where: { $0.id == "sec-srv" }))
+        state.setSidebarSectionVisible(.tailscale, visible: false)
+        #expect(!state.sidebarNodes.contains(where: { $0.id == "sec-tailscale" }))
+
+        state.setSidebarSectionVisible(.remoteServers, visible: true)
+        state.setSidebarSectionVisible(.tailscale, visible: true)
+        #expect(state.sidebarNodes.contains(where: { $0.id == "sec-srv" }))
+        #expect(state.sidebarNodes.contains(where: { $0.id == "sec-tailscale" }))
+    }
+
+    @MainActor
+    @Test("SidebarView right-click on headers, child items, and blank space offers hide/toggle actions and Preferences places switches above the fold")
+    func sidebarContextMenusAndPreferencesToggles() throws {
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 220, height: 900))
+        let menu = NSMenu()
+
+        // 1. Remote Servers section header & child item menus
+        let srvSection = SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器")
+        sidebar.populateContextMenu(menu, for: srvSection)
+        let srvTitles = menu.items.map(\.title)
+        #expect(srvTitles.contains("连接服务器…"))
+        #expect(srvTitles.contains("隐藏「远程服务器」分组"))
+        let connectSrvItem = menu.items.first(where: { $0.title == "连接服务器…" })
+        #expect(connectSrvItem?.keyEquivalent.isEmpty == false)
+        let sectionsSub = menu.items.first(where: { $0.title == "侧栏分组" })?.submenu
+        #expect(sectionsSub?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["云端存储", "磁盘卷", "远程服务器", "Tailscale", "显示隐藏项"])
+
+        let sshChild = SidebarNode(id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", sshConfigAlias: "studio")
+        sidebar.populateContextMenu(menu, for: sshChild)
+        #expect(menu.items.map(\.title).contains("隐藏「远程服务器」分组"))
+        #expect(menu.items.map(\.title).contains("侧栏分组"))
+
+        let serverChild = SidebarNode(id: "srv-demo", kind: .server, title: "Demo", serverID: UUID())
+        sidebar.populateContextMenu(menu, for: serverChild)
+        #expect(menu.items.map(\.title).contains("隐藏「远程服务器」分组"))
+        #expect(menu.items.map(\.title).contains("侧栏分组"))
+
+        // 2. Tailscale section header, child node, and status placeholder menus
+        let tsSection = SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale")
+        sidebar.populateContextMenu(menu, for: tsSection)
+        let tsTitles = menu.items.map(\.title)
+        #expect(tsTitles.contains("Tailscale 设置…"))
+        #expect(tsTitles.contains("隐藏「Tailscale」分组"))
+        #expect(tsTitles.contains("侧栏分组"))
+
+        let tsChild = SidebarNode(id: "ts-peer-1", kind: .tailscaleNode, title: "Studio", tailscaleNodeID: "peer-1", isOnline: true)
+        sidebar.populateContextMenu(menu, for: tsChild)
+        #expect(menu.items.map(\.title).contains("隐藏「Tailscale」分组"))
+        #expect(menu.items.map(\.title).contains("侧栏分组"))
+
+        let tsStatusNode = SidebarNode(id: "ts-status", kind: .tailscaleStatus, title: "未登录")
+        sidebar.populateContextMenu(menu, for: tsStatusNode)
+        #expect(menu.items.map(\.title).contains("隐藏「Tailscale」分组"))
+        #expect(menu.items.map(\.title).contains("侧栏分组"))
+
+        // 3. Blank-area menu allows restoring hidden sections
+        sidebar.populateContextMenu(menu, for: nil)
+        #expect(menu.items.map(\.title).contains("侧栏分组"))
+
+        // 4. Real NSWindow + NSEvent menu(for:) hit-test path on section headers & child rows
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 900),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentView?.addSubview(sidebar)
+        let remotePeer = TailscaleNode(
+            id: "peer-win-test",
+            hostName: "Studio",
+            dnsName: "studio.tail2f2fd0.ts.net",
+            ipv4: "100.114.12.67",
+            ipv6: nil,
+            os: "macOS",
+            isOnline: true,
+            isActive: true,
+            isExitNode: false,
+            supportsTailscaleSSH: true,
+            tags: [],
+            lastSeen: nil
+        )
+        let nodes: [SidebarNode] = [
+            SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: [
+                SidebarNode(id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", subtitle: "henri@studio.tail2f2fd0.ts.net", sshConfigAlias: "studio")
+            ]),
+            SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: [
+                SidebarNode(id: "ts-peer-win-test", kind: .tailscaleNode, title: remotePeer.hostName, tailscaleNodeID: remotePeer.id, isOnline: true, supportsTailscaleSSH: true)
+            ]),
+        ]
+        sidebar.setNodes(nodes)
+        sidebar.layoutSubtreeIfNeeded()
+        win.layoutIfNeeded()
+
+        func rightClickMenu(atRow row: Int) throws -> NSMenu {
+            let rowRect = sidebar.outlineView.rect(ofRow: row)
+            let ptInOutline = NSPoint(x: rowRect.midX, y: rowRect.midY)
+            let ptInWin = sidebar.outlineView.convert(ptInOutline, to: nil)
+            let event = try #require(NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: ptInWin,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+            let responderView = try #require(win.contentView?.hitTest(ptInWin))
+            return try #require(responderView.menu(for: event))
+        }
+
+        let srvSecRow = (0..<sidebar.outlineView.numberOfRows).first {
+            (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "sec-srv"
+        }
+        let srvMenu = try rightClickMenu(atRow: try #require(srvSecRow))
+        #expect(srvMenu.items.map(\.title).contains("隐藏「远程服务器」分组"))
+
+        let sshChildRow = (0..<sidebar.outlineView.numberOfRows).first {
+            (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "sshcfg-studio"
+        }
+        let sshMenu = try rightClickMenu(atRow: try #require(sshChildRow))
+        #expect(sshMenu.items.map(\.title).contains("隐藏「studio」"))
+        #expect(sshMenu.items.map(\.title).contains("隐藏「远程服务器」分组"))
+
+        let tsSecRow = (0..<sidebar.outlineView.numberOfRows).first {
+            (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "sec-tailscale"
+        }
+        let tsMenu = try rightClickMenu(atRow: try #require(tsSecRow))
+        #expect(tsMenu.items.map(\.title).contains("隐藏「Tailscale」分组"))
+        #expect(tsMenu.items.map(\.title).contains(where: { $0.hasPrefix("显示隐藏项") }))
+
+        let tsChildRow = (0..<sidebar.outlineView.numberOfRows).first {
+            (sidebar.outlineView.item(atRow: $0) as? SidebarNode)?.id == "ts-peer-win-test"
+        }
+        let tsChildMenu = try rightClickMenu(atRow: try #require(tsChildRow))
+        #expect(tsChildMenu.items.map(\.title).contains("隐藏「Studio」"))
+        #expect(tsChildMenu.items.map(\.title).contains("隐藏「Tailscale」分组"))
+
+        let hiddenSSHNode = SidebarNode(id: "sshcfg-hidden", kind: .sshConfigHost, title: "legacy-box", sshConfigAlias: "legacy-box", isHiddenItem: true)
+        sidebar.populateContextMenu(menu, for: hiddenSSHNode)
+        #expect(menu.items.map(\.title).contains("取消隐藏「legacy-box」"))
+
+        // 5. Preferences shows both toggles & show-hidden switch above the fold on .locations & .remoteHosts, and also on .interface
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+
+        prefs.showPage(.locations)
+        let locTexts = prefs.renderedTextsInBodyForTesting
+        #expect(locTexts.contains("侧栏分组显示与隐藏"))
+        #expect(locTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(locTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(locTexts.contains("在侧栏显示已隐藏的单条项目"))
+        let locRemoteY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「远程服务器」分组"))
+        let locTailscaleY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「Tailscale」分组"))
+        let locShowHiddenY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示已隐藏的单条项目"))
+        #expect(locRemoteY <= 440)
+        #expect(locTailscaleY <= 440)
+        #expect(locShowHiddenY <= 440)
+
+        prefs.showPage(.remoteHosts)
+        let remoteTexts = prefs.renderedTextsInBodyForTesting
+        #expect(remoteTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(remoteTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(remoteTexts.contains("在侧栏显示已隐藏的单条项目"))
+        let rhRemoteY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「远程服务器」分组"))
+        let rhTailscaleY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「Tailscale」分组"))
+        let rhShowHiddenY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示已隐藏的单条项目"))
+        #expect(rhRemoteY <= 440)
+        #expect(rhTailscaleY <= 440)
+        #expect(rhShowHiddenY <= 440)
+
+        prefs.showPage(.interface)
+        let interfaceTexts = prefs.renderedTextsInBodyForTesting
+        #expect(interfaceTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(interfaceTexts.contains("在侧栏显示「Tailscale」分组"))
+
+        let searchHits = PreferenceSearchIndex.search("隐藏")
+        #expect(searchHits.contains(where: { $0.pageID == .locations && $0.sectionTitle == "侧栏分组显示与隐藏" }))
+    }
+
+    @MainActor
+    @Test("AppState per-item sidebar hiding hides, reveals, and restores individual SSH, server, and Tailscale items")
+    func perItemSidebarHideShowAndSettingsRoundTrip() throws {
+        // 1. UserSettings backward-compatible decoding + round-trip
+        let legacyDecoded = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacyDecoded.hiddenSidebarItemIDs.isEmpty)
+        #expect(legacyDecoded.showHiddenSidebarItems == false)
+
+        var custom = UserSettings()
+        custom.hiddenSidebarItemIDs = ["sshcfg:ms"]
+        custom.showHiddenSidebarItems = true
+        let roundTripped = try JSONDecoder().decode(UserSettings.self, from: JSONEncoder().encode(custom))
+        #expect(roundTripped.hiddenSidebarItemIDs == ["sshcfg:ms"])
+        #expect(roundTripped.showHiddenSidebarItems == true)
+
+        // 2. AppState per-item hide/reveal/restore behavior
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-peritem-hide-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let savedSrv = ServerConnectionConfig(name: "Office SFTP", kind: .sftp, host: "files.example.com", port: 22)
+        var initial = UserSettings()
+        initial.savedServers = [savedSrv]
+        let state = AppState(
+            settingsURL: dir.appendingPathComponent("settings.json"),
+            initialSettings: initial,
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+
+        let sshKeep = SSHConfigHostEntry(alias: "studio", hostName: "henris-studio.tail2f2fd0.ts.net", user: "henri", port: 22)
+        let sshHide = SSHConfigHostEntry(alias: "legacy-ms", hostName: "100.92.11.25", user: "henri", port: 22)
+        let remotePeer = TailscaleNode(
+            id: "peer-studio",
+            hostName: "Henri's Studio",
+            dnsName: "henris-studio.tail2f2fd0.ts.net",
+            ipv4: "100.114.12.67",
+            ipv6: nil,
+            os: "macOS",
+            isOnline: true,
+            isActive: true,
+            isExitNode: false,
+            supportsTailscaleSSH: true,
+            tags: [],
+            lastSeen: nil
+        )
+        let snapshot = TailscaleStatusSnapshot(
+            state: .running,
+            source: .systemCLI,
+            cliPath: "/usr/local/bin/tailscale",
+            tailnetName: "tail2f2fd0.ts.net",
+            magicDNSSuffix: "tail2f2fd0.ts.net",
+            selfNode: nil,
+            peers: [remotePeer]
+        )
+        state.setRemoteDiscoveryForTesting(tailscale: snapshot, sshConfigHosts: [sshKeep, sshHide])
+
+        // Hide individual SSH host, saved server, and Tailscale peer
+        state.hideSidebarItem(key: SidebarNode.sshConfigHideKey(alias: "legacy-ms"), title: "legacy-ms")
+        state.hideSidebarItem(key: SidebarNode.serverHideKey(id: savedSrv.id), title: savedSrv.name)
+        state.hideSidebarItem(key: SidebarNode.tailscaleHideKey(nodeID: remotePeer.id), title: remotePeer.hostName)
+
+        #expect(state.hiddenSidebarItemCount(in: .remoteServers) == 2)
+        #expect(state.hiddenSidebarItemCount(in: .tailscale) == 1)
+
+        let srvChildrenHidden = try #require(state.sidebarNodes.first(where: { $0.id == "sec-srv" })).children
+        #expect(srvChildrenHidden.map(\.title) == ["studio"])
+
+        let tsChildrenHidden = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" })).children
+        #expect(tsChildrenHidden.count == 1)
+        #expect(tsChildrenHidden.first?.kind == .tailscaleStatus)
+        #expect(tsChildrenHidden.first?.subtitle == "已隐藏 1 项")
+
+        // Show hidden items -> revealed with isHiddenItem == true & "已隐藏" prefix
+        #expect(state.toggleShowHiddenSidebarItems() == true)
+        let srvChildrenShown = try #require(state.sidebarNodes.first(where: { $0.id == "sec-srv" })).children
+        #expect(Set(srvChildrenShown.map(\.title)) == ["Office SFTP", "studio", "legacy-ms"])
+        let revealedSSH = try #require(srvChildrenShown.first(where: { $0.title == "legacy-ms" }))
+        #expect(revealedSSH.isHiddenItem == true)
+        #expect(revealedSSH.subtitle?.hasPrefix("已隐藏 · ") == true)
+        let revealedSrv = try #require(srvChildrenShown.first(where: { $0.title == "Office SFTP" }))
+        #expect(revealedSrv.isHiddenItem == true)
+        #expect(revealedSrv.hideableItemKey == SidebarNode.serverHideKey(id: savedSrv.id))
+
+        let tsChildrenShown = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" })).children
+        let revealedPeer = try #require(tsChildrenShown.first(where: { $0.title == "Henri's Studio" }))
+        #expect(revealedPeer.isHiddenItem == true)
+        #expect(revealedPeer.subtitle?.hasPrefix("已隐藏 · ") == true)
+
+        // Unhide single item
+        state.unhideSidebarItem(key: SidebarNode.sshConfigHideKey(alias: "legacy-ms"), title: "legacy-ms")
+        #expect(state.isSidebarItemHidden(key: SidebarNode.sshConfigHideKey(alias: "legacy-ms")) == false)
+        let afterSingleUnhide = try #require(state.sidebarNodes.first(where: { $0.id == "sec-srv" })).children
+            .first(where: { $0.title == "legacy-ms" })
+        #expect(afterSingleUnhide?.isHiddenItem == false)
+
+        // Unhide all items
+        state.unhideAllSidebarItems()
+        #expect(state.settings.hiddenSidebarItemIDs.isEmpty)
+        #expect(state.settings.showHiddenSidebarItems == false)
+        let afterRestoreAll = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" })).children
+        #expect(afterRestoreAll.first?.title == "Henri's Studio")
+        #expect(afterRestoreAll.first?.isHiddenItem == false)
+
+        let restoredSrv = try #require(state.sidebarNodes.first(where: { $0.id == "sec-srv" }))
+            .children.first(where: { $0.title == "Office SFTP" })
+        #expect(restoredSrv?.subtitle == "SFTP · files.example.com")
+    }
+
+    @MainActor
+    @Test("Remote server and Tailscale sidebar rows stack IP/address underneath title to save horizontal space")
+    func remoteAndTailscaleStackedTwoLineLayout() throws {
+        let sshNode = SidebarNode(
+            id: "sshcfg-studio",
+            kind: .sshConfigHost,
+            title: "studio",
+            iconName: "terminal.fill",
+            subtitle: "henri@henris-studio.tail2f2fd0.ts.net",
+            sshConfigAlias: "studio"
+        )
+        let tsNode = SidebarNode(
+            id: "ts-peer-studio",
+            kind: .tailscaleNode,
+            title: "Henri's Studio",
+            iconName: "desktopcomputer",
+            subtitle: "100.114.12.67",
+            tailscaleNodeID: "peer-studio",
+            isOnline: true
+        )
+        let srvNode = SidebarNode(
+            id: "srv-1",
+            kind: .server,
+            title: "Office NAS",
+            iconName: "server.rack",
+            subtitle: "WebDAV · nas.example.com",
+            serverID: UUID()
+        )
+        let wsNode = SidebarNode(
+            id: "ws-1",
+            kind: .workspace,
+            title: "工作区",
+            iconName: "square.stack.3d.up",
+            subtitle: "2 标签",
+            workspaceID: UUID()
+        )
+
+        #expect(sshNode.usesStackedSubtitleLayout == true)
+        #expect(tsNode.usesStackedSubtitleLayout == true)
+        #expect(srvNode.usesStackedSubtitleLayout == true)
+        #expect(wsNode.usesStackedSubtitleLayout == false)
+
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 220, height: 600))
+        let sections = [
+            SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: [srvNode, sshNode]),
+            SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: [tsNode]),
+            SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: [wsNode]),
+        ]
+        sidebar.setNodes(sections)
+        sidebar.layoutSubtreeIfNeeded()
+
+        // Verify expanded vs compact rail row heights
+        let expandedSSHHeight = sidebar.outlineView(sidebar.outlineView, heightOfRowByItem: sshNode)
+        let expandedTSHeight = sidebar.outlineView(sidebar.outlineView, heightOfRowByItem: tsNode)
+        #expect(expandedSSHHeight >= 38)
+        #expect(expandedTSHeight >= 38)
+
+        sidebar.setCompactRail(true)
+        #expect(sidebar.outlineView(sidebar.outlineView, heightOfRowByItem: sshNode) == 28)
+        sidebar.setCompactRail(false)
+
+        // Verify stacked cell geometry for SSH & Tailscale rows
+        let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 220, height: expandedSSHHeight))
+        cell.configure(node: sshNode, selected: false)
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.usesStackedSubtitleLayoutForTesting == true)
+        #expect(cell.subtitleAlignmentForTesting == .left)
+        #expect(cell.titleFrameForTesting.minY >= cell.subtitleFrameForTesting.maxY)
+        #expect(cell.titleFrameForTesting.minX == cell.subtitleFrameForTesting.minX)
+        #expect(cell.titleFrameForTesting.width == cell.subtitleFrameForTesting.width)
+        #expect(cell.toolTip == "studio\nhenri@henris-studio.tail2f2fd0.ts.net")
+
+        cell.frame = NSRect(x: 0, y: 0, width: 220, height: expandedTSHeight)
+        cell.configure(node: tsNode, selected: false)
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.usesStackedSubtitleLayoutForTesting == true)
+        #expect(cell.titleFrameForTesting.minY >= cell.subtitleFrameForTesting.maxY)
+        #expect(cell.subtitleAlignmentForTesting == .left)
+        #expect(cell.toolTip == "Henri's Studio\n100.114.12.67")
+
+        // Verify cell reuse resets stacked layout and tooltip for regular single-line nodes
+        let wsHeight = sidebar.outlineView(sidebar.outlineView, heightOfRowByItem: wsNode)
+        cell.frame = NSRect(x: 0, y: 0, width: 220, height: wsHeight)
+        cell.configure(node: wsNode, selected: false)
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.usesStackedSubtitleLayoutForTesting == false)
+        #expect(cell.subtitleAlignmentForTesting == .right)
+        #expect(cell.toolTip == nil)
+
+        // Verify preferredFullWidth saves horizontal space (less than side-by-side title + subtitle)
+        let preferredW = sidebar.preferredFullWidth()
+        let sideBySideMinW: CGFloat = 180 + 80
+        #expect(preferredW <= 230)
+        #expect(preferredW < sideBySideMinW)
+    }
 }

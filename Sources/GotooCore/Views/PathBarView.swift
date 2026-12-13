@@ -3,7 +3,7 @@ import AppKit
 /// 交互式面包屑地址栏与胶囊路径编辑器。
 /// - 点击任意路径段直接跳转
 /// - 点击路径段右侧小箭头弹出同级目录菜单
-/// - 点击空白处或按 ⇧⌘G 切换为可编辑路径输入框（回车确认、Esc 退出）
+/// - 点击空白处或按 ⌘L 切换为可编辑路径输入框（回车确认、Esc 退出）
 @MainActor
 public final class PathBarView: NSView, NSTextFieldDelegate {
 
@@ -192,6 +192,10 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     }
 
     public func completePathPrefix(_ input: String) -> String? {
+        Self.completePathPrefix(input)
+    }
+
+    public static func completePathPrefix(_ input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let hadTilde = trimmed.hasPrefix("~")
@@ -222,7 +226,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
 
         guard !candidates.isEmpty else { return nil }
         let matchedNames = candidates.map(\.lastPathComponent)
-        let common = Self.longestCommonPrefix(matchedNames)
+        let common = longestCommonPrefix(matchedNames)
         guard !common.isEmpty else { return nil }
 
         let targetURL = searchDir.appendingPathComponent(common)
