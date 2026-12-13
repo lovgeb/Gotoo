@@ -2750,6 +2750,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @discardableResult
+    public func focusActivePaneFromTerminal() -> Bool {
+        guard let activePV = workspaceGrid.activePaneView(for: state.activeTab) else { return false }
+        activePV.browserView.focusContentView(selectFirstIfEmpty: true)
+        workspaceGrid.refreshWindowFocusState()
+        return true
+    }
+
+    @discardableResult
     public func focusSidebarFromActivePane() -> Bool {
         guard sidebarVisible,
               !sidebarView.isHidden,
@@ -2774,6 +2782,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
         guard window?.attachedSheet == nil else { return false }
+        let isTerminalCanvasFocused = previewVisible
+            && rightPanelMode == .terminal
+            && window?.firstResponder === terminalPanel.canvasView
+
+        if isTerminalCanvasFocused,
+           !terminalPanel.canvasView.hasMarkedText(),
+           state.binding(for: .cyclePane).matches(event: event) {
+            if !event.isARepeat {
+                focusActivePaneFromTerminal()
+            }
+            return true
+        }
+
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
         let isNonCommandShortcut = !mods.contains(.command)
@@ -2842,6 +2863,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func handleTerminalPerformKeyEquivalent(_ event: NSEvent) -> Bool {
         guard previewVisible && rightPanelMode == .terminal else { return false }
+        if window?.firstResponder === terminalPanel.canvasView,
+           !terminalPanel.canvasView.hasMarkedText(),
+           state.binding(for: .cyclePane).matches(event: event) {
+            if !event.isARepeat {
+                focusActivePaneFromTerminal()
+            }
+            return true
+        }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if terminalPanel.activeSessionCount >= 2,
            event.keyCode == 48,

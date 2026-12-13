@@ -313,6 +313,13 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var clickAfterHoverDebounce: TimeInterval = 0.30
     public var bypassAppActiveCheckForTesting: Bool = false
     public var panelForTesting: NSPanel? { panel }
+    var searchFieldForTesting: NSTextField { searchField }
+    var nameFieldForTesting: NSTextField { nameField }
+    var isFormVisibleForTesting: Bool { isFormVisible }
+    var highlightedIndexForTesting: Int? { highlightedIndex }
+    func openCreateFormForTesting() { openCreateForm() }
+    func closeFormForTesting() { closeForm() }
+    func submitFormForTesting() { submitForm() }
 
     public var isShown: Bool {
         panel?.isVisible == true
@@ -325,6 +332,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let panelWidth: CGFloat = 304
     private var panel: WorkspaceDropdownPanel?
     private weak var anchorView: NSView?
+    private weak var previousHostWindow: NSWindow?
+    private weak var previousFirstResponder: NSResponder?
+    private var didStealFocus = false
     private var lastDismissUptime: TimeInterval = 0
     private var hoverOpenedUptime: TimeInterval = 0
     private var isContextMenuOpen = false
@@ -626,8 +636,26 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             }
             return false
         }
+        p.onCancelOperation = { [weak self] in
+            self?.handleCancelOperation()
+        }
+        p.onMoveSelection = { [weak self] delta in
+            self?.moveHighlightedWorkspace(delta: delta) ?? false
+        }
+        p.onConfirmSelection = { [weak self] in
+            self?.confirmHighlightedWorkspace() ?? false
+        }
         panel = p
         return p
+    }
+
+    private static func restorableResponder(from responder: NSResponder?) -> NSResponder? {
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateResponder = textView.delegate as? NSResponder {
+            return delegateResponder
+        }
+        return responder
     }
 
     public func handleAnchorHoverChanged(
@@ -691,6 +719,13 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         guard isShown else { return }
         closeTask?.cancel()
         closeTask = nil
+        if !didStealFocus {
+            if let hostWin = anchorView?.window {
+                previousHostWindow = hostWin
+                previousFirstResponder = Self.restorableResponder(from: hostWin.firstResponder)
+            }
+            didStealFocus = true
+        }
         isPinned = true
         isHoverPreview = false
         if let panel {
@@ -718,10 +753,13 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         GotooTooltipController.shared.hide(for: positioningView)
         HoverMenuPresentationRegistry.shared.willPresent(id: ObjectIdentifier(self)) { [weak self] in
-            self?.closePopover()
+            self?.closePopover(restoreFocus: false)
         }
 
         anchorView = positioningView
+        previousHostWindow = positioningView.window
+        previousFirstResponder = Self.restorableResponder(from: positioningView.window?.firstResponder)
+        didStealFocus = stealFocus
         isFormVisible = false
         editingWorkspaceID = nil
         formCard.isHidden = true
@@ -750,7 +788,14 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         onPopoverOpened?()
     }
 
-    public func closePopover() {
+    public func closePopover(restoreFocus: Bool = true) {
+        let hostWindow = previousHostWindow
+        let priorResponder = previousFirstResponder
+        let shouldRestoreFocus = restoreFocus && didStealFocus
+        previousHostWindow = nil
+        previousFirstResponder = nil
+        didStealFocus = false
+
         openTask?.cancel()
         openTask = nil
         closeTask?.cancel()
@@ -764,12 +809,29 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         guard let panel, panel.isVisible else { return }
         lastDismissUptime = ProcessInfo.processInfo.systemUptime
         panel.orderOut(nil)
+        if shouldRestoreFocus,
+           (NSApp?.isActive ?? true),
+           let hostWindow,
+           !hostWindow.isMiniaturized {
+            if hostWindow.isVisible {
+                hostWindow.makeKeyAndOrderFront(nil)
+            }
+            if let priorResponder {
+                if let view = priorResponder as? NSView {
+                    if view.window === hostWindow, !view.isHiddenOrHasHiddenAncestor {
+                        hostWindow.makeFirstResponder(view)
+                    }
+                } else {
+                    hostWindow.makeFirstResponder(priorResponder)
+                }
+            }
+        }
         onPopoverClosed?()
     }
 
     public func windowDidResignKey(_ notification: Notification) {
         guard !isContextMenuOpen, isPinned else { return }
-        closePopover()
+        closePopover(restoreFocus: false)
     }
 
     private func canAutoOpenHover(for anchor: NSView) -> Bool {
@@ -842,7 +904,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                     return event
                 }
                 if !self.isContextMenuOpen {
-                    self.closePopover()
+                    self.closePopover(restoreFocus: false)
                 }
                 return event
             case .keyDown:
@@ -1115,6 +1177,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         formCard.isHidden = true
         updateFooterHintsText()
         layoutContent(resizePanel: true)
+        view.window?.makeFirstResponder(searchField)
     }
 
     private func updateFooterHintsText() {
@@ -1153,11 +1216,12 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         editingWorkspaceID = nil
         formCard.isHidden = true
         reloadData()
+        view.window?.makeFirstResponder(searchField)
     }
 
     private func activateAndClose(id: UUID) {
         onActivateWorkspace?(id)
-        closePopover()
+        closePopover(restoreFocus: false)
     }
 
     private func activateAndUpdate(id: UUID) {
@@ -1322,26 +1386,13 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if control === searchField {
             if commandSelector == #selector(NSResponder.moveDown(_:)) {
-                guard !filteredWorkspaces.isEmpty else { return true }
-                let next = min(filteredWorkspaces.count - 1, (highlightedIndex ?? -1) + 1)
-                highlightedIndex = next
-                updateRowHighlights()
-                return true
+                return moveHighlightedWorkspace(delta: 1)
             }
             if commandSelector == #selector(NSResponder.moveUp(_:)) {
-                guard !filteredWorkspaces.isEmpty else { return true }
-                let prev = max(0, (highlightedIndex ?? 0) - 1)
-                highlightedIndex = prev
-                updateRowHighlights()
-                return true
+                return moveHighlightedWorkspace(delta: -1)
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                if let idx = highlightedIndex, let ws = filteredWorkspaces[safe: idx] {
-                    activateAndClose(id: ws.id)
-                } else if let first = filteredWorkspaces.first {
-                    activateAndClose(id: first.id)
-                }
-                return true
+                return confirmHighlightedWorkspace()
             }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
                 if !searchField.stringValue.isEmpty {
@@ -1363,6 +1414,45 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             }
         }
         return false
+    }
+
+    private func handleCancelOperation() {
+        if isFormVisible {
+            closeForm()
+        } else {
+            closePopover()
+        }
+    }
+
+    @discardableResult
+    private func moveHighlightedWorkspace(delta: Int) -> Bool {
+        guard !isFormVisible else { return false }
+        guard !filteredWorkspaces.isEmpty else { return true }
+        let next: Int
+        if delta >= 0 {
+            next = min(filteredWorkspaces.count - 1, (highlightedIndex ?? -1) + delta)
+        } else {
+            next = max(0, (highlightedIndex ?? 0) + delta)
+        }
+        highlightedIndex = next
+        updateRowHighlights()
+        return true
+    }
+
+    @discardableResult
+    private func confirmHighlightedWorkspace() -> Bool {
+        if isFormVisible {
+            submitForm()
+            return true
+        }
+        if let idx = highlightedIndex, let ws = filteredWorkspaces[safe: idx] {
+            activateAndClose(id: ws.id)
+            return true
+        } else if let first = filteredWorkspaces.first {
+            activateAndClose(id: first.id)
+            return true
+        }
+        return true
     }
 
     private func updateRowHighlights() {
@@ -1414,9 +1504,44 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 @MainActor
 private final class WorkspaceDropdownPanel: NSPanel {
     var onCommandShortcut: ((String, NSEvent.ModifierFlags) -> Bool)?
+    var onCancelOperation: (() -> Void)?
+    var onMoveSelection: ((Int) -> Bool)?
+    var onConfirmSelection: (() -> Bool)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancelOperation?()
+    }
+
+    override func moveDown(_ sender: Any?) {
+        _ = onMoveSelection?(1)
+    }
+
+    override func moveUp(_ sender: Any?) {
+        _ = onMoveSelection?(-1)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods.isEmpty {
+            switch event.keyCode {
+            case 53: // Escape
+                cancelOperation(nil)
+                return
+            case 125: // Down Arrow
+                if onMoveSelection?(1) == true { return }
+            case 126: // Up Arrow
+                if onMoveSelection?(-1) == true { return }
+            case 36, 76: // Return / Enter
+                if onConfirmSelection?() == true { return }
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])

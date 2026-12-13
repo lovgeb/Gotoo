@@ -41,6 +41,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private var semanticCommands: [Command] = []
     private var filtered: [Command] = []
     private var semanticTask: Task<Void, Never>?
+    private weak var previousHostWindow: NSWindow?
+    private weak var previousFirstResponder: NSResponder?
 
     private let container = FloatingSurfaceView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
@@ -199,7 +201,19 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         updateBottomFadeVisibility()
     }
 
+    private static func restorableResponder(from responder: NSResponder?) -> NSResponder? {
+        if let textView = responder as? NSTextView,
+           textView.isFieldEditor,
+           let delegateResponder = textView.delegate as? NSResponder {
+            return delegateResponder
+        }
+        return responder
+    }
+
     public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
+        previousHostWindow = parentWindow
+        previousFirstResponder = Self.restorableResponder(from: parentWindow?.firstResponder)
+
         applyTheme()
         buildCommands(activeEntries: activeEntries)
         searchField.stringValue = ""
@@ -218,14 +232,53 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         makeFirstResponder(searchField)
     }
 
-    public func dismiss() {
+    public func dismiss(restoreFocus: Bool = true) {
+        let hostWindow = previousHostWindow
+        let priorResponder = previousFirstResponder
+        previousHostWindow = nil
+        previousFirstResponder = nil
+
         semanticTask?.cancel()
         semanticTask = nil
+        let wasVisible = isVisible
         orderOut(nil)
+
+        guard restoreFocus,
+              wasVisible,
+              (NSApp?.isActive ?? true),
+              let hostWindow,
+              !hostWindow.isMiniaturized else {
+            return
+        }
+        if hostWindow.isVisible {
+            hostWindow.makeKeyAndOrderFront(nil)
+        }
+        if let priorResponder {
+            if let view = priorResponder as? NSView {
+                if view.window === hostWindow, !view.isHiddenOrHasHiddenAncestor {
+                    hostWindow.makeFirstResponder(view)
+                }
+            } else {
+                hostWindow.makeFirstResponder(priorResponder)
+            }
+        }
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        dismiss()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods.isEmpty && event.keyCode == 53 {
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
     }
 
     public func windowDidResignKey(_ notification: Notification) {
-        dismiss()
+        dismiss(restoreFocus: false)
     }
 
     private func buildCommands(activeEntries: [FileEntry]) {
@@ -649,6 +702,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public var filteredCount: Int { filtered.count }
+    var tableForTesting: NSTableView { table }
+    var searchFieldForTesting: NSTextField { searchField }
 
     private func fuzzyScore(query: String, title: String, subtitle: String) -> Int {
         if title.localizedCaseInsensitiveContains(query) { return 100 }
@@ -703,7 +758,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private func executeSelected() {
         let row = table.selectedRow
         guard row >= 0, let cmd = filtered[safe: row] else { return }
-        dismiss()
+        dismiss(restoreFocus: false)
         if case .action(let key) = cmd.payload {
             if key == "connectCloudDrive", let onConnectCloudDrive {
                 onConnectCloudDrive()
