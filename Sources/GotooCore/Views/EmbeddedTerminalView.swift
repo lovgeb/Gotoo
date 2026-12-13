@@ -26,6 +26,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     public var onNewTabRequested: (() -> Void)?
     public var onCloseTabRequested: (() -> Void)?
     public var canCloseTabProvider: (() -> Bool)?
+    public var activeShellPathProvider: (() -> String)?
     public var onKeyIntercept: ((NSEvent) -> Bool)?
     public var onPerformKeyEquivalent: ((NSEvent) -> Bool)?
     public var onConfirmMultilinePaste: ((Int) -> Bool)?
@@ -691,10 +692,30 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              !urls.isEmpty else {
+              urls.contains(where: { !TerminalService.containsASCIIControlCharacters($0.path) }) else {
             return []
         }
         return .copy
+    }
+
+    @discardableResult
+    func sendDroppedFileURLs(_ urls: [URL]) -> Bool {
+        let shellPath = activeShellPathProvider?() ?? "/bin/zsh"
+        let quotedPaths = urls.compactMap { TerminalService.shellQuoteForPTY($0.path, shellPath: shellPath) }
+        guard !quotedPaths.isEmpty else {
+            return false
+        }
+        let quoted = quotedPaths.joined(separator: " ") + " "
+        window?.makeFirstResponder(self)
+        scrollToBottom()
+        hasPendingUserInput = true
+        onInputCommittedText?(quoted)
+        if buffer.bracketedPasteMode {
+            sendInput("\u{1b}[200~\(quoted)\u{1b}[201~")
+        } else {
+            sendInput(quoted)
+        }
+        return true
     }
 
     public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
@@ -702,13 +723,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
               !urls.isEmpty else {
             return false
         }
-        let quoted = urls.map { QuickLaunchService.shellQuote($0.path) }.joined(separator: " ") + " "
-        window?.makeFirstResponder(self)
-        scrollToBottom()
-        hasPendingUserInput = true
-        onInputCommittedText?(quoted)
-        sendInput(quoted)
-        return true
+        return sendDroppedFileURLs(urls)
     }
 
     // MARK: - 键盘与 NSTextInputClient
@@ -1480,6 +1495,19 @@ public final class EmbeddedTerminalPanelView: NSView {
         canvasView.canCloseTabProvider = { [weak self] in
             (self?.sessions.count ?? 0) >= 1
         }
+        canvasView.activeShellPathProvider = { [weak self] in
+            guard let self else {
+                return TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)
+            }
+            switch self.activeSession?.kind {
+            case .local(let shellPath):
+                return shellPath
+            case .ssh:
+                return "/bin/sh"
+            case nil:
+                return TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)
+            }
+        }
         canvasView.onKeyIntercept = { [weak self] event in
             self?.interceptTerminalKeyDown(event) ?? false
         }
@@ -2003,7 +2031,7 @@ public final class EmbeddedTerminalPanelView: NSView {
     }
 
     private func changeDirectoryIfSafe(session: TerminalTabSession, to directory: URL) {
-        guard case .local = session.kind, let pty = session.pty, pty.isRunning else { return }
+        guard case .local(let shellPath) = session.kind, let pty = session.pty, pty.isRunning else { return }
         if session.currentDirectory.standardizedFileURL.path == directory.standardizedFileURL.path {
             return
         }
@@ -2011,8 +2039,11 @@ public final class EmbeddedTerminalPanelView: NSView {
         guard pty.isShellIdleAtPrompt && !pending else {
             return
         }
-        let quoted = QuickLaunchService.shellQuote(directory.path)
-        pty.write(" cd \(quoted)\r")
+        guard let cdCommand = TerminalService.safeChangeDirectoryCommand(for: directory.path, shellPath: shellPath) else {
+            AppState.shared.setStatus("目录路径包含控制字符，已跳过终端自动跟随（可点击同步按钮安全切换）", severity: .info)
+            return
+        }
+        pty.write(cdCommand)
         session.currentDirectory = directory
         session.title = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
         syncTabBar()
@@ -2029,7 +2060,7 @@ public final class EmbeddedTerminalPanelView: NSView {
             openNewLocalSession(in: dir)
             return
         }
-        if case .ssh = active.kind {
+        guard case .local(let sessionShellPath) = active.kind else {
             openNewLocalSession(in: dir)
             return
         }
@@ -2041,14 +2072,17 @@ public final class EmbeddedTerminalPanelView: NSView {
         }
         guard let pty = active.pty else { return }
         if pty.isShellIdleAtPrompt {
-            let quoted = QuickLaunchService.shellQuote(dir.path)
-            pty.write(" cd \(quoted)\r")
-            active.currentDirectory = dir
-            active.title = dir.lastPathComponent.isEmpty ? dir.path : dir.lastPathComponent
-            canvasView.hasPendingUserInput = false
-            active.hasPendingUserInput = false
-            syncTabBar()
-            refreshHeaderState()
+            if let cdCommand = TerminalService.safeChangeDirectoryCommand(for: dir.path, shellPath: sessionShellPath) {
+                pty.write(cdCommand)
+                active.currentDirectory = dir
+                active.title = dir.lastPathComponent.isEmpty ? dir.path : dir.lastPathComponent
+                canvasView.hasPendingUserInput = false
+                active.hasPendingUserInput = false
+                syncTabBar()
+                refreshHeaderState()
+            } else {
+                startLocalSession(session: active, in: dir, shell: sessionShellPath)
+            }
         } else {
             AppState.shared.setStatus("当前终端有前台任务运行，请结束后再同步目录", severity: .info)
         }

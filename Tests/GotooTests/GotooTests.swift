@@ -3184,6 +3184,90 @@ struct GotooTests {
         }
     }
 
+    @Test("TerminalService rejects ASCII control characters and formats shell-safe PTY paths and cd commands")
+    func terminalServicePTYPathSanitizationAndShellQuoting() {
+        let shells = ["/bin/zsh", "/bin/bash", "/bin/sh", "/opt/homebrew/bin/fish", "/opt/homebrew/bin/nu"]
+        let controlPayloads = [
+            "/tmp/evil\u{00}null",
+            "/tmp/evil\u{03}id",
+            "/tmp/evil\u{15}whoami",
+            "/tmp/evil\rid",
+            "/tmp/evil\nid",
+            "/tmp/evil\u{1b}[201~id",
+            "/tmp/evil\u{7f}del",
+            "/tmp/evil\tcmd",
+        ]
+
+        for payload in controlPayloads {
+            #expect(TerminalService.containsASCIIControlCharacters(payload) == true)
+            for shell in shells {
+                #expect(TerminalService.shellQuoteForPTY(payload, shellPath: shell) == nil)
+                #expect(TerminalService.safeChangeDirectoryCommand(for: payload, shellPath: shell) == nil)
+            }
+        }
+
+        // Normal ASCII & CJK paths remain allowed
+        #expect(TerminalService.containsASCIIControlCharacters("/tmp/My Folder 测试") == false)
+
+        // POSIX shells: zsh, bash, sh
+        for posixShell in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+            #expect(TerminalService.shellQuoteForPTY("/tmp/my folder", shellPath: posixShell) == "'/tmp/my folder'")
+            #expect(TerminalService.shellQuoteForPTY("/tmp/it's here", shellPath: posixShell) == "'/tmp/it'\\''s here'")
+            #expect(TerminalService.shellQuoteForPTY("/tmp/a\\b", shellPath: posixShell) == "'/tmp/a\\b'")
+            #expect(TerminalService.shellQuoteForPTY("-dash-dir", shellPath: posixShell) == "'-dash-dir'")
+            #expect(TerminalService.safeChangeDirectoryCommand(for: "/tmp/it's here", shellPath: posixShell) == " cd -- '/tmp/it'\\''s here'\r")
+            #expect(TerminalService.safeChangeDirectoryCommand(for: "-dash-dir", shellPath: posixShell) == " cd -- '-dash-dir'\r")
+        }
+
+        // fish: escapes backslash and single quote inside single quotes, uses cd --
+        let fish = "/opt/homebrew/bin/fish"
+        #expect(TerminalService.shellQuoteForPTY("/tmp/my folder", shellPath: fish) == "'/tmp/my folder'")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/it's here", shellPath: fish) == "'/tmp/it\\'s here'")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/a\\b", shellPath: fish) == "'/tmp/a\\\\b'")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/a\\'b", shellPath: fish) == "'/tmp/a\\\\\\'b'")
+        #expect(TerminalService.shellQuoteForPTY("-dash-dir", shellPath: fish) == "'-dash-dir'")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "/tmp/a\\'b", shellPath: fish) == " cd -- '/tmp/a\\\\\\'b'\r")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "-dash-dir", shellPath: fish) == " cd -- '-dash-dir'\r")
+
+        // nu: double-quoted with backslash and double-quote escaping, uses cd <quoted> (without --)
+        let nu = "/opt/homebrew/bin/nu"
+        #expect(TerminalService.shellQuoteForPTY("/tmp/my folder", shellPath: nu) == "\"/tmp/my folder\"")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/it's here", shellPath: nu) == "\"/tmp/it's here\"")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/a\\b", shellPath: nu) == "\"/tmp/a\\\\b\"")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/say \"hi\"", shellPath: nu) == "\"/tmp/say \\\"hi\\\"\"")
+        #expect(TerminalService.shellQuoteForPTY("-dash-dir", shellPath: nu) == "\"-dash-dir\"")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "/tmp/it's here", shellPath: nu) == " cd \"/tmp/it's here\"\r")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "-dash-dir", shellPath: nu) == " cd \"-dash-dir\"\r")
+    }
+
+    @MainActor
+    @Test("TerminalCanvasView drag-and-drop rejects control-character URLs, quotes for active shell, and respects bracketed paste")
+    func terminalCanvasViewDragDropSanitizationAndBracketedPaste() {
+        let canvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        var sent: [String] = []
+        canvas.onSendBytes = { sent.append($0) }
+
+        let unsafeURL = URL(fileURLWithPath: "/tmp/bad\u{03}\nid")
+        let validURL = URL(fileURLWithPath: "/tmp/a'b\\c")
+
+        // All unsafe URLs -> rejected, nothing written to PTY
+        #expect(canvas.sendDroppedFileURLs([unsafeURL]) == false)
+        #expect(sent.isEmpty)
+
+        // Mixed unsafe + safe URLs with fish shell (bracketed paste off)
+        canvas.activeShellPathProvider = { "/opt/homebrew/bin/fish" }
+        #expect(canvas.sendDroppedFileURLs([unsafeURL, validURL]) == true)
+        #expect(sent == ["'/tmp/a\\'b\\\\c' "])
+
+        // Nushell with bracketed paste enabled
+        sent.removeAll()
+        canvas.activeShellPathProvider = { "/opt/homebrew/bin/nu" }
+        canvas.buffer.feed("\u{1b}[?2004h")
+        #expect(canvas.buffer.bracketedPasteMode == true)
+        #expect(canvas.sendDroppedFileURLs([validURL]) == true)
+        #expect(sent == ["\u{1b}[200~\"/tmp/a'b\\\\c\" \u{1b}[201~"])
+    }
+
     @MainActor
     @Test("TerminalScreenBuffer parses VT100 sequences, SGR colors, split UTF-8 CJK/Emoji, alt screen, and OSC")
     func terminalScreenBufferParsingAndWideChars() {

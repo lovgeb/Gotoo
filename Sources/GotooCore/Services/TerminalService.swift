@@ -106,6 +106,46 @@ public enum TerminalService {
         return "/bin/sh"
     }
 
+    /// 检测字符串是否包含 ASCII 控制字符（`0x00...0x1F` 或 `0x7F`），防止向 PTY 注入中断/换行/转义序列。
+    public static func containsASCIIControlCharacters(_ value: String) -> Bool {
+        value.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    private static func normalizedShellName(from shellPath: String) -> String {
+        let raw = URL(fileURLWithPath: shellPath).lastPathComponent.lowercased()
+        return raw.hasPrefix("-") ? String(raw.dropFirst()) : raw
+    }
+
+    /// 面向交互式 PTY 的 Shell 感知路径转义：包含任意 ASCII 控制字符时返回 `nil` 拒绝注入。
+    public static func shellQuoteForPTY(_ path: String, shellPath: String) -> String? {
+        guard !containsASCIIControlCharacters(path) else { return nil }
+        switch normalizedShellName(from: shellPath) {
+        case "fish":
+            let escaped = path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+            return "'\(escaped)'"
+        case "nu":
+            let escaped = path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(escaped)\""
+        default:
+            return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+    }
+
+    /// 生成面向指定 Shell 的安全 `cd` PTY 命令（POSIX/fish 使用 `cd --`，nu 使用 `cd`）；路径含控制字符时返回 `nil`。
+    public static func safeChangeDirectoryCommand(for directoryPath: String, shellPath: String) -> String? {
+        guard let quoted = shellQuoteForPTY(directoryPath, shellPath: shellPath) else { return nil }
+        switch normalizedShellName(from: shellPath) {
+        case "nu":
+            return " cd \(quoted)\r"
+        default:
+            return " cd -- \(quoted)\r"
+        }
+    }
+
     public static func buildCustomCommand(template: String, folder: URL) -> String {
         QuickLaunchService.expandVariables(
             template.trimmingCharacters(in: .whitespacesAndNewlines),
