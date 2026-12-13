@@ -666,4 +666,141 @@ struct GotooAITests {
         try await store.clearAll()
         #expect(await store.indexedDocumentCount() == 0)
     }
+
+    @Test("PrivacyGuard.isLoopbackEndpoint validates loopback hosts, IPv6 brackets, casing, and schemes")
+    func loopbackEndpointValidation() {
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://127.0.0.1:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://127.0.0.1:11434/v1/"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("https://127.0.0.1:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://localhost:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://LOCALHOST:11434/v1/"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://[::1]:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("  http://127.0.0.1:11434/v1  "))
+
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://192.0.2.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("https://api.openai.com/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://localhost.evil.com:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://localhost@192.0.2.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://0.0.0.0:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("ftp://127.0.0.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("127.0.0.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint(""))
+    }
+
+    @Test("AIProviderRouter and OpenAICompatibleProvider enforce loopback in strictLocal and HTTPS in hybridOptIn")
+    func routerAndProviderEnforceLoopbackAndHTTPS() async throws {
+        let router = AIProviderRouter()
+
+        // 1. Non-loopback ollamaBaseURL is omitted under .strictLocal
+        var strictNonLoopback = AISettings()
+        strictNonLoopback.privacyMode = .strictLocal
+        strictNonLoopback.providerPreference = .localOpenAICompatible
+        strictNonLoopback.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let strictChain = router.buildProviders(settings: strictNonLoopback, cloudAPIKey: nil)
+        #expect(!strictChain.contains(where: { $0.providerID == "local-openai" }))
+
+        var strictAuto = strictNonLoopback
+        strictAuto.providerPreference = .auto
+        let strictAutoChain = router.buildProviders(settings: strictAuto, cloudAPIKey: nil)
+        #expect(!strictAutoChain.contains(where: { $0.providerID == "local-openai" }))
+
+        // 2. Loopback URLs remain local (isCloud == false) under .strictLocal
+        for loopbackURL in ["http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://[::1]:11434/v1"] {
+            var strictLoopback = AISettings()
+            strictLoopback.privacyMode = .strictLocal
+            strictLoopback.providerPreference = .localOpenAICompatible
+            strictLoopback.ollamaBaseURL = loopbackURL
+            let chain = router.buildProviders(settings: strictLoopback, cloudAPIKey: nil)
+            let local = chain.first(where: { $0.providerID == "local-openai" })
+            #expect(local != nil)
+            #expect(local?.isCloud == false)
+        }
+
+        // 3. Non-loopback ollamaBaseURL is classified as cloud under .hybridOptIn and requires HTTPS
+        var hybridHTTP = AISettings()
+        hybridHTTP.privacyMode = .hybridOptIn
+        hybridHTTP.providerPreference = .localOpenAICompatible
+        hybridHTTP.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let hybridHTTPChain = router.buildProviders(settings: hybridHTTP, cloudAPIKey: nil)
+        let promotedHTTP = hybridHTTPChain.first(where: { $0.providerID == "local-openai" })
+        #expect(promotedHTTP != nil)
+        #expect(promotedHTTP?.isCloud == true)
+        let httpAvail = await promotedHTTP!.availability()
+        #expect(!httpAvail.isAvailable)
+
+        var hybridHTTPS = hybridHTTP
+        hybridHTTPS.ollamaBaseURL = "https://192.0.2.1:11434/v1"
+        let hybridHTTPSChain = router.buildProviders(settings: hybridHTTPS, cloudAPIKey: nil)
+        let promotedHTTPS = hybridHTTPSChain.first(where: { $0.providerID == "local-openai" })
+        #expect(promotedHTTPS?.isCloud == true)
+        let httpsAvail = await promotedHTTPS!.availability()
+        #expect(httpsAvail.isAvailable)
+
+        // 4. OpenAICompatibleProvider directly refuses non-loopback when isCloud == false and HTTP when isCloud == true
+        let forgedLocal = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "本地模型",
+            isCloud: false,
+            baseURL: "http://192.0.2.1:11434/v1",
+            modelName: "qwen2.5:7b",
+            apiKey: nil
+        )
+        let forgedLocalAvail = await forgedLocal.availability()
+        #expect(!forgedLocalAvail.isAvailable)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sampleReq = AIPlanningRequest(intent: "整理文件", targetDirectory: dir, files: [])
+
+        var localThrew = false
+        do {
+            _ = try await forgedLocal.proposeOrganizationPlan(sampleReq)
+        } catch {
+            localThrew = true
+        }
+        #expect(localThrew)
+
+        let insecureCloud = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "远程模型",
+            isCloud: true,
+            baseURL: "http://192.0.2.1:11434/v1",
+            modelName: "qwen2.5:7b",
+            apiKey: nil
+        )
+        var cloudThrew = false
+        do {
+            _ = try await insecureCloud.proposeOrganizationPlan(sampleReq)
+        } catch {
+            cloudThrew = true
+        }
+        #expect(cloudThrew)
+
+        // 5. Redirect guard blocks cross-host / non-loopback redirects for local providers and HTTP downgrades for cloud
+        #expect(OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "http://127.0.0.1:11434/v1/models"),
+            to: URL(string: "http://127.0.0.1:11434/api/tags"),
+            isCloud: false
+        ))
+        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "http://127.0.0.1:11434/v1/models"),
+            to: URL(string: "http://192.0.2.1:11434/v1/models"),
+            isCloud: false
+        ))
+        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "http://127.0.0.1:11434/v1/models"),
+            to: URL(string: "http://localhost:11434/v1/models"),
+            isCloud: false
+        ))
+        #expect(OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "https://api.openai.com/v1/chat/completions"),
+            to: URL(string: "https://api2.openai.com/v1/chat/completions"),
+            isCloud: true
+        ))
+        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "https://api.openai.com/v1/chat/completions"),
+            to: URL(string: "http://api.openai.com/v1/chat/completions"),
+            isCloud: true
+        ))
+    }
 }

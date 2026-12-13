@@ -26,16 +26,83 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         self.apiKey = apiKey
     }
 
+    private static let localSession = URLSession(
+        configuration: .ephemeral,
+        delegate: LoopbackSafeRedirectDelegate(isCloud: false),
+        delegateQueue: nil
+    )
+
+    private static let cloudSession = URLSession(
+        configuration: .ephemeral,
+        delegate: LoopbackSafeRedirectDelegate(isCloud: true),
+        delegateQueue: nil
+    )
+
+    private var urlSession: URLSession {
+        isCloud ? Self.cloudSession : Self.localSession
+    }
+
+    public static func isAllowedRedirect(from originalURL: URL?, to targetURL: URL?, isCloud: Bool) -> Bool {
+        guard let targetURL else { return false }
+        if isCloud {
+            guard targetURL.scheme?.lowercased() == "https",
+                  let host = targetURL.host,
+                  !host.isEmpty else {
+                return false
+            }
+            return true
+        }
+        guard PrivacyGuard.isLoopbackEndpoint(targetURL.absoluteString),
+              let origHost = normalizedHost(of: originalURL),
+              let nextHost = normalizedHost(of: targetURL),
+              origHost == nextHost else {
+            return false
+        }
+        return true
+    }
+
+    private static func normalizedHost(of url: URL?) -> String? {
+        guard var host = url?.host, !host.isEmpty else { return nil }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        return host.lowercased()
+    }
+
     public func availability() async -> AIProviderAvailability {
-        guard let url = URL(string: baseURL) else {
+        guard let url = URL(string: baseURL),
+              let host = url.host,
+              !host.isEmpty else {
             return AIProviderAvailability(isAvailable: false, displayName: displayName, reason: "接口地址无效")
         }
         if isCloud {
-            let hasKey = !(apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard url.scheme?.lowercased() == "https" else {
+                return AIProviderAvailability(
+                    isAvailable: false,
+                    displayName: displayName,
+                    reason: "云端模型接口仅允许使用 HTTPS 加密连接"
+                )
+            }
+            if providerID == "cloud-byok" {
+                let hasKey = !(apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                return AIProviderAvailability(
+                    isAvailable: hasKey,
+                    displayName: displayName,
+                    reason: hasKey ? "已配置 BYOK API 密钥" : "未在偏好设置配置云端 API Key"
+                )
+            }
             return AIProviderAvailability(
-                isAvailable: hasKey,
+                isAvailable: true,
                 displayName: displayName,
-                reason: hasKey ? "已配置 BYOK API 密钥" : "未在偏好设置配置云端 API Key"
+                reason: "已配置 HTTPS 远程模型接口"
+            )
+        }
+
+        guard PrivacyGuard.isLoopbackEndpoint(baseURL) else {
+            return AIProviderAvailability(
+                isAvailable: false,
+                displayName: displayName,
+                reason: "本地模型端点仅允许回环地址 (localhost / 127.0.0.1 / ::1)"
             )
         }
 
@@ -49,7 +116,7 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
             var req = URLRequest(url: probeURL)
             req.timeoutInterval = 0.8
             do {
-                let (_, resp) = try await URLSession.shared.data(for: req)
+                let (_, resp) = try await urlSession.data(for: req)
                 if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
                     return AIProviderAvailability(isAvailable: true, displayName: displayName, reason: "本地模型服务在线 (\(modelName))")
                 }
@@ -116,11 +183,19 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
     }
 
     private func sendChatCompletion(system: String, user: String) async throws -> Data {
-        guard let url = URL(string: "\(baseURL)/chat/completions") else {
+        guard let url = URL(string: "\(baseURL)/chat/completions"),
+              let host = url.host,
+              !host.isEmpty else {
             throw NSError(domain: "GotooAI", code: 400, userInfo: [NSLocalizedDescriptionKey: "无效的 Chat Completions URL"])
         }
-        if isCloud, url.scheme?.lowercased() != "https", let key = apiKey, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw NSError(domain: "GotooAI", code: 400, userInfo: [NSLocalizedDescriptionKey: "云端 API Key 仅允许通过 HTTPS 加密传输"])
+        if isCloud {
+            guard url.scheme?.lowercased() == "https" else {
+                throw NSError(domain: "GotooAI", code: 400, userInfo: [NSLocalizedDescriptionKey: "云端模型接口仅允许通过 HTTPS 加密传输"])
+            }
+        } else {
+            guard PrivacyGuard.isLoopbackEndpoint(baseURL) else {
+                throw NSError(domain: "GotooAI", code: 403, userInfo: [NSLocalizedDescriptionKey: "本地模型端点仅允许回环地址 (localhost / 127.0.0.1 / ::1)"])
+            }
         }
 
         func performRequest(includeResponseFormat: Bool) async throws -> (Data, HTTPURLResponse?) {
@@ -144,7 +219,7 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
                 payload["response_format"] = ["type": "json_object"]
             }
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await urlSession.data(for: req)
             return (data, resp as? HTTPURLResponse)
         }
 
@@ -305,6 +380,32 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
                 rationale: item.rationale ?? "AI 语义重命名",
                 confidence: 0.88
             )
+        }
+    }
+}
+
+private final class LoopbackSafeRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let isCloud: Bool
+
+    init(isCloud: Bool) {
+        self.isCloud = isCloud
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if OpenAICompatibleProvider.isAllowedRedirect(
+            from: task.originalRequest?.url,
+            to: request.url,
+            isCloud: isCloud
+        ) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
         }
     }
 }

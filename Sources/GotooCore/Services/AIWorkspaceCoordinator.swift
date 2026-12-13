@@ -171,18 +171,28 @@ public final class AIWorkspaceCoordinator {
         let appleAvail = await AppleFoundationProvider().availability()
         let appleStatus = appleAvail.isAvailable ? "Apple 端侧就绪" : "Apple 端侧未激活"
 
-        let localOpenAI = OpenAICompatibleProvider(
-            providerID: "local-openai",
-            displayName: "本地模型",
-            isCloud: false,
-            baseURL: settings.ollamaBaseURL,
-            modelName: settings.ollamaModel,
-            apiKey: nil
-        )
-        let localAvail = await localOpenAI.availability()
-        let localStatus = localAvail.isAvailable
-            ? "Ollama 已连接 (\(settings.ollamaModel))"
-            : "Ollama 未连接"
+        let localStatus: String
+        let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
+        if !isLocalHost && settings.privacyMode == .strictLocal {
+            localStatus = "Ollama 已拦截（仅限本地模式禁止非回环地址）"
+        } else {
+            let localOpenAI = OpenAICompatibleProvider(
+                providerID: "local-openai",
+                displayName: "本地模型",
+                isCloud: !isLocalHost,
+                baseURL: settings.ollamaBaseURL,
+                modelName: settings.ollamaModel,
+                apiKey: nil
+            )
+            let localAvail = await localOpenAI.availability()
+            if localAvail.isAvailable {
+                localStatus = isLocalHost
+                    ? "Ollama 已连接 (\(settings.ollamaModel))"
+                    : "远程兼容模型已配置 (\(settings.ollamaModel))"
+            } else {
+                localStatus = isLocalHost ? "Ollama 未连接" : "Ollama 未连接（\(localAvail.reason)）"
+            }
+        }
 
         var parts = [appleStatus, localStatus]
         if settings.privacyMode == .hybridOptIn {

@@ -2264,8 +2264,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             urlField.font = DesignTokens.fontMonoDigits(11.5)
             urlField.stringValue = settings.ai.ollamaBaseURL
             urlField.placeholderString = "http://127.0.0.1:11434/v1"
-            urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
-            urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
+            urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: false) }
+            urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: true) }
             self.ollamaURLField = urlField
 
             let modelField = GotooCapsuleTextField()
@@ -3394,10 +3394,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func commitAIServerFields() {
+    private func commitAIServerFields(validateOnEndEditing: Bool = false) {
+        var rejectedStrictLocalURL: String?
+        var warnedNonHTTPSHybridURL = false
+        var preservedOllamaURL: String?
+
         AppState.shared.updateSettings { s in
             if let ollamaURLField {
-                s.ai.ollamaBaseURL = ollamaURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidate = ollamaURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if s.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(candidate) {
+                    rejectedStrictLocalURL = candidate
+                    preservedOllamaURL = s.ai.ollamaBaseURL
+                } else {
+                    s.ai.ollamaBaseURL = candidate
+                    if s.ai.privacyMode == .hybridOptIn,
+                       !candidate.isEmpty,
+                       !PrivacyGuard.isLoopbackEndpoint(candidate),
+                       URLComponents(string: candidate)?.scheme?.lowercased() != "https" {
+                        warnedNonHTTPSHybridURL = true
+                    }
+                }
             }
             if let ollamaModelField {
                 s.ai.ollamaModel = ollamaModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3407,6 +3423,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             if let cloudModelField {
                 s.ai.cloudModel = cloudModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        if validateOnEndEditing {
+            if rejectedStrictLocalURL != nil {
+                if let preservedOllamaURL {
+                    ollamaURLField?.stringValue = preservedOllamaURL
+                }
+                AppState.shared.setStatus("仅限本地模式仅允许回环地址 (localhost / 127.0.0.1 / ::1)，已保留原设置", severity: .error)
+            } else if warnedNonHTTPSHybridURL {
+                AppState.shared.setStatus("非回环模型端点在混合模式下必须使用 HTTPS 加密连接", severity: .error)
             }
         }
     }
@@ -4045,8 +4072,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, let src = panel.url else { return }
         switch SettingsStore.importJSON(from: src) {
         case .success(let restored):
+            let sensitiveItems = SettingsStore.sensitiveImportDescriptions(for: restored)
+            if !sensitiveItems.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "确认导入包含网络端点或命令的配置？"
+                alert.informativeText = "该备份文件包含以下可能影响隐私或命令执行的配置项，请确认来源可信后再应用：\n\n• "
+                    + sensitiveItems.joined(separator: "\n• ")
+                alert.addButton(withTitle: "确认导入")
+                alert.addButton(withTitle: "取消")
+                guard alert.runModal() == .alertFirstButtonReturn else {
+                    AppState.shared.setStatus("已取消导入配置", severity: .info)
+                    return
+                }
+            }
             AppState.shared.replaceSettings(restored)
             applyTheme()
+            showPage(selectedPage, preserveScroll: true)
             AppState.shared.setStatus("已从备份恢复配置", severity: .success)
         case .failure(let err):
             AppState.shared.setStatus(err.message, severity: .error)

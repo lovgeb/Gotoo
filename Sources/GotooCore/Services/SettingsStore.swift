@@ -608,13 +608,52 @@ public enum SettingsStore {
         }
     }
 
+    public static func sanitizeImportedSettings(_ settings: UserSettings) -> UserSettings {
+        var sanitized = settings
+        sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.ai.ollamaBaseURL = sanitized.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.ai.cloudBaseURL = sanitized.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sanitized.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(sanitized.ai.ollamaBaseURL) {
+            sanitized.ai.ollamaBaseURL = AISettings.defaultOllamaBaseURL
+        }
+        return sanitized
+    }
+
+    public static func sensitiveImportDescriptions(for settings: UserSettings) -> [String] {
+        var warnings: [String] = []
+        let ollama = settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ollama.isEmpty && ollama != AISettings.defaultOllamaBaseURL {
+            warnings.append("AI 本地/兼容端点：\(ollama)")
+        }
+        let cloud = settings.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cloud.isEmpty && cloud != AISettings.defaultCloudBaseURL {
+            warnings.append("AI 云端端点：\(cloud)")
+        }
+        let termCmd = settings.customTerminalCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !termCmd.isEmpty {
+            warnings.append("自定义终端命令：\(termCmd)")
+        }
+        let shell = settings.embeddedTerminalShell.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !shell.isEmpty {
+            warnings.append("内置终端 Shell：\(shell)")
+        }
+        if !settings.quickLaunchItems.isEmpty {
+            let names = settings.quickLaunchItems.prefix(3).map(\.name).joined(separator: "、")
+            let suffix = settings.quickLaunchItems.count > 3 ? " 等 \(settings.quickLaunchItems.count) 项" : ""
+            warnings.append("快捷启动项（\(settings.quickLaunchItems.count) 项）：\(names)\(suffix)")
+        }
+        return warnings
+    }
+
     public static func importJSON(from url: URL) -> Result<UserSettings, FileOpError> {
         do {
             let data = try Data(contentsOf: url)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let decoded = try decoder.decode(UserSettings.self, from: data)
-            return .success(decoded)
+            return .success(sanitizeImportedSettings(decoded))
         } catch {
             return .failure(FileOpError(message: "导入配置失败：\(error.localizedDescription)"))
         }

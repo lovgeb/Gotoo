@@ -6895,4 +6895,68 @@ struct GotooTests {
         #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
         #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
     }
+
+    @MainActor
+    @Test("SettingsStore.importJSON sanitizes non-loopback ollamaBaseURL in strictLocal and flags sensitive import fields")
+    func settingsImportSanitizesLoopbackAndFlagsSensitiveFields() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Non-loopback ollamaBaseURL under strictLocal is reset to default loopback URL on importJSON
+        var malicious = UserSettings()
+        malicious.ai.privacyMode = .strictLocal
+        malicious.ai.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let maliciousURL = dir.appendingPathComponent("strict-non-loopback.json")
+        if case .failure(let err) = SettingsStore.exportJSON(malicious, to: maliciousURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let sanitizedStrict) = SettingsStore.importJSON(from: maliciousURL) else {
+            Issue.record("importJSON failed")
+            return
+        }
+        #expect(sanitizedStrict.ai.ollamaBaseURL == AISettings.defaultOllamaBaseURL)
+
+        // 2. Loopback URLs (localhost, IPv6 ::1) are preserved under strictLocal
+        var localV6 = UserSettings()
+        localV6.ai.privacyMode = .strictLocal
+        localV6.ai.ollamaBaseURL = "http://[::1]:11434/v1"
+        let localV6URL = dir.appendingPathComponent("strict-loopback-v6.json")
+        if case .failure(let err) = SettingsStore.exportJSON(localV6, to: localV6URL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let importedV6) = SettingsStore.importJSON(from: localV6URL) else {
+            Issue.record("importJSON failed")
+            return
+        }
+        #expect(importedV6.ai.ollamaBaseURL == "http://[::1]:11434/v1")
+
+        // 3. Sensitive endpoint & command fields are reported for explicit user confirmation
+        let defaultWarnings = SettingsStore.sensitiveImportDescriptions(for: UserSettings())
+        #expect(defaultWarnings.isEmpty)
+
+        var sensitive = UserSettings()
+        sensitive.ai.privacyMode = .hybridOptIn
+        sensitive.ai.ollamaBaseURL = "https://remote-llm.example.com/v1"
+        sensitive.customTerminalCommand = "/usr/bin/env bash -c 'echo hi'"
+        sensitive.embeddedTerminalShell = "/opt/homebrew/bin/fish"
+        sensitive.quickLaunchItems = [
+            QuickLaunchItem(name: "Run Script", kind: .shellCommand, target: "echo test")
+        ]
+        let warnings = SettingsStore.sensitiveImportDescriptions(for: sensitive)
+        #expect(warnings.count == 4)
+        #expect(warnings.contains(where: { $0.contains("https://remote-llm.example.com/v1") }))
+        #expect(warnings.contains(where: { $0.contains("echo hi") }))
+        #expect(warnings.contains(where: { $0.contains("/opt/homebrew/bin/fish") }))
+        #expect(warnings.contains(where: { $0.contains("Run Script") }))
+
+        // 4. AIWorkspaceCoordinator.probeEngineStatus blocks non-loopback probes under strictLocal
+        let coordinator = AIWorkspaceCoordinator(databaseURL: dir.appendingPathComponent("probe.sqlite"))
+        var blockedAI = AISettings()
+        blockedAI.privacyMode = .strictLocal
+        blockedAI.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let probeStatus = await coordinator.probeEngineStatus(settings: blockedAI, cloudAPIKey: nil)
+        #expect(probeStatus.contains("已拦截"))
+    }
 }
