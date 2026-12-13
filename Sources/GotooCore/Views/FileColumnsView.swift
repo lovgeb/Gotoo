@@ -864,7 +864,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: tier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: tier)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         table.reloadData()
         refreshRowHighlights()
     }
@@ -1014,7 +1017,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.intercellSpacing = NSSize(width: 0, height: 1)
         table.allowsEmptySelection = true
         table.allowsMultipleSelection = true
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
         table.dataSource = self
         table.delegate = self
         table.target = self
@@ -1108,7 +1111,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
         rightHairline.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.1 : 0.75)
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         table.reloadData()
         refreshRowHighlights()
         updateBottomFadeVisibility()
@@ -1437,8 +1443,12 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .groupHeader = displayRows[safe: row] { return typographyTier == .standard ? 24 : 22 }
-        return AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        if case .groupHeader = displayRows[safe: row] {
+            let base: CGFloat = typographyTier == .standard ? 24 : 22
+            let s = DesignTokens.activeTextScale
+            return s <= 1.0 ? base : ceil(base * s)
+        }
+        return AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {

@@ -30,6 +30,13 @@ public final class TabBarView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        recomputeRects()
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        recomputeRects()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -56,7 +63,8 @@ public final class TabBarView: NSView {
 
     private func recomputeRects() {
         tabRects.removeAll()
-        let plusWidth: CGFloat = 26
+        let plusSize = max(20, min(max(20, bounds.height - 6), ceil(20 * DesignTokens.activeTextScale)))
+        let plusWidth: CGFloat = plusSize + 6
         let trackLeft: CGFloat = 8
         let trackRight: CGFloat = max(trackLeft + 80, bounds.width - DesignTokens.windowEdgeMargin)
         let available = max(60, trackRight - trackLeft - plusWidth - 8)
@@ -74,7 +82,7 @@ public final class TabBarView: NSView {
             tabRects.append((tab.id, NSRect(x: x, y: y, width: w, height: h)))
             x += w + 4
         }
-        plusRect = NSRect(x: min(trackRight - 25, x + 2), y: (bounds.height - 20) / 2, width: 20, height: 20)
+        plusRect = NSRect(x: min(trackRight - plusSize - 5, x + 2), y: (bounds.height - plusSize) / 2, width: plusSize, height: plusSize)
     }
 
     public override func updateTrackingAreas() {

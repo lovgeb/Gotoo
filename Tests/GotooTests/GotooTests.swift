@@ -6895,4 +6895,123 @@ struct GotooTests {
         #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
         #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
     }
+
+    @Test("UserSettings decodes, clamps, and persists global textScale within 1.0...2.0")
+    func userSettingsTextScaleDecodingAndClamping() throws {
+        let legacy = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacy.textScale == 1.0)
+
+        let tooSmall = try JSONDecoder().decode(UserSettings.self, from: Data(#"{"textScale": 0.5}"#.utf8))
+        #expect(tooSmall.textScale == 1.0)
+
+        let tooLarge = try JSONDecoder().decode(UserSettings.self, from: Data(#"{"textScale": 3.25}"#.utf8))
+        #expect(tooLarge.textScale == 2.0)
+
+        #expect(UserSettings.clampTextScale(.nan) == 1.0)
+        #expect(UserSettings.clampTextScale(.infinity) == 1.0)
+        #expect(UserSettings.clampTextScale(1.75) == 1.75)
+
+        var custom = UserSettings()
+        custom.textScale = 1.75
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.textScale == 1.75)
+    }
+
+    @MainActor
+    @Test("DesignTokens scales all UI font helpers and bar/row metrics at 100%, 150%, and 200%")
+    func designTokensFontAndMetricScaling() {
+        defer { DesignTokens.configureTextScale(1.0) }
+
+        DesignTokens.configureTextScale(1.0)
+        let baseTitle = DesignTokens.fontTitle()
+        let baseBody = DesignTokens.fontBody()
+        let baseMedium = DesignTokens.fontMedium()
+        let baseSection = DesignTokens.fontSection()
+        let baseSmall = DesignTokens.fontSmall()
+        let baseMicro = DesignTokens.fontMicro()
+        let baseMonoDigits = DesignTokens.fontMonoDigits()
+        let baseTerminal = DesignTokens.fontTerminal(12.0)
+
+        #expect(DesignTokens.scaledTitleToolbarHeight == DesignTokens.titleToolbarHeight)
+        #expect(DesignTokens.scaledTabBarHeight == DesignTokens.tabBarHeight)
+        #expect(DesignTokens.scaledPaneHeaderHeight == DesignTokens.paneHeaderHeight)
+        #expect(DesignTokens.scaledStatusBarHeight == DesignTokens.statusBarHeight)
+        for density in DensityMode.allCases {
+            #expect(density.scaledListRowHeight(for: 1.0) == density.listRowHeight)
+            #expect(density.scaledSidebarRowHeight(for: 1.0) == density.sidebarRowHeight)
+        }
+
+        DesignTokens.configureTextScale(1.5)
+        #expect(abs(DesignTokens.fontBody().pointSize - baseBody.pointSize * 1.5) < 0.01)
+        #expect(DesignTokens.scaledTabBarHeight(for: 1.5) == 48)
+        #expect(DesignTokens.scaledPaneHeaderHeight(for: 1.5) == 45)
+        #expect(DesignTokens.scaledStatusBarHeight(for: 1.5) == 39)
+        #expect(DensityMode.comfortable.scaledListRowHeight(for: 1.5) == 39)
+        #expect(DensityMode.comfortable.scaledSidebarRowHeight(for: 1.5) == 42)
+
+        DesignTokens.configureTextScale(2.0)
+        #expect(abs(DesignTokens.fontTitle().pointSize - baseTitle.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontBody().pointSize - baseBody.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontMedium().pointSize - baseMedium.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontSection().pointSize - baseSection.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontSmall().pointSize - baseSmall.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontMicro().pointSize - baseMicro.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontMonoDigits().pointSize - baseMonoDigits.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontTerminal(12.0).pointSize - baseTerminal.pointSize) < 0.01)
+
+        #expect(DesignTokens.scaledTabBarHeight == 64)
+        #expect(DesignTokens.scaledPaneHeaderHeight == 60)
+        #expect(DesignTokens.scaledStatusBarHeight == 52)
+        #expect(DesignTokens.scaledTitleToolbarHeight == 60)
+        #expect(DensityMode.compact.scaledListRowHeight(for: 2.0) == 44)
+        #expect(DensityMode.comfortable.scaledListRowHeight(for: 2.0) == 52)
+        #expect(DensityMode.spacious.scaledListRowHeight(for: 2.0) == 60)
+        #expect(DensityMode.comfortable.scaledSidebarRowHeight(for: 2.0) == 56)
+
+        // Remapping previously vended fonts should re-scale from base size without compounding drift
+        let remapped2x = DesignTokens.remappedFont(from: baseBody)
+        #expect(abs(remapped2x.pointSize - baseBody.pointSize * 2.0) < 0.01)
+        DesignTokens.configureTextScale(1.0)
+        let remapped1x = DesignTokens.remappedFont(from: remapped2x)
+        #expect(abs(remapped1x.pointSize - baseBody.pointSize) < 0.01)
+    }
+
+    @MainActor
+    @Test("AppState.applyTextScale clamps, persists settings.json, updates DesignTokens, and emits .theme")
+    func appStateApplyTextScalePersistsAndBroadcasts() throws {
+        let dir = try makeTempDir()
+        defer {
+            DesignTokens.configureTextScale(1.0)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let settingsFile = dir.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsFile, initialSettings: UserSettings(), monitorVolumes: false)
+
+        var themeEmitCount = 0
+        let obsID = state.observe(.theme) {
+            themeEmitCount += 1
+        }
+        defer { state.removeObserver(obsID) }
+
+        state.applyTextScale(1.5)
+        #expect(themeEmitCount == 1)
+        #expect(state.settings.textScale == 1.5)
+        #expect(abs(DesignTokens.activeTextScale - 1.5) < 0.001)
+        #expect(SettingsStore.load(from: settingsFile).textScale == 1.5)
+
+        state.zoomInTextScale()
+        #expect(abs(state.settings.textScale - 1.6) < 0.001)
+
+        state.zoomOutTextScale()
+        #expect(abs(state.settings.textScale - 1.5) < 0.001)
+
+        state.applyTextScale(4.0)
+        #expect(state.settings.textScale == 2.0)
+        #expect(abs(DesignTokens.activeTextScale - 2.0) < 0.001)
+
+        state.resetTextScale()
+        #expect(state.settings.textScale == 1.0)
+        #expect(abs(DesignTokens.activeTextScale - 1.0) < 0.001)
+    }
 }

@@ -402,14 +402,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private var effectiveToolbarHeight: CGFloat {
+        let scaledToolbarH = DesignTokens.scaledTitleToolbarHeight
         guard let window, !window.styleMask.contains(.fullScreen) else {
-            return DesignTokens.titleToolbarHeight
+            return scaledToolbarH
         }
         let topInset = window.frame.height - window.contentLayoutRect.maxY
         if topInset >= 34 && topInset <= 52 {
-            return round(topInset)
+            return DesignTokens.activeTextScale > 1.0 ? max(round(topInset), scaledToolbarH) : round(topInset)
         }
-        return DesignTokens.titleToolbarHeight
+        return scaledToolbarH
     }
 
     private var effectiveToolbarLeadingInset: CGFloat {
@@ -514,8 +515,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let h = rightColumnView.bounds.height
         guard h > 0 else { return BottomAIPanelView.defaultHeight }
         let toolH = effectiveToolbarHeight
-        let tabH: CGFloat = state.tabs.count > 1 ? DesignTokens.tabBarHeight : 0
-        let statusH = DesignTokens.statusBarHeight
+        let tabH: CGFloat = state.tabs.count > 1 ? DesignTokens.scaledTabBarHeight : 0
+        let statusH = DesignTokens.scaledStatusBarHeight
         let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
         let interCardGap: CGFloat = stashVisible ? 10 : 6
         return max(BottomAIPanelView.minHeight, min(540, h - toolH - tabH - statusH - stashH - interCardGap - 160))
@@ -529,8 +530,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let toolH = effectiveToolbarHeight
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         let showTabs = state.tabs.count > 1
-        let tabH: CGFloat = showTabs ? DesignTokens.tabBarHeight : 0
-        let statusH = DesignTokens.statusBarHeight
+        let tabH: CGFloat = showTabs ? DesignTokens.scaledTabBarHeight : 0
+        let statusH = DesignTokens.scaledStatusBarHeight
         let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
         let maxAIH = maxBottomAIPanelHeight()
         let configuredAIH = CGFloat(state.settings.bottomAIPanelHeight)
@@ -1508,7 +1509,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarZoomButton.needsDisplay = true
         workspaceSwitcher.applyTheme()
         workspacePopover?.applyTheme()
-        tabBarView.needsDisplay = true
+        tabBarView.applyTheme()
         sidebarView.applyTheme()
         rightPanelContainer.applyTheme()
         stashShelf.applyTheme()
@@ -1560,6 +1561,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             DesignTokens.refreshFonts(in: wsView)
         }
         GotooTooltipController.shared.refreshThemeIfVisible()
+        layoutWindowSubtree()
         syncWorkspace()
     }
 

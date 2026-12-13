@@ -48,7 +48,10 @@ public final class FileListView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: tier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: tier)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         table.reloadData()
         syncColumnsAndLayout()
         updateBottomFadeVisibility()
@@ -329,7 +332,10 @@ public final class FileListView: NSView {
         layer?.backgroundColor = theme.canvasBackground.cgColor
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         syncColumnsAndLayout()
         table.reloadData()
         updateHeaderTitles()
@@ -774,8 +780,12 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .groupHeader = displayRows[safe: row] { return typographyTier == .standard ? 26 : 24 }
-        return AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        if case .groupHeader = displayRows[safe: row] {
+            let base: CGFloat = typographyTier == .standard ? 26 : 24
+            let s = DesignTokens.activeTextScale
+            return s <= 1.0 ? base : ceil(base * s)
+        }
+        return AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {

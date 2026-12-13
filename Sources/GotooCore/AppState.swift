@@ -189,6 +189,7 @@ public final class AppState {
             uiFontFamily: loaded.uiFontFamily,
             terminalFontFamily: loaded.terminalFontFamily
         )
+        DesignTokens.configureTextScale(CGFloat(loaded.textScale))
         self.resolvedTheme = ResolvedTheme.resolve(preset: loaded.themePreset, appearanceMode: loaded.appearanceMode)
         self.cloudDriveService = CloudDriveService(
             transport: transport,
@@ -681,6 +682,7 @@ public final class AppState {
             uiFontFamily: settings.uiFontFamily,
             terminalFontFamily: settings.terminalFontFamily
         )
+        DesignTokens.configureTextScale(CGFloat(settings.textScale))
         syncThemeAndAppAppearance()
     }
 
@@ -719,6 +721,30 @@ public final class AppState {
         emit(.theme)
     }
 
+    public static let textScaleStep: Double = 0.1
+
+    public func applyTextScale(_ scale: Double) {
+        let clamped = UserSettings.clampTextScale(scale)
+        settings.textScale = clamped
+        SettingsStore.save(settings, to: settingsURL)
+        DesignTokens.configureTextScale(CGFloat(clamped))
+        emit(.theme)
+    }
+
+    public func zoomInTextScale() {
+        let next = (round(settings.textScale * 10.0) + 1.0) / 10.0
+        applyTextScale(next)
+    }
+
+    public func zoomOutTextScale() {
+        let next = (round(settings.textScale * 10.0) - 1.0) / 10.0
+        applyTextScale(next)
+    }
+
+    public func resetTextScale() {
+        applyTextScale(1.0)
+    }
+
     public func applyMotionSpeed(_ speed: MotionSpeed) {
         settings.motionSpeed = speed
         SettingsStore.save(settings, to: settingsURL)
@@ -750,6 +776,7 @@ public final class AppState {
     public func replaceSettings(_ newSettings: UserSettings) {
         var sanitized = newSettings
         sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
         sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
         settings = sanitized
@@ -759,6 +786,7 @@ public final class AppState {
             uiFontFamily: sanitized.uiFontFamily,
             terminalFontFamily: sanitized.terminalFontFamily
         )
+        DesignTokens.configureTextScale(CGFloat(sanitized.textScale))
         syncThemeAndAppAppearance()
         rebuildSidebarNodes()
         emit(.terminalSettings)

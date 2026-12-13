@@ -175,6 +175,7 @@ public struct UserSettings: Codable, Sendable {
     public var themePreset: ThemePreset = .nordic
     public var appearanceMode: AppearanceMode = .system
     public var density: DensityMode = .comfortable
+    public var textScale: Double = 1.0
     public var motionSpeed: MotionSpeed = .snappy
     public var uiFontFamily: String = ""
     public var terminalFontFamily: String = ""
@@ -271,7 +272,7 @@ public struct UserSettings: Codable, Sendable {
     public var notifications: NotificationSettings = NotificationSettings()
 
     private enum CodingKeys: String, CodingKey {
-        case themePreset, appearanceMode, density, motionSpeed, uiFontFamily, terminalFontFamily
+        case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
         case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, rememberFolderSort, folderSortPreferences
         case showFileExtensions, confirmDelete, sameVolumeMove
@@ -299,6 +300,11 @@ public struct UserSettings: Codable, Sendable {
         case foldersOnTop
     }
 
+    public static func clampTextScale(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(2.0, max(1.0, value))
+    }
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -307,6 +313,8 @@ public struct UserSettings: Codable, Sendable {
         themePreset = (try? c.decodeIfPresent(ThemePreset.self, forKey: .themePreset)) ?? .nordic
         appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
         density = try c.decodeIfPresent(DensityMode.self, forKey: .density) ?? .comfortable
+        let decodedTextScale = try c.decodeIfPresent(Double.self, forKey: .textScale) ?? 1.0
+        textScale = Self.clampTextScale(decodedTextScale)
         motionSpeed = try c.decodeIfPresent(MotionSpeed.self, forKey: .motionSpeed) ?? .snappy
         uiFontFamily = (try c.decodeIfPresent(String.self, forKey: .uiFontFamily) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
