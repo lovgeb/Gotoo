@@ -1361,20 +1361,35 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         var visibleCount = 0
         for tagName in entry.tagNames.prefix(3) {
             let color = FileService.finderTagColor(for: tagName)
-            if FileService.isStandardColorOnlyTag(tagName) {
-                let dot = BackgroundView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))
-                dot.backgroundColor = color
-                dot.cornerRadius = 3.5
-                dot.translatesAutoresizingMaskIntoConstraints = false
+            let a11yLabel = FileService.finderTagAccessibilityLabel(for: tagName)
+            if FileService.isStandardColorOnlyTag(tagName) && !theme.differentiateWithoutColor {
+                let symbolName = FileService.finderTagSymbolName(for: tagName)
+                let iconView = NSImageView(frame: NSRect(x: 0, y: 0, width: 9, height: 9))
+                if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: a11yLabel) {
+                    let cfg = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .medium)
+                    let configured = img.withSymbolConfiguration(cfg) ?? img
+                    configured.isTemplate = true
+                    iconView.image = configured
+                }
+                iconView.imageScaling = .scaleProportionallyDown
+                iconView.contentTintColor = color
+                iconView.toolTip = tagName
+                iconView.setAccessibilityElement(true)
+                iconView.setAccessibilityLabel(a11yLabel)
+                iconView.identifier = NSUserInterfaceItemIdentifier("tag-symbol-\(symbolName)")
+                iconView.translatesAutoresizingMaskIntoConstraints = false
                 NSLayoutConstraint.activate([
-                    dot.widthAnchor.constraint(equalToConstant: 7),
-                    dot.heightAnchor.constraint(equalToConstant: 7),
+                    iconView.widthAnchor.constraint(equalToConstant: 9),
+                    iconView.heightAnchor.constraint(equalToConstant: 9),
                 ])
-                tagStack.addArrangedSubview(dot)
-                totalTagWidth += 7
+                tagStack.addArrangedSubview(iconView)
+                totalTagWidth += 9
             } else {
                 let badge = GotooStatusBadge(frame: .zero)
                 badge.configure(text: tagName, tint: color)
+                badge.toolTip = tagName
+                badge.setAccessibilityElement(true)
+                badge.setAccessibilityLabel(a11yLabel)
                 badge.translatesAutoresizingMaskIntoConstraints = false
                 let textW = (tagName as NSString).size(withAttributes: [.font: DesignTokens.fontMicro(10)]).width
                 let badgeW = min(68, max(28, ceil(textW) + 10))

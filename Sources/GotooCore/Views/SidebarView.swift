@@ -2685,6 +2685,9 @@ public final class SidebarCellView: NSTableCellView {
         if node.kind == .section {
             return "\(node.title) · \(node.children.count) 项"
         }
+        if node.kind == .tag {
+            return FileService.finderTagAccessibilityLabel(for: node.title)
+        }
         if let sub = node.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
             return "\(node.title) · \(sub)"
         }
@@ -2711,7 +2714,7 @@ public final class SidebarCellView: NSTableCellView {
                 }
                 return
             }
-            let iconSz: CGFloat = currentNode?.kind == .tag ? 10 : 16
+            let iconSz: CGFloat = currentNode?.kind == .tag ? 12 : 16
             iconView.frame = NSRect(x: floor((w - iconSz) / 2), y: floor((h - iconSz) / 2), width: iconSz, height: iconSz)
             return
         }
@@ -2744,7 +2747,7 @@ public final class SidebarCellView: NSTableCellView {
             return
         }
 
-        let iconSz: CGFloat = currentNode?.kind == .tag ? 10 : 15
+        let iconSz: CGFloat = currentNode?.kind == .tag ? 11 : 15
         iconView.frame = NSRect(x: rail + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
         let textX: CGFloat = rail + 15 + 8
 
@@ -2841,12 +2844,17 @@ public final class SidebarCellView: NSTableCellView {
                 }
             } else {
                 iconView.isHidden = false
-                if let img = NSImage(systemSymbolName: node.iconName, accessibilityDescription: node.title) {
-                    let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 9.5 : 14, weight: .medium)
+                let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
+                let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+                if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
+                    let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 11 : 14, weight: .medium)
                     let configured = img.withSymbolConfiguration(cfg) ?? img
                     configured.isTemplate = true
                     iconView.image = configured
                 }
+                iconView.setAccessibilityElement(true)
+                iconView.setAccessibilityLabel(a11yLabel)
+                setAccessibilityLabel(a11yLabel)
                 let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
                 if let locationColor {
                     iconView.contentTintColor = locationColor
@@ -2934,12 +2942,16 @@ public final class SidebarCellView: NSTableCellView {
             iconView.isHidden = false
             actionBtn.isHidden = true
             disclosureView.isHidden = true
-            if let img = NSImage(systemSymbolName: node.iconName, accessibilityDescription: node.title) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 9 : 13, weight: .medium)
+            let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
+            let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+            if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 10 : 13, weight: .medium)
                 let configured = img.withSymbolConfiguration(cfg) ?? img
                 configured.isTemplate = true
                 iconView.image = configured
             }
+            iconView.setAccessibilityLabel(a11yLabel)
+            setAccessibilityLabel(a11yLabel)
 
             let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
             if let locationColor {
