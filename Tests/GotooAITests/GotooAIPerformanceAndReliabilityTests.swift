@@ -678,4 +678,249 @@ struct GotooAIPerformanceAndReliabilityTests {
         let cachedCount = await store.cachedEmbeddingCount
         #expect(cachedCount <= 3)
     }
+
+    // MARK: - 10. SQLite created_at Index Query Plans
+
+    @Test("SQLiteDatabase created_at indexes satisfy ORDER BY queries without temporary B-tree sorts")
+    func sqliteCreatedAtIndexesUseIndexScans() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("indexes.sqlite"))
+
+        func queryPlanDetails(for sql: String, bindings: [SQLiteDatabase.BindValue] = []) throws -> [String] {
+            try db.query("EXPLAIN QUERY PLAN \(sql)", bindings: bindings) { row in
+                row.text(3) ?? ""
+            }
+        }
+
+        let txPlan = try queryPlanDetails(
+            for: "SELECT tx_id, origin, title, created_at, status FROM transactions ORDER BY created_at DESC LIMIT ?;",
+            bindings: [.int(80)]
+        )
+        #expect(txPlan.contains { $0.contains("idx_transactions_created_at") }, "Unexpected transactions plan: \(txPlan)")
+        #expect(txPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(txPlan)")
+
+        let rulesPlan = try queryPlanDetails(
+            for: "SELECT rule_id, name, natural_prompt, watch_dir, compiled_ast, execution_mode, enabled, created_at FROM watch_rules ORDER BY created_at DESC;"
+        )
+        #expect(rulesPlan.contains { $0.contains("idx_watch_rules_created_at") }, "Unexpected watch_rules plan: \(rulesPlan)")
+        #expect(rulesPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(rulesPlan)")
+
+        let inboxPlan = try queryPlanDetails(
+            for: "SELECT item_id, rule_id, rule_name, matched_path, plan_json, created_at FROM pending_inbox_items ORDER BY created_at DESC;"
+        )
+        #expect(inboxPlan.contains { $0.contains("idx_pending_inbox_created_at") }, "Unexpected pending_inbox_items plan: \(inboxPlan)")
+        #expect(inboxPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(inboxPlan)")
+
+        let opsPlan = try queryPlanDetails(
+            for: """
+            SELECT op_id, tx_id, seq, op_kind, src_path, dst_path, trashed_path, prev_metadata, rolled_back
+            FROM transaction_ops
+            WHERE tx_id IN (?, ?)
+            ORDER BY tx_id ASC, seq ASC;
+            """,
+            bindings: [.text(UUID().uuidString), .text(UUID().uuidString)]
+        )
+        #expect(opsPlan.contains { $0.contains("idx_tx_ops_tx") }, "Unexpected transaction_ops plan: \(opsPlan)")
+        #expect(opsPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(opsPlan)")
+    }
+
+    // MARK: - 11. TransactionJournal Batched listTransactions Ordering, Zero-Op Headers, Chunking & Benchmark
+
+    @Test("TransactionJournal listTransactions batches operations into 2 queries, preserves order, handles zero-op headers and >500-ID chunks")
+    func transactionJournalBatchedListTransactions() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("journal-batch.sqlite"))
+        let journal = TransactionJournal(database: db)
+
+        // Empty database returns early after a single header query
+        db.resetDebugQueryCount()
+        let empty = try journal.listTransactions(limit: 80)
+        #expect(empty.isEmpty)
+        #expect(db.debugQueryCount == 1)
+
+        // Seed 220 transactions with deterministic created_at and a mix of 0-op and multi-op rows
+        let totalSeeded = 220
+        var seededIDs: [UUID] = []
+        seededIDs.reserveCapacity(totalSeeded)
+
+        try db.inTransaction {
+            for i in 0..<totalSeeded {
+                let txID = UUID()
+                seededIDs.append(txID)
+                try db.execute(
+                    "INSERT INTO transactions (tx_id, origin, title, created_at, status) VALUES (?, ?, ?, ?, ?);",
+                    bindings: [
+                        .text(txID.uuidString),
+                        .text("BatchTest"),
+                        .text("tx-\(i)"),
+                        .double(1_700_000_000.0 + Double(i)),
+                        .text(TransactionStatus.committed.rawValue)
+                    ]
+                )
+                let opCount = (i % 5 == 0) ? 0 : 3
+                for seq in 0..<opCount {
+                    try db.execute(
+                        """
+                        INSERT INTO transaction_ops
+                        (tx_id, seq, op_kind, src_path, dst_path, trashed_path, prev_metadata)
+                        VALUES (?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        bindings: [
+                            .text(txID.uuidString),
+                            .int(Int64(seq)),
+                            .text(AIFileOperationKind.move.rawValue),
+                            .text("/tmp/src_\(i)_\(seq).txt"),
+                            .text("/tmp/dst_\(i)_\(seq).txt"),
+                            .null,
+                            .null
+                        ]
+                    )
+                }
+            }
+        }
+
+        let clock = ContinuousClock()
+        db.resetDebugQueryCount()
+        var page: [TransactionRecord] = []
+        let elapsed = try clock.measure {
+            page = try journal.listTransactions(limit: 80)
+        }
+
+        #expect(page.count == 80)
+        #expect(db.debugQueryCount == 2)
+        #expect(elapsed < .seconds(0.5), "80-item listTransactions took \(elapsed)")
+
+        // Verify created_at DESC header order, zero-op headers, and seq ASC op order
+        for (offset, record) in page.enumerated() {
+            let expectedIdx = totalSeeded - 1 - offset
+            #expect(record.id == seededIDs[expectedIdx])
+            #expect(record.title == "tx-\(expectedIdx)")
+            let expectedOps = (expectedIdx % 5 == 0) ? 0 : 3
+            #expect(record.operations.count == expectedOps)
+            #expect(record.operations.map(\.seq) == Array(0..<expectedOps))
+            #expect(record.operations.allSatisfy { $0.txID == record.id })
+        }
+
+        // Seed 310 more transactions (total 530 > 500 chunk size) to verify chunked IN (...) batching
+        try db.inTransaction {
+            for i in totalSeeded..<530 {
+                let txID = UUID()
+                try db.execute(
+                    "INSERT INTO transactions (tx_id, origin, title, created_at, status) VALUES (?, ?, ?, ?, ?);",
+                    bindings: [
+                        .text(txID.uuidString),
+                        .text("ChunkTest"),
+                        .text("tx-\(i)"),
+                        .double(1_700_000_000.0 + Double(i)),
+                        .text(TransactionStatus.committed.rawValue)
+                    ]
+                )
+                try db.execute(
+                    """
+                    INSERT INTO transaction_ops
+                    (tx_id, seq, op_kind, src_path, dst_path, trashed_path, prev_metadata)
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    bindings: [
+                        .text(txID.uuidString),
+                        .int(0),
+                        .text(AIFileOperationKind.rename.rawValue),
+                        .text("/tmp/chunk_src_\(i).txt"),
+                        .text("/tmp/chunk_dst_\(i).txt"),
+                        .null,
+                        .null
+                    ]
+                )
+            }
+        }
+
+        db.resetDebugQueryCount()
+        let allChunked = try journal.listTransactions(limit: 600)
+        #expect(allChunked.count == 530)
+        #expect(db.debugQueryCount == 3)
+        #expect(allChunked.first?.title == "tx-529")
+        #expect(allChunked.first?.operations.count == 1)
+    }
+
+    // MARK: - 12. AutoInboxEngine pendingCount Stale Pruning Parity & evaluateRule Batching Benchmark
+
+    @Test("AutoInboxEngine pendingCount matches listPendingItems without JSON decoding and evaluateRule batches idempotent inserts")
+    func autoInboxPendingCountParityAndBatchedEvaluateRule() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("InboxBatch", isDirectory: true)
+        let destDir = dir.appendingPathComponent("InboxSorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+
+        let totalFiles = 220
+        var fileURLs: [URL] = []
+        fileURLs.reserveCapacity(totalFiles)
+        for i in 0..<totalFiles {
+            let fileURL = watchDir.appendingPathComponent("invoice_batch_\(i).pdf")
+            try Data("invoice-\(i)".utf8).write(to: fileURL)
+            fileURLs.append(fileURL)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox-batch.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let rule = WatchRule(
+            name: "批量发票归档",
+            naturalPrompt: "move invoice pdfs",
+            watchDirectory: watchDir.path,
+            ast: WatchRuleAST(
+                extensions: ["pdf"],
+                nameKeywords: ["invoice"],
+                actionKind: .moveToFolder,
+                destinationTemplate: destDir.path
+            ),
+            executionMode: .reviewFirst
+        )
+
+        let clock = ContinuousClock()
+        var firstRun: (queued: [PendingInboxItem], autoPlans: [AIActionPlan]) = ([], [])
+        let evalElapsed = await clock.measure {
+            firstRun = await engine.evaluateRule(rule)
+        }
+        #expect(firstRun.queued.count == totalFiles)
+        #expect(firstRun.autoPlans.isEmpty)
+        #expect(evalElapsed < .seconds(2.0), "evaluateRule on \(totalFiles) files took \(evalElapsed)")
+
+        // Re-evaluating the same directory must be idempotent (0 new inserts)
+        let secondRun = await engine.evaluateRule(rule)
+        #expect(secondRun.queued.isEmpty)
+        #expect(secondRun.autoPlans.isEmpty)
+        #expect(engine.pendingCount() == totalFiles)
+        #expect(try engine.listPendingItems().count == totalFiles)
+
+        // Delete 50 files from disk and verify pendingCount() prunes them in a batched transaction
+        for i in 0..<50 {
+            try FileManager.default.removeItem(at: fileURLs[i])
+        }
+
+        var countAfterDelete = 0
+        let countElapsed = clock.measure {
+            countAfterDelete = engine.pendingCount()
+        }
+        #expect(countAfterDelete == totalFiles - 50)
+        #expect(countElapsed < .seconds(0.5), "pendingCount on \(totalFiles) rows took \(countElapsed)")
+
+        let remainingRowCount = try db.query("SELECT COUNT(*) FROM pending_inbox_items;") { Int($0.int(0)) }.first ?? -1
+        #expect(remainingRowCount == totalFiles - 50)
+        #expect(try engine.listPendingItems().count == totalFiles - 50)
+
+        // Delete 20 more files and verify listPendingItems() also prunes via the shared batched helper
+        for i in 50..<70 {
+            try FileManager.default.removeItem(at: fileURLs[i])
+        }
+        let listedAfterSecondDelete = try engine.listPendingItems()
+        #expect(listedAfterSecondDelete.count == totalFiles - 70)
+        #expect(engine.pendingCount() == totalFiles - 70)
+        let finalRowCount = try db.query("SELECT COUNT(*) FROM pending_inbox_items;") { Int($0.int(0)) }.first ?? -1
+        #expect(finalRowCount == totalFiles - 70)
+    }
 }

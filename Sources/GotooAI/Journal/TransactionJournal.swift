@@ -86,9 +86,51 @@ public final class TransactionJournal: @unchecked Sendable {
             return TransactionRecord(id: txID, origin: origin, title: title, createdAt: created, status: status)
         }
 
-        return try headers.map { header in
+        guard !headers.isEmpty else { return [] }
+
+        var opsByTxID: [UUID: [TransactionOpRecord]] = [:]
+        opsByTxID.reserveCapacity(headers.count)
+
+        let chunkSize = 500
+        var startIndex = 0
+        while startIndex < headers.count {
+            let endIndex = min(startIndex + chunkSize, headers.count)
+            let slice = headers[startIndex..<endIndex]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ", ")
+            let bindings = slice.map { SQLiteDatabase.BindValue.text($0.id.uuidString) }
+            let rows = try db.query(
+                """
+                SELECT op_id, tx_id, seq, op_kind, src_path, dst_path, trashed_path, prev_metadata, rolled_back
+                FROM transaction_ops
+                WHERE tx_id IN (\(placeholders))
+                ORDER BY tx_id ASC, seq ASC;
+                """,
+                bindings: bindings
+            ) { row -> TransactionOpRecord? in
+                guard let rawTxID = row.text(1), let txID = UUID(uuidString: rawTxID) else {
+                    return nil
+                }
+                return TransactionOpRecord(
+                    id: row.int(0),
+                    txID: txID,
+                    seq: Int(row.int(2)),
+                    kind: AIFileOperationKind(rawValue: row.text(3) ?? "") ?? .move,
+                    srcPath: row.text(4),
+                    dstPath: row.text(5),
+                    trashedPath: row.text(6),
+                    prevMetadataJSON: row.text(7),
+                    rolledBack: row.int(8) != 0
+                )
+            }
+            for op in rows.compactMap({ $0 }) {
+                opsByTxID[op.txID, default: []].append(op)
+            }
+            startIndex = endIndex
+        }
+
+        return headers.map { header in
             var copy = header
-            copy.operations = try loadOperations(for: header.id)
+            copy.operations = opsByTxID[header.id] ?? []
             return copy
         }
     }

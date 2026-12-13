@@ -28,6 +28,15 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var savepointCounter: Int = 0
     private let maxCachedStatements = 64
     private var statementCache: [String: OpaquePointer] = [:]
+    private var queryExecutionCount: Int = 0
+
+    internal var debugQueryCount: Int {
+        withLock { queryExecutionCount }
+    }
+
+    internal func resetDebugQueryCount() {
+        withLock { queryExecutionCount = 0 }
+    }
 
     public static var defaultDatabaseURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -136,6 +145,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
             status          TEXT NOT NULL
         );
 
+        CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions(created_at DESC);
+
         CREATE TABLE IF NOT EXISTS transaction_ops (
             op_id           INTEGER PRIMARY KEY AUTOINCREMENT,
             tx_id           TEXT NOT NULL REFERENCES transactions(tx_id) ON DELETE CASCADE,
@@ -161,6 +172,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
             created_at      REAL NOT NULL
         );
 
+        CREATE INDEX IF NOT EXISTS idx_watch_rules_created_at ON watch_rules(created_at DESC);
+
         CREATE TABLE IF NOT EXISTS pending_inbox_items (
             item_id         TEXT PRIMARY KEY,
             rule_id         TEXT NOT NULL,
@@ -169,6 +182,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
             plan_json       TEXT NOT NULL,
             created_at      REAL NOT NULL
         );
+
+        CREATE INDEX IF NOT EXISTS idx_pending_inbox_created_at ON pending_inbox_items(created_at DESC);
         """
         try executeBatch(schemaSQL)
         try ensureColumnExists(table: "transaction_ops", column: "rolled_back", definition: "INTEGER NOT NULL DEFAULT 0")
@@ -287,6 +302,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
     ) throws -> [T] {
         try withLock {
             guard let db else { throw SQLiteError(code: SQLITE_MISUSE, message: "数据库已关闭") }
+            queryExecutionCount += 1
             guard let s = try checkoutStatement(sql: sql, db: db) else {
                 return []
             }
