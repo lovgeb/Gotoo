@@ -6895,4 +6895,197 @@ struct GotooTests {
         #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
         #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
     }
+
+    @Test("BatchRenameRule caches regexes and aiSemantic formatters with invalid pattern handling and eviction")
+    func batchRenameCachedRegexAndFormatterEquivalence() throws {
+        let pattern = #"^IMG_(\d+)_([A-Za-z]+)$"#
+        let re1 = RenamePresetStore.cachedRegex(pattern: pattern)
+        let re2 = RenamePresetStore.cachedRegex(pattern: pattern)
+        #expect(re1 != nil)
+        #expect(re1 === re2)
+
+        var replaceRule = BatchRenameRule()
+        replaceRule.mode = .addReplace
+        replaceRule.useRegex = true
+        replaceRule.findText = pattern
+        replaceRule.replaceText = "$2_$1"
+        #expect(replaceRule.apply(to: "IMG_042_Trip.jpg", index: 0) == "Trip_042.jpg")
+
+        var removeRule = BatchRenameRule()
+        removeRule.mode = .remove
+        removeRule.useRegex = true
+        removeRule.findText = #"_draft\d+"#
+        #expect(removeRule.apply(to: "report_draft12.pdf", index: 0) == "report.pdf")
+
+        // Invalid regex returns nil and leaves filenames unchanged without throwing
+        let invalidPattern = "[unclosed("
+        #expect(RenamePresetStore.cachedRegex(pattern: invalidPattern) == nil)
+        #expect(RenamePresetStore.cachedRegex(pattern: invalidPattern) == nil)
+
+        replaceRule.findText = invalidPattern
+        #expect(replaceRule.apply(to: "IMG_042_Trip.jpg", index: 0) == "IMG_042_Trip.jpg")
+        removeRule.findText = invalidPattern
+        #expect(removeRule.apply(to: "report_draft12.pdf", index: 0) == "report_draft12.pdf")
+
+        // Eviction past 32-entry cap continues to compile and match accurately
+        for i in 0..<40 {
+            let p = "item_\(i)_(\\d+)"
+            let compiled = RenamePresetStore.cachedRegex(pattern: p)
+            #expect(compiled != nil)
+        }
+        replaceRule.findText = #"^IMG_(\d+)$"#
+        replaceRule.replaceText = "Shot_$1"
+        #expect(replaceRule.apply(to: "IMG_99.png", index: 0) == "Shot_99.png")
+
+        // .aiSemantic output matches fresh DateFormatter("yyyy-MM-dd")
+        let refDate = Date(timeIntervalSince1970: 1_780_000_000)
+        let freshFmt = DateFormatter()
+        freshFmt.dateFormat = "yyyy-MM-dd"
+        let expectedDateStr = freshFmt.string(from: refDate)
+
+        var aiRule = BatchRenameRule()
+        aiRule.mode = .aiSemantic
+        aiRule.aiPattern = "{date}_{YYYY}_{kind}_{topic}_{index}"
+        let aiOut = aiRule.apply(to: "IMG_invoice_q4.pdf", index: 2, referenceDate: refDate)
+        #expect(aiOut == "\(expectedDateStr)_\(String(expectedDateStr.prefix(4)))_发票_invoice_q4_03.pdf")
+    }
+
+    @Test("FileService.expandTemplateVariables caches POSIX date formatters and handles eviction")
+    func fileServiceTemplateDateFormatterCacheAndEviction() throws {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 5
+        comps.hour = 9
+        comps.minute = 30
+        comps.second = 45
+        let fixedDate = try #require(Calendar(identifier: .gregorian).date(from: comps))
+
+        let posixDay = DateFormatter()
+        posixDay.locale = Locale(identifier: "en_US_POSIX")
+        posixDay.dateFormat = "yyyy-MM-dd"
+
+        let posixTime = DateFormatter()
+        posixTime.locale = Locale(identifier: "en_US_POSIX")
+        posixTime.dateFormat = "HHmmss"
+
+        let expanded = FileService.expandTemplateVariables(
+            "log_$date(yyyy-MM-dd)_$date(HHmmss)_$date(   )_$year.txt",
+            now: fixedDate
+        )
+        let expectedDay = posixDay.string(from: fixedDate)
+        let expectedTime = posixTime.string(from: fixedDate)
+        #expect(expanded == "log_\(expectedDay)_\(expectedTime)_\(expectedDay)_2026.txt")
+
+        // Eviction past 32-entry cap preserves POSIX formatting accuracy
+        for i in 0..<40 {
+            let formatted = FileService.formatTemplateDate(fixedDate, format: "yyyyMMdd'-\(i)'")
+            #expect(formatted == "20261205-\(i)")
+        }
+        #expect(FileService.formatTemplateDate(fixedDate, format: "yyyy-MM-dd") == expectedDay)
+    }
+
+    @Test("Cached regex and date formatters handle concurrent access and fast batch runtime")
+    func cachedFormattersAndRegexesConcurrencyAndBatchRuntime() async throws {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 13
+        comps.hour = 14
+        comps.minute = 15
+        let fixedDate = try #require(Calendar(identifier: .gregorian).date(from: comps))
+
+        var regexRule = BatchRenameRule()
+        regexRule.mode = .addReplace
+        regexRule.useRegex = true
+        regexRule.findText = #"^IMG_(\d+)$"#
+        regexRule.replaceText = "Photo_$1"
+
+        var invalidRule = BatchRenameRule()
+        invalidRule.mode = .remove
+        invalidRule.useRegex = true
+        invalidRule.findText = "([broken"
+
+        var aiRule = BatchRenameRule()
+        aiRule.mode = .aiSemantic
+        aiRule.aiPattern = "{date}_{kind}_{topic}"
+
+        let freshDefault = DateFormatter()
+        freshDefault.dateFormat = "yyyy-MM-dd"
+        let expectedAIStr = "\(freshDefault.string(from: fixedDate))_文档_report.pdf"
+
+        let freshPosix = DateFormatter()
+        freshPosix.locale = Locale(identifier: "en_US_POSIX")
+        freshPosix.dateFormat = "yyyy-MM-dd"
+        let expectedTplStr = "note_\(freshPosix.string(from: fixedDate))_2026.md"
+
+        let capturedRegexRule = regexRule
+        let capturedInvalidRule = invalidRule
+        let capturedAIRule = aiRule
+
+        let allMatched = await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for i in 0..<100 {
+                        let idx = worker * 100 + i
+                        if capturedRegexRule.apply(to: "IMG_\(idx).jpg", index: idx) != "Photo_\(idx).jpg" {
+                            return false
+                        }
+                        if capturedInvalidRule.apply(to: "keep_\(idx).txt", index: idx) != "keep_\(idx).txt" {
+                            return false
+                        }
+                        if capturedAIRule.apply(to: "IMG_report.pdf", index: idx, referenceDate: fixedDate) != expectedAIStr {
+                            return false
+                        }
+                        if FileService.expandTemplateVariables("note_$date(yyyy-MM-dd)_$year.md", now: fixedDate) != expectedTplStr {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+            var ok = true
+            for await result in group {
+                ok = ok && result
+            }
+            return ok
+        }
+        #expect(allMatched)
+
+        // Before-and-after batch runtime comparison across 1,000 items
+        let sampleNames = (0..<1_000).map { "IMG_\($0).jpg" }
+        let clock = ContinuousClock()
+        var uncachedResults: [String] = []
+        uncachedResults.reserveCapacity(sampleNames.count)
+        let uncachedElapsed = clock.measure {
+            for name in sampleNames {
+                let ns = name as NSString
+                let stem = ns.deletingPathExtension
+                let ext = ns.pathExtension
+                if let re = try? NSRegularExpression(pattern: #"^IMG_(\d+)$"#) {
+                    let range = NSRange(stem.startIndex..<stem.endIndex, in: stem)
+                    let replaced = re.stringByReplacingMatches(in: stem, range: range, withTemplate: "Photo_$1")
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
+                    df.dateFormat = "yyyy-MM-dd"
+                    uncachedResults.append("\(replaced)_\(df.string(from: fixedDate)).\(ext)")
+                }
+            }
+        }
+
+        var cachedResults: [String] = []
+        cachedResults.reserveCapacity(sampleNames.count)
+        let cachedElapsed = clock.measure {
+            for (idx, name) in sampleNames.enumerated() {
+                let renamed = regexRule.apply(to: name, index: idx, referenceDate: fixedDate)
+                let ns = renamed as NSString
+                let stamped = FileService.expandTemplateVariables("\(ns.deletingPathExtension)_$date(yyyy-MM-dd).\(ns.pathExtension)", now: fixedDate)
+                cachedResults.append(stamped)
+            }
+        }
+
+        #expect(cachedResults == uncachedResults)
+        #expect(uncachedElapsed > .zero)
+        #expect(cachedElapsed < .seconds(2), "1,000 cached rename + template evaluations took \(cachedElapsed) vs uncached \(uncachedElapsed)")
+    }
 }

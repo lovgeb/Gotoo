@@ -118,7 +118,7 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
                     target = add(addText, to: target)
                 }
             } else if useRegex {
-                if let re = try? NSRegularExpression(pattern: findText) {
+                if let re = RenamePresetStore.cachedRegex(pattern: findText) {
                     let range = NSRange(target.startIndex..<target.endIndex, in: target)
                     target = re.stringByReplacingMatches(in: target, range: range, withTemplate: replaceText)
                 }
@@ -129,7 +129,7 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
         case .remove:
             if !findText.isEmpty {
                 if useRegex {
-                    if let re = try? NSRegularExpression(pattern: findText) {
+                    if let re = RenamePresetStore.cachedRegex(pattern: findText) {
                         let range = NSRange(target.startIndex..<target.endIndex, in: target)
                         target = re.stringByReplacingMatches(in: target, range: range, withTemplate: "")
                     }
@@ -207,9 +207,7 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
             target = add(RenamePresetStore.formatDate(referenceDate, format: fmtStr), to: target)
 
         case .aiSemantic:
-            let fmt = DateFormatter()
-            fmt.dateFormat = "yyyy-MM-dd"
-            let dStr = fmt.string(from: referenceDate)
+            let dStr = RenamePresetStore.formatDate(referenceDate, format: "yyyy-MM-dd")
             let cleaned = stem
                 .replacingOccurrences(of: "IMG_", with: "")
                 .replacingOccurrences(of: "Screenshot ", with: "")
@@ -306,8 +304,24 @@ public enum RenamePresetStore {
     }
 
     static let templateSeqRegex = try? NSRegularExpression(pattern: #"\$(n+)"#)
+    private static let regexLock = NSLock()
+    nonisolated(unsafe) private static var regexCache: [String: NSRegularExpression?] = [:]
     private static let dateFormatterLock = NSLock()
     nonisolated(unsafe) private static var dateFormatterCache: [String: DateFormatter] = [:]
+
+    static func cachedRegex(pattern: String) -> NSRegularExpression? {
+        regexLock.withLock {
+            if let cached = regexCache[pattern] {
+                return cached
+            }
+            let compiled = try? NSRegularExpression(pattern: pattern)
+            if regexCache.count >= 32 {
+                regexCache.removeAll()
+            }
+            regexCache.updateValue(compiled, forKey: pattern)
+            return compiled
+        }
+    }
 
     static func formatDate(_ date: Date, format: String) -> String {
         dateFormatterLock.withLock {

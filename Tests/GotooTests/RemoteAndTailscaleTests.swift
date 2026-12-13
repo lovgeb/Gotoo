@@ -921,4 +921,92 @@ struct RemoteAndTailscaleTests {
         #expect(preferredW <= 230)
         #expect(preferredW < sideBySideMinW)
     }
+
+    @Test("TailscaleService.parseEmbeddedStatusJSON parses fractional and basic LastSeen timestamps safely under concurrency")
+    func embeddedTailscaleISO8601ParsingAndConcurrency() async throws {
+        let fractionalStr = "2026-12-10T10:30:00.500Z"
+        let basicStr = "2026-12-10T10:30:00Z"
+
+        let freshFrac = ISO8601DateFormatter()
+        freshFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let expectedFrac = try #require(freshFrac.date(from: fractionalStr))
+
+        let freshBasic = ISO8601DateFormatter()
+        freshBasic.formatOptions = [.withInternetDateTime]
+        let expectedBasic = try #require(freshBasic.date(from: basicStr))
+
+        var peersJSON: [String] = []
+        peersJSON.reserveCapacity(120)
+        for i in 0..<120 {
+            let lastSeenField: String
+            switch i % 3 {
+            case 0: lastSeenField = "\"LastSeen\": \"\(fractionalStr)\""
+            case 1: lastSeenField = "\"LastSeen\": \"\(basicStr)\""
+            default: lastSeenField = "\"LastSeen\": \"invalid\""
+            }
+            peersJSON.append("""
+            {
+              "ID": "emb-\(i)",
+              "HostName": "node-\(String(format: "%03d", i))",
+              "DNSName": "node-\(String(format: "%03d", i)).tail2f2fd0.ts.net.",
+              "TailscaleIPs": ["100.114.0.\(i + 1)"],
+              "OS": "linux",
+              "Online": true,
+              "Active": false,
+              \(lastSeenField)
+            }
+            """)
+        }
+
+        let embeddedJSON = """
+        {
+          "enabled": true,
+          "backendState": "Running",
+          "tailnetName": "my-tailnet",
+          "magicDNSSuffix": "tail2f2fd0.ts.net",
+          "peers": [\(peersJSON.joined(separator: ","))]
+        }
+        """
+        let embeddedData = Data(embeddedJSON.utf8)
+
+        let clock = ContinuousClock()
+        var firstSnap: TailscaleStatusSnapshot?
+        let elapsed = clock.measure {
+            firstSnap = TailscaleService.parseEmbeddedStatusJSON(
+                embeddedData,
+                helperPath: "/tmp/gotoo-tsnet",
+                socketPath: "/tmp/gotoo-ts.sock"
+            )
+        }
+        let snap = try #require(firstSnap)
+        #expect(snap.peers.count == 120)
+        #expect(snap.peers[0].lastSeen == expectedFrac)
+        #expect(snap.peers[1].lastSeen == expectedBasic)
+        #expect(snap.peers[2].lastSeen == nil)
+        #expect(snap.peers.compactMap(\.lastSeen).count == 80)
+        #expect(elapsed < .seconds(2), "120-peer embedded status parse took \(elapsed)")
+
+        let concurrentOK = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    let parsed = TailscaleService.parseEmbeddedStatusJSON(
+                        embeddedData,
+                        helperPath: "/tmp/gotoo-tsnet",
+                        socketPath: "/tmp/gotoo-ts.sock"
+                    )
+                    return parsed.peers.count == 120
+                        && parsed.peers[0].lastSeen == expectedFrac
+                        && parsed.peers[1].lastSeen == expectedBasic
+                        && parsed.peers[2].lastSeen == nil
+                        && parsed.peers.compactMap(\.lastSeen).count == 80
+                }
+            }
+            var ok = true
+            for await result in group {
+                ok = ok && result
+            }
+            return ok
+        }
+        #expect(concurrentOK)
+    }
 }
