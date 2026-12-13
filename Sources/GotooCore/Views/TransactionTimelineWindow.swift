@@ -35,6 +35,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
     }
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded && txCard.superview == nil }
+    internal var splitViewForTesting: GotooCanvasSplitView { splitView }
 
     private let splitView: GotooCanvasSplitView
     private let txPane = NSView(frame: .zero)
@@ -113,6 +114,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         timelineRoot.wantsLayer = true
         timelineRoot.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
         splitView.isVertical = true
+        splitView.delegate = self
         splitView.translatesAutoresizingMaskIntoConstraints = false
 
         let leftCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("tx"))
@@ -719,5 +721,20 @@ private final class TimelineRowView: NSTableRowView {
         theme.rowSelected.setFill()
         let path = NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6)
         path.fill()
+    }
+}
+
+extension TransactionTimelineWindowController: NSSplitViewDelegate {
+    private var minLeftPaneWidth: CGFloat { isEmbedded ? 144 : 240 }
+    private var minRightPaneWidth: CGFloat { isEmbedded ? 172 : 360 }
+
+    public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        minLeftPaneWidth
+    }
+
+    public func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        let total = splitView.bounds.width
+        let maxLeft = total - splitView.dividerThickness - minRightPaneWidth
+        return max(minLeftPaneWidth, maxLeft)
     }
 }

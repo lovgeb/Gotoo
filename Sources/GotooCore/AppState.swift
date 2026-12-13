@@ -1030,7 +1030,13 @@ public final class AppState {
     }
 
     public func moveTab(from sourceIndex: Int, to destinationIndex: Int) {
-        guard tabs.indices.contains(sourceIndex), tabs.indices.contains(destinationIndex), sourceIndex != destinationIndex else {
+        guard tabs.indices.contains(sourceIndex),
+              tabs.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else {
+            return
+        }
+        guard let allowedRange = TabBarView.allowedMoveRange(forIndex: sourceIndex, in: tabs),
+              allowedRange.contains(destinationIndex) else {
             return
         }
         let item = tabs.remove(at: sourceIndex)

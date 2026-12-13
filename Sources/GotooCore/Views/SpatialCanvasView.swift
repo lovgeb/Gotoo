@@ -44,8 +44,21 @@ public final class SpatialCanvasView: NSView {
     private let headerBar = BackgroundView(frame: .zero)
     private let modeSeg = GotooSegmentedPill(titles: ["智能聚类", "关联星图"])
     private let infoLabel = NSTextField(labelWithString: "")
-    private let zoomBadge = NSTextField(labelWithString: "100% · ⌘+滚轮缩放")
+    private let zoomOutBtn = IconToolButton(symbol: "minus.magnifyingglass", tooltip: "缩小关联星图")
+    private let zoomResetBtn = IconToolButton(symbol: "", tooltip: "重置缩放与位置 (⌘0)")
+    private let zoomInBtn = IconToolButton(symbol: "plus.magnifyingglass", tooltip: "放大关联星图")
     private let headerHairline = HairlineView(frame: .zero)
+
+    internal var zoomOutButtonForTesting: IconToolButton { zoomOutBtn }
+    internal var zoomResetButtonForTesting: IconToolButton { zoomResetBtn }
+    internal var zoomInButtonForTesting: IconToolButton { zoomInBtn }
+    internal var panUpButtonForTesting: IconToolButton { relationCanvas.panUpBtn }
+    internal var panDownButtonForTesting: IconToolButton { relationCanvas.panDownBtn }
+    internal var panLeftButtonForTesting: IconToolButton { relationCanvas.panLeftBtn }
+    internal var panRightButtonForTesting: IconToolButton { relationCanvas.panRightBtn }
+    internal var panCenterButtonForTesting: IconToolButton { relationCanvas.panCenterBtn }
+    internal var relationZoomForTesting: CGFloat { relationCanvas.currentZoom }
+    internal var relationPanOffsetForTesting: NSPoint { relationCanvas.currentPanOffset }
 
     private let clusterScroll = GotooScrollView(frame: .zero)
     private let clusterDoc = FlippedSpatialDocView(frame: .zero)
@@ -81,13 +94,38 @@ public final class SpatialCanvasView: NSView {
         infoLabel.font = DesignTokens.fontSmall(11)
         infoLabel.lineBreakMode = .byTruncatingTail
 
-        zoomBadge.font = DesignTokens.fontMonoDigits(10.5)
-        zoomBadge.alignment = .right
-        zoomBadge.isHidden = true
+        zoomOutBtn.symbolPointSize = 11.5
+        zoomOutBtn.acceptsKeyboardFocus = true
+        zoomOutBtn.setAccessibilityLabel("缩小关联星图")
+        zoomOutBtn.onClick = { [weak self] in
+            self?.onFocused?()
+            self?.relationCanvas.zoomOut()
+        }
+
+        zoomResetBtn.title = "100%"
+        zoomResetBtn.titleFont = DesignTokens.fontMonoDigits(10.5)
+        zoomResetBtn.acceptsKeyboardFocus = true
+        zoomResetBtn.setAccessibilityLabel("重置缩放，当前 100%")
+        zoomResetBtn.onClick = { [weak self] in
+            self?.onFocused?()
+            self?.relationCanvas.resetViewport()
+        }
+
+        zoomInBtn.symbolPointSize = 11.5
+        zoomInBtn.acceptsKeyboardFocus = true
+        zoomInBtn.setAccessibilityLabel("放大关联星图")
+        zoomInBtn.onClick = { [weak self] in
+            self?.onFocused?()
+            self?.relationCanvas.zoomIn()
+        }
+
+        for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
+            btn.isHidden = true
+            headerBar.addSubview(btn)
+        }
 
         headerBar.addSubview(modeSeg)
         headerBar.addSubview(infoLabel)
-        headerBar.addSubview(zoomBadge)
         headerBar.addSubview(headerHairline)
 
         clusterScroll.documentView = clusterDoc
@@ -121,7 +159,7 @@ public final class SpatialCanvasView: NSView {
         relationCanvas.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
         relationCanvas.onQuickLook = { [weak self] in self?.onQuickLook?() }
         relationCanvas.onZoomChanged = { [weak self] zoom in
-            self?.zoomBadge.stringValue = "\(Int((zoom * 100).rounded()))% · ⌘+滚轮缩放"
+            self?.syncZoomControls(zoom: zoom)
         }
         relationCanvas.onNavigateToSidebar = { [weak self] in
             self?.onNavigateToSidebar?() ?? false
@@ -145,13 +183,20 @@ public final class SpatialCanvasView: NSView {
         headerHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
         let segW: CGFloat = min(192, max(136, modeSeg.intrinsicContentSize.width))
         modeSeg.frame = NSRect(x: 12, y: 5, width: segW, height: 24)
-        let badgeW: CGFloat = submode == .relationMap && w >= 360 ? 146 : 0
-        zoomBadge.isHidden = (submode != .relationMap) || badgeW == 0
-        if badgeW > 0 {
-            zoomBadge.frame = NSRect(x: max(12 + segW + 8, w - badgeW - 14), y: 8, width: badgeW, height: 16)
+        let showZoomControls = submode == .relationMap && w >= 240
+        let zoomGroupW: CGFloat = showZoomControls ? 96 : 0
+        for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
+            btn.isHidden = !showZoomControls
+        }
+        if showZoomControls {
+            let rightEdge = w - 12
+            let btnY: CGFloat = 6
+            zoomInBtn.frame = NSRect(x: rightEdge - 22, y: btnY, width: 22, height: 22)
+            zoomResetBtn.frame = NSRect(x: zoomInBtn.frame.minX - 4 - 44, y: btnY, width: 44, height: 22)
+            zoomOutBtn.frame = NSRect(x: zoomResetBtn.frame.minX - 4 - 22, y: btnY, width: 22, height: 22)
         }
         let infoX = 12 + segW + 12
-        let infoRight: CGFloat = badgeW > 0 ? (badgeW + 22) : 14
+        let infoRight: CGFloat = zoomGroupW > 0 ? (zoomGroupW + 20) : 14
         let infoW = w - infoX - infoRight
         infoLabel.isHidden = infoW < 64
         infoLabel.frame = NSRect(x: infoX, y: 8, width: max(40, infoW), height: 16)
@@ -385,13 +430,23 @@ public final class SpatialCanvasView: NSView {
         headerHairline.lineColor = theme.hairline
         modeSeg.applyTheme()
         infoLabel.textColor = theme.inkSecondary
-        zoomBadge.textColor = theme.inkTertiary
+        for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
+            btn.needsDisplay = true
+        }
         clusterScroll.applyThemeToScrollers()
         clusterBottomFade.baseColor = theme.canvasBackground
         for card in clusterCardViews { card.applyTheme() }
         emptyView.applyTheme()
-        relationCanvas.needsDisplay = true
+        relationCanvas.applyTheme()
         needsDisplay = true
+    }
+
+    private func syncZoomControls(zoom: CGFloat) {
+        let pct = Int((zoom * 100).rounded())
+        zoomResetBtn.title = "\(pct)%"
+        zoomResetBtn.setAccessibilityLabel("重置缩放，当前 \(pct)%")
+        zoomOutBtn.isEnabled = zoom > RelationMapCanvasView.minZoom + 0.001
+        zoomInBtn.isEnabled = zoom < RelationMapCanvasView.maxZoom - 0.001
     }
 
     private func updateInfoLabel() {
@@ -741,6 +796,11 @@ private final class RelationMapCanvasView: NSView {
     var onZoomChanged: ((CGFloat) -> Void)?
     var onNavigateToSidebar: (() -> Bool)?
 
+    static let minZoom: CGFloat = 0.6
+    static let maxZoom: CGFloat = 1.8
+    static let zoomStep: CGFloat = 0.2
+    static let panStep: CGFloat = 48
+
     private var focus: FileEntry?
     private var neighbors: [(entry: FileEntry, edge: RelationEdge)] = []
     private var selectedIndex: Int = -1 // -1 表示选中中心焦点
@@ -748,11 +808,114 @@ private final class RelationMapCanvasView: NSView {
     private var panOffset: NSPoint = .zero
     private var nodeRects: [(index: Int, entry: FileEntry, rect: NSRect)] = []
 
+    private let panPadContainer = BackgroundView(frame: .zero)
+    let panUpBtn = IconToolButton(symbol: "chevron.up", tooltip: "向上平移画布")
+    let panDownBtn = IconToolButton(symbol: "chevron.down", tooltip: "向下平移画布")
+    let panLeftBtn = IconToolButton(symbol: "chevron.left", tooltip: "向左平移画布")
+    let panRightBtn = IconToolButton(symbol: "chevron.right", tooltip: "向右平移画布")
+    let panCenterBtn = IconToolButton(symbol: "scope", tooltip: "居中并重置画布 (⌘0)")
+
+    var currentZoom: CGFloat { zoom }
+    var currentPanOffset: NSPoint { panOffset }
+
     var displayedCount: Int {
         (focus != nil ? 1 : 0) + neighbors.count
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupPanPad()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupPanPad() {
+        panPadContainer.cornerRadius = 8
+        panPadContainer.borderWidth = DesignTokens.strokeHairline
+
+        let padButtons: [(IconToolButton, String, () -> Void)] = [
+            (panUpBtn, "向上平移", { [weak self] in self?.panBy(dx: 0, dy: -Self.panStep) }),
+            (panDownBtn, "向下平移", { [weak self] in self?.panBy(dx: 0, dy: Self.panStep) }),
+            (panLeftBtn, "向左平移", { [weak self] in self?.panBy(dx: Self.panStep, dy: 0) }),
+            (panRightBtn, "向右平移", { [weak self] in self?.panBy(dx: -Self.panStep, dy: 0) }),
+            (panCenterBtn, "居中并重置画布", { [weak self] in self?.resetViewport() }),
+        ]
+        for (btn, label, action) in padButtons {
+            btn.symbolPointSize = 10.5
+            btn.cornerRadius = 5
+            btn.acceptsKeyboardFocus = true
+            btn.setAccessibilityLabel(label)
+            btn.onClick = action
+            panPadContainer.addSubview(btn)
+        }
+        addSubview(panPadContainer)
+        applyTheme()
+    }
+
+    override func layout() {
+        super.layout()
+        let padSize: CGFloat = 74
+        let margin: CGFloat = 12
+        let showPad = bounds.width >= 160 && bounds.height >= 120
+        panPadContainer.isHidden = !showPad
+        if showPad {
+            panPadContainer.frame = NSRect(
+                x: bounds.width - padSize - margin,
+                y: margin,
+                width: padSize,
+                height: padSize
+            )
+            let cell: CGFloat = 22
+            let gap: CGFloat = 1
+            let inset: CGFloat = 3
+            panUpBtn.frame = NSRect(x: inset + cell + gap, y: inset + (cell + gap) * 2, width: cell, height: cell)
+            panLeftBtn.frame = NSRect(x: inset, y: inset + cell + gap, width: cell, height: cell)
+            panCenterBtn.frame = NSRect(x: inset + cell + gap, y: inset + cell + gap, width: cell, height: cell)
+            panRightBtn.frame = NSRect(x: inset + (cell + gap) * 2, y: inset + cell + gap, width: cell, height: cell)
+            panDownBtn.frame = NSRect(x: inset + cell + gap, y: inset, width: cell, height: cell)
+        }
+    }
+
+    func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        panPadContainer.backgroundColor = theme.surfaceRaised.withAlphaComponent(0.92)
+        panPadContainer.borderColor = theme.hairline
+        for btn in [panUpBtn, panDownBtn, panLeftBtn, panRightBtn, panCenterBtn] {
+            btn.needsDisplay = true
+        }
+        needsDisplay = true
+    }
+
+    func setZoom(_ newZoom: CGFloat) {
+        let clamped = max(Self.minZoom, min(Self.maxZoom, newZoom))
+        zoom = (clamped * 1000).rounded() / 1000
+        onZoomChanged?(zoom)
+        needsDisplay = true
+    }
+
+    func zoomIn() {
+        setZoom(zoom + Self.zoomStep)
+    }
+
+    func zoomOut() {
+        setZoom(zoom - Self.zoomStep)
+    }
+
+    func panBy(dx: CGFloat, dy: CGFloat) {
+        let maxPan = max(480, max(bounds.width, bounds.height) * 1.5)
+        panOffset.x = max(-maxPan, min(maxPan, panOffset.x + dx))
+        panOffset.y = max(-maxPan, min(maxPan, panOffset.y + dy))
+        needsDisplay = true
+    }
+
+    func resetViewport() {
+        zoom = 1.0
+        panOffset = .zero
+        onZoomChanged?(zoom)
+        needsDisplay = true
+    }
 
     func update(focus: FileEntry?, neighbors: [(FileEntry, RelationEdge)]) {
         self.focus = focus
@@ -939,21 +1102,15 @@ private final class RelationMapCanvasView: NSView {
     }
 
     override func magnify(with event: NSEvent) {
-        zoom = max(0.6, min(1.8, zoom * (1.0 + event.magnification)))
-        onZoomChanged?(zoom)
-        needsDisplay = true
+        setZoom(zoom * (1.0 + event.magnification))
     }
 
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command) {
             let delta = event.scrollingDeltaY * 0.015
-            zoom = max(0.6, min(1.8, zoom + delta))
-            onZoomChanged?(zoom)
-            needsDisplay = true
+            setZoom(zoom + delta)
         } else {
-            panOffset.x += event.scrollingDeltaX
-            panOffset.y -= event.scrollingDeltaY
-            needsDisplay = true
+            panBy(dx: event.scrollingDeltaX, dy: -event.scrollingDeltaY)
         }
     }
 
@@ -974,10 +1131,7 @@ private final class RelationMapCanvasView: NSView {
 
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "0" {
-            zoom = 1.0
-            panOffset = .zero
-            onZoomChanged?(zoom)
-            needsDisplay = true
+            resetViewport()
             return
         }
         if event.charactersIgnoringModifiers == " " {
