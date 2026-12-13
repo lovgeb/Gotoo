@@ -26,8 +26,13 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var db: OpaquePointer?
     private var transactionDepth: Int = 0
     private var savepointCounter: Int = 0
+    private var topLevelTransactionCountStorage: Int = 0
     private let maxCachedStatements = 64
     private var statementCache: [String: OpaquePointer] = [:]
+
+    internal var topLevelTransactionCount: Int {
+        withLock { topLevelTransactionCountStorage }
+    }
 
     public static var defaultDatabaseURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -203,6 +208,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
         try withLock {
             if transactionDepth == 0 {
                 try executeUnchecked("BEGIN IMMEDIATE TRANSACTION;")
+                topLevelTransactionCountStorage += 1
                 transactionDepth = 1
                 defer { transactionDepth = 0 }
                 do {
