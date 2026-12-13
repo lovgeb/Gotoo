@@ -1472,6 +1472,7 @@ public final class IconToolButton: NSView {
 
     private var hovered = false
     private var pressed = false
+    private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     public override var toolTip: String? {
@@ -1530,10 +1531,11 @@ public final class IconToolButton: NSView {
         pressed = false
         needsDisplay = true
         onHoverChanged?(false)
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     public override func mouseDown(with event: NSEvent) {
+        showsKeyboardFocusRing = false
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
@@ -1559,6 +1561,38 @@ public final class IconToolButton: NSView {
             }
             GotooTooltipController.shared.hide(for: self)
         }
+    }
+
+    public override var acceptsFirstResponder: Bool {
+        isEnabled && !isCurrentEventMouseClick()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        let isKeyboardFocus = !isCurrentEventMouseClick()
+        showsKeyboardFocusRing = isKeyboardFocus
+        needsDisplay = true
+        if isKeyboardFocus && !suppressesHoverTooltip {
+            GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
+        }
+        return true
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        GotooTooltipController.shared.hideForFocus(for: self)
+        return super.resignFirstResponder()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -1613,6 +1647,13 @@ public final class IconToolButton: NSView {
             ]
             let ts = badgeText.size(withAttributes: attrs)
             badgeText.draw(at: NSPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
+        }
+
+        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
+            theme.accent.setStroke()
+            focusPath.lineWidth = 1.75
+            focusPath.stroke()
         }
     }
 }

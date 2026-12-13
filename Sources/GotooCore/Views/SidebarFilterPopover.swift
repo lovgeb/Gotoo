@@ -133,6 +133,7 @@ internal final class SidebarFilterClearButton: NSView {
 
     private var hovered = false
     private var pressed = false
+    private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     override var toolTip: String? {
@@ -199,14 +200,47 @@ internal final class SidebarFilterClearButton: NSView {
         hovered = false
         pressed = false
         needsDisplay = true
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     override func mouseDown(with event: NSEvent) {
+        showsKeyboardFocusRing = false
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
         needsDisplay = true
+    }
+
+    override var acceptsFirstResponder: Bool {
+        isEnabled && !isCurrentEventMouseClick()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        let isKeyboardFocus = !isCurrentEventMouseClick()
+        showsKeyboardFocusRing = isKeyboardFocus
+        needsDisplay = true
+        if isKeyboardFocus {
+            GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
+        }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        showsKeyboardFocusRing = false
+        needsDisplay = true
+        GotooTooltipController.shared.hideForFocus(for: self)
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -259,6 +293,13 @@ internal final class SidebarFilterClearButton: NSView {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+
+        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
+            theme.accent.setStroke()
+            focusPath.lineWidth = 1.75
+            focusPath.stroke()
+        }
     }
 }
 

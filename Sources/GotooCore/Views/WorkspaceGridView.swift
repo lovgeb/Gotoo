@@ -711,7 +711,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
             isPathHovered = false
             needsDisplay = true
         }
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     private func updateHoverState(for point: NSPoint) {
@@ -722,7 +722,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
             if nextHover {
                 GotooTooltipController.shared.schedule(text: pathTooltipText, for: self, anchorRect: pathInteractiveRect)
             } else {
-                GotooTooltipController.shared.hide(for: self)
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
             }
         }
     }

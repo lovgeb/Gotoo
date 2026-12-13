@@ -17,6 +17,11 @@ public final class TabBarView: NSView {
     public var onMoveTab: ((Int, Int) -> Void)?
     public var onDropURLsToTab: ((UUID, [URL], Bool) -> Void)?
 
+    public enum KeyboardFocusTarget: Equatable, Sendable {
+        case closeTab(Int)
+        case newTab
+    }
+
     private var tabs: [WindowTab] = []
     private var activeID: UUID?
     private var tabRects: [(id: UUID, rect: NSRect)] = []
@@ -25,6 +30,7 @@ public final class TabBarView: NSView {
     private var hoveredKey: String = ""
     private var dragStartIndex: Int?
     private var dropTargetTabID: UUID?
+    public private(set) var focusedActionTarget: KeyboardFocusTarget?
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -113,7 +119,7 @@ public final class TabBarView: NSView {
                     anchorRect: closeRect
                 )
             } else {
-                GotooTooltipController.shared.hide(for: self)
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
             }
         }
     }
@@ -124,7 +130,115 @@ public final class TabBarView: NSView {
             hoveredKey = ""
             needsDisplay = true
         }
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
+    }
+
+    private var keyboardFocusTargets: [KeyboardFocusTarget] {
+        var targets: [KeyboardFocusTarget] = []
+        for (idx, tab) in tabs.enumerated() where !tab.isPinned && tabs.count > 1 {
+            targets.append(.closeTab(idx))
+        }
+        targets.append(.newTab)
+        return targets
+    }
+
+    private func showTooltipForFocusedAction() {
+        recomputeRects()
+        guard let target = focusedActionTarget else {
+            GotooTooltipController.shared.hideForFocus(for: self)
+            return
+        }
+        switch target {
+        case .newTab:
+            GotooTooltipController.shared.showForFocus(
+                text: GotooTooltipController.tooltipText("新建标签页", action: .newTab),
+                for: self,
+                anchorRect: plusRect
+            )
+        case .closeTab(let idx):
+            if let item = tabRects[safe: idx],
+               let tab = tabs[safe: idx],
+               !tab.isPinned && tabs.count > 1 {
+                let closeRect = NSRect(x: item.rect.maxX - 20, y: item.rect.midY - 8, width: 16, height: 16)
+                GotooTooltipController.shared.showForFocus(
+                    text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
+                    for: self,
+                    anchorRect: closeRect
+                )
+            } else {
+                GotooTooltipController.shared.hideForFocus(for: self)
+            }
+        }
+    }
+
+    public override var acceptsFirstResponder: Bool {
+        !isCurrentEventMouseClick()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        if !isCurrentEventMouseClick() {
+            recomputeRects()
+            let targets = keyboardFocusTargets
+            if let activeIdx = tabs.firstIndex(where: { $0.id == activeID }),
+               targets.contains(.closeTab(activeIdx)) {
+                focusedActionTarget = .closeTab(activeIdx)
+            } else {
+                focusedActionTarget = targets.last ?? .newTab
+            }
+            needsDisplay = true
+            showTooltipForFocusedAction()
+        }
+        return true
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        focusedActionTarget = nil
+        needsDisplay = true
+        GotooTooltipController.shared.hideForFocus(for: self)
+        return super.resignFirstResponder()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let targets = keyboardFocusTargets
+        guard !targets.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        if event.keyCode == 123 { // Left arrow
+            let currentIdx = focusedActionTarget.flatMap { targets.firstIndex(of: $0) } ?? (targets.count - 1)
+            let nextIdx = max(0, currentIdx - 1)
+            focusedActionTarget = targets[nextIdx]
+            needsDisplay = true
+            showTooltipForFocusedAction()
+            return
+        }
+        if event.keyCode == 124 { // Right arrow
+            let currentIdx = focusedActionTarget.flatMap { targets.firstIndex(of: $0) } ?? 0
+            let nextIdx = min(targets.count - 1, currentIdx + 1)
+            focusedActionTarget = targets[nextIdx]
+            needsDisplay = true
+            showTooltipForFocusedAction()
+            return
+        }
+        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 { // Space / Return / Enter
+            guard let target = focusedActionTarget else {
+                super.keyDown(with: event)
+                return
+            }
+            GotooTooltipController.shared.hide(for: self)
+            switch target {
+            case .newTab:
+                onNewTab?()
+            case .closeTab(let idx):
+                if let tab = tabs[safe: idx], !tab.isPinned && tabs.count > 1 {
+                    onCloseTab?(tab.id)
+                }
+            }
+            return
+        }
+        super.keyDown(with: event)
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -279,9 +393,30 @@ public final class TabBarView: NSView {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+
+        if let target = focusedActionTarget, window?.isKeyWindow == true && window?.firstResponder === self {
+            let focusRect: NSRect?
+            switch target {
+            case .newTab:
+                focusRect = plusRect
+            case .closeTab(let idx):
+                if let item = tabRects[safe: idx], let tab = tabs[safe: idx], !tab.isPinned && tabs.count > 1 {
+                    focusRect = NSRect(x: item.rect.maxX - 20, y: item.rect.midY - 8, width: 16, height: 16)
+                } else {
+                    focusRect = nil
+                }
+            }
+            if let focusRect {
+                let focusPath = NSBezierPath(roundedRect: focusRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4.5, yRadius: 4.5)
+                theme.accent.setStroke()
+                focusPath.lineWidth = 1.75
+                focusPath.stroke()
+            }
+        }
     }
 
     public override func mouseDown(with event: NSEvent) {
+        focusedActionTarget = nil
         GotooTooltipController.shared.hide(for: self)
         let pt = convert(event.locationInWindow, from: nil)
         if plusRect.contains(pt) {
