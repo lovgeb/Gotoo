@@ -5513,6 +5513,298 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("Shared NSAccessibility helpers, proxy elements, and all custom controls expose roles, labels, states, and actions")
+    func customControlsAccessibilitySemanticsAndActions() {
+        // 1. GotooHoverButton + shared tooltip-label helper
+        let hoverBtn = GotooHoverButton(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+        hoverBtn.title = ""
+        hoverBtn.toolTip = "刷新列表 (⌘R)"
+        #expect(hoverBtn.accessibilityLabel() == "刷新列表")
+        #expect(hoverBtn.accessibilityHelp() == "刷新列表 (⌘R)")
+        hoverBtn.title = "直接标题"
+        #expect(hoverBtn.accessibilityLabel() == "直接标题")
+
+        // 2. GotooSegmentedPill proxy children
+        var selectedSegIdx: Int?
+        let segPill = GotooSegmentedPill(titles: ["列表", "图标", "分栏"]) { idx in
+            selectedSegIdx = idx
+        }
+        segPill.frame = NSRect(x: 0, y: 0, width: 180, height: 26)
+        let segChildren = (segPill.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        #expect(segChildren.count == 3)
+        #expect(segChildren[0].accessibilityRole() == .radioButton)
+        #expect(segChildren[0].accessibilityLabel() == "列表")
+        #expect((segChildren[0].accessibilityValue() as? Int) == 1)
+        #expect((segChildren[2].accessibilityValue() as? Int) == 0)
+        #expect(segChildren[2].accessibilityPerformPress())
+        #expect(selectedSegIdx == 2)
+        #expect(segPill.selectedIndex == 2)
+        #expect((segChildren[2].accessibilityValue() as? Int) == 1)
+
+        // 3. TabBarView proxy children
+        let tab1 = WindowTab(customTitle: "工作区一", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let tab2 = WindowTab(customTitle: "工作区二", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 32))
+        var selectedTabID: UUID?
+        var closedTabID: UUID?
+        var newTabTriggered = false
+        tabBar.onSelectTab = { selectedTabID = $0 }
+        tabBar.onCloseTab = { closedTabID = $0 }
+        tabBar.onNewTab = { newTabTriggered = true }
+        tabBar.setTabs([tab1, tab2], activeID: tab1.id)
+        #expect(tabBar.isAccessibilityElement())
+        #expect(tabBar.accessibilityRole() == .tabGroup)
+        let tabChildren = (tabBar.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        let tabRadios = tabChildren.filter { $0.accessibilityRole() == .radioButton }
+        let tabButtons = tabChildren.filter { $0.accessibilityRole() == .button }
+        #expect(tabRadios.count == 2)
+        #expect(tabRadios[0].accessibilityLabel() == "工作区一")
+        #expect((tabRadios[0].accessibilityValue() as? Int) == 1)
+        #expect(tabRadios[1].accessibilityPerformPress())
+        #expect(selectedTabID == tab2.id)
+        let closeTab2Proxy = tabButtons.first { $0.accessibilityLabel() == "关闭标签页：工作区二" }
+        #expect(closeTab2Proxy != nil)
+        #expect(closeTab2Proxy?.accessibilityPerformPress() == true)
+        #expect(closedTabID == tab2.id)
+        let plusProxy = tabButtons.first { $0.accessibilityLabel() == "新建标签页" }
+        #expect(plusProxy?.accessibilityPerformPress() == true)
+        #expect(newTabTriggered)
+
+        // 4. TerminalTabChipView proxy children
+        let termItem = TerminalSessionTabItem(id: UUID(), title: "zsh", symbolName: "terminal", isRunning: true, isRemote: false)
+        let termChip = TerminalTabChipView(item: termItem, isActive: true, canClose: true, typographyTier: .standard)
+        termChip.frame = NSRect(x: 0, y: 0, width: 120, height: 22)
+        var selectedSessionID: UUID?
+        var closedSessionID: UUID?
+        termChip.onSelect = { selectedSessionID = $0 }
+        termChip.onClose = { closedSessionID = $0 }
+        #expect(termChip.isAccessibilityElement())
+        #expect(termChip.accessibilityRole() == .group)
+        let chipChildren = (termChip.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        #expect(chipChildren.count == 2)
+        #expect(chipChildren[0].accessibilityRole() == .radioButton)
+        #expect(chipChildren[0].accessibilityLabel() == "zsh")
+        #expect((chipChildren[0].accessibilityValue() as? Int) == 1)
+        #expect(chipChildren[0].accessibilityPerformPress())
+        #expect(selectedSessionID == termItem.id)
+        #expect(chipChildren[1].accessibilityRole() == .button)
+        #expect(chipChildren[1].accessibilityPerformPress())
+        #expect(closedSessionID == termItem.id)
+
+        // 5. CompletionSuggestionListView proxy children
+        let suggestionList = CompletionSuggestionListView(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+        suggestionList.mode = .historySearch
+        suggestionList.suggestions = [
+            TerminalCommandSuggestion(
+                command: "git status",
+                ghostSuffix: "",
+                score: 1.0,
+                count: 3,
+                lastUsedAt: Date(),
+                scopeMatched: true,
+                source: .gotoo,
+                matchedRanges: []
+            ),
+            TerminalCommandSuggestion(
+                command: "swift test",
+                ghostSuffix: "",
+                score: 0.9,
+                count: 1,
+                lastUsedAt: Date(),
+                scopeMatched: false,
+                source: .zshHistory,
+                matchedRanges: []
+            )
+        ]
+        suggestionList.selectedIndex = 0
+        var selectedSuggestionRow: Int?
+        var deletedSuggestionRow: Int?
+        suggestionList.onSelectRow = { selectedSuggestionRow = $0 }
+        suggestionList.onDeleteRow = { deletedSuggestionRow = $0 }
+        #expect(suggestionList.isAccessibilityElement())
+        #expect(suggestionList.accessibilityRole() == .list)
+        let suggestionChildren = (suggestionList.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        let suggestionRows = suggestionChildren.filter { $0.accessibilityRole() == .row }
+        let deleteBtns = suggestionChildren.filter { $0.accessibilityRole() == .button }
+        #expect(suggestionRows.count == 2)
+        #expect(deleteBtns.count == 2)
+        #expect((suggestionRows[0].accessibilityValue() as? Int) == 1)
+        #expect(suggestionRows[1].accessibilityPerformPress())
+        #expect(selectedSuggestionRow == 1)
+        #expect(deleteBtns[0].accessibilityPerformPress())
+        #expect(deletedSuggestionRow == 0)
+
+        // 6. RelationMapCanvasView & ClusterItemButton
+        let focusEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/Focus.swift"), isDirectory: false, fileSize: 128)
+        let neighborEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/Neighbor.swift"), isDirectory: false, fileSize: 64)
+        let edge = RelationEdge(targetURL: neighborEntry.url, targetName: neighborEntry.name, affinity: 0.85, relationLabel: "同目录")
+        let relationCanvas = RelationMapCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        var selectedNodeEntry: FileEntry?
+        relationCanvas.onSelectEntry = { selectedNodeEntry = $0 }
+        relationCanvas.update(focus: focusEntry, neighbors: [(neighborEntry, edge)])
+        #expect(relationCanvas.isAccessibilityElement())
+        #expect(relationCanvas.accessibilityRole() == .group)
+        let nodeProxies = (relationCanvas.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        #expect(nodeProxies.count == 2)
+        #expect(nodeProxies[0].accessibilityLabel()?.contains("Focus.swift") == true)
+        #expect(nodeProxies[1].accessibilityLabel()?.contains("Neighbor.swift") == true)
+        #expect(nodeProxies[1].accessibilityLabel()?.contains("85%") == true)
+        #expect(nodeProxies[1].accessibilityPerformPress())
+        #expect(selectedNodeEntry?.url == neighborEntry.url)
+
+        let clusterBtn = ClusterItemButton(frame: NSRect(x: 0, y: 0, width: 140, height: 24))
+        clusterBtn.title = "README.md"
+        clusterBtn.isRowSelected = true
+        #expect(clusterBtn.accessibilityLabel() == "README.md")
+        #expect((clusterBtn.accessibilityValue() as? Int) == 1)
+        #expect(clusterBtn.isAccessibilitySelected())
+
+        // 7. BottomPanelResizeBar
+        let resizeBar = BottomPanelResizeBar(frame: NSRect(x: 0, y: 0, width: 300, height: 8))
+        var currentHeight: CGFloat = 236
+        var didResetHeight = false
+        resizeBar.currentHeightProvider = { currentHeight }
+        resizeBar.onAccessibilityStepHeight = { delta in currentHeight += delta }
+        resizeBar.onDoubleClick = { didResetHeight = true }
+        #expect(resizeBar.isAccessibilityElement())
+        #expect(resizeBar.accessibilityRole() == .splitter)
+        #expect(resizeBar.accessibilityLabel()?.isEmpty == false)
+        #expect((resizeBar.accessibilityValue() as? Int) == 236)
+        #expect(resizeBar.accessibilityPerformIncrement())
+        #expect(currentHeight > 236)
+        #expect(resizeBar.accessibilityPerformDecrement())
+        #expect(currentHeight == 236)
+        #expect(resizeBar.accessibilityPerformPress())
+        #expect(didResetHeight)
+
+        // 8. HoverActionRowView
+        var triggeredMenuID: String?
+        let menuItem = HoverMenuActionItem(
+            id: "sort-name",
+            title: "按名称排序",
+            symbol: "textformat",
+            isToggledOn: true,
+            isEnabled: true,
+            subtitle: "升序"
+        ) {}
+        let hoverRow = HoverActionRowView(item: menuItem)
+        hoverRow.onTrigger = { triggeredMenuID = $0.id }
+        #expect(hoverRow.isAccessibilityElement())
+        #expect(hoverRow.accessibilityRole() == .menuItem)
+        #expect(hoverRow.accessibilityLabel()?.contains("按名称排序") == true)
+        #expect(hoverRow.accessibilityLabel()?.contains("升序") == true)
+        #expect(hoverRow.isAccessibilityEnabled())
+        #expect((hoverRow.accessibilityValue() as? Int) == 1)
+        #expect(hoverRow.accessibilityPerformPress())
+        #expect(triggeredMenuID == "sort-name")
+
+        // 9. StashHoverFileRowView & StashStackSummaryView
+        let stashItem = StashItem(entry: focusEntry)
+        let stashRow = StashHoverFileRowView(
+            item: stashItem,
+            rowIndex: 0,
+            rowWidth: 380,
+            expireMinutes: 30,
+            now: Date(),
+            showSeparator: false
+        )
+        var revealedEntry: FileEntry?
+        stashRow.onReveal = { revealedEntry = $0 }
+        #expect(stashRow.isAccessibilityElement())
+        #expect(stashRow.accessibilityRole() == .group)
+        #expect(stashRow.accessibilityLabel() == "Focus.swift")
+        let stashIconViews = stashRow.subviews.compactMap { $0 as? NSImageView }
+        #expect(stashIconViews.allSatisfy { !$0.isAccessibilityElement() })
+        let stashActionButtons = stashRow.subviews.compactMap { $0 as? GotooPillButton }
+        #expect(stashActionButtons.count == 3)
+        #expect(stashActionButtons.allSatisfy { $0.accessibilityLabel()?.contains("Focus.swift") == true })
+        #expect(stashRow.accessibilityPerformPress())
+        #expect(revealedEntry?.url == focusEntry.url)
+
+        let stashSummary = StashStackSummaryView(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
+        var summaryClicked = false
+        stashSummary.onClick = { _ in summaryClicked = true }
+        stashSummary.setItems([stashItem, StashItem(entry: neighborEntry)])
+        #expect(stashSummary.isAccessibilityElement())
+        #expect(stashSummary.accessibilityRole() == .popUpButton)
+        #expect(stashSummary.accessibilityLabel()?.contains("Focus.swift") == true)
+        #expect(stashSummary.accessibilityLabel()?.contains("2") == true)
+        let closedVal = stashSummary.accessibilityValue() as? String
+        stashSummary.isHoverMenuOpen = true
+        let openVal = stashSummary.accessibilityValue() as? String
+        #expect(closedVal != openVal)
+        #expect(stashSummary.accessibilityPerformPress())
+        #expect(summaryClicked)
+
+        // 10. PathBarView
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
+        pathBar.setURL(URL(fileURLWithPath: "/tmp"))
+        #expect(pathBar.isAccessibilityElement())
+        #expect(pathBar.accessibilityRole() == .group)
+        #expect(pathBar.accessibilityLabel()?.isEmpty == false)
+        #expect(pathBar.accessibilityPerformPress())
+
+        // 11. ThemeSwatchButton
+        var pickedPreset: ThemePreset?
+        let swatch = ThemeSwatchButton(preset: .nordic, appearanceMode: .dark, isSelected: true) { preset in
+            pickedPreset = preset
+        }
+        #expect(swatch.isAccessibilityElement())
+        #expect(swatch.accessibilityRole() == .radioButton)
+        #expect(swatch.accessibilityLabel() == ThemePreset.nordic.rawValue)
+        #expect((swatch.accessibilityValue() as? Int) == 1)
+        #expect(swatch.isAccessibilitySelected())
+        #expect(swatch.accessibilityPerformPress())
+        #expect(pickedPreset == .nordic)
+
+        // 12. PaneView & PaneHeaderBar
+        let paneID = UUID()
+        let paneView = PaneView(paneID: paneID)
+        var activatedPaneID: UUID?
+        paneView.onActivated = { activatedPaneID = $0 }
+        #expect(paneView.isAccessibilityElement())
+        #expect(paneView.accessibilityRole() == .group)
+        #expect(paneView.accessibilityLabel()?.isEmpty == false)
+        #expect(paneView.accessibilityPerformPress())
+        #expect(activatedPaneID == paneID)
+
+        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+        headerBar.configure(url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false)
+        #expect(headerBar.isAccessibilityElement())
+        #expect(headerBar.accessibilityRole() == .group)
+        #expect(!headerBar.isEditingPath)
+        let headerChildren = (headerBar.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
+        #expect(headerChildren.count == 1)
+        #expect(headerChildren[0].accessibilityPerformPress())
+        #expect(headerBar.isEditingPath)
+        headerBar.endPathEditing()
+        #expect(!headerBar.isEditingPath)
+        #expect(headerBar.accessibilityPerformPress())
+        #expect(headerBar.isEditingPath)
+
+        // 13. TerminalCanvasView
+        let terminalCanvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        terminalCanvas.feedOutput(Data("hello voiceover\r\n".utf8))
+        #expect(terminalCanvas.isAccessibilityElement())
+        #expect(terminalCanvas.accessibilityRole() == .textArea)
+        #expect(terminalCanvas.accessibilityLabel()?.isEmpty == false)
+        let terminalText = terminalCanvas.accessibilityValue() as? String ?? ""
+        #expect(terminalText.contains("hello voiceover"))
+        #expect(terminalCanvas.accessibilityNumberOfCharacters() >= "hello voiceover".count)
+
+        // 14. PrefsServiceStatusCard
+        let statusCard = PrefsServiceStatusCard(frame: NSRect(x: 0, y: 0, width: 200, height: 52))
+        var statusCardClicked = false
+        statusCard.onClick = { statusCardClicked = true }
+        statusCard.statusSummaryText = "2 项服务运行中"
+        #expect(statusCard.isAccessibilityElement())
+        #expect(statusCard.accessibilityRole() == .button)
+        #expect((statusCard.accessibilityValue() as? String) == "2 项服务运行中")
+        #expect(statusCard.accessibilityPerformPress())
+        #expect(statusCardClicked)
+    }
+
+    @MainActor
     @Test("Inspector toggle preserves right panel geometry without drift across repeated cycles")
     func inspectorTogglePreservesGeometryWithoutDrift() {
         let state = AppState.shared

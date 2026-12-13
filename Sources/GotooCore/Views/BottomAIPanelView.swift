@@ -42,15 +42,56 @@ public enum BottomAIPanelMode: Int, CaseIterable, Codable, Sendable {
 
 /// 顶部无痕拖拽调整高度热区（遵循 macOS 原生风格，不显示视觉横线，支持边缘上下拖拽改高度、下拉过阈值预览收起、双击恢复默认高度）。
 @MainActor
-private final class BottomPanelResizeBar: NSView {
+final class BottomPanelResizeBar: NSView {
     var onDragBegan: (() -> Void)?
     var onDragDeltaY: ((CGFloat) -> Void)?
     var onDragEnded: ((CGFloat) -> Void)?
     var onDoubleClick: (() -> Void)?
+    var currentHeightProvider: (() -> CGFloat)?
+    var onAccessibilityStepHeight: ((CGFloat) -> Void)?
 
     private var dragStartScreenY: CGFloat = 0
     private var lastDeltaY: CGFloat = 0
     private var isDragging = false
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .splitter }
+    override func accessibilityLabel() -> String? { "调整底部面板高度" }
+    override func accessibilityHelp() -> String? { "调整底部 AI 面板高度，按压恢复默认高度" }
+    override func accessibilityValue() -> Any? {
+        let height = currentHeightProvider?() ?? superview?.bounds.height ?? BottomAIPanelView.defaultHeight
+        return Int(height.rounded())
+    }
+
+    override func accessibilityPerformIncrement() -> Bool {
+        if let onAccessibilityStepHeight {
+            onAccessibilityStepHeight(24)
+        } else {
+            onDragBegan?()
+            onDragDeltaY?(24)
+            onDragEnded?(24)
+        }
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        return true
+    }
+
+    override func accessibilityPerformDecrement() -> Bool {
+        if let onAccessibilityStepHeight {
+            onAccessibilityStepHeight(-24)
+        } else {
+            onDragBegan?()
+            onDragDeltaY?(-24)
+            onDragEnded?(-24)
+        }
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        return true
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onDoubleClick?()
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        return true
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeUpDown)
@@ -184,6 +225,14 @@ public final class BottomAIPanelView: NSView {
         }
         resizeBar.onDoubleClick = { [weak self] in
             self?.onResetHeightRequested?()
+        }
+        resizeBar.currentHeightProvider = { [weak self] in
+            self?.bounds.height ?? Self.defaultHeight
+        }
+        resizeBar.onAccessibilityStepHeight = { [weak self] delta in
+            guard let self else { return }
+            let next = max(Self.minHeight, self.bounds.height + delta)
+            self.onHeightChanged?(next, true)
         }
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false

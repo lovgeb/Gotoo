@@ -13,6 +13,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             clearSelection()
             resizeGridToFit()
             needsDisplay = true
+            scheduleAccessibilityValueChangedNotification()
         }
     }
 
@@ -97,6 +98,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     private var cursorBlinkOn = true
     nonisolated(unsafe) private var blinkTimer: Timer?
+    private var lastAccessibilityValuePostTime: TimeInterval = 0
+    nonisolated(unsafe) private var accessibilityNotifyTimer: Timer?
 
     private var markedTextStorage = NSMutableAttributedString()
     private var markedRangeValue = NSRange(location: NSNotFound, length: 0)
@@ -113,6 +116,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     deinit {
         blinkTimer?.invalidate()
+        accessibilityNotifyTimer?.invalidate()
     }
 
     public override var isFlipped: Bool { true }
@@ -169,6 +173,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             scrollOffset = min(scrollOffset, maxScrollOffset)
         }
         needsDisplay = true
+        scheduleAccessibilityValueChangedNotification()
     }
 
     public func clearTerminal() {
@@ -178,6 +183,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         hasPendingUserInput = false
         ghostText = ""
         needsDisplay = true
+        scheduleAccessibilityValueChangedNotification()
     }
 
     public func scrollToBottom() {
@@ -1008,6 +1014,77 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             sendInput("\u{7f}")
         } else if selector == #selector(NSResponder.cancelOperation(_:)) {
             sendInput("\u{1b}")
+        }
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    public override func accessibilityLabel() -> String? {
+        let trimmedTitle = buffer.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedTitle.isEmpty ? "内置终端" : "终端：\(trimmedTitle)"
+    }
+
+    private func visibleAccessibilityText() -> String {
+        let total = buffer.totalLineCount
+        guard total > 0 else { return "" }
+        let startRow = max(0, total - buffer.rows - scrollOffset)
+        let endRow = max(startRow, min(total - 1, startRow + buffer.rows - 1))
+        return buffer.text(
+            from: TerminalPosition(row: startRow, col: 0),
+            to: TerminalPosition(row: endRow, col: max(0, buffer.cols - 1))
+        )
+    }
+
+    public override func accessibilityValue() -> Any? {
+        visibleAccessibilityText()
+    }
+
+    public override func accessibilityNumberOfCharacters() -> Int {
+        (visibleAccessibilityText() as NSString).length
+    }
+
+    public override func accessibilitySelectedText() -> String? {
+        guard let range = normalizedSelectionRange() else { return "" }
+        return buffer.text(from: range.start, to: range.end)
+    }
+
+    public override func accessibilitySelectedTextRange() -> NSRange {
+        let visible = visibleAccessibilityText() as NSString
+        guard let range = normalizedSelectionRange() else {
+            return NSRange(location: visible.length, length: 0)
+        }
+        let selected = buffer.text(from: range.start, to: range.end)
+        guard !selected.isEmpty else {
+            return NSRange(location: visible.length, length: 0)
+        }
+        let found = visible.range(of: selected)
+        if found.location != NSNotFound {
+            return found
+        }
+        return NSRange(location: 0, length: min(visible.length, (selected as NSString).length))
+    }
+
+    private func scheduleAccessibilityValueChangedNotification() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - lastAccessibilityValuePostTime
+        if elapsed >= 0.25 {
+            accessibilityNotifyTimer?.invalidate()
+            accessibilityNotifyTimer = nil
+            lastAccessibilityValuePostTime = now
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            return
+        }
+        guard accessibilityNotifyTimer == nil else { return }
+        let delay = max(0.01, 0.25 - elapsed)
+        accessibilityNotifyTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.accessibilityNotifyTimer = nil
+                self.lastAccessibilityValuePostTime = ProcessInfo.processInfo.systemUptime
+                NSAccessibility.post(element: self, notification: .valueChanged)
+            }
         }
     }
 }

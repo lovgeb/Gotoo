@@ -85,10 +85,18 @@ public final class TerminalSessionTabBarView: NSView {
     }
 
     public func updateSessions(_ newItems: [TerminalSessionTabItem], activeID: UUID?) {
+        let itemsChanged = items != newItems
+        let activeChanged = activeSessionID != activeID
         items = newItems
         activeSessionID = activeID
         rebuildTabChips()
         needsLayout = true
+        if itemsChanged {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+        if activeChanged {
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
     }
 
     public func applyTheme() {
@@ -155,7 +163,7 @@ public final class TerminalSessionTabBarView: NSView {
 }
 
 @MainActor
-private final class TerminalTabChipView: NSView {
+final class TerminalTabChipView: NSView {
 
     let item: TerminalSessionTabItem
     let isActive: Bool
@@ -357,5 +365,56 @@ private final class TerminalTabChipView: NSView {
                 isFlipped: true
             )
         }
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { item.title }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = []
+        let tabProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .radioButton,
+            localFrame: { [weak self] in
+                guard let self else { return .zero }
+                if self.canClose {
+                    return NSRect(x: 0, y: 0, width: max(1, self.closeRect.minX - 2), height: self.bounds.height)
+                }
+                return self.bounds
+            },
+            label: { [weak self] in self?.item.title },
+            help: { [weak self] in self?.toolTip },
+            value: { [weak self] in (self?.isActive == true) ? 1 : 0 },
+            isSelected: { [weak self] in self?.isActive == true },
+            onPress: { [weak self] in
+                guard let self else { return false }
+                self.onSelect?(self.item.id)
+                return true
+            }
+        )
+        children.append(tabProxy)
+
+        if canClose {
+            let closeProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in self?.closeRect ?? .zero },
+                label: { [weak self] in
+                    guard let title = self?.item.title else { return "关闭会话" }
+                    return "关闭会话：\(title)"
+                },
+                onPress: { [weak self] in
+                    guard let self else { return false }
+                    self.onClose?(self.item.id)
+                    return true
+                }
+            )
+            children.append(closeProxy)
+        }
+
+        return children
     }
 }

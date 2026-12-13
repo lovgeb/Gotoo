@@ -76,6 +76,7 @@ public final class PaneView: NSView {
 
         inactiveOverlay.isHidden = true
         inactiveOverlay.ignoresHitTest = true
+        inactiveOverlay.setAccessibilityElement(false)
 
         header.onBack = { [weak self] in guard let self else { return }; self.onBack?(self.paneID) }
         header.onForward = { [weak self] in guard let self else { return }; self.onForward?(self.paneID) }
@@ -368,6 +369,20 @@ public final class PaneView: NSView {
         onActivated?(paneID)
         super.mouseDown(with: event)
     }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? {
+        let statePrefix = isActivePane ? "当前活动窗格" : "非活动窗格"
+        let displayPath = header.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return displayPath.isEmpty ? statePrefix : "\(statePrefix)：\(displayPath)"
+    }
+    public override func accessibilityPerformPress() -> Bool {
+        onActivated?(paneID)
+        return true
+    }
 }
 
 /// 中栏底部实时路径状态栏与多窗格控制条（支持点击或 ⌘L 原地编辑路径、Tab 补全、拖拽目录直达）。
@@ -589,6 +604,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
                 pathEditor.selectText(nil)
             }
         }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     public func endPathEditing(restoreBrowserFocus: Bool = false) {
@@ -601,6 +617,48 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         if restoreBrowserFocus {
             onPathEditingEnded?()
         }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { "窗格路径栏" }
+
+    public override func accessibilityPerformPress() -> Bool {
+        guard !isEditingPath else { return false }
+        onActivatePane?()
+        beginPathEditing()
+        return true
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        var children = super.accessibilityChildren() ?? []
+        if !isEditingPath {
+            let editTrigger = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in
+                    guard let self else { return .zero }
+                    return self.pathInteractiveRect.isEmpty ? self.bounds : self.pathInteractiveRect
+                },
+                label: { [weak self] in
+                    guard let self else { return "编辑路径" }
+                    let path = self.currentDisplayPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return path.isEmpty ? "编辑路径" : "编辑路径：\(path)"
+                },
+                help: { [weak self] in self?.pathTooltipText },
+                onPress: { [weak self] in
+                    guard let self, !self.isEditingPath else { return false }
+                    self.onActivatePane?()
+                    self.beginPathEditing()
+                    return true
+                }
+            )
+            children.append(editTrigger)
+        }
+        return children
     }
 
     public func submitEditedPath(_ rawInput: String) {

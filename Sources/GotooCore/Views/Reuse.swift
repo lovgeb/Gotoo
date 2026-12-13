@@ -1813,16 +1813,18 @@ public final class GotooPillButton: NSButton {
     }
 
     public override func accessibilityLabel() -> String? {
-        if !title.isEmpty { return title }
-        if let custom = customTooltipText {
-            let parsed = GotooTooltipController.parseTooltipLine(custom).label
-            if !parsed.isEmpty { return parsed }
-        }
-        return super.accessibilityLabel()
+        GotooAccessibilityHelpers.resolvedLabel(
+            title: title,
+            tooltip: customTooltipText,
+            explicitLabel: super.accessibilityLabel()
+        )
     }
 
     public override func accessibilityHelp() -> String? {
-        customTooltipText ?? super.accessibilityHelp()
+        GotooAccessibilityHelpers.resolvedHelp(
+            tooltip: customTooltipText,
+            fallback: super.accessibilityHelp()
+        )
     }
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -2027,6 +2029,8 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
         didSet {
             if selectedIndex != oldValue {
                 needsDisplay = true
+                NSAccessibility.post(element: self, notification: .valueChanged)
+                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
             }
         }
     }
@@ -2066,6 +2070,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
+        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     public func configure(titles: [String]) {
@@ -2209,6 +2214,36 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     public override func accessibilityValue() -> Any? {
         guard let item = items[safe: selectedIndex] else { return nil }
         return item.title ?? item.tooltip
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        items.enumerated().map { idx, item in
+            let parsedTooltip = GotooTooltipController.parseTooltipLine(item.tooltip).label
+            let segmentLabel: String
+            if let title = item.title, !title.isEmpty {
+                segmentLabel = title
+            } else if !parsedTooltip.isEmpty {
+                segmentLabel = parsedTooltip
+            } else {
+                segmentLabel = item.tooltip
+            }
+            return GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                localFrame: { [weak self] in self?.segmentRect(at: idx) ?? .zero },
+                label: { segmentLabel },
+                help: { item.tooltip.isEmpty ? nil : item.tooltip },
+                value: { [weak self] in (self?.selectedIndex == idx) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == idx },
+                onPress: { [weak self] in
+                    guard let self, self.items.indices.contains(idx) else { return false }
+                    self.selectedIndex = idx
+                    self.needsDisplay = true
+                    self.onSelect?(idx)
+                    return true
+                }
+            )
+        }
     }
 
     private func index(at point: NSPoint) -> Int? {
@@ -4277,6 +4312,113 @@ public final class GotooHoverButton: NSButton {
         if newWindow == nil {
             GotooTooltipController.shared.hide(for: self)
         }
+    }
+
+    public override func accessibilityLabel() -> String? {
+        GotooAccessibilityHelpers.resolvedLabel(
+            title: title,
+            tooltip: customTooltipText,
+            explicitLabel: super.accessibilityLabel()
+        )
+    }
+
+    public override func accessibilityHelp() -> String? {
+        GotooAccessibilityHelpers.resolvedHelp(
+            tooltip: customTooltipText,
+            fallback: super.accessibilityHelp()
+        )
+    }
+}
+
+/// 共享无障碍标签与提示解析工具：统一处理无文本图标按钮与自定义 tooltip 的无障碍回退。
+@MainActor
+public enum GotooAccessibilityHelpers {
+    public static func resolvedLabel(title: String, tooltip: String?, explicitLabel: String?) -> String? {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let explicit = explicitLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty,
+           explicit != trimmedTitle {
+            return explicit
+        }
+        if !trimmedTitle.isEmpty {
+            return trimmedTitle
+        }
+        if let tooltip {
+            let parsed = GotooTooltipController.parseTooltipLine(tooltip).label
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !parsed.isEmpty {
+                return parsed
+            }
+        }
+        return explicitLabel
+    }
+
+    public static func resolvedHelp(tooltip: String?, fallback: String?) -> String? {
+        if let tooltip, !tooltip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return tooltip
+        }
+        return fallback
+    }
+}
+
+/// 共享无障碍代理元素：为自定义绘制的复合控件暴露子元素角色、标签、状态、动态屏幕坐标与按压动作。
+@MainActor
+public final class GotooAccessibilityProxyElement: NSAccessibilityElement {
+    public weak var hostView: NSView?
+    public var localFrameProvider: () -> NSRect
+    public var roleValue: NSAccessibility.Role
+    public var subroleValue: NSAccessibility.Subrole?
+    public var labelProvider: () -> String?
+    public var helpProvider: () -> String?
+    public var valueProvider: (() -> Any?)?
+    public var enabledProvider: () -> Bool
+    public var selectedProvider: (() -> Bool)?
+    public var pressHandler: (() -> Bool)?
+
+    public init(
+        hostView: NSView,
+        role: NSAccessibility.Role,
+        subrole: NSAccessibility.Subrole? = nil,
+        localFrame: @escaping () -> NSRect,
+        label: @escaping () -> String?,
+        help: @escaping () -> String? = { nil },
+        value: (() -> Any?)? = nil,
+        isEnabled: @escaping () -> Bool = { true },
+        isSelected: (() -> Bool)? = nil,
+        onPress: (() -> Bool)? = nil
+    ) {
+        self.hostView = hostView
+        self.roleValue = role
+        self.subroleValue = subrole
+        self.localFrameProvider = localFrame
+        self.labelProvider = label
+        self.helpProvider = help
+        self.valueProvider = value
+        self.enabledProvider = isEnabled
+        self.selectedProvider = isSelected
+        self.pressHandler = onPress
+        super.init()
+        setAccessibilityParent(hostView)
+    }
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityParent() -> Any? { hostView }
+    public override func accessibilityRole() -> NSAccessibility.Role? { roleValue }
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? { subroleValue }
+    public override func accessibilityLabel() -> String? { labelProvider() }
+    public override func accessibilityHelp() -> String? { helpProvider() }
+    public override func accessibilityValue() -> Any? { valueProvider?() }
+    public override func isAccessibilityEnabled() -> Bool { enabledProvider() }
+    public override func isAccessibilitySelected() -> Bool { selectedProvider?() ?? false }
+
+    public override func accessibilityFrame() -> NSRect {
+        guard let hostView else { return .zero }
+        return NSAccessibility.screenRect(fromView: hostView, rect: localFrameProvider())
+    }
+
+    public override func accessibilityPerformPress() -> Bool {
+        guard enabledProvider(), let pressHandler else { return false }
+        return pressHandler()
     }
 }
 
