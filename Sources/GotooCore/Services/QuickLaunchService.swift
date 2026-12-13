@@ -80,13 +80,34 @@ public enum QuickLaunchService {
         let stashJoined = stash.filter { !$0.isRemote && $0.url.isFileURL }
             .map { fmt($0.url.path) }
             .joined(separator: " ")
+        let folderValue = fmt(folder.path)
+        let fileValue = fmt(firstURL.path)
+        let nameValue = fmt(localSelection.first?.name ?? folder.lastPathComponent)
 
-        return raw
-            .replacingOccurrences(of: "$stash_items", with: stashJoined)
-            .replacingOccurrences(of: "$files", with: filesJoined)
-            .replacingOccurrences(of: "$folder", with: fmt(folder.path))
-            .replacingOccurrences(of: "$file", with: fmt(firstURL.path))
-            .replacingOccurrences(of: "$name", with: localSelection.first?.name ?? folder.lastPathComponent)
+        let replacements: [(token: String, value: String)] = [
+            ("$stash_items", stashJoined),
+            ("$folder", folderValue),
+            ("$files", filesJoined),
+            ("$file", fileValue),
+            ("$name", nameValue),
+        ]
+
+        var result = ""
+        result.reserveCapacity(raw.count)
+        var index = raw.startIndex
+        while index < raw.endIndex {
+            if raw[index] == "$" {
+                let tail = raw[index...]
+                if let match = replacements.first(where: { tail.hasPrefix($0.token) }) {
+                    result.append(match.value)
+                    index = raw.index(index, offsetBy: match.token.count)
+                    continue
+                }
+            }
+            result.append(raw[index])
+            index = raw.index(after: index)
+        }
+        return result
     }
 
     @discardableResult
