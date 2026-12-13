@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import Vision
 @testable import GotooAI
 
 @Suite("GotooAI Performance and Reliability Tests")
@@ -677,5 +678,554 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(hits.contains { $0.fileName == "doc_0.txt" })
         let cachedCount = await store.cachedEmbeddingCount
         #expect(cachedCount <= 3)
+    }
+
+    // MARK: - 10. Scoped SQLite Visual Queries, Scan-Resistant LRU & FolderBrief Two-Phase Tests
+
+    private func makeSampleVisualPrintBlobs(in dir: URL) throws -> [Data] {
+        let specs: [(name: String, text: String, color: CGColor)] = [
+            ("tpl_0.png", "INVOICE ACME 2026", CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)),
+            ("tpl_1.png", "SWIFT KERNEL 99", CGColor(red: 0.72, green: 0.86, blue: 1.0, alpha: 1.0)),
+            ("tpl_2.png", "DESIGN MOCKUP", CGColor(red: 0.25, green: 0.28, blue: 0.32, alpha: 1.0)),
+            ("tpl_3.png", "PHOTO ALBUM 42", CGColor(red: 0.96, green: 0.88, blue: 0.65, alpha: 1.0))
+        ]
+        var blobs: [Data] = []
+        blobs.reserveCapacity(specs.count)
+        for spec in specs {
+            let url = dir.appendingPathComponent(spec.name)
+            try renderTextPNG(text: spec.text, to: url, backgroundColor: spec.color)
+            let extracted = try #require(ContentExtractor.extractVisualFeaturePrintOnly(url: url))
+            blobs.append(extracted.printData)
+        }
+        return blobs
+    }
+
+    private func seedVisualImage(
+        in db: SQLiteDatabase,
+        directory: URL,
+        fileName: String,
+        printBlob: Data,
+        embeddingData: Data,
+        inode: Int64,
+        createOnDisk: Bool = true
+    ) throws -> URL {
+        let stdDir = directory.standardizedFileURL
+        let fileURL = stdDir.appendingPathComponent(fileName).standardizedFileURL
+        if createOnDisk {
+            try Data("img".utf8).write(to: fileURL)
+        }
+        let now = Date().timeIntervalSince1970
+        let fileID = try db.execute(
+            """
+            INSERT INTO indexed_files
+            (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'image', NULL, 'image', ?);
+            """,
+            bindings: [
+                .text(fileURL.path),
+                .int(inode),
+                .text(stdDir.path),
+                .text(fileName),
+                .text("png"),
+                .int(3),
+                .double(now),
+                .double(now),
+                .double(now)
+            ]
+        )
+        try db.execute(
+            """
+            INSERT OR REPLACE INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob)
+            VALUES (?, 0, ?, ?, ?);
+            """,
+            bindings: [
+                .int(fileID),
+                .text(SemanticEmbedder.modelID),
+                .int(Int64(SemanticEmbedder.dimension)),
+                .blob(embeddingData)
+            ]
+        )
+        try db.execute(
+            """
+            INSERT OR REPLACE INTO visual_prints (file_id, revision, pixel_width, pixel_height, print_blob)
+            VALUES (?, 1, 320, 120, ?);
+            """,
+            bindings: [
+                .int(fileID),
+                .blob(printBlob)
+            ]
+        )
+        return fileURL
+    }
+
+    @Test("Warm and cold equivalence for scoped findSimilarImages, findRelatedFiles, and computeFolderBrief across 40, 41, and 45-with-10-deleted folders")
+    func scopedVisualQueriesWarmColdEquivalenceAndFolderBriefCaps() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let templateDir = dir.appendingPathComponent("_Templates", isDirectory: true)
+        let dir40 = dir.appendingPathComponent("Folder40", isDirectory: true)
+        let dir41 = dir.appendingPathComponent("Folder41", isDirectory: true)
+        let dir45 = dir.appendingPathComponent("Folder45With10Deleted", isDirectory: true)
+        let dirSingle = dir.appendingPathComponent("FolderSingle", isDirectory: true)
+        for d in [templateDir, dir40, dir41, dir45, dirSingle] {
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+
+        let blobs = try makeSampleVisualPrintBlobs(in: templateDir)
+        let embedData = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "image photo visual asset"))
+
+        let dbURL = dir.appendingPathComponent("visual-equiv.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+
+        var urls40: [URL] = []
+        var urls41: [URL] = []
+        var urls45All: [URL] = []
+        var urlsSingle: [URL] = []
+        var nextInode: Int64 = 10_000
+
+        try db.inTransaction {
+            for i in 0..<40 {
+                let u = try seedVisualImage(
+                    in: db,
+                    directory: dir40,
+                    fileName: String(format: "img40_%02d.png", i),
+                    printBlob: blobs[i % blobs.count],
+                    embeddingData: embedData,
+                    inode: nextInode
+                )
+                nextInode += 1
+                urls40.append(u)
+            }
+            for i in 0..<41 {
+                let u = try seedVisualImage(
+                    in: db,
+                    directory: dir41,
+                    fileName: String(format: "img41_%02d.png", i),
+                    printBlob: blobs[i % blobs.count],
+                    embeddingData: embedData,
+                    inode: nextInode
+                )
+                nextInode += 1
+                urls41.append(u)
+            }
+            for i in 0..<45 {
+                let u = try seedVisualImage(
+                    in: db,
+                    directory: dir45,
+                    fileName: String(format: "img45_%02d.png", i),
+                    printBlob: blobs[i % blobs.count],
+                    embeddingData: embedData,
+                    inode: nextInode
+                )
+                nextInode += 1
+                urls45All.append(u)
+            }
+            let singleURL = try seedVisualImage(
+                in: db,
+                directory: dirSingle,
+                fileName: "only_one.png",
+                printBlob: blobs[0],
+                embeddingData: embedData,
+                inode: nextInode
+            )
+            urlsSingle.append(singleURL)
+        }
+
+        // Delete 10 of the 45 indexed images on disk (leaving 35 live images <= 40)
+        let deleted45 = Array(urls45All.prefix(10))
+        let deleted45Set = Set(deleted45.map(\.standardizedFileURL))
+        let live45 = Array(urls45All.dropFirst(10))
+        for u in deleted45 {
+            try FileManager.default.removeItem(at: u)
+        }
+
+        let warmStore = SemanticIndexStore(database: db)
+        let coldStore = SemanticIndexStore(database: try SQLiteDatabase(url: dbURL))
+
+        // 1. Scoped findSimilarImages warm vs cold equivalence and strict directory scoping
+        let target40 = urls40[0]
+        let warmSimFirst = await warmStore.findSimilarImages(to: target40, scopeDirectory: dir40, limit: 15, maxDistance: 0.72)
+        await warmStore.resetVisualQueryMetrics()
+        let warmSimSecond = await warmStore.findSimilarImages(to: target40, scopeDirectory: dir40, limit: 15, maxDistance: 0.72)
+        let warmSimMetrics = await warmStore.visualQueryMetrics
+        let coldSim = await coldStore.findSimilarImages(to: target40, scopeDirectory: dir40, limit: 15, maxDistance: 0.72)
+
+        #expect(!coldSim.isEmpty)
+        #expect(warmSimFirst == coldSim)
+        #expect(warmSimSecond == coldSim)
+        let dir40Prefix = dir40.standardizedFileURL.path + "/"
+        #expect(coldSim.allSatisfy { $0.url.standardizedFileURL.path.hasPrefix(dir40Prefix) })
+        #expect(warmSimMetrics.blobRowsRead == 0)
+        #expect(warmSimMetrics.unarchiveCalls == 0)
+
+        // 2. Scoped findRelatedFiles warm vs cold equivalence
+        await warmStore.resetVisualQueryMetrics()
+        let warmRel = await warmStore.findRelatedFiles(to: target40, inDirectory: dir40, limit: 10)
+        let warmRelMetrics = await warmStore.visualQueryMetrics
+        let coldRel = await coldStore.findRelatedFiles(to: target40, inDirectory: dir40, limit: 10)
+
+        #expect(!coldRel.isEmpty)
+        #expect(warmRel == coldRel)
+        #expect(coldRel.allSatisfy { $0.targetURL.standardizedFileURL.path.hasPrefix(dir40Prefix) })
+        #expect(warmRelMetrics.blobRowsRead == 0)
+        #expect(warmRelMetrics.unarchiveCalls == 0)
+
+        // 3. computeFolderBrief on 40 live images: detects duplicates, warm == cold, zero warm blob reads
+        await warmStore.resetVisualQueryMetrics()
+        let warmBrief40 = await warmStore.computeFolderBrief(for: dir40, fileURLs: urls40)
+        let warmBrief40Metrics = await warmStore.visualQueryMetrics
+        let coldBrief40 = await coldStore.computeFolderBrief(for: dir40, fileURLs: urls40)
+        #expect(warmBrief40 == coldBrief40)
+        #expect(coldBrief40.visualDuplicateHintCount > 0)
+        #expect(warmBrief40Metrics.blobRowsRead == 0)
+        #expect(warmBrief40Metrics.unarchiveCalls == 0)
+
+        // 4. computeFolderBrief on 41 live images: skips duplicate detection and reads ZERO print_blob rows
+        await warmStore.resetVisualQueryMetrics()
+        let warmBrief41 = await warmStore.computeFolderBrief(for: dir41, fileURLs: urls41)
+        let warmBrief41Metrics = await warmStore.visualQueryMetrics
+        let coldBrief41 = await coldStore.computeFolderBrief(for: dir41, fileURLs: urls41)
+        #expect(warmBrief41 == coldBrief41)
+        #expect(warmBrief41.visualDuplicateHintCount == 0)
+        #expect(warmBrief41Metrics.blobRowsRead == 0)
+        #expect(warmBrief41Metrics.unarchiveCalls == 0)
+
+        // 5. computeFolderBrief on 45 indexed images with 10 deleted (35 live <= 40): detects duplicates among live images only
+        let warmBrief45First = await warmStore.computeFolderBrief(for: dir45, fileURLs: live45)
+        await warmStore.resetVisualQueryMetrics()
+        let warmBrief45Second = await warmStore.computeFolderBrief(for: dir45, fileURLs: live45)
+        let warmBrief45Metrics = await warmStore.visualQueryMetrics
+        let coldBrief45 = await coldStore.computeFolderBrief(for: dir45, fileURLs: live45)
+        #expect(warmBrief45First == coldBrief45)
+        #expect(warmBrief45Second == coldBrief45)
+        #expect(coldBrief45.visualDuplicateHintCount > 0)
+        #expect(warmBrief45Metrics.blobRowsRead == 0)
+        #expect(warmBrief45Metrics.unarchiveCalls == 0)
+
+        let scoped45Hits = await warmStore.findSimilarImages(to: live45[0], scopeDirectory: dir45, limit: 50, maxDistance: 0.72)
+        #expect(scoped45Hits.allSatisfy { !deleted45Set.contains($0.url.standardizedFileURL) })
+
+        // 6. computeFolderBrief on 1 live image (< 2): reads ZERO print_blob rows
+        await warmStore.resetVisualQueryMetrics()
+        let briefSingle = await warmStore.computeFolderBrief(for: dirSingle, fileURLs: urlsSingle)
+        let singleMetrics = await warmStore.visualQueryMetrics
+        #expect(briefSingle.visualDuplicateHintCount == 0)
+        #expect(singleMetrics.blobRowsRead == 0)
+        #expect(singleMetrics.unarchiveCalls == 0)
+    }
+
+    @Test("Regression: >600 images across directories avoid cache thrashing and global findSimilarImages preserves scoped working set")
+    func scanResistantLRUPreservesScopedWorkingSetAbove600Images() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let templateDir = dir.appendingPathComponent("_Templates", isDirectory: true)
+        try FileManager.default.createDirectory(at: templateDir, withIntermediateDirectories: true)
+        let blobs = try makeSampleVisualPrintBlobs(in: templateDir)
+        let embedData = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "gallery visual item"))
+
+        let dbURL = dir.appendingPathComponent("scan-resistant.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+
+        let folderCount = 8
+        let imagesPerFolder = 80 // 640 total images (> 600, > old 512 FIFO cap)
+        var folders: [URL] = []
+        var imagesByFolder: [[URL]] = []
+        var nextInode: Int64 = 20_000
+
+        for f in 0..<folderCount {
+            let folder = dir.appendingPathComponent("Album_\(f)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            folders.append(folder)
+            imagesByFolder.append([])
+        }
+
+        try db.inTransaction {
+            for f in 0..<folderCount {
+                for i in 0..<imagesPerFolder {
+                    let u = try seedVisualImage(
+                        in: db,
+                        directory: folders[f],
+                        fileName: String(format: "photo_%02d_%03d.png", f, i),
+                        printBlob: blobs[(f + i) % blobs.count],
+                        embeddingData: embedData,
+                        inode: nextInode
+                    )
+                    nextInode += 1
+                    imagesByFolder[f].append(u)
+                }
+            }
+        }
+
+        // Part A: Default capacity — repeated scoped findRelatedFiles reads ONLY target directory blobs and never thrashes
+        let defaultStore = SemanticIndexStore(database: db)
+        let firstEdges = await defaultStore.findRelatedFiles(to: imagesByFolder[0][0], inDirectory: folders[0], limit: 10)
+        #expect(!firstEdges.isEmpty)
+        let warmUpMetrics = await defaultStore.visualQueryMetrics
+        #expect(warmUpMetrics.blobRowsRead == imagesPerFolder)
+        #expect(warmUpMetrics.unarchiveCalls == imagesPerFolder)
+
+        await defaultStore.resetVisualQueryMetrics()
+        for i in 1..<10 {
+            let edges = await defaultStore.findRelatedFiles(to: imagesByFolder[0][i], inDirectory: folders[0], limit: 10)
+            #expect(!edges.isEmpty)
+        }
+        let repeatedMetrics = await defaultStore.visualQueryMetrics
+        #expect(repeatedMetrics.blobRowsRead == 0)
+        #expect(repeatedMetrics.unarchiveCalls == 0)
+        #expect(repeatedMetrics.cacheMisses == 0)
+        #expect(repeatedMetrics.cacheHits > 0)
+
+        // Part B: Scan-resistance when library (640) exceeds LRU capacity (128)
+        let boundedStore = SemanticIndexStore(database: db, maxCachedVisualPrints: 128)
+        _ = await boundedStore.findRelatedFiles(to: imagesByFolder[0][0], inDirectory: folders[0], limit: 10)
+        #expect(await boundedStore.cachedVisualPrintCount == imagesPerFolder)
+
+        // Run a global unscoped findSimilarImages over all 640 images (> 128 capacity)
+        let globalHits = await boundedStore.findSimilarImages(to: imagesByFolder[7][0], limit: 20, maxDistance: 0.72)
+        #expect(!globalHits.isEmpty)
+        #expect(await boundedStore.cachedVisualPrintCount <= 128)
+
+        // Verify Album_0's working set is still 100% resident in LRU cache after the global scan
+        await boundedStore.resetVisualQueryMetrics()
+        let postGlobalEdges = await boundedStore.findRelatedFiles(to: imagesByFolder[0][1], inDirectory: folders[0], limit: 10)
+        #expect(!postGlobalEdges.isEmpty)
+        let postGlobalMetrics = await boundedStore.visualQueryMetrics
+        #expect(postGlobalMetrics.blobRowsRead == 0)
+        #expect(postGlobalMetrics.unarchiveCalls == 0)
+        #expect(postGlobalMetrics.cacheMisses == 0)
+        #expect(postGlobalMetrics.cacheHits == imagesPerFolder)
+    }
+
+    @Test("Benchmark: 1,000-image corpus reduces latency, print_blob reads, and NSKeyedUnarchiver calls across 10 runs")
+    func visualQueries1000ImageBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let templateDir = dir.appendingPathComponent("_Templates", isDirectory: true)
+        let folder20 = dir.appendingPathComponent("Folder20", isDirectory: true)
+        let folder100 = dir.appendingPathComponent("Folder100", isDirectory: true)
+        try FileManager.default.createDirectory(at: templateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder20, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder100, withIntermediateDirectories: true)
+
+        var otherFolders: [URL] = []
+        for idx in 0..<8 {
+            let f = dir.appendingPathComponent("Archive_\(idx)", isDirectory: true)
+            try FileManager.default.createDirectory(at: f, withIntermediateDirectories: true)
+            otherFolders.append(f)
+        }
+
+        let blobs = try makeSampleVisualPrintBlobs(in: templateDir)
+        let embedData = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "benchmark visual image"))
+
+        let dbURL = dir.appendingPathComponent("bench-1000.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+
+        var urls20: [URL] = []
+        var urls100: [URL] = []
+        var nextInode: Int64 = 50_000
+
+        try db.inTransaction {
+            for i in 0..<20 {
+                let u = try seedVisualImage(
+                    in: db,
+                    directory: folder20,
+                    fileName: String(format: "small_%02d.png", i),
+                    printBlob: blobs[i % blobs.count],
+                    embeddingData: embedData,
+                    inode: nextInode
+                )
+                nextInode += 1
+                urls20.append(u)
+            }
+            for i in 0..<100 {
+                let u = try seedVisualImage(
+                    in: db,
+                    directory: folder100,
+                    fileName: String(format: "large_%03d.png", i),
+                    printBlob: blobs[i % blobs.count],
+                    embeddingData: embedData,
+                    inode: nextInode
+                )
+                nextInode += 1
+                urls100.append(u)
+            }
+            // 8 * 110 = 880 additional images -> 1,000 total indexed images
+            for (fIdx, folder) in otherFolders.enumerated() {
+                for i in 0..<110 {
+                    _ = try seedVisualImage(
+                        in: db,
+                        directory: folder,
+                        fileName: String(format: "arc_%d_%03d.png", fIdx, i),
+                        printBlob: blobs[(fIdx + i) % blobs.count],
+                        embeddingData: embedData,
+                        inode: nextInode
+                    )
+                    nextInode += 1
+                }
+            }
+        }
+
+        // Pre-optimization baseline (unscoped print_blob scan + 512-entry FIFO cache + pre-cap FolderBrief blob read)
+        final class LegacyVisualBaseline {
+            let db: SQLiteDatabase
+            var cache: [Int64: VNFeaturePrintObservation] = [:]
+            var order: [Int64] = []
+            let maxCount = 512
+            var blobRowsRead = 0
+            var unarchiveCalls = 0
+
+            init(db: SQLiteDatabase) {
+                self.db = db
+            }
+
+            func cachedOrUnarchive(fileID: Int64, blob: Data) -> VNFeaturePrintObservation? {
+                if let cached = cache[fileID] { return cached }
+                unarchiveCalls += 1
+                guard let obs = ContentExtractor.unarchiveFeaturePrint(blob) else { return nil }
+                if cache.count >= maxCount {
+                    while cache.count >= maxCount, !order.isEmpty {
+                        let oldest = order.removeFirst()
+                        cache.removeValue(forKey: oldest)
+                    }
+                }
+                cache[fileID] = obs
+                order.append(fileID)
+                return obs
+            }
+
+            func findSimilar(to targetURL: URL, limit: Int, maxDistance: Float) -> [SearchHit] {
+                let std = targetURL.standardizedFileURL
+                let targetRow = (try? db.query(
+                    """
+                    SELECT f.file_id, vp.print_blob
+                    FROM visual_prints vp
+                    JOIN indexed_files f ON f.file_id = vp.file_id
+                    WHERE f.path = ?;
+                    """,
+                    bindings: [.text(std.path)],
+                    mapRow: { (id: $0.int(0), blob: $0.blob(1) ?? Data()) }
+                ))?.first
+                guard let targetRow else { return [] }
+                blobRowsRead += 1
+                guard let refObs = cachedOrUnarchive(fileID: targetRow.id, blob: targetRow.blob) else { return [] }
+
+                let allPrints = (try? db.query(
+                    """
+                    SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height, vp.print_blob
+                    FROM visual_prints vp
+                    JOIN indexed_files f ON f.file_id = vp.file_id
+                    WHERE f.path != ?;
+                    """,
+                    bindings: [.text(std.path)]
+                ) { row in
+                    (fileID: row.int(0), path: row.text(1) ?? "", name: row.text(2) ?? "", w: Int(row.int(3)), h: Int(row.int(4)), blob: row.blob(5) ?? Data())
+                }) ?? []
+                blobRowsRead += allPrints.count
+
+                let fm = FileManager.default
+                var hits: [SearchHit] = []
+                for item in allPrints where fm.fileExists(atPath: item.path) {
+                    guard let itemObs = cachedOrUnarchive(fileID: item.fileID, blob: item.blob),
+                          let dist = ContentExtractor.visualDistance(refObs, itemObs),
+                          dist <= maxDistance else { continue }
+                    let sim = max(0.0, 1.0 - Double(dist) / 1.5)
+                    hits.append(SearchHit(
+                        url: URL(fileURLWithPath: item.path),
+                        fileName: item.name,
+                        kind: "image",
+                        score: sim,
+                        matchReason: "视觉相似 \(Int((sim * 100).rounded()))%",
+                        snippet: "\(item.w)×\(item.h)"
+                    ))
+                }
+                hits.sort {
+                    if $0.score != $1.score { return $0.score > $1.score }
+                    return $0.url.path < $1.url.path
+                }
+                return Array(hits.prefix(limit))
+            }
+
+            func findRelatedVisualOnly(to targetURL: URL, inDirectory directory: URL) -> [SearchHit] {
+                let prefix = directory.standardizedFileURL.path + "/"
+                return findSimilar(to: targetURL, limit: 6, maxDistance: 0.65).filter {
+                    $0.url.standardizedFileURL.path.hasPrefix(prefix)
+                }
+            }
+
+            func computeFolderBriefVisualOnly(for directory: URL) -> Int {
+                let fm = FileManager.default
+                let stdDir = directory.standardizedFileURL.path
+                let rows = (try? db.query(
+                    """
+                    SELECT f.file_id, f.path, vp.print_blob
+                    FROM visual_prints vp
+                    JOIN indexed_files f ON f.file_id = vp.file_id
+                    WHERE f.parent_path = ?;
+                    """,
+                    bindings: [.text(stdDir)]
+                ) { row in (fileID: row.int(0), path: row.text(1) ?? "", blob: row.blob(2) ?? Data()) }) ?? []
+                blobRowsRead += rows.count
+                let live = rows.filter { fm.fileExists(atPath: $0.path) }
+                guard live.count >= 2 && live.count <= 40 else { return 0 }
+                let obs = live.compactMap { cachedOrUnarchive(fileID: $0.fileID, blob: $0.blob) }
+                var pairs = 0
+                if obs.count >= 2 {
+                    for i in 0..<(obs.count - 1) {
+                        for j in (i + 1)..<obs.count {
+                            if let d = ContentExtractor.visualDistance(obs[i], obs[j]), d < 0.25 {
+                                pairs += 1
+                            }
+                        }
+                    }
+                }
+                return pairs
+            }
+        }
+
+        let clock = ContinuousClock()
+        let baseline = LegacyVisualBaseline(db: db)
+        let baselineDuration = clock.measure {
+            for run in 0..<10 {
+                let target = urls20[run % urls20.count]
+                _ = baseline.findRelatedVisualOnly(to: target, inDirectory: folder20)
+                _ = baseline.findSimilar(to: target, limit: 20, maxDistance: 0.72)
+                _ = baseline.computeFolderBriefVisualOnly(for: folder100)
+                _ = baseline.computeFolderBriefVisualOnly(for: folder20)
+            }
+        }
+
+        let optimizedStore = SemanticIndexStore(database: try SQLiteDatabase(url: dbURL))
+        await optimizedStore.resetVisualQueryMetrics()
+        let optimizedDuration = await clock.measure {
+            for run in 0..<10 {
+                let target = urls20[run % urls20.count]
+                let rel = await optimizedStore.findRelatedFiles(to: target, inDirectory: folder20, limit: 10)
+                #expect(!rel.isEmpty)
+                let sim = await optimizedStore.findSimilarImages(to: target, limit: 20, maxDistance: 0.72)
+                #expect(!sim.isEmpty)
+                let brief100 = await optimizedStore.computeFolderBrief(for: folder100, fileURLs: urls100)
+                #expect(brief100.visualDuplicateHintCount == 0)
+                let brief20 = await optimizedStore.computeFolderBrief(for: folder20, fileURLs: urls20)
+                #expect(brief20.visualDuplicateHintCount > 0)
+            }
+        }
+        let optimizedMetrics = await optimizedStore.visualQueryMetrics
+
+        #expect(
+            optimizedMetrics.blobRowsRead < baseline.blobRowsRead,
+            "Expected fewer print_blob rows read: optimized=\(optimizedMetrics.blobRowsRead) vs baseline=\(baseline.blobRowsRead)"
+        )
+        #expect(
+            optimizedMetrics.unarchiveCalls < baseline.unarchiveCalls,
+            "Expected fewer NSKeyedUnarchiver calls: optimized=\(optimizedMetrics.unarchiveCalls) vs baseline=\(baseline.unarchiveCalls)"
+        )
+        #expect(
+            optimizedDuration < baselineDuration,
+            "Expected lower wall-clock latency: optimized=\(optimizedDuration) vs baseline=\(baselineDuration)"
+        )
+        #expect(optimizedMetrics.blobRowsRead <= 1_000)
     }
 }
