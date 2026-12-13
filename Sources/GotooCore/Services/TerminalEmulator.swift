@@ -403,6 +403,20 @@ public struct TerminalPosition: Equatable, Hashable, Sendable, Comparable {
     }
 }
 
+public struct TerminalDirtyState: Equatable, Sendable {
+    public let rows: IndexSet
+    public let fullRedraw: Bool
+
+    public init(rows: IndexSet = IndexSet(), fullRedraw: Bool = false) {
+        self.rows = rows
+        self.fullRedraw = fullRedraw
+    }
+
+    public var isEmpty: Bool {
+        !fullRedraw && rows.isEmpty
+    }
+}
+
 /// 纯 Swift 实现的 VT100 / xterm-256color / TrueColor 屏幕缓冲与转义序列解析器。
 @MainActor
 public final class TerminalScreenBuffer {
@@ -460,6 +474,8 @@ public final class TerminalScreenBuffer {
     }
     public private(set) var grid: [[TerminalCell]]
     private var altGrid: [[TerminalCell]]
+    public private(set) var dirtyRows = IndexSet()
+    public private(set) var needsFullRedraw: Bool = false
 
     private let maxScrollback = 2000
     private var scrollTop: Int = 0
@@ -518,6 +534,31 @@ public final class TerminalScreenBuffer {
         return grid[gridIdx]
     }
 
+    public func consumeDirtyState() -> TerminalDirtyState {
+        let state = TerminalDirtyState(rows: dirtyRows, fullRedraw: needsFullRedraw)
+        dirtyRows.removeAll()
+        needsFullRedraw = false
+        return state
+    }
+
+    private func markRowDirty(_ row: Int) {
+        guard !needsFullRedraw, row >= 0, row < rows else { return }
+        dirtyRows.insert(row)
+    }
+
+    private func markRowsDirty(_ range: ClosedRange<Int>) {
+        guard !needsFullRedraw else { return }
+        let lo = max(0, range.lowerBound)
+        let hi = min(rows - 1, range.upperBound)
+        guard lo <= hi else { return }
+        dirtyRows.insert(integersIn: lo...hi)
+    }
+
+    private func markFullRedraw() {
+        needsFullRedraw = true
+        dirtyRows.removeAll()
+    }
+
     public func clearScreenAndScrollback() {
         if !usingAlternateScreen {
             scrollbackStorage.removeAll(keepingCapacity: false)
@@ -529,6 +570,7 @@ public final class TerminalScreenBuffer {
         wrapPending = false
         scrollTop = 0
         scrollBottom = rows - 1
+        markFullRedraw()
     }
 
     public func resize(cols newCols: Int, rows newRows: Int) {
@@ -546,6 +588,7 @@ public final class TerminalScreenBuffer {
         cursorRow = max(0, min(targetRows - 1, cursorRow))
         cursorCol = max(0, min(targetCols - 1, cursorCol))
         wrapPending = false
+        markFullRedraw()
     }
 
     public func feed(_ string: String) {
@@ -1160,6 +1203,7 @@ public final class TerminalScreenBuffer {
                 combined.unicodeScalars.append(scalar)
                 if let ch = combined.first {
                     grid[cursorRow][cursorCol - 1].character = ch
+                    markRowDirty(cursorRow)
                 }
             }
             return
@@ -1207,6 +1251,7 @@ public final class TerminalScreenBuffer {
                 isWideContinuation: true
             )
         }
+        markRowDirty(cursorRow)
 
         if cursorCol + width >= cols {
             cursorCol = cols - 1
@@ -1218,16 +1263,23 @@ public final class TerminalScreenBuffer {
 
     private func clearWideOverlapIfNeeded(row: Int, col: Int, width: Int) {
         guard row >= 0, row < rows, col >= 0, col < cols else { return }
+        var modified = false
         if grid[row][col].isWideContinuation && col > 0 {
             grid[row][col - 1] = blankCellWithCurrentBG()
             grid[row][col] = blankCellWithCurrentBG()
+            modified = true
         } else if col + 1 < cols && grid[row][col + 1].isWideContinuation {
             grid[row][col + 1] = blankCellWithCurrentBG()
+            modified = true
         }
         if width == 2 && col + 1 < cols {
             if col + 2 < cols && grid[row][col + 2].isWideContinuation {
                 grid[row][col + 2] = blankCellWithCurrentBG()
+                modified = true
             }
+        }
+        if modified {
+            markRowDirty(row)
         }
     }
 
@@ -1278,6 +1330,7 @@ public final class TerminalScreenBuffer {
         for r in (b - count + 1)...b {
             grid[r] = blankRow
         }
+        markRowsDirty(t...b)
     }
 
     private func scrollDownRegion(top: Int, bottom: Int, lines: Int) {
@@ -1295,6 +1348,7 @@ public final class TerminalScreenBuffer {
         for r in t..<(t + count) {
             grid[r] = blankRow
         }
+        markRowsDirty(t...b)
     }
 
     private func eraseInDisplay(mode: Int) {
@@ -1307,6 +1361,7 @@ public final class TerminalScreenBuffer {
                 for r in (cursorRow + 1)..<rows {
                     grid[r] = blankRow
                 }
+                markRowsDirty((cursorRow + 1)...(rows - 1))
             }
         case 1:
             let blankRow = Array(repeating: blankCellWithCurrentBG(), count: cols)
@@ -1314,16 +1369,19 @@ public final class TerminalScreenBuffer {
                 for r in 0..<cursorRow {
                     grid[r] = blankRow
                 }
+                markRowsDirty(0...(cursorRow - 1))
             }
             eraseInLine(mode: 1)
         case 2:
             grid = Self.makeGrid(cols: cols, rows: rows, template: blankCellWithCurrentBG())
+            markFullRedraw()
         case 3:
             grid = Self.makeGrid(cols: cols, rows: rows, template: blankCellWithCurrentBG())
             if !usingAlternateScreen {
                 scrollbackStorage.removeAll(keepingCapacity: false)
                 scrollbackHead = 0
             }
+            markFullRedraw()
         default:
             break
         }
@@ -1339,6 +1397,7 @@ public final class TerminalScreenBuffer {
             for c in cursorCol..<cols {
                 grid[cursorRow][c] = blankCellWithCurrentBG()
             }
+            markRowDirty(cursorRow)
         case 1:
             if cursorCol + 1 < cols && grid[cursorRow][cursorCol + 1].isWideContinuation {
                 grid[cursorRow][cursorCol + 1] = blankCellWithCurrentBG()
@@ -1346,8 +1405,10 @@ public final class TerminalScreenBuffer {
             for c in 0...min(cols - 1, cursorCol) {
                 grid[cursorRow][c] = blankCellWithCurrentBG()
             }
+            markRowDirty(cursorRow)
         case 2:
             grid[cursorRow] = Array(repeating: blankCellWithCurrentBG(), count: cols)
+            markRowDirty(cursorRow)
         default:
             break
         }
@@ -1372,6 +1433,7 @@ public final class TerminalScreenBuffer {
         for c in cursorCol..<(cursorCol + n) {
             grid[cursorRow][c] = blankCellWithCurrentBG()
         }
+        markRowDirty(cursorRow)
     }
 
     private func deleteChars(count: Int) {
@@ -1383,6 +1445,7 @@ public final class TerminalScreenBuffer {
         for c in (cols - n)..<cols {
             grid[cursorRow][c] = blankCellWithCurrentBG()
         }
+        markRowDirty(cursorRow)
     }
 
     private func saveCursor() {
@@ -1439,6 +1502,7 @@ public final class TerminalScreenBuffer {
             }
             wrapPending = false
         }
+        markFullRedraw()
     }
 
     private func resetTerminal() {
@@ -1458,11 +1522,13 @@ public final class TerminalScreenBuffer {
         lastCommandExitCode = nil
         reportedDirectoryHost = nil
         applySGR([0])
+        markFullRedraw()
     }
 
     private func clearCellWithCurrentBG(row: Int, col: Int) {
         guard row >= 0, row < rows, col >= 0, col < cols else { return }
         grid[row][col] = blankCellWithCurrentBG()
+        markRowDirty(row)
     }
 
     private func blankCellWithCurrentBG() -> TerminalCell {

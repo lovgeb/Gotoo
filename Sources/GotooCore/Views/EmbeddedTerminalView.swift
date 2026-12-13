@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import Foundation
+import QuartzCore
 
 // MARK: - 内置交互式终端画布（渲染 + 幽灵补全 + 键盘 + 中文 IME + 选区拷贝粘贴 + 文件拖入）
 
@@ -12,6 +13,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             scrollOffset = 0
             clearSelection()
             resizeGridToFit()
+            updateCursorLayer()
             needsDisplay = true
         }
     }
@@ -34,14 +36,17 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public var ghostText: String = "" {
         didSet {
-            if oldValue != ghostText {
-                needsDisplay = true
+            if oldValue != ghostText, scrollOffset == 0 {
+                invalidateCursorRow()
             }
         }
     }
 
     public var isSessionExited: Bool = false {
-        didSet { needsDisplay = true }
+        didSet {
+            updateCursorLayer()
+            needsDisplay = true
+        }
     }
     public var hasPendingUserInput: Bool = false
 
@@ -55,6 +60,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             if oldValue != fontSize {
                 recomputeMetrics()
                 resizeGridToFit()
+                updateCursorLayer()
                 needsDisplay = true
             }
         }
@@ -70,6 +76,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             if oldValue != fontFamilyName {
                 recomputeMetrics()
                 resizeGridToFit()
+                updateCursorLayer()
                 needsDisplay = true
             }
         }
@@ -80,6 +87,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     private var regularFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var boldFont: NSFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+    private var isRegularFontMonospaced: Bool = true
+    private var isBoldFontMonospaced: Bool = true
     private var cellWidth: CGFloat = 7.5
     private var cellHeight: CGFloat = 17.0
     private var fontAscent: CGFloat = 12.0
@@ -88,7 +97,13 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     private let insetX: CGFloat = 8
     private let insetY: CGFloat = 6
 
-    private var scrollOffset: Int = 0
+    private var scrollOffset: Int = 0 {
+        didSet {
+            if oldValue != scrollOffset {
+                updateCursorLayer()
+            }
+        }
+    }
     private var scrollRemainderY: CGFloat = 0
 
     private var selectionAnchor: TerminalPosition?
@@ -97,15 +112,33 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     private var cursorBlinkOn = true
     nonisolated(unsafe) private var blinkTimer: Timer?
+    private let cursorLayer = CALayer()
+    private let cursorBarLayer = CALayer()
+    private var colorPaletteCache: ColorPaletteCache?
 
     private var markedTextStorage = NSMutableAttributedString()
     private var markedRangeValue = NSRange(location: NSNotFound, length: 0)
     private var selectedRangeValue = NSRange(location: 0, length: 0)
 
+    // Internal test hooks (accessible via @testable import GotooCore)
+    internal var drawInvocationCountForTesting: Int = 0
+    internal var textRunDrawCountForTesting: Int = 0
+    internal var onSetNeedsDisplayRectForTesting: ((NSRect) -> Void)?
+    internal var cursorLayerForTesting: CALayer { cursorLayer }
+    internal var cursorBarLayerForTesting: CALayer { cursorBarLayer }
+    internal var isCursorBlinkOnForTesting: Bool { cursorBlinkOn }
+
+    internal func stepBlinkForTesting() {
+        cursorBlinkOn.toggle()
+        updateCursorLayer()
+    }
+
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        configureCursorLayers()
         recomputeMetrics()
+        updateCursorLayer()
         registerForDraggedTypes([.fileURL])
     }
 
@@ -113,10 +146,32 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     deinit {
         blinkTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
     }
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
+
+    public override func setNeedsDisplay(_ invalidRect: NSRect) {
+        onSetNeedsDisplayRectForTesting?(invalidRect)
+        super.setNeedsDisplay(invalidRect)
+    }
+
+    public override func layout() {
+        super.layout()
+        updateCursorLayer()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        invalidateThemeCache()
+        needsDisplay = true
+    }
+
+    public func invalidateThemeCache() {
+        colorPaletteCache = nil
+        updateCursorLayer()
+    }
 
     public override func resetCursorRects() {
         addCursorRect(bounds, cursor: .iBeam)
@@ -126,7 +181,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         let ok = super.becomeFirstResponder()
         if ok {
             startBlinkTimer()
-            needsDisplay = true
+            updateCursorLayer()
         }
         return ok
     }
@@ -135,23 +190,50 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         let ok = super.resignFirstResponder()
         if ok {
             stopBlinkTimer()
-            needsDisplay = true
+            updateCursorLayer()
         }
         return ok
     }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let win = window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyChange),
+                name: NSWindow.didBecomeKeyNotification,
+                object: win
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowKeyChange),
+                name: NSWindow.didResignKeyNotification,
+                object: win
+            )
+            if win.firstResponder === self {
+                startBlinkTimer()
+            }
+        } else {
             stopBlinkTimer()
-        } else if window?.firstResponder === self {
-            startBlinkTimer()
         }
+        updateCursorLayer()
+    }
+
+    @objc private func handleWindowKeyChange() {
+        if isFocused {
+            startBlinkTimer()
+        } else {
+            stopBlinkTimer()
+        }
+        updateCursorLayer()
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         resizeGridToFit()
+        updateCursorLayer()
     }
 
     public func cursorScreenRect() -> NSRect {
@@ -160,23 +242,63 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         return NSRect(x: cx, y: cy, width: cellWidth, height: cellHeight)
     }
 
+    private func rowRect(forVisualRow visualRow: Int) -> NSRect {
+        let clamped = max(0, min(max(0, buffer.rows - 1), visualRow))
+        let y = insetY + CGFloat(clamped) * cellHeight
+        return NSRect(x: 0, y: y, width: bounds.width, height: cellHeight)
+    }
+
+    private func invalidateCursorRow() {
+        setNeedsDisplay(rowRect(forVisualRow: buffer.cursorRow))
+    }
+
+    private func invalidateVisualRows(_ rows: IndexSet) {
+        guard !rows.isEmpty else { return }
+        let maxRow = max(0, buffer.rows - 1)
+        for range in rows.rangeView {
+            let startRow = max(0, min(maxRow, range.lowerBound))
+            let endRow = max(startRow, min(maxRow, range.upperBound - 1))
+            let y = insetY + CGFloat(startRow) * cellHeight
+            let height = CGFloat(endRow - startRow + 1) * cellHeight
+            setNeedsDisplay(NSRect(x: 0, y: y, width: bounds.width, height: height))
+        }
+    }
+
     public func feedOutput(_ data: Data) {
         let wasAtBottom = (scrollOffset == 0)
+        let prevCursorRow = buffer.cursorRow
+        let hadGhost = !ghostText.isEmpty
+        let hadMarked = hasMarkedText()
         buffer.feed(data)
+        let dirty = buffer.consumeDirtyState()
+
         if wasAtBottom {
             scrollOffset = 0
         } else {
             scrollOffset = min(scrollOffset, maxScrollOffset)
         }
-        needsDisplay = true
+
+        if scrollOffset != 0 || !wasAtBottom || dirty.fullRedraw || dirty.rows.count >= buffer.rows {
+            needsDisplay = true
+        } else {
+            var rowsToInvalidate = dirty.rows
+            if (hadGhost || hadMarked) && buffer.cursorRow != prevCursorRow {
+                rowsToInvalidate.insert(prevCursorRow)
+                rowsToInvalidate.insert(buffer.cursorRow)
+            }
+            invalidateVisualRows(rowsToInvalidate)
+        }
+        updateCursorLayer()
     }
 
     public func clearTerminal() {
         buffer.clearScreenAndScrollback()
+        _ = buffer.consumeDirtyState()
         scrollOffset = 0
         clearSelection()
         hasPendingUserInput = false
         ghostText = ""
+        updateCursorLayer()
         needsDisplay = true
     }
 
@@ -195,8 +317,10 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         let newRows = max(4, Int(floor(availH / cellHeight)))
         if newCols != buffer.cols || newRows != buffer.rows {
             buffer.resize(cols: newCols, rows: newRows)
+            _ = buffer.consumeDirtyState()
             scrollOffset = min(scrollOffset, maxScrollOffset)
             onGridSizeChanged?(newCols, newRows)
+            updateCursorLayer()
             needsDisplay = true
         }
     }
@@ -210,14 +334,87 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         window?.isKeyWindow == true && window?.firstResponder === self
     }
 
+    private func configureCursorLayers() {
+        let noActions: [String: any CAAction] = [
+            "position": NSNull(),
+            "bounds": NSNull(),
+            "frame": NSNull(),
+            "hidden": NSNull(),
+            "opacity": NSNull(),
+            "backgroundColor": NSNull(),
+            "borderColor": NSNull(),
+            "borderWidth": NSNull(),
+            "cornerRadius": NSNull(),
+            "contentsScale": NSNull(),
+        ]
+        cursorLayer.actions = noActions
+        cursorLayer.zPosition = 100
+        cursorLayer.cornerRadius = 1.5
+        cursorBarLayer.actions = noActions
+        cursorLayer.addSublayer(cursorBarLayer)
+        ensureCursorLayerAttached()
+    }
+
+    private func ensureCursorLayerAttached() {
+        guard let rootLayer = self.layer else { return }
+        if cursorLayer.superlayer !== rootLayer {
+            rootLayer.addSublayer(cursorLayer)
+        }
+    }
+
+    private func updateCursorLayer() {
+        ensureCursorLayerAttached()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let shouldShow = (scrollOffset == 0 && buffer.cursorVisible && !isSessionExited)
+        guard shouldShow else {
+            cursorLayer.isHidden = true
+            return
+        }
+
+        let theme = AppState.shared.resolvedTheme
+        let baseRect = cursorScreenRect()
+        let cursorRect = NSRect(
+            x: baseRect.minX,
+            y: baseRect.minY + 1,
+            width: max(2, baseRect.width),
+            height: max(10, baseRect.height - 2)
+        )
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        cursorLayer.contentsScale = scale
+        cursorBarLayer.contentsScale = scale
+        cursorLayer.frame = cursorRect
+        cursorLayer.cornerRadius = 1.5
+
+        if isFocused {
+            cursorLayer.isHidden = !cursorBlinkOn
+            cursorLayer.backgroundColor = theme.accent.withAlphaComponent(0.38).cgColor
+            cursorLayer.borderWidth = 0
+            cursorLayer.borderColor = nil
+            cursorBarLayer.isHidden = false
+            cursorBarLayer.frame = CGRect(x: 0, y: 0, width: 2, height: cursorRect.height)
+            cursorBarLayer.backgroundColor = theme.accent.cgColor
+        } else {
+            cursorLayer.isHidden = false
+            cursorLayer.backgroundColor = NSColor.clear.cgColor
+            cursorLayer.borderWidth = 1
+            cursorLayer.borderColor = theme.accent.withAlphaComponent(0.65).cgColor
+            cursorBarLayer.isHidden = true
+        }
+    }
+
     private func startBlinkTimer() {
         blinkTimer?.invalidate()
         cursorBlinkOn = true
+        updateCursorLayer()
         blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.58, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isFocused else { return }
                 self.cursorBlinkOn.toggle()
-                self.needsDisplay = true
+                self.updateCursorLayer()
             }
         }
     }
@@ -226,12 +423,15 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         blinkTimer?.invalidate()
         blinkTimer = nil
         cursorBlinkOn = true
+        updateCursorLayer()
     }
 
     private func resetBlink() {
         cursorBlinkOn = true
         if isFocused {
             startBlinkTimer()
+        } else {
+            updateCursorLayer()
         }
     }
 
@@ -261,35 +461,154 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         cellHeight = max(12.0, lineHeight + 3)
         fontAscent = ceil(ascent)
         glyphDrawOffsetY = max(1.0, floor((cellHeight - lineHeight) / 2.0))
+
+        isRegularFontMonospaced = isMono
+        let boldIsMono = boldFont.isFixedPitch || boldFont.fontDescriptor.symbolicTraits.contains(.monoSpace)
+        if boldIsMono {
+            let boldSample = NSAttributedString(string: "M", attributes: [.font: boldFont])
+            let boldLine = CTLineCreateWithAttributedString(boldSample)
+            let boldWidth = CGFloat(CTLineGetTypographicBounds(boldLine, nil, nil, nil))
+            isBoldFontMonospaced = abs(boldWidth - cellWidth) < 0.05
+        } else {
+            isBoldFontMonospaced = false
+        }
     }
 
-    // MARK: - 颜色解析
+    // MARK: - 颜色解析与主题色板缓存
 
-    private func resolveColor(_ color: TerminalColor, isForeground: Bool, theme: ResolvedTheme) -> NSColor {
-        switch color {
-        case .defaultForeground:
-            return theme.inkPrimary
-        case .defaultBackground:
-            return theme.surfaceBackground
-        case .ansi(let idx):
-            return Self.ansiColor(index: idx, isDark: theme.isDark)
-        case .palette256(let idx):
-            if idx < 16 {
-                return Self.ansiColor(index: idx, isDark: theme.isDark)
-            } else if idx < 232 {
-                let cube = Int(idx) - 16
-                let r = cube / 36
-                let g = (cube % 36) / 6
-                let b = cube % 6
-                let level: (Int) -> CGFloat = { $0 == 0 ? 0 : CGFloat(55 + $0 * 40) / 255.0 }
-                return NSColor(srgbRed: level(r), green: level(g), blue: level(b), alpha: 1)
-            } else {
-                let gray = CGFloat(8 + (Int(idx) - 232) * 10) / 255.0
-                return NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1)
+    private struct ThemeCacheKey: Equatable {
+        let preset: ThemePreset
+        let isDark: Bool
+        let isIncreasedContrast: Bool
+    }
+
+    @MainActor
+    private final class ColorPaletteCache {
+        let key: ThemeCacheKey
+        let defaultForeground: NSColor
+        let defaultBackground: NSColor
+        let defaultForegroundDim: NSColor
+        let defaultBackgroundDim: NSColor
+        let selectionFill: NSColor
+        let ghostForeground: NSColor
+        let surfaceRaised: NSColor
+        let scrollIndicatorFill: NSColor
+        let ansi16: [NSColor]
+        let ansi16Dim: [NSColor]
+        let palette256: [NSColor]
+        let palette256Dim: [NSColor]
+        private var rgbCache: [UInt32: NSColor] = [:]
+        private var rgbDimCache: [UInt32: NSColor] = [:]
+
+        init(theme: ResolvedTheme) {
+            self.key = ThemeCacheKey(
+                preset: theme.preset,
+                isDark: theme.isDark,
+                isIncreasedContrast: theme.isIncreasedContrast
+            )
+            self.defaultForeground = theme.inkPrimary
+            self.defaultBackground = theme.surfaceBackground
+            self.defaultForegroundDim = theme.inkPrimary.withAlphaComponent(0.62)
+            self.defaultBackgroundDim = theme.surfaceBackground.withAlphaComponent(0.62)
+            self.selectionFill = theme.accent.withAlphaComponent(theme.isDark ? 0.34 : 0.24)
+            self.ghostForeground = theme.inkTertiary.withAlphaComponent(theme.isDark ? 0.55 : 0.62)
+            self.surfaceRaised = theme.surfaceRaised
+            self.scrollIndicatorFill = theme.inkTertiary.withAlphaComponent(0.45)
+
+            var a16: [NSColor] = []
+            var a16Dim: [NSColor] = []
+            a16.reserveCapacity(16)
+            a16Dim.reserveCapacity(16)
+            for idx in 0..<16 {
+                let c = TerminalCanvasView.ansiColor(index: UInt8(idx), isDark: theme.isDark)
+                a16.append(c)
+                a16Dim.append(c.withAlphaComponent(0.62))
             }
-        case .rgb(let r, let g, let b):
-            return NSColor(srgbRed: CGFloat(r) / 255.0, green: CGFloat(g) / 255.0, blue: CGFloat(b) / 255.0, alpha: 1)
+            self.ansi16 = a16
+            self.ansi16Dim = a16Dim
+
+            var p256: [NSColor] = []
+            var p256Dim: [NSColor] = []
+            p256.reserveCapacity(256)
+            p256Dim.reserveCapacity(256)
+            for idx in 0..<256 {
+                let c: NSColor
+                if idx < 16 {
+                    c = a16[idx]
+                } else if idx < 232 {
+                    let cube = idx - 16
+                    let r = cube / 36
+                    let g = (cube % 36) / 6
+                    let b = cube % 6
+                    let level: (Int) -> CGFloat = { $0 == 0 ? 0 : CGFloat(55 + $0 * 40) / 255.0 }
+                    c = NSColor(srgbRed: level(r), green: level(g), blue: level(b), alpha: 1)
+                } else {
+                    let gray = CGFloat(8 + (idx - 232) * 10) / 255.0
+                    c = NSColor(srgbRed: gray, green: gray, blue: gray, alpha: 1)
+                }
+                p256.append(c)
+                p256Dim.append(idx < 16 ? a16Dim[idx] : c.withAlphaComponent(0.62))
+            }
+            self.palette256 = p256
+            self.palette256Dim = p256Dim
         }
+
+        func resolve(_ color: TerminalColor, dim: Bool = false) -> NSColor {
+            switch color {
+            case .defaultForeground:
+                return dim ? defaultForegroundDim : defaultForeground
+            case .defaultBackground:
+                return dim ? defaultBackgroundDim : defaultBackground
+            case .ansi(let idx):
+                let i = Int(idx) & 15
+                return dim ? ansi16Dim[i] : ansi16[i]
+            case .palette256(let idx):
+                let i = Int(idx)
+                return dim ? palette256Dim[i] : palette256[i]
+            case .rgb(let r, let g, let b):
+                let packed = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
+                if dim {
+                    if let cached = rgbDimCache[packed] { return cached }
+                    let base = resolveRGB(packed: packed, r: r, g: g, b: b)
+                    let dimmed = base.withAlphaComponent(0.62)
+                    if rgbDimCache.count >= 512 { rgbDimCache.removeAll(keepingCapacity: true) }
+                    rgbDimCache[packed] = dimmed
+                    return dimmed
+                }
+                return resolveRGB(packed: packed, r: r, g: g, b: b)
+            }
+        }
+
+        private func resolveRGB(packed: UInt32, r: UInt8, g: UInt8, b: UInt8) -> NSColor {
+            if let cached = rgbCache[packed] { return cached }
+            let color = NSColor(srgbRed: CGFloat(r) / 255.0, green: CGFloat(g) / 255.0, blue: CGFloat(b) / 255.0, alpha: 1)
+            if rgbCache.count >= 512 { rgbCache.removeAll(keepingCapacity: true) }
+            rgbCache[packed] = color
+            return color
+        }
+    }
+
+    private struct TextRunStyle: Equatable {
+        let fg: TerminalColor
+        let bold: Bool
+        let dim: Bool
+        let italic: Bool
+        let underline: Bool
+        let strikethrough: Bool
+    }
+
+    private func activeColorPalette(for theme: ResolvedTheme) -> ColorPaletteCache {
+        let key = ThemeCacheKey(
+            preset: theme.preset,
+            isDark: theme.isDark,
+            isIncreasedContrast: theme.isIncreasedContrast
+        )
+        if let cached = colorPaletteCache, cached.key == key {
+            return cached
+        }
+        let rebuilt = ColorPaletteCache(theme: theme)
+        colorPaletteCache = rebuilt
+        return rebuilt
     }
 
     private static func ansiColor(index: UInt8, isDark: Bool) -> NSColor {
@@ -306,148 +625,346 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         return NSColor(hex: hex)
     }
 
+    private func canBatchFont(bold: Bool) -> Bool {
+        bold ? isBoldFontMonospaced : isRegularFontMonospaced
+    }
+
+    private func canBatchASCII(_ ch: Character, bold: Bool) -> Bool {
+        guard canBatchFont(bold: bold), ch.unicodeScalars.count == 1, let scalar = ch.unicodeScalars.first else {
+            return false
+        }
+        return scalar.value >= 0x20 && scalar.value <= 0x7E
+    }
+
+    private func drawCoreTextRun(
+        _ text: String,
+        at x: CGFloat,
+        baselineY: CGFloat,
+        font: NSFont,
+        color: NSColor,
+        italic: Bool,
+        in cgContext: CGContext
+    ) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+        ]
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+        cgContext.textMatrix = italic
+            ? CGAffineTransform(a: 1.0, b: 0.0, c: 0.18, d: -1.0, tx: 0.0, ty: 0.0)
+            : CGAffineTransform(a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0)
+        cgContext.textPosition = CGPoint(x: x, y: baselineY)
+        CTLineDraw(line, cgContext)
+        textRunDrawCountForTesting += 1
+    }
+
     // MARK: - 绘制
 
     public override func draw(_ dirtyRect: NSRect) {
+        drawInvocationCountForTesting += 1
+
         let theme = AppState.shared.resolvedTheme
-        let bgColor = theme.surfaceBackground
-        bgColor.setFill()
-        bounds.fill()
+        let palette = activeColorPalette(for: theme)
+        palette.defaultBackground.setFill()
+        dirtyRect.fill()
+
+        guard let cgContext = NSGraphicsContext.current?.cgContext else { return }
 
         let totalLines = buffer.totalLineCount
         let startLine = max(0, totalLines - buffer.rows - scrollOffset)
         let selRange = normalizedSelectionRange()
 
-        // 1. 先绘制单元格背景、选区背景与文本
-        for visualRow in 0..<buffer.rows {
-            let lineIdx = startLine + visualRow
-            guard lineIdx < totalLines else { continue }
-            let rowCells = buffer.rowCells(atCombinedIndex: lineIdx)
-            let y = insetY + CGFloat(visualRow) * cellHeight
+        let minVisualRow = max(0, Int(floor((dirtyRect.minY - insetY) / cellHeight)))
+        let maxVisualRow = min(buffer.rows - 1, Int(ceil((dirtyRect.maxY - insetY) / cellHeight)) - 1)
 
-            for col in 0..<min(buffer.cols, rowCells.count) {
-                let cell = rowCells[col]
-                let x = insetX + CGFloat(col) * cellWidth
-                let pos = TerminalPosition(row: lineIdx, col: col)
-                let isSelected = selRange.map { pos >= $0.start && pos <= $0.end } ?? false
+        // 1. 仅绘制与 dirtyRect 相交的可见行：合并背景块、选区块，并按样式批处理 CoreText 文本
+        if minVisualRow <= maxVisualRow {
+            cgContext.saveGState()
+            for visualRow in minVisualRow...maxVisualRow {
+                let lineIdx = startLine + visualRow
+                guard lineIdx < totalLines else { continue }
+                let rowCells = buffer.rowCells(atCombinedIndex: lineIdx)
+                let colCount = min(buffer.cols, rowCells.count)
+                guard colCount > 0 else { continue }
 
-                var fg = resolveColor(cell.fg, isForeground: true, theme: theme)
-                var bg = resolveColor(cell.bg, isForeground: false, theme: theme)
-                if cell.inverse {
-                    swap(&fg, &bg)
+                let y = insetY + CGFloat(visualRow) * cellHeight
+                let baselineY = y + glyphDrawOffsetY + fontAscent
+
+                // 1a. 合并相邻的非默认背景单元格为单个 NSRect 填充
+                var bgRunStart = -1
+                var bgRunColor: TerminalColor?
+                for col in 0..<colCount {
+                    let cell = rowCells[col]
+                    let hasNonDefaultBG = cell.inverse || cell.bg != .defaultBackground
+                    let effectiveBG: TerminalColor? = hasNonDefaultBG ? (cell.inverse ? cell.fg : cell.bg) : nil
+
+                    if effectiveBG != bgRunColor {
+                        if let colorKey = bgRunColor, bgRunStart >= 0 {
+                            let rx = insetX + CGFloat(bgRunStart) * cellWidth
+                            let rEndX = insetX + CGFloat(col - 1) * cellWidth + ceil(cellWidth)
+                            palette.resolve(colorKey).setFill()
+                            NSRect(x: rx, y: y, width: rEndX - rx, height: cellHeight).fill()
+                        }
+                        bgRunColor = effectiveBG
+                        bgRunStart = (effectiveBG != nil) ? col : -1
+                    }
                 }
-                if cell.dim {
-                    fg = fg.withAlphaComponent(0.62)
+                if let colorKey = bgRunColor, bgRunStart >= 0 {
+                    let rx = insetX + CGFloat(bgRunStart) * cellWidth
+                    let rEndX = insetX + CGFloat(colCount - 1) * cellWidth + ceil(cellWidth)
+                    palette.resolve(colorKey).setFill()
+                    NSRect(x: rx, y: y, width: rEndX - rx, height: cellHeight).fill()
                 }
 
-                if cell.inverse || cell.bg != .defaultBackground {
-                    bg.setFill()
-                    NSRect(x: x, y: y, width: ceil(cellWidth), height: cellHeight).fill()
-                }
-                if isSelected {
-                    theme.accent.withAlphaComponent(theme.isDark ? 0.34 : 0.24).setFill()
-                    NSRect(x: x, y: y, width: ceil(cellWidth), height: cellHeight).fill()
+                // 1b. 单行选区高亮（单次 NSRect 填充）
+                if let sel = selRange, lineIdx >= sel.start.row && lineIdx <= sel.end.row {
+                    let selStart = (lineIdx == sel.start.row) ? max(0, sel.start.col) : 0
+                    let selEnd = (lineIdx == sel.end.row) ? min(colCount - 1, sel.end.col) : (colCount - 1)
+                    if selStart <= selEnd {
+                        let sx = insetX + CGFloat(selStart) * cellWidth
+                        let sEndX = insetX + CGFloat(selEnd) * cellWidth + ceil(cellWidth)
+                        palette.selectionFill.setFill()
+                        NSRect(x: sx, y: y, width: sEndX - sx, height: cellHeight).fill()
+                    }
                 }
 
-                if cell.isWideContinuation { continue }
-                if cell.character != " " {
+                // 1c. 同样式连续单宽文本 run 批处理绘制 + 宽字符/非 ASCII 精确定位绘制
+                var runStartCol = -1
+                var runEndCol = -1
+                var runStyle: TextRunStyle?
+                var runText = ""
+                var runHasNonSpace = false
+                var runTrailingSpaces = 0
+
+                func flushTextRun() {
+                    guard let style = runStyle, runStartCol >= 0, runEndCol > runStartCol else {
+                        runStartCol = -1
+                        runEndCol = -1
+                        runStyle = nil
+                        runText.removeAll(keepingCapacity: true)
+                        runHasNonSpace = false
+                        runTrailingSpaces = 0
+                        return
+                    }
+                    let fgColor = palette.resolve(style.fg, dim: style.dim)
+                    let runX = insetX + CGFloat(runStartCol) * cellWidth
+
+                    if runHasNonSpace {
+                        if runTrailingSpaces > 0 {
+                            runText.removeLast(runTrailingSpaces)
+                        }
+                        if !runText.isEmpty {
+                            drawCoreTextRun(
+                                runText,
+                                at: runX,
+                                baselineY: baselineY,
+                                font: style.bold ? boldFont : regularFont,
+                                color: fgColor,
+                                italic: style.italic,
+                                in: cgContext
+                            )
+                        }
+                    }
+
+                    if style.underline || style.strikethrough {
+                        let spanWidth = CGFloat(runEndCol - runStartCol) * cellWidth
+                        fgColor.setFill()
+                        if style.underline {
+                            NSRect(x: runX, y: y + fontAscent + 3, width: spanWidth, height: 1).fill()
+                        }
+                        if style.strikethrough {
+                            NSRect(x: runX, y: y + cellHeight * 0.52, width: spanWidth, height: 1).fill()
+                        }
+                    }
+
+                    runStartCol = -1
+                    runEndCol = -1
+                    runStyle = nil
+                    runText.removeAll(keepingCapacity: true)
+                    runHasNonSpace = false
+                    runTrailingSpaces = 0
+                }
+
+                for col in 0..<colCount {
+                    let cell = rowCells[col]
+                    if cell.isWideContinuation { continue }
+
                     let isWide = (col + 1 < rowCells.count && rowCells[col + 1].isWideContinuation)
-                    let cellSpanW = isWide ? cellWidth * 2 : cellWidth
-                    var attrs: [NSAttributedString.Key: Any] = [
-                        .font: cell.bold ? boldFont : regularFont,
-                        .foregroundColor: fg,
-                    ]
-                    if cell.italic {
-                        attrs[.obliqueness] = 0.18
+                    let effectiveFG: TerminalColor = cell.inverse ? cell.bg : cell.fg
+                    let style = TextRunStyle(
+                        fg: effectiveFG,
+                        bold: cell.bold,
+                        dim: cell.dim,
+                        italic: cell.italic,
+                        underline: cell.underline,
+                        strikethrough: cell.strikethrough
+                    )
+                    let isPlainSpace = (cell.character == " " && !style.underline && !style.strikethrough)
+
+                    if isPlainSpace {
+                        if runStyle == style && runEndCol == col && runTrailingSpaces < 2 && canBatchFont(bold: style.bold) {
+                            runText.append(" ")
+                            runEndCol = col + 1
+                            runTrailingSpaces += 1
+                        } else {
+                            flushTextRun()
+                        }
+                        continue
                     }
-                    if cell.underline {
-                        attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    }
-                    if cell.strikethrough {
-                        attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                    }
-                    let str = String(cell.character) as NSString
-                    let drawPoint = NSPoint(x: x, y: y + glyphDrawOffsetY)
-                    str.draw(at: drawPoint, withAttributes: attrs)
-                    _ = cellSpanW
-                } else if cell.underline || cell.strikethrough {
-                    if cell.underline {
-                        fg.setFill()
-                        NSRect(x: x, y: y + fontAscent + 3, width: cellWidth, height: 1).fill()
-                    }
-                    if cell.strikethrough {
-                        fg.setFill()
-                        NSRect(x: x, y: y + cellHeight * 0.52, width: cellWidth, height: 1).fill()
+
+                    if !isWide && canBatchASCII(cell.character, bold: style.bold) {
+                        if runStyle != style || runEndCol != col {
+                            flushTextRun()
+                            runStartCol = col
+                            runStyle = style
+                        }
+                        runEndCol = col + 1
+                        if cell.character == " " {
+                            runText.append(" ")
+                            runTrailingSpaces += 1
+                        } else {
+                            runText.append(cell.character)
+                            runHasNonSpace = true
+                            runTrailingSpaces = 0
+                        }
+                    } else {
+                        flushTextRun()
+                        let x = insetX + CGFloat(col) * cellWidth
+                        let fgColor = palette.resolve(style.fg, dim: style.dim)
+                        if cell.character != " " {
+                            drawCoreTextRun(
+                                String(cell.character),
+                                at: x,
+                                baselineY: baselineY,
+                                font: style.bold ? boldFont : regularFont,
+                                color: fgColor,
+                                italic: style.italic,
+                                in: cgContext
+                            )
+                        }
+                        if style.underline || style.strikethrough {
+                            let spanWidth = isWide ? cellWidth * 2 : cellWidth
+                            fgColor.setFill()
+                            if style.underline {
+                                NSRect(x: x, y: y + fontAscent + 3, width: spanWidth, height: 1).fill()
+                            }
+                            if style.strikethrough {
+                                NSRect(x: x, y: y + cellHeight * 0.52, width: spanWidth, height: 1).fill()
+                            }
+                        }
                     }
                 }
+                flushTextRun()
             }
+            cgContext.restoreGState()
         }
 
-        // 2. 绘制行内幽灵自动补全（仅在无全屏交互、无选区、无 IME 组合输入时展示）
-        if scrollOffset == 0 && !hasMarkedText() && !buffer.usingAlternateScreen && !isSessionExited && !ghostText.isEmpty {
-            let ghostAttrs: [NSAttributedString.Key: Any] = [
-                .font: regularFont,
-                .foregroundColor: theme.inkTertiary.withAlphaComponent(theme.isDark ? 0.55 : 0.62),
-            ]
+        // 2. 绘制行内幽灵自动补全（仅在无全屏交互、无选区、无 IME 组合输入且光标行与 dirtyRect 相交时展示）
+        let cursorVisualRow = min(max(0, buffer.rows - 1), buffer.cursorRow)
+        if scrollOffset == 0 && !hasMarkedText() && !buffer.usingAlternateScreen && !isSessionExited && !ghostText.isEmpty &&
+            cursorVisualRow >= minVisualRow && cursorVisualRow <= maxVisualRow {
+            let ghostColor = palette.ghostForeground
             var col = buffer.cursorCol
-            let rowY = insetY + CGFloat(min(max(0, buffer.rows - 1), buffer.cursorRow)) * cellHeight
+            let rowY = insetY + CGFloat(cursorVisualRow) * cellHeight
+            let baselineY = rowY + glyphDrawOffsetY + fontAscent
+
+            cgContext.saveGState()
+            var ghostRunStart = -1
+            var ghostRunText = ""
+            var ghostTrailingSpaces = 0
+
+            func flushGhostRun() {
+                if ghostTrailingSpaces > 0 {
+                    ghostRunText.removeLast(ghostTrailingSpaces)
+                }
+                if ghostRunStart >= 0 && !ghostRunText.isEmpty {
+                    let gx = insetX + CGFloat(ghostRunStart) * cellWidth
+                    drawCoreTextRun(
+                        ghostRunText,
+                        at: gx,
+                        baselineY: baselineY,
+                        font: regularFont,
+                        color: ghostColor,
+                        italic: false,
+                        in: cgContext
+                    )
+                }
+                ghostRunStart = -1
+                ghostRunText.removeAll(keepingCapacity: true)
+                ghostTrailingSpaces = 0
+            }
+
             for ch in ghostText {
                 let scalarWidth = ch.unicodeScalars.first.map { TerminalScreenBuffer.displayWidth(of: $0) } ?? 1
                 let stepCols = max(1, scalarWidth)
                 guard col + stepCols <= buffer.cols else { break }
-                if ch != " " {
-                    let gx = insetX + CGFloat(col) * cellWidth
-                    (String(ch) as NSString).draw(at: NSPoint(x: gx, y: rowY + glyphDrawOffsetY), withAttributes: ghostAttrs)
+
+                if stepCols == 1 && canBatchASCII(ch, bold: false) {
+                    if ch == " " {
+                        if ghostRunStart >= 0 && ghostTrailingSpaces < 2 {
+                            ghostRunText.append(" ")
+                            ghostTrailingSpaces += 1
+                        } else {
+                            flushGhostRun()
+                        }
+                    } else {
+                        if ghostRunStart < 0 {
+                            ghostRunStart = col
+                        }
+                        ghostRunText.append(ch)
+                        ghostTrailingSpaces = 0
+                    }
+                } else {
+                    flushGhostRun()
+                    if ch != " " {
+                        let gx = insetX + CGFloat(col) * cellWidth
+                        drawCoreTextRun(
+                            String(ch),
+                            at: gx,
+                            baselineY: baselineY,
+                            font: regularFont,
+                            color: ghostColor,
+                            italic: false,
+                            in: cgContext
+                        )
+                    }
                 }
                 col += stepCols
             }
+            flushGhostRun()
+            cgContext.restoreGState()
         }
 
         // 3. 绘制输入法组合候选文本（IME markedText）
-        if hasMarkedText(), scrollOffset == 0 {
+        if hasMarkedText(), scrollOffset == 0,
+           cursorVisualRow >= minVisualRow && cursorVisualRow <= maxVisualRow {
             let cx = insetX + CGFloat(buffer.cursorCol) * cellWidth
             let cy = insetY + CGFloat(buffer.cursorRow) * cellHeight
             let text = markedTextStorage.string as NSString
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: regularFont,
-                .foregroundColor: theme.inkPrimary,
+                .foregroundColor: palette.defaultForeground,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
             ]
             let size = text.size(withAttributes: attrs)
             let box = NSRect(x: cx, y: cy, width: max(cellWidth, size.width + 4), height: cellHeight)
-            theme.surfaceRaised.setFill()
+            palette.surfaceRaised.setFill()
             box.fill()
             text.draw(at: NSPoint(x: cx + 2, y: cy + glyphDrawOffsetY), withAttributes: attrs)
         }
 
-        // 4. 绘制光标
-        if scrollOffset == 0 && buffer.cursorVisible && !isSessionExited {
-            let cx = insetX + CGFloat(min(buffer.cols - 1, buffer.cursorCol)) * cellWidth
-            let cy = insetY + CGFloat(min(buffer.rows - 1, buffer.cursorRow)) * cellHeight
-            let cursorRect = NSRect(x: cx, y: cy + 1, width: max(2, cellWidth), height: max(10, cellHeight - 2))
-            if isFocused {
-                if cursorBlinkOn {
-                    theme.accent.withAlphaComponent(0.38).setFill()
-                    NSBezierPath(roundedRect: cursorRect, xRadius: 1.5, yRadius: 1.5).fill()
-                    theme.accent.setFill()
-                    NSRect(x: cx, y: cursorRect.minY, width: 2, height: cursorRect.height).fill()
-                }
-            } else {
-                theme.accent.withAlphaComponent(0.65).setStroke()
-                let path = NSBezierPath(roundedRect: cursorRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 1.5, yRadius: 1.5)
-                path.lineWidth = 1
-                path.stroke()
-            }
-        }
-
-        // 5. 历史回看指示条
+        // 4. 历史回看指示条（光标由独立 CALayer 负责，不触发视图重绘）
         if scrollOffset > 0 && maxScrollOffset > 0 {
             let trackH = max(20, bounds.height - 12)
             let thumbH = max(24, trackH * CGFloat(buffer.rows) / CGFloat(max(1, totalLines)))
             let ratio = 1.0 - CGFloat(scrollOffset) / CGFloat(maxScrollOffset)
             let thumbY = 6 + (trackH - thumbH) * ratio
-            theme.inkTertiary.withAlphaComponent(0.45).setFill()
-            NSBezierPath(roundedRect: NSRect(x: bounds.width - 5, y: thumbY, width: 3, height: thumbH), xRadius: 1.5, yRadius: 1.5).fill()
+            let thumbRect = NSRect(x: bounds.width - 5, y: thumbY, width: 3, height: thumbH)
+            if thumbRect.intersects(dirtyRect) {
+                palette.scrollIndicatorFill.setFill()
+                NSBezierPath(roundedRect: thumbRect, xRadius: 1.5, yRadius: 1.5).fill()
+            }
         }
     }
 
@@ -934,6 +1451,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         } else {
             return
         }
+        let hadSelection = hasSelection
         markedTextStorage = NSMutableAttributedString()
         markedRangeValue = NSRange(location: NSNotFound, length: 0)
         selectedRangeValue = NSRange(location: 0, length: 0)
@@ -949,7 +1467,11 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             }
             sendInput(plain)
         }
-        needsDisplay = true
+        if hadSelection {
+            needsDisplay = true
+        } else if scrollOffset == 0 {
+            invalidateCursorRow()
+        }
     }
 
     public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
@@ -966,14 +1488,18 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             markedRangeValue = NSRange(location: NSNotFound, length: 0)
         }
         selectedRangeValue = selectedRange
-        needsDisplay = true
+        if scrollOffset == 0 {
+            invalidateCursorRow()
+        }
     }
 
     public func unmarkText() {
         markedTextStorage = NSMutableAttributedString()
         markedRangeValue = NSRange(location: NSNotFound, length: 0)
         selectedRangeValue = NSRange(location: 0, length: 0)
-        needsDisplay = true
+        if scrollOffset == 0 {
+            invalidateCursorRow()
+        }
     }
 
     public func selectedRange() -> NSRange { selectedRangeValue }
@@ -1533,6 +2059,7 @@ public final class EmbeddedTerminalPanelView: NSView {
             btn.needsDisplay = true
         }
         refreshHeaderState()
+        canvasView.invalidateThemeCache()
         canvasView.needsDisplay = true
     }
 
