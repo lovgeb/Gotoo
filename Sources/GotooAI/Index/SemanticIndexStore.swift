@@ -42,6 +42,15 @@ public actor SemanticIndexStore {
     private let maxVisualPrintCacheCount = 512
     private var visualPrintCache: [Int64: VNFeaturePrintObservation] = [:]
     private var visualPrintOrder: [Int64] = []
+    private var clearGeneration: UInt64 = 0
+
+    private struct PendingIndexTarget: Sendable {
+        let url: URL
+        let inode: Int64
+        let sizeBytes: Int64
+        let mtime: Double
+        let ctime: Double
+    }
 
     public init(database: SQLiteDatabase, maxCachedEmbeddings: Int = SemanticIndexStore.defaultMaxCachedEmbeddings) {
         self.db = database
@@ -85,7 +94,7 @@ public actor SemanticIndexStore {
         let urls = collectCandidateURLs(in: directory, recursive: recursive, maxFiles: maxFiles)
         let preloadedMeta = urls.isEmpty ? [:] : preloadDirectoryMeta(directory: directory, recursive: recursive)
         var dirIgnoreCache: [String: [String]] = [:]
-        var toIndex: [(url: URL, inode: Int64, sizeBytes: Int64, mtime: Double, ctime: Double)] = []
+        var toIndex: [PendingIndexTarget] = []
         var skipped = 0
 
         for url in urls {
@@ -109,33 +118,61 @@ public actor SemanticIndexStore {
             }
 
             if let meta = fileMetaIfNeedsIndex(url: std, preloaded: preloadedMeta[std.path], queryIfMissing: false) {
-                toIndex.append((std, meta.inode, meta.sizeBytes, meta.mtime, meta.ctime))
+                toIndex.append(PendingIndexTarget(
+                    url: std,
+                    inode: meta.inode,
+                    sizeBytes: meta.sizeBytes,
+                    mtime: meta.mtime,
+                    ctime: meta.ctime
+                ))
             } else {
                 skipped += 1
             }
         }
 
+        let generation = clearGeneration
         var indexed = 0
-        // 在 actor 外部执行高耗时的 PDF / Vision OCR 抽取，避免阻塞并发检索与简介查询
+        // 在共享有界池外执行器中执行高耗时的 PDF / Vision OCR 抽取，避免阻塞 actor 与 Swift 协同线程池
         let batchSize = 8
         for start in stride(from: 0, to: toIndex.count, by: batchSize) {
-            if Task.isCancelled { break }
+            if Task.isCancelled || clearGeneration != generation { break }
             if ProcessInfo.processInfo.thermalState == .critical { break }
             let slice = Array(toIndex[start..<min(toIndex.count, start + batchSize)])
-            let payloads = await Task.detached(priority: .utility) {
-                slice.map { item in
-                    Self.preparePayload(
-                        url: item.url,
-                        inode: item.inode,
-                        sizeBytes: item.sizeBytes,
-                        mtime: item.mtime,
-                        ctime: item.ctime
-                    )
+            let payloads: [PreparedIndexPayload] = await withTaskGroup(of: PreparedIndexPayload?.self) { group in
+                for item in slice {
+                    group.addTask {
+                        await ContentExtractor.runOffPool(onCancel: { nil }) {
+                            Self.preparePayload(
+                                url: item.url,
+                                inode: item.inode,
+                                sizeBytes: item.sizeBytes,
+                                mtime: item.mtime,
+                                ctime: item.ctime
+                            )
+                        }
+                    }
                 }
-            }.value
+                var collected: [PreparedIndexPayload] = []
+                collected.reserveCapacity(slice.count)
+                for await payload in group {
+                    if let payload {
+                        collected.append(payload)
+                    }
+                }
+                return collected
+            }
 
+            if Task.isCancelled || clearGeneration != generation { break }
             try? db.inTransaction {
                 for payload in payloads {
+                    if Task.isCancelled || clearGeneration != generation { break }
+                    guard let currentMeta = fileMetaIfNeedsIndex(url: payload.stdURL),
+                          currentMeta.inode == payload.inode,
+                          currentMeta.sizeBytes == payload.sizeBytes,
+                          abs(currentMeta.mtime - payload.mtime) < 0.01,
+                          abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+                        continue
+                    }
                     if persistPayload(payload) {
                         indexed += 1
                     }
@@ -148,19 +185,41 @@ public actor SemanticIndexStore {
             }
         }
 
-        pruneMissingFiles(in: directory, recursive: recursive)
+        if !Task.isCancelled && clearGeneration == generation {
+            pruneMissingFiles(in: directory, recursive: recursive)
+        }
         return IndexStats(scanned: urls.count, indexed: indexed, skippedUnchanged: skipped)
     }
 
     @discardableResult
-    public func indexSingleFile(url: URL, settings: AISettings) -> Bool {
+    public func indexSingleFile(url: URL, settings: AISettings) async -> Bool {
+        guard !Task.isCancelled else { return false }
         let std = url.standardizedFileURL
         let ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
         guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) else {
             return false
         }
         guard let meta = fileMetaIfNeedsIndex(url: std) else { return false }
-        let payload = Self.preparePayload(url: std, inode: meta.inode, sizeBytes: meta.sizeBytes, mtime: meta.mtime, ctime: meta.ctime)
+        let generation = clearGeneration
+        let payload: PreparedIndexPayload? = await ContentExtractor.runOffPool(onCancel: { nil }) {
+            Self.preparePayload(
+                url: std,
+                inode: meta.inode,
+                sizeBytes: meta.sizeBytes,
+                mtime: meta.mtime,
+                ctime: meta.ctime
+            )
+        }
+        guard !Task.isCancelled, clearGeneration == generation, let payload else {
+            return false
+        }
+        guard let currentMeta = fileMetaIfNeedsIndex(url: std),
+              currentMeta.inode == payload.inode,
+              currentMeta.sizeBytes == payload.sizeBytes,
+              abs(currentMeta.mtime - payload.mtime) < 0.01,
+              abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+            return false
+        }
         return persistPayload(payload)
     }
 
@@ -783,7 +842,7 @@ public actor SemanticIndexStore {
 
     // MARK: - 视觉相似检索与局部关系图
 
-    public func findSimilarImages(to targetURL: URL, limit: Int = 20, maxDistance: Float = 0.72) -> [SearchHit] {
+    public func findSimilarImages(to targetURL: URL, limit: Int = 20, maxDistance: Float = 0.72) async -> [SearchHit] {
         let clampedLimit = max(1, min(200, limit))
         let std = targetURL.standardizedFileURL
         let targetRow = try? db.query(
@@ -801,10 +860,13 @@ public actor SemanticIndexStore {
         if let targetRow {
             refObs = cachedOrUnarchiveVisualPrint(fileID: targetRow.id, blob: targetRow.blob)
         } else {
-            guard ContentExtractor.classifyKind(for: std) == "image",
-                  let extracted = ContentExtractor.extractVisualFeaturePrintOnly(url: std) else {
+            guard ContentExtractor.classifyKind(for: std) == "image" else {
                 return []
             }
+            guard let extracted = await ContentExtractor.extractVisualFeaturePrintOnlyAsync(url: std) else {
+                return []
+            }
+            if Task.isCancelled { return [] }
             refObs = ContentExtractor.unarchiveFeaturePrint(extracted.printData)
         }
         guard let refObs else { return [] }
@@ -851,7 +913,7 @@ public actor SemanticIndexStore {
         return Array(hits.prefix(clampedLimit))
     }
 
-    public func findRelatedFiles(to targetURL: URL, inDirectory directory: URL? = nil, limit: Int = 10) -> [RelationEdge] {
+    public func findRelatedFiles(to targetURL: URL, inDirectory directory: URL? = nil, limit: Int = 10) async -> [RelationEdge] {
         let clampedLimit = max(1, min(100, limit))
         let std = targetURL.standardizedFileURL
         var edgesByPath: [String: RelationEdge] = [:]
@@ -862,7 +924,7 @@ public actor SemanticIndexStore {
                 let p = $0.standardizedFileURL.path
                 return p.hasSuffix("/") ? p : p + "/"
             }
-            for vis in findSimilarImages(to: std, limit: 6, maxDistance: 0.65) {
+            for vis in await findSimilarImages(to: std, limit: 6, maxDistance: 0.65) {
                 if let scopePrefix, let directory {
                     let p = vis.url.standardizedFileURL.path
                     if p != directory.standardizedFileURL.path && !p.hasPrefix(scopePrefix) { continue }
@@ -873,11 +935,12 @@ public actor SemanticIndexStore {
                 )
             }
         }
+        if Task.isCancelled { return [] }
 
         // 2. 语义近邻
         let scopeStdPath = directory?.standardizedFileURL.path
         let scopePrefix = scopeStdPath.map { p in p.hasSuffix("/") ? p : p + "/" }
-        let candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
+        var candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
 
         let targetVec: [Float]
         if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path })
@@ -894,8 +957,14 @@ public actor SemanticIndexStore {
         ))?.first, !dbBlob.isEmpty {
             targetVec = VectorMath.decodeFloat32(dbBlob)
         } else {
-            let ex = ContentExtractor.extract(url: std, includeVision: false)
-            targetVec = SemanticEmbedder.embed(text: std.lastPathComponent + "\n" + String(ex.text.prefix(1500)))
+            let computedVec: [Float]? = await ContentExtractor.runOffPool(onCancel: { nil }) {
+                let ex = ContentExtractor.extract(url: std, includeVision: false)
+                return SemanticEmbedder.embed(text: std.lastPathComponent + "\n" + String(ex.text.prefix(1500)))
+            }
+            guard !Task.isCancelled, let computedVec else { return [] }
+            targetVec = computedVec
+            ensureEmbeddingsHydrated()
+            candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
         }
 
         let fm = FileManager.default
@@ -957,6 +1026,7 @@ public actor SemanticIndexStore {
             try db.execute("DELETE FROM files_fts;")
             try db.execute("DELETE FROM indexed_files;")
         }
+        clearGeneration &+= 1
         hasHydratedEmbeddings = false
         embeddingCacheIsComplete = false
         embeddingCache.removeAll()
