@@ -1478,6 +1478,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.embeddedTerminalFontSize = Double(pt) }
                     AppState.shared.notifyTerminalSettingsChanged()
                 },
+                .toggle(
+                    title: "内置终端光标闪烁",
+                    subtitle: "关闭后光标保持常亮；开启系统「减弱动态效果」或将动效设为「关闭」时也会自动停止闪烁",
+                    isOn: settings.embeddedTerminalCursorBlink
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = isOn }
+                    AppState.shared.notifyTerminalSettingsChanged()
+                },
                 .popup(
                     title: "外部终端备选应用",
                     subtitle: "右键选择「在外部终端中打开」时使用的目标应用",
