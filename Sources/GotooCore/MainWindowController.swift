@@ -4222,6 +4222,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             switch res {
             case .success:
+                let sourceURL: URL?
+                switch config.kind {
+                case .webdav:
+                    sourceURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath)
+                case .sftp:
+                    sourceURL = NetworkService.buildSFTPURL(config: config, remotePath: remotePath)
+                default:
+                    sourceURL = entry.url
+                }
+                if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL, sourceURL: sourceURL) {
+                    self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                    return
+                }
                 self.state.setStatus("已打开远程文件：\(entry.name)", severity: .success)
                 NSWorkspace.shared.open(localURL)
             case .failure(let err):
@@ -6579,8 +6592,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let service = state.cloudDriveService
+        let cloudSourceURL = Self.cloudQuarantineSourceURL(account: account, entry: entry)
         if service.isMaterialized(account: account, entry: entry) {
             let cachedURL = service.cachedFileURL(account: account, entry: entry)
+            if case .failure(let err) = FileQuarantine.ensureQuarantined(at: cachedURL, sourceURL: cloudSourceURL) {
+                state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                return
+            }
             NSWorkspace.shared.open(cachedURL)
             state.setStatus("已打开本地缓存文件：\(entry.name)", severity: .success)
             return
@@ -6613,6 +6631,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self, !taskItem.isCancelled else { return }
                 switch res {
                 case .success(let localURL):
+                    if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL, sourceURL: cloudSourceURL) {
+                        self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                        return
+                    }
                     self.state.setStatus("已打开云端文件：\(entry.name)", severity: .success)
                     self.reloadPane(paneID)
                     NSWorkspace.shared.open(localURL)
@@ -6621,6 +6643,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
             return res.map { _ in () }
+        }
+    }
+
+    private static func cloudQuarantineSourceURL(account: CloudDriveAccount, entry: FileEntry) -> URL? {
+        if let rawBase = account.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawBase.isEmpty,
+           let customURL = URL(string: rawBase) {
+            return customURL
+        }
+        switch account.provider {
+        case .googleDrive:
+            return URL(string: GoogleDriveClient.defaultBaseURL) ?? entry.url
+        case .cloud123:
+            return URL(string: Pan123Client.defaultBaseURL) ?? entry.url
         }
     }
 
