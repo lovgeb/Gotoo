@@ -58,10 +58,16 @@ public struct DefaultFileManagerStatus: Equatable, Sendable {
             return "当前默认：Gotoo（已接管文件夹打开与「在访达中显示」）"
         }
         if isGotooFileViewer && !isGotooFolderHandler {
-            return "已接管「在访达中显示」，文件夹打开仍为 \(folderHandlerAppName ?? "访达")"
+            let folderApp = folderHandlerAppName ?? "访达"
+            return folderApp == "访达"
+                ? "已接管「在访达中显示」，文件夹打开仍为访达"
+                : "已接管「在访达中显示」，文件夹打开仍为 \(folderApp)"
         }
         if !isGotooFileViewer && isGotooFolderHandler {
-            return "已接管文件夹打开，「在访达中显示」仍为 \(fileViewerAppName ?? "访达")"
+            let fileApp = fileViewerAppName ?? "访达"
+            return fileApp == "访达"
+                ? "已接管文件夹打开，「在访达中显示」仍为访达"
+                : "已接管文件夹打开，「在访达中显示」仍为 \(fileApp)"
         }
         if isFinderDefault {
             return "当前默认：访达 (Finder)"

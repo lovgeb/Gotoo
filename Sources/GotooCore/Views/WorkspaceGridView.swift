@@ -256,10 +256,8 @@ public final class PaneView: NSView {
             layer?.shadowOpacity = 0
             layer?.shadowRadius = 0
 
-            cardContainer.layer?.borderWidth = (isMultiPaneLayout && isActivePane) ? 1.4 : 0.75
-            cardContainer.layer?.borderColor = (isMultiPaneLayout && isActivePane)
-                ? theme.accent.withAlphaComponent(0.72).cgColor
-                : theme.paneBorderOuter.cgColor
+            cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
+            cardContainer.layer?.borderColor = (theme.isDark ? theme.hairline.scalingAlpha(by: 0.75) : theme.hairline).cgColor
             glowBorderLayer.isHidden = true
             glowBorderLayer.borderWidth = 0
             glowBorderLayer.shadowOpacity = 0
@@ -447,6 +445,9 @@ public final class PaneHeaderBar: NSView {
         moveOtherBtn.isEnabled = hasSelection
         maxBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
+        for b in [backBtn, fwdBtn, upBtn] {
+            b.isHidden = true
+        }
         maxBtn.symbolName = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         let ctrlAlpha: CGFloat = isActive ? 1.0 : 0.55
         for b in [backBtn, fwdBtn, upBtn, maxBtn] {
@@ -460,10 +461,9 @@ public final class PaneHeaderBar: NSView {
         super.layout()
         let h = bounds.height
         let y = (h - 20) / 2
-        var x: CGFloat = 10
+        let x: CGFloat = 12
         for b in [backBtn, fwdBtn, upBtn] {
-            b.frame = NSRect(x: x, y: y, width: 20, height: 20)
-            x += 22
+            b.frame = .zero
         }
 
         var rx = bounds.width - 10
@@ -482,27 +482,31 @@ public final class PaneHeaderBar: NSView {
             }
         }
         let dotOffset: CGFloat = isExternalOrRemoteLocation ? 12 : 0
-        pathLabel.frame = NSRect(x: x + 4 + dotOffset, y: 0, width: max(40, rx - x - 8 - dotOffset), height: h)
+        pathLabel.frame = NSRect(x: x + dotOffset, y: 0, width: max(40, rx - x - 8 - dotOffset), height: h)
     }
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        (isActive ? theme.surfaceBackground : theme.surfaceBackground.withAlphaComponent(0.75)).setFill()
+        (isActive ? theme.surfaceBackground : theme.surfaceBackground.withAlphaComponent(0.65)).setFill()
         bounds.fill()
 
         pathLabel.textColor = isActive ? theme.inkPrimary : theme.inkSecondary
         syncBadge.textColor = theme.accent
 
-        // 位置颜色精致圆点指示器 + 柔和顶部柔线（外接磁盘 / 云端 / 远程服务器）
+        // 位置颜色精致圆点指示器 + 柔和顶部柔线（外接磁盘 / 云端 / 远程服务器 / 多窗格焦点）
         if isExternalOrRemoteLocation {
             let accentColor = locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
                 ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
             accentColor.withAlphaComponent(isActive ? 0.95 : 0.55).setFill()
             let dotY = (bounds.height - 6) / 2
-            let dotX: CGFloat = 79
+            let dotX: CGFloat = 12
             NSBezierPath(ovalIn: NSRect(x: dotX, y: dotY, width: 6, height: 6)).fill()
             accentColor.withAlphaComponent(isActive ? 0.60 : 0.25).setFill()
-            NSRect(x: 0, y: bounds.height - 1.5, width: bounds.width, height: 1.5).fill()
+            let topH: CGFloat = (isMultiPane && isActive) ? 2.0 : 1.5
+            NSRect(x: 0, y: bounds.height - topH, width: bounds.width, height: topH).fill()
+        } else if isMultiPane && isActive {
+            theme.accent.withAlphaComponent(theme.isDark ? 0.65 : 0.68).setFill()
+            NSRect(x: 0, y: bounds.height - 2.0, width: bounds.width, height: 2.0).fill()
         }
         theme.hairline.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 0.5).fill()

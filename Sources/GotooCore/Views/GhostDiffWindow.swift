@@ -136,8 +136,6 @@ public final class GhostDiffWindowController: NSWindowController {
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
 
-    private let originBadge = GotooStatusBadge(frame: .zero)
-    private let providerBadge = GotooStatusBadge(frame: .zero)
     private let originIconBg = BackgroundView(frame: .zero)
     private let originIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
@@ -154,7 +152,6 @@ public final class GhostDiffWindowController: NSWindowController {
     private let scrollView = GotooScrollView(frame: .zero)
     private let table = GhostDiffTableView(frame: .zero)
     private let footerDivider = HairlineView(frame: .zero)
-    private let footerIcon = NSImageView()
     private let footerHint = NSTextField(labelWithString: "Space 切换勾选 · ⌘⏎ 执行 · 执行后可在时间轴一键回滚")
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private let applyBtn = GotooPillButton(title: "批准并执行", style: .accent)
@@ -204,15 +201,6 @@ public final class GhostDiffWindowController: NSWindowController {
         root.wantsLayer = true
         root.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        originBadge.configure(text: plan.origin.displayTitle, tint: theme.accent)
-        let providerText = plan.isCloudSuggestion ? "云端 · \(plan.providerName)" : plan.providerName
-        providerBadge.configure(text: providerText, tint: plan.isCloudSuggestion ? theme.warning : theme.inkSecondary)
-
-        let badgeStack = NSStackView(views: [originBadge, providerBadge])
-        badgeStack.orientation = .horizontal
-        badgeStack.spacing = 6
-        badgeStack.alignment = .centerY
-
         originIconBg.cornerRadius = 9
         originIconBg.backgroundColor = theme.accentSoft
         originIconView.imageScaling = .scaleProportionallyUpOrDown
@@ -238,7 +226,7 @@ public final class GhostDiffWindowController: NSWindowController {
         titleLabel.stringValue = plan.title
 
         summaryLabel.font = DesignTokens.fontSmall(12)
-        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.textColor = theme.inkTertiary
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.stringValue = plan.summary
 
@@ -282,7 +270,7 @@ public final class GhostDiffWindowController: NSWindowController {
         }
 
         tableContainer.cornerRadius = 10
-        tableContainer.borderWidth = 0.75
+        tableContainer.borderWidth = 0.5
         tableContainer.backgroundColor = theme.canvasBackground
         tableContainer.borderColor = theme.paneBorderOuter
         tableContainer.clipsToBounds = true
@@ -301,15 +289,6 @@ public final class GhostDiffWindowController: NSWindowController {
 
         footerDivider.lineColor = theme.hairline
 
-        if let sym = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-            let styled = sym.withSymbolConfiguration(cfg) ?? sym
-            styled.isTemplate = true
-            footerIcon.image = styled
-        }
-        footerIcon.imageScaling = .scaleProportionallyUpOrDown
-        footerIcon.contentTintColor = theme.inkTertiary
-
         footerHint.font = DesignTokens.fontSmall(11)
         footerHint.textColor = theme.inkTertiary
         footerHint.lineBreakMode = .byTruncatingTail
@@ -323,9 +302,9 @@ public final class GhostDiffWindowController: NSWindowController {
         applyBtn.target = self
         applyBtn.action = #selector(approvePlan)
 
-        for v: NSView in [badgeStack, originIconBg, titleLabel, summaryLabel,
+        for v: NSView in [originIconBg, titleLabel, summaryLabel,
                           statsLabel, conflictBadge, batchStack, tableContainer,
-                          footerDivider, footerIcon, footerHint, cancelBtn, applyBtn] {
+                          footerDivider, footerHint, cancelBtn, applyBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -336,12 +315,9 @@ public final class GhostDiffWindowController: NSWindowController {
             originIconBg.widthAnchor.constraint(equalToConstant: 36),
             originIconBg.heightAnchor.constraint(equalToConstant: 36),
 
-            badgeStack.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            badgeStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-
             titleLabel.topAnchor.constraint(equalTo: originIconBg.topAnchor, constant: -1),
             titleLabel.leadingAnchor.constraint(equalTo: originIconBg.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: badgeStack.leadingAnchor, constant: -10),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
 
             summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
@@ -372,13 +348,8 @@ public final class GhostDiffWindowController: NSWindowController {
             footerDivider.bottomAnchor.constraint(equalTo: applyBtn.topAnchor, constant: -12),
             footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
-            footerIcon.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
-            footerIcon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            footerIcon.widthAnchor.constraint(equalToConstant: 13),
-            footerIcon.heightAnchor.constraint(equalToConstant: 13),
-
             footerHint.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
-            footerHint.leadingAnchor.constraint(equalTo: footerIcon.trailingAnchor, constant: 6),
+            footerHint.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             footerHint.trailingAnchor.constraint(lessThanOrEqualTo: cancelBtn.leadingAnchor, constant: -12),
 
             applyBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
@@ -412,9 +383,6 @@ public final class GhostDiffWindowController: NSWindowController {
         window?.appearance = theme.appearance
         window?.backgroundColor = theme.windowBackground
         window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
-        originBadge.configure(text: plan.origin.displayTitle, tint: theme.accent)
-        let providerText = plan.isCloudSuggestion ? "云端 · \(plan.providerName)" : plan.providerName
-        providerBadge.configure(text: providerText, tint: plan.isCloudSuggestion ? theme.warning : theme.inkSecondary)
         scrollView.applyThemeToScrollers()
         originIconBg.backgroundColor = theme.accentSoft
         originIconView.contentTintColor = theme.accent
@@ -424,7 +392,6 @@ public final class GhostDiffWindowController: NSWindowController {
         tableContainer.backgroundColor = theme.canvasBackground
         tableContainer.borderColor = theme.paneBorderOuter
         footerDivider.lineColor = theme.hairline
-        footerIcon.contentTintColor = theme.inkTertiary
         footerHint.textColor = theme.inkTertiary
         for btn in [selectAllBtn, safeOnlyBtn, clearAllBtn, cancelBtn, applyBtn] {
             btn.applyTheme()
@@ -629,7 +596,10 @@ private final class GhostDiffRowCell: NSTableCellView {
         case .updateFinderComment:
             kindTint = theme.inkSecondary
         }
-        kindBadge.configure(text: op.kind.displayName, tint: kindTint)
+        kindBadge.configure(
+            text: op.kind.displayName,
+            tint: op.isApproved ? kindTint : (op.hasConflict ? kindTint : theme.inkTertiary)
+        )
 
         if op.kind == .createDirectory {
             if let sym = NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "新建文件夹") {
@@ -699,17 +669,23 @@ private final class GhostDiffRowCell: NSTableCellView {
             toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
         }
 
-        pathLabel.textColor = op.hasConflict ? theme.warning : theme.inkPrimary
-        rationaleLabel.textColor = op.hasConflict ? theme.warning : theme.inkSecondary
+        let conflictTone = theme.warning.blendedToEnsureContrast(
+            over: theme.surfaceRaised,
+            minimumRatio: 4.6,
+            target: theme.inkPrimary
+        )
+        let normalPrimary = op.isApproved ? theme.inkPrimary : theme.inkTertiary
+        pathLabel.textColor = op.hasConflict ? conflictTone : normalPrimary
+        rationaleLabel.textColor = op.hasConflict ? conflictTone : theme.inkTertiary
 
         confLabel.stringValue = "\(Int((op.confidence * 100).rounded()))%"
         confLabel.textColor = theme.inkTertiary
 
-        for v: NSView in [iconView, kindBadge, confLabel] {
-            v.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 0.65 : 0.45)
-        }
-        pathLabel.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 0.88 : 0.45)
-        rationaleLabel.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 1.0 : 0.45)
+        iconView.alphaValue = op.isApproved ? 1.0 : (op.hasConflict ? 0.85 : 0.65)
+        kindBadge.alphaValue = 1.0
+        confLabel.alphaValue = 1.0
+        pathLabel.alphaValue = 1.0
+        rationaleLabel.alphaValue = 1.0
         needsLayout = true
     }
 }

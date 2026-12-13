@@ -46,7 +46,7 @@ public final class StashShelfView: NSView {
         font: DesignTokens.fontSmall(11)
     )
 
-    private let smartClassifyBtn = GotooPillButton(title: "智能归类", symbol: "wand.and.stars", style: .accent)
+    private let smartClassifyBtn = GotooPillButton(title: "智能归类", symbol: "wand.and.stars", style: .neutral)
     private let putHereBtn = GotooPillButton(title: "放入此处", symbol: "tray.and.arrow.up", style: .neutral)
     private let moreBtn = GotooPillButton(title: "更多", symbol: "ellipsis.circle", style: .neutral)
 

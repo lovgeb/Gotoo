@@ -749,6 +749,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         snapSidebar(to: targetW, animated: true)
     }
 
+    public func setSidebarExpanded(_ expanded: Bool) {
+        if expanded {
+            let targetW = max(DesignTokens.sidebarMinWidth, optimalSidebarFullWidth())
+            commitSidebarSnap(targetW: targetW)
+        } else {
+            commitSidebarSnap(targetW: DesignTokens.sidebarCompactRailWidth)
+        }
+    }
+
     private func expandSidebarToOptimalWidth(animated: Bool) {
         cancelSidebarSnapAnimation()
         let idealFull = optimalSidebarFullWidth()
@@ -1580,6 +1589,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
             }
         }
+        previewPanel.setSuppressVisualPreviewForGallery(tab.activePane?.viewMode == .gallery)
         previewPanel.setEntries(tab.activePane?.selectedEntries ?? [])
         updateEmbeddedTerminalDirectoryIfNeeded(pane: tab.activePane)
         refreshFolderBriefForVisiblePanes(tab: tab)
@@ -3025,6 +3035,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             $0.resolvedSelectedEntries = entries
         }
         if paneID == state.activePane?.id {
+            previewPanel.setSuppressVisualPreviewForGallery(state.activePane?.viewMode == .gallery)
             previewPanel.setEntries(entries)
             syncStatusBarOnly()
             if QLPreviewPanel.sharedPreviewPanelExists(),

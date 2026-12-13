@@ -61,8 +61,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private let statusCard = BackgroundView(frame: .zero)
     private let statusIcon = NSImageView(frame: .zero)
     private let authSpinner = NSProgressIndicator(frame: .zero)
-    private let statusLabel = NSTextField(wrappingLabelWithString: "请选择云盘服务并完成授权连接")
+    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("请选择云盘服务并完成授权连接", font: DesignTokens.fontSmall(11.5), alignment: .left)
     private let quotaLabel = NSTextField(labelWithString: "")
+    private let footerDivider = HairlineView(frame: .zero)
 
     // 底部操作按钮
     private let testQuotaBtn = GotooPillButton(title: "测试连接并读取配额", symbol: "bolt.horizontal", style: .neutral)
@@ -171,10 +172,11 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleManualToggleBtn.applyTheme()
         panManualToggleBtn.applyTheme()
         advancedToggleBtn.applyTheme()
-        statusCard.backgroundColor = theme.surfaceBackground
-        statusCard.borderColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.0 : 0.85)
+        statusCard.backgroundColor = .clear
+        statusCard.borderColor = .clear
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         colorLabel.textColor = theme.inkSecondary
-        quotaLabel.textColor = theme.inkSecondary
+        quotaLabel.textColor = theme.inkTertiary
         testQuotaBtn.applyTheme()
         cancelBtn.applyTheme()
         saveBtn.applyTheme()
@@ -221,6 +223,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             self.relayout()
         }
         content.addSubview(providerSegmented)
+        formCard.showsShadow = false
         content.addSubview(formCard)
 
         buildGoogleForm()
@@ -228,8 +231,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         buildAdvancedSection()
         buildColorPicker()
 
-        statusCard.cornerRadius = 8
-        statusCard.borderWidth = 0.75
+        statusCard.cornerRadius = 0
+        statusCard.borderWidth = 0
         statusIcon.imageScaling = .scaleProportionallyUpOrDown
         authSpinner.style = .spinning
         authSpinner.controlSize = .small
@@ -260,7 +263,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             googleFormBox, panFormBox,
             advancedToggleBtn, advancedBox,
             colorLabel, colorStack,
-            statusCard,
+            statusCard, footerDivider,
             testQuotaBtn, cancelBtn, saveBtn
         ] {
             content.addSubview(v)
@@ -276,7 +279,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleOAuthBtn.target = self
         googleOAuthBtn.action = #selector(startGoogleOAuthClicked)
 
-        googleManualToggleBtn.symbolPosition = .trailing
+        googleManualToggleBtn.symbolPosition = .leading
         googleManualToggleBtn.controlSize = .small
         googleManualToggleBtn.font = DesignTokens.fontSmall(11.5)
         googleManualToggleBtn.horizontalPadding = 8
@@ -309,7 +312,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         panAuthBtn.target = self
         panAuthBtn.action = #selector(authenticatePan123Clicked)
 
-        panManualToggleBtn.symbolPosition = .trailing
+        panManualToggleBtn.symbolPosition = .leading
         panManualToggleBtn.controlSize = .small
         panManualToggleBtn.font = DesignTokens.fontSmall(11.5)
         panManualToggleBtn.horizontalPadding = 8
@@ -330,7 +333,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     private func buildAdvancedSection() {
-        advancedToggleBtn.symbolPosition = .trailing
+        advancedToggleBtn.symbolPosition = .leading
         advancedToggleBtn.controlSize = .small
         advancedToggleBtn.font = DesignTokens.fontSmall(11.5)
         advancedToggleBtn.horizontalPadding = 8
@@ -425,8 +428,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let formH: CGFloat = (selectedProvider == .googleDrive)
             ? (164 + googleManualH)
             : (164 + panManualH)
-        let cardContentH: CGFloat = 12 + formH + 28 + advH + 30 + 12
-        let contentH: CGFloat = 52 + (statusCardH + 10) + cardContentH + 50
+        let cardContentH: CGFloat = 12 + formH + 26 + advH + 30 + 12
+        let contentH: CGFloat = 52 + (statusCardH + 8) + cardContentH + 54
         let targetFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: W, height: contentH)).size
 
         var frame = win.frame
@@ -468,7 +471,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 fieldW: fieldW,
                 theme: theme
             )
-            let oauthY = formH - 124
+            let oauthY = formH - 128
             googleOAuthBtn.frame = NSRect(x: fieldX, y: oauthY, width: 226, height: 26)
             googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
             googleManualToggleBtn.horizontalPadding = 4
@@ -503,7 +506,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 fieldW: fieldW,
                 theme: theme
             )
-            let btnY = formH - 124
+            let btnY = formH - 128
             panAuthBtn.frame = NSRect(x: fieldX, y: btnY, width: 196, height: 26)
             panManualToggleBtn.symbolName = showPanManualSection ? "chevron.down" : "chevron.right"
             panManualToggleBtn.horizontalPadding = 4
@@ -525,13 +528,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             }
         }
 
-        y -= (formH + 6)
+        y -= (formH - 2)
 
         advancedToggleBtn.symbolName = showAdvancedSection ? "chevron.down" : "chevron.right"
         advancedToggleBtn.horizontalPadding = 4
         let advW = ceil(advancedToggleBtn.intrinsicContentSize.width)
         advancedToggleBtn.frame = NSRect(x: fieldX - 4, y: y - 22, width: advW, height: 22)
-        y -= 24
+        y -= 26
 
         advancedBox.isHidden = !showAdvancedSection
         if showAdvancedSection {
@@ -552,25 +555,26 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         colorLabel.frame = NSRect(x: labelX, y: y - 18, width: labelW, height: 16)
         colorStack.frame = NSRect(x: fieldX, y: y - 19, width: fieldW, height: 18)
 
-        let statusY = cardBottom - 10 - statusCardH
+        let statusY = cardBottom - 6 - statusCardH
         statusCard.frame = NSRect(x: 16, y: statusY, width: W - 32, height: statusCardH)
         let indicatorY = hasQuota ? (statusCardH - 22) : floor((statusCardH - 15) / 2)
-        authSpinner.frame = NSRect(x: 11, y: indicatorY, width: 15, height: 15)
-        statusIcon.frame = NSRect(x: 11, y: indicatorY, width: 15, height: 15)
-        let textX: CGFloat = 32
+        authSpinner.frame = NSRect(x: 6, y: indicatorY, width: 15, height: 15)
+        statusIcon.frame = NSRect(x: 6, y: indicatorY, width: 15, height: 15)
+        let textX: CGFloat = 27
         if hasQuota {
-            statusLabel.frame = NSRect(x: textX, y: 24, width: statusCard.bounds.width - textX - 12, height: 20)
+            statusLabel.frame = NSRect(x: textX, y: 22, width: statusCard.bounds.width - textX - 8, height: 22)
             quotaLabel.isHidden = false
-            quotaLabel.frame = NSRect(x: textX, y: 6, width: statusCard.bounds.width - textX - 12, height: 15)
+            quotaLabel.frame = NSRect(x: textX, y: 6, width: statusCard.bounds.width - textX - 8, height: 15)
         } else {
-            statusLabel.frame = NSRect(x: textX, y: floor((statusCardH - 16) / 2), width: statusCard.bounds.width - textX - 12, height: 16)
+            statusLabel.frame = NSRect(x: textX, y: 0, width: statusCard.bounds.width - textX - 8, height: statusCardH)
             quotaLabel.isHidden = true
             quotaLabel.frame = .zero
         }
 
-        testQuotaBtn.frame = NSRect(x: 16, y: 14, width: 170, height: 28)
-        cancelBtn.frame = NSRect(x: W - 196, y: 14, width: 76, height: 28)
-        saveBtn.frame = NSRect(x: W - 112, y: 14, width: 96, height: 28)
+        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
+        testQuotaBtn.frame = NSRect(x: 16, y: 11, width: 170, height: 28)
+        cancelBtn.frame = NSRect(x: W - 196, y: 11, width: 76, height: 28)
+        saveBtn.frame = NSRect(x: W - 112, y: 11, width: 96, height: 28)
     }
 
     private func layoutFormRows(
@@ -626,9 +630,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let iconTint: NSColor
         switch kind {
         case .info:
-            statusLabel.textColor = theme.inkPrimary
-            symbolName = "info.circle"
-            iconTint = theme.inkSecondary
+            statusLabel.textColor = theme.inkSecondary
+            symbolName = "checkmark.icloud"
+            iconTint = theme.inkTertiary
         case .success:
             statusLabel.textColor = theme.success
             symbolName = "checkmark.circle.fill"

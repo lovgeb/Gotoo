@@ -10,6 +10,8 @@ public final class FileHashWindowController: NSWindowController {
     private var result: FileHashResult?
 
     private let resultCard = GotooCardView(frame: .zero)
+    private let fileIconView = NSImageView(frame: .zero)
+    private let fileNameLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "正在计算哈希…")
     private var valueFields: [(String, GotooCapsuleTextField)] = []
     private let compareField = GotooCapsuleTextField(frame: .zero)
@@ -18,7 +20,7 @@ public final class FileHashWindowController: NSWindowController {
     public init(url: URL) {
         self.fileURL = url
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 386),
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 422),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -44,23 +46,30 @@ public final class FileHashWindowController: NSWindowController {
         let W = content.bounds.width
         let H = content.bounds.height
 
+        fileIconView.imageScaling = .scaleProportionallyUpOrDown
+        fileIconView.image = ThumbnailService.shared.immediateIcon(for: FileEntry(url: fileURL, isDirectory: false), size: 22)
+        fileIconView.frame = NSRect(x: 18, y: H - 44, width: 22, height: 22)
+        content.addSubview(fileIconView)
+
+        fileNameLabel.stringValue = fileURL.lastPathComponent
+        fileNameLabel.font = DesignTokens.fontMedium(13)
+        fileNameLabel.textColor = theme.inkPrimary
+        fileNameLabel.lineBreakMode = .byTruncatingMiddle
+        fileNameLabel.frame = NSRect(x: 48, y: H - 34, width: W - 66, height: 17)
+        content.addSubview(fileNameLabel)
+
         statusLabel.font = DesignTokens.fontSmall(11.5)
-        statusLabel.textColor = theme.inkSecondary
-        statusLabel.frame = NSRect(x: 16, y: H - 32, width: W - 144, height: 16)
+        statusLabel.textColor = theme.inkTertiary
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.frame = NSRect(x: 48, y: H - 51, width: W - 66, height: 15)
         content.addSubview(statusLabel)
 
-        let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
-        copyAllBtn.controlSize = .small
-        copyAllBtn.target = self
-        copyAllBtn.action = #selector(copyAllHashes)
-        copyAllBtn.frame = NSRect(x: W - 126, y: H - 35, width: 110, height: 22)
-        content.addSubview(copyAllBtn)
-
-        resultCard.frame = NSRect(x: 16, y: 16, width: W - 32, height: H - 62)
+        resultCard.showsShadow = false
+        resultCard.frame = NSRect(x: 16, y: 60, width: W - 32, height: H - 122)
         content.addSubview(resultCard)
 
         let algos = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512", "CRC32"]
-        var y = H - 88
+        var y = H - 96
         for (idx, algo) in algos.enumerated() {
             let lbl = NSTextField(labelWithString: algo)
             lbl.font = DesignTokens.fontSmall(11.5)
@@ -71,6 +80,7 @@ public final class FileHashWindowController: NSWindowController {
 
             let tf = GotooCapsuleTextField(frame: NSRect(x: 90, y: y, width: W - 182, height: 25))
             tf.isEditable = false
+            tf.borderlessReadOnly = true
             tf.isTextSelectable = true
             tf.font = DesignTokens.fontMonospace(10.5)
             tf.lineBreakMode = .byTruncatingMiddle
@@ -84,10 +94,10 @@ public final class FileHashWindowController: NSWindowController {
             copyBtn.action = #selector(copyHash(_:))
             copyBtn.frame = NSRect(x: W - 84, y: y, width: 56, height: 25)
             content.addSubview(copyBtn)
-            y -= 34
+            y -= 32
         }
 
-        let cmpDivider = HairlineView(frame: NSRect(x: 28, y: 104, width: W - 56, height: 0.5))
+        let cmpDivider = HairlineView(frame: NSRect(x: 28, y: 146, width: W - 56, height: 0.5))
         cmpDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(cmpDivider)
 
@@ -95,23 +105,40 @@ public final class FileHashWindowController: NSWindowController {
         cmpLbl.font = DesignTokens.fontSmall(11.5)
         cmpLbl.textColor = theme.inkSecondary
         cmpLbl.alignment = .right
-        cmpLbl.frame = NSRect(x: 20, y: 70, width: 64, height: 16)
+        cmpLbl.frame = NSRect(x: 20, y: 112, width: 64, height: 16)
         content.addSubview(cmpLbl)
 
         compareField.placeholderString = "粘贴期望的 MD5 / SHA / CRC32 进行自动比对"
         compareField.font = DesignTokens.fontMonospace(10.5)
         compareField.lineBreakMode = .byTruncatingMiddle
-        compareField.frame = NSRect(x: 90, y: 66, width: W - 182, height: 25)
+        compareField.frame = NSRect(x: 90, y: 108, width: W - 118, height: 26)
         compareField.onTextChanged = { [weak self] _ in
             self?.evaluateComparison()
         }
         content.addSubview(compareField)
 
-        matchBadge.frame = NSRect(x: 90, y: 34, width: 156, height: 18)
+        matchBadge.frame = NSRect(x: 90, y: 74, width: 156, height: 18)
         content.addSubview(matchBadge)
+
+        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(footerDivider)
+
+        let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
+        closeBtn.target = self
+        closeBtn.action = #selector(closeWin)
+        closeBtn.frame = NSRect(x: W - 210, y: 14, width: 72, height: 28)
+        content.addSubview(closeBtn)
+
+        let copyAllBtn = GotooPillButton(title: "复制全部报告", symbol: "doc.on.doc", style: .accent)
+        copyAllBtn.target = self
+        copyAllBtn.action = #selector(copyAllHashes)
+        copyAllBtn.frame = NSRect(x: W - 130, y: 14, width: 114, height: 28)
+        content.addSubview(copyAllBtn)
     }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
+    @objc private func closeWin() { window?.close() }
 
     public func setCompareText(_ text: String) {
         compareField.stringValue = text
@@ -151,8 +178,10 @@ public final class FileHashWindowController: NSWindowController {
         }
         if let matched = r.matchingAlgorithm(for: needle) {
             matchBadge.configure(text: "✓ 匹配 \(matched)", tint: theme.success)
+            matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
         } else {
             matchBadge.configure(text: "✕ 不匹配", tint: theme.danger)
+            matchBadge.frame.size.width = max(72, ceil(matchBadge.intrinsicContentSize.width) + 4)
         }
     }
 
@@ -432,7 +461,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
     private let formCard = GotooCardView(frame: .zero)
     private let savedPopUp = GotooPopUpButton(frame: .zero)
-    private let deleteServerBtn = GotooPillButton(title: "删除", style: .destructive)
+    private let deleteServerBtn = GotooPillButton(title: "删除", style: .neutral)
     private let tailscalePopUp = GotooPopUpButton(frame: .zero)
     private let tailscaleSettingsBtn = GotooPillButton(title: "Tailscale 设置", style: .neutral, tooltip: "打开 Tailscale 与远程设置")
     private let nameField = GotooCapsuleTextField(frame: .zero)
@@ -465,7 +494,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
     public init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 516, height: 564),
+            contentRect: NSRect(x: 0, y: 0, width: 516, height: 546),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -511,19 +540,21 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         headerSub.autoresizingMask = [.width, .minYMargin]
         content.addSubview(headerSub)
 
-        formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: H - 112)
+        formCard.showsShadow = false
+        formCard.frame = NSRect(x: 16, y: 58, width: W - 32, height: H - 116)
         formCard.autoresizingMask = [.width, .height]
         content.addSubview(formCard)
 
         savedPopUp.onSelect = { [weak self] _, _ in self?.pickSaved() }
         tailscalePopUp.onSelect = { [weak self] _, _ in self?.pickTailscaleNode() }
         deleteServerBtn.controlSize = .small
+        deleteServerBtn.font = DesignTokens.fontSmall(11.5)
         deleteServerBtn.target = self
         deleteServerBtn.action = #selector(deleteSaved)
         deleteServerBtn.isEnabled = false
 
         tailscaleSettingsBtn.controlSize = .small
-        tailscaleSettingsBtn.font = DesignTokens.fontMicro(10.5)
+        tailscaleSettingsBtn.font = DesignTokens.fontSmall(11.5)
         tailscaleSettingsBtn.target = self
         tailscaleSettingsBtn.action = #selector(openTailscaleSettingsClicked)
 
@@ -553,20 +584,20 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
 
-        let savedDivider = HairlineView(frame: NSRect(x: 28, y: 410, width: W - 56, height: 0.5))
+        let savedDivider = HairlineView(frame: NSRect(x: 28, y: 394, width: W - 56, height: 0.5))
         savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.autoresizingMask = [.width, .minYMargin]
         content.addSubview(savedDivider)
 
         let rows: [(String, NSView, CGFloat, CGFloat)] = [
-            ("已存配置", savedPopUp, 460, W - 208),
-            ("Tailscale", tailscalePopUp, 424, W - 234),
-            ("连接名称", nameField, 374, W - 138),
-            ("协议", kindPopUp, 338, 178),
-            ("主机地址", hostField, 302, W - 246),
-            ("用户名", userField, 266, W - 138),
-            ("密码", passField, 230, W - 138),
-            ("根路径", pathField, 194, W - 138),
+            ("已存配置", savedPopUp, 442, W - 234),
+            ("Tailscale", tailscalePopUp, 406, W - 234),
+            ("连接名称", nameField, 356, W - 138),
+            ("协议", kindPopUp, 320, 232),
+            ("主机地址", hostField, 284, W - 246),
+            ("用户名", userField, 248, W - 138),
+            ("密码", passField, 212, W - 138),
+            ("根路径", pathField, 176, W - 138),
         ]
         for (title, control, y, w) in rows {
             let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
@@ -582,79 +613,84 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 
         let portLbl = NSTextField.gotooOpticallyCenteredLabel("端口", font: DesignTokens.fontSmall(11.5), alignment: .right)
         portLbl.textColor = theme.inkSecondary
-        portLbl.frame = NSRect(x: W - 132, y: 302, width: 32, height: 26)
+        portLbl.frame = NSRect(x: W - 132, y: 284, width: 32, height: 26)
         portLbl.autoresizingMask = [.minYMargin]
         content.addSubview(portLbl)
 
-        portField.frame = NSRect(x: W - 94, y: 302, width: 64, height: 26)
+        portField.frame = NSRect(x: W - 94, y: 284, width: 64, height: 26)
         portField.autoresizingMask = [.minYMargin]
         content.addSubview(portField)
 
-        deleteServerBtn.frame = NSRect(x: W - 92, y: 461, width: 62, height: 24)
+        deleteServerBtn.frame = NSRect(x: W - 118, y: 442, width: 88, height: 26)
         deleteServerBtn.autoresizingMask = [.minYMargin]
         content.addSubview(deleteServerBtn)
 
-        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 425, width: 88, height: 24)
+        tailscaleSettingsBtn.frame = NSRect(x: W - 118, y: 406, width: 88, height: 26)
         tailscaleSettingsBtn.autoresizingMask = [.minYMargin]
         content.addSubview(tailscaleSettingsBtn)
 
-        tlsCheck.frame = NSRect(x: 298, y: 341, width: 168, height: 20)
+        tlsCheck.frame = NSRect(x: 348, y: 323, width: max(128, W - 368), height: 20)
         tlsCheck.autoresizingMask = [.minYMargin]
         content.addSubview(tlsCheck)
 
-        tsSSHCheck.frame = NSRect(x: 298, y: 341, width: 178, height: 20)
+        tsSSHCheck.frame = NSRect(x: 348, y: 323, width: max(128, W - 368), height: 20)
         tsSSHCheck.autoresizingMask = [.minYMargin]
         tsSSHCheck.isHidden = true
         content.addSubview(tsSSHCheck)
 
         sshKeyLabel.textColor = theme.inkSecondary
-        sshKeyLabel.frame = NSRect(x: 24, y: 158, width: 76, height: 26)
+        sshKeyLabel.frame = NSRect(x: 24, y: 140, width: 76, height: 26)
         sshKeyLabel.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyLabel)
-        sshKeyPopUp.frame = NSRect(x: 108, y: 158, width: W - 138, height: 26)
+        sshKeyPopUp.frame = NSRect(x: 108, y: 140, width: W - 138, height: 26)
         sshKeyPopUp.autoresizingMask = [.minYMargin]
         content.addSubview(sshKeyPopUp)
 
-        allowInsecureTLSCheck.frame = NSRect(x: 108, y: 161, width: 180, height: 20)
+        allowInsecureTLSCheck.frame = NSRect(x: 108, y: 143, width: 180, height: 20)
         allowInsecureTLSCheck.autoresizingMask = [.minYMargin]
         allowInsecureTLSCheck.isHidden = true
         content.addSubview(allowInsecureTLSCheck)
 
-        proxyJumpLabel.textColor = theme.inkSecondary
-        proxyJumpLabel.frame = NSRect(x: 24, y: 122, width: 76, height: 26)
-        proxyJumpLabel.autoresizingMask = [.minYMargin]
-        content.addSubview(proxyJumpLabel)
-        proxyJumpField.frame = NSRect(x: 108, y: 122, width: W - 138, height: 26)
-        proxyJumpField.autoresizingMask = [.minYMargin]
-        content.addSubview(proxyJumpField)
-
-        sshPermLabel.frame = NSRect(x: 108, y: 92, width: W - 234, height: 18)
+        sshPermLabel.frame = NSRect(x: 108, y: 116, width: W - 234, height: 18)
         sshPermLabel.autoresizingMask = [.minYMargin]
-        sshFixPermBtn.frame = NSRect(x: W - 118, y: 90, width: 88, height: 22)
+        sshFixPermBtn.frame = NSRect(x: W - 118, y: 114, width: 88, height: 22)
         sshFixPermBtn.autoresizingMask = [.minYMargin]
         content.addSubview(sshPermLabel)
         content.addSubview(sshFixPermBtn)
 
+        proxyJumpLabel.textColor = theme.inkSecondary
+        proxyJumpLabel.frame = NSRect(x: 24, y: 80, width: 76, height: 26)
+        proxyJumpLabel.autoresizingMask = [.minYMargin]
+        content.addSubview(proxyJumpLabel)
+        proxyJumpField.frame = NSRect(x: 108, y: 80, width: W - 138, height: 26)
+        proxyJumpField.autoresizingMask = [.minYMargin]
+        content.addSubview(proxyJumpField)
+
         statusLabel.textColor = theme.inkSecondary
         statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.frame = NSRect(x: 108, y: 62, width: W - 138, height: 22)
+        statusLabel.frame = NSRect(x: 108, y: 59, width: W - 138, height: 18)
         statusLabel.autoresizingMask = [.minYMargin]
         statusLabel.isHidden = true
         content.addSubview(statusLabel)
 
+        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        footerDivider.autoresizingMask = [.width, .maxYMargin]
+        content.addSubview(footerDivider)
+
         testConnectionBtn.target = self
         testConnectionBtn.action = #selector(testConnectionClicked)
-        testConnectionBtn.frame = NSRect(x: 16, y: 14, width: 92, height: 28)
+        testConnectionBtn.frame = NSRect(x: 16, y: 11, width: 92, height: 28)
 
         let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 190, y: 14, width: 82, height: 28)
+        cancelBtn.frame = NSRect(x: W - 190, y: 11, width: 82, height: 28)
         let connectBtn = GotooPillButton(title: "连接", style: .accent)
         connectBtn.target = self
         connectBtn.action = #selector(connect)
         connectBtn.keyEquivalent = "\r"
-        connectBtn.frame = NSRect(x: W - 100, y: 14, width: 84, height: 28)
+        connectBtn.frame = NSRect(x: W - 100, y: 11, width: 84, height: 28)
         content.addSubview(testConnectionBtn)
         content.addSubview(cancelBtn)
         content.addSubview(connectBtn)

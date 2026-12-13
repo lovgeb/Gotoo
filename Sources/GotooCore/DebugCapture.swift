@@ -40,11 +40,13 @@ public enum DebugCapture {
             // 1. Classic Light + List View + 选中 Package.swift 展示代码内联预览与权限
             (0.60, {
                 ctx.state.applyTheme(preset: .classic, appearance: .light)
+                controller.setSidebarExpanded(true)
                 controller.navigate(to: ctx.targetRoot)
                 if let textTarget = ctx.state.activePane?.entries.first(where: { $0.name == "Package.swift" || $0.name == "README.md" })
                     ?? ctx.state.activePane?.entries.first(where: { !$0.isDirectory })
                     ?? ctx.state.activePane?.entries.first {
                     controller.workspaceGrid.activePaneView(for: ctx.state.activeTab)?.browserView.selectURLs([textTarget.url])
+                    controller.workspaceGrid.activePaneView(for: ctx.state.activeTab)?.browserView.focusContentView()
                     controller.previewPanel.setEntries([textTarget])
                 }
             }),
@@ -306,6 +308,9 @@ public enum DebugCapture {
                     let eng = AutoInboxEngine(database: idb)
                     let rule1 = WatchRuleCompiler.compile(prompt: "监控 ~/Downloads 中的 PDF 发票并重命名归档到 ~/Documents/Finance/{YYYY}")
                     _ = try? eng.saveRule(rule1)
+                    var rule2 = WatchRuleCompiler.compile(prompt: "监控 ~/Downloads 中的屏幕截图并归档到 ~/Pictures/Screenshots")
+                    rule2.isEnabled = false
+                    _ = try? eng.saveRule(rule2)
                     let inboxCtrl = AutoInboxRulesWindowController(engine: eng)
                     inboxCtrl.switchTab(1)
                     inboxCtrl.showWindow(nil)
@@ -392,6 +397,7 @@ public enum DebugCapture {
                 ctx.state.cloudQuotas[demoAccID] = demoAcc.lastQuota
                 ctx.state.rebuildSidebarNodes()
                 ctx.state.applyTheme(preset: .classic, appearance: .light)
+                controller.setSidebarExpanded(true)
             }),
             (0.25, {
                 captureWindow(controller.window, to: "\(prefix)-23-sidebar-drives-cloud.png")

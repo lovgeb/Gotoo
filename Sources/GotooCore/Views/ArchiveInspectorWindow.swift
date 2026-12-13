@@ -27,10 +27,10 @@ public final class ArchiveInspectorWindowController: NSWindowController {
     private let previewTextLabel = NSTextField(wrappingLabelWithString: "")
     private let previewImageView = NSImageView(frame: .zero)
 
+    private let footerDivider = HairlineView(frame: .zero)
     private let selectionSummaryLabel = NSTextField(labelWithString: "")
-    private let extractSelHereBtn = GotooPillButton(title: "解压所选到当前目录", symbol: "tray.and.arrow.down", style: .neutral)
-    private let extractSelToBtn = GotooPillButton(title: "解压所选到…", symbol: "folder.badge.plus", style: .neutral)
-    private let extractAllBtn = GotooPillButton(title: "全部解压到当前目录", symbol: "archivebox", style: .accent)
+    private let extractPrimaryBtn = GotooPillButton(title: "全部解压", symbol: "archivebox", style: .accent)
+    private let extractToBtn = GotooPillButton(title: "解压到…", symbol: "folder.badge.plus", style: .neutral)
 
     public init(archiveURL: URL) {
         self.archiveURL = archiveURL.standardizedFileURL
@@ -123,7 +123,7 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         pathLabel.lineBreakMode = .byTruncatingMiddle
 
         statsLabel.font = DesignTokens.fontSmall(11)
-        statsLabel.textColor = theme.inkSecondary
+        statsLabel.textColor = theme.inkTertiary
 
         searchField.placeholderString = "过滤归档内文件…"
         searchField.onTextChanged = { [weak self] q in
@@ -131,7 +131,10 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             self?.reloadDisplayedEntries()
         }
 
-        for v: NSView in [upBtn, pathLabel, statsLabel, searchField, mainCard, selectionSummaryLabel, extractSelHereBtn, extractSelToBtn, extractAllBtn] {
+        mainCard.showsShadow = false
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+
+        for v: NSView in [upBtn, pathLabel, statsLabel, searchField, mainCard, footerDivider, selectionSummaryLabel, extractToBtn, extractPrimaryBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -169,7 +172,7 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         previewTextLabel.translatesAutoresizingMaskIntoConstraints = false
 
         selectionSummaryLabel.font = DesignTokens.fontSmall(11.5)
-        selectionSummaryLabel.textColor = theme.inkSecondary
+        selectionSummaryLabel.textColor = theme.inkTertiary
         selectionSummaryLabel.lineBreakMode = .byTruncatingTail
 
         previewDocView.translatesAutoresizingMaskIntoConstraints = false
@@ -198,12 +201,10 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             mc.addSubview(v)
         }
 
-        extractSelHereBtn.target = self
-        extractSelHereBtn.action = #selector(extractSelectedHere)
-        extractSelToBtn.target = self
-        extractSelToBtn.action = #selector(extractSelectedTo)
-        extractAllBtn.target = self
-        extractAllBtn.action = #selector(extractAllHere)
+        extractPrimaryBtn.target = self
+        extractPrimaryBtn.action = #selector(extractPrimaryClicked)
+        extractToBtn.target = self
+        extractToBtn.action = #selector(extractSelectedTo)
 
         NSLayoutConstraint.activate([
             upBtn.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
@@ -225,7 +226,12 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             mainCard.topAnchor.constraint(equalTo: upBtn.bottomAnchor, constant: 12),
             mainCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             mainCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            mainCard.bottomAnchor.constraint(equalTo: extractAllBtn.topAnchor, constant: -12),
+            mainCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+
+            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: extractPrimaryBtn.topAnchor, constant: -12),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             tableScroll.topAnchor.constraint(equalTo: mc.topAnchor, constant: 4),
             tableScroll.leadingAnchor.constraint(equalTo: mc.leadingAnchor, constant: 2),
@@ -235,7 +241,7 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             dividerLine.topAnchor.constraint(equalTo: mc.topAnchor),
             dividerLine.bottomAnchor.constraint(equalTo: mc.bottomAnchor),
             dividerLine.leadingAnchor.constraint(equalTo: tableScroll.trailingAnchor),
-            dividerLine.widthAnchor.constraint(equalToConstant: 1),
+            dividerLine.widthAnchor.constraint(equalToConstant: 0.5),
 
             previewTitleLabel.topAnchor.constraint(equalTo: mc.topAnchor, constant: 12),
             previewTitleLabel.leadingAnchor.constraint(equalTo: dividerLine.trailingAnchor, constant: 14),
@@ -256,18 +262,15 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             previewImageView.trailingAnchor.constraint(equalTo: mc.trailingAnchor, constant: -14),
             previewImageView.bottomAnchor.constraint(equalTo: mc.bottomAnchor, constant: -14),
 
-            selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractAllBtn.centerYAnchor),
+            selectionSummaryLabel.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
             selectionSummaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractSelHereBtn.leadingAnchor, constant: -12),
+            selectionSummaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: extractToBtn.leadingAnchor, constant: -12),
 
-            extractAllBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-            extractAllBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            extractPrimaryBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            extractPrimaryBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
 
-            extractSelToBtn.centerYAnchor.constraint(equalTo: extractAllBtn.centerYAnchor),
-            extractSelToBtn.trailingAnchor.constraint(equalTo: extractAllBtn.leadingAnchor, constant: -8),
-
-            extractSelHereBtn.centerYAnchor.constraint(equalTo: extractAllBtn.centerYAnchor),
-            extractSelHereBtn.trailingAnchor.constraint(equalTo: extractSelToBtn.leadingAnchor, constant: -8),
+            extractToBtn.centerYAnchor.constraint(equalTo: extractPrimaryBtn.centerYAnchor),
+            extractToBtn.trailingAnchor.constraint(equalTo: extractPrimaryBtn.leadingAnchor, constant: -8),
         ])
     }
 
@@ -278,8 +281,15 @@ public final class ArchiveInspectorWindowController: NSWindowController {
     private func updateActionButtons() {
         let selCount = tableView.selectedRowIndexes.count
         let hasSel = selCount > 0
-        extractSelHereBtn.isEnabled = hasSel
-        extractSelToBtn.isEnabled = hasSel
+        if hasSel {
+            extractPrimaryBtn.title = "解压所选 (\(selCount))"
+            extractPrimaryBtn.symbolName = "tray.and.arrow.down"
+        } else {
+            extractPrimaryBtn.title = "全部解压"
+            extractPrimaryBtn.symbolName = "archivebox"
+        }
+        extractPrimaryBtn.invalidateIntrinsicContentSize()
+        extractToBtn.isEnabled = hasSel
         selectionSummaryLabel.stringValue = hasSel
             ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
             : "当前目录 \(displayedEntries.count) 项"
@@ -346,6 +356,14 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         reloadDisplayedEntries()
     }
 
+    @objc private func extractPrimaryClicked() {
+        if selectedArchiveEntries().isEmpty {
+            extractAllHere()
+        } else {
+            extractSelectedHere()
+        }
+    }
+
     @objc private func extractSelectedHere() {
         let dest = archiveURL.deletingLastPathComponent()
         performSelectiveExtract(to: dest)
@@ -396,11 +414,18 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let entry = displayedEntries[safe: row] else { return nil }
         let cell = Reuse.cell(tableView, ArchiveRowCell.self)
-        cell.configure(entry: entry, showFullPath: !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        cell.configure(entry: entry, showFullPath: !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isSelected: tableView.isRowSelected(row))
         return cell
     }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
+        let showFull = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        tableView.enumerateAvailableRowViews { rowView, rowIdx in
+            if let cell = rowView.view(atColumn: 0) as? ArchiveRowCell,
+               let entry = displayedEntries[safe: rowIdx] {
+                cell.configure(entry: entry, showFullPath: showFull, isSelected: tableView.isRowSelected(rowIdx))
+            }
+        }
         updateActionButtons()
         updatePreviewForSelection()
     }
@@ -429,7 +454,7 @@ private final class ArchiveRowCell: NSTableCellView {
         nameLabel.frame = NSRect(x: 34, y: 0, width: max(80, w - 246), height: h)
     }
 
-    func configure(entry: ArchiveEntry, showFullPath: Bool) {
+    func configure(entry: ArchiveEntry, showFullPath: Bool, isSelected: Bool) {
         let theme = AppState.shared.resolvedTheme
         let sym = entry.isDirectory ? "folder.fill" : "doc.text"
         if let img = NSImage(systemSymbolName: sym, accessibilityDescription: nil) {
@@ -451,7 +476,7 @@ private final class ArchiveRowCell: NSTableCellView {
             let dateTxt = Self.formatArchiveDate(entry.modifiedText)
             metaLabel.stringValue = dateTxt.isEmpty ? sz : "\(sz) · \(dateTxt)"
         }
-        metaLabel.textColor = theme.inkTertiary
+        metaLabel.textColor = isSelected ? theme.inkSecondary : theme.inkTertiary
         needsLayout = true
     }
 

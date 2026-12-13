@@ -146,6 +146,8 @@ public final class BatchRenameWindowController: NSWindowController {
         openLogsBtn.target = self
         openLogsBtn.action = #selector(openLogsFolder)
 
+        rulesCard.showsShadow = false
+        previewCard.showsShadow = false
         content.addSubview(rulesCard)
         let cardW = content.bounds.width - 32
         rulesCard.frame = NSRect(x: 16, y: content.bounds.height - 170, width: cardW, height: 158)
@@ -166,9 +168,9 @@ public final class BatchRenameWindowController: NSWindowController {
         topBar.autoresizingMask = [.width, .minYMargin]
         let pLbl = makeLbl("预置", x: 10, y: 46)
         presetPopUp.frame = NSRect(x: 70, y: 40, width: 204, height: 26)
-        savePresetBtn.frame = NSRect(x: 282, y: 41, width: 88, height: 24)
-        delPresetBtn.frame = NSRect(x: 378, y: 41, width: 76, height: 24)
-        openLogsBtn.frame = NSRect(x: cardW - 94, y: 41, width: 80, height: 24)
+        savePresetBtn.frame = NSRect(x: 282, y: 40, width: 88, height: 26)
+        delPresetBtn.frame = NSRect(x: 378, y: 40, width: 76, height: 26)
+        openLogsBtn.frame = NSRect(x: cardW - 94, y: 40, width: 80, height: 26)
         openLogsBtn.autoresizingMask = [.minXMargin]
 
         let mLbl = makeLbl("方式", x: 10, y: 12)
@@ -312,8 +314,13 @@ public final class BatchRenameWindowController: NSWindowController {
         previewCard.contentContainer.addSubview(previewScroll)
 
         summaryLabel.font = DesignTokens.fontSmall(11.5)
-        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.textColor = theme.inkTertiary
         content.addSubview(summaryLabel)
+
+        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: content.bounds.width, height: 0.5))
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        footerDivider.autoresizingMask = [.width, .maxYMargin]
+        content.addSubview(footerDivider)
 
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
@@ -399,7 +406,7 @@ public final class BatchRenameWindowController: NSWindowController {
         ctxDateRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
         ctxAIRow.frame = NSRect(x: 0, y: row1Y, width: cardW, height: 34)
 
-        let previewBottom: CGFloat = 56
+        let previewBottom: CGFloat = 60
         let previewTop = rulesCard.frame.minY - 10
         previewCard.frame = NSRect(x: 16, y: previewBottom, width: cardW, height: max(120, previewTop - previewBottom))
         previewCard.autoresizingMask = [.width, .height]
@@ -644,7 +651,7 @@ extension BatchRenameWindowController: NSTableViewDataSource, NSTableViewDelegat
             let tf = NSTextField(labelWithString: "")
             tf.font = DesignTokens.fontSmall(12)
             tf.lineBreakMode = .byTruncatingMiddle
-            tf.frame = NSRect(x: 10, y: 4, width: 280, height: 16)
+            tf.frame = NSRect(x: isNew ? 10 : 4, y: 4, width: isNew ? 280 : 286, height: 16)
             tf.autoresizingMask = [.width]
             cell.addSubview(tf)
             cell.textField = tf

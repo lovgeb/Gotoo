@@ -254,6 +254,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         scrollView.horizontalScrollElasticity = .none
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 12, right: 0)
         scrollView.configureCompactVerticalScroller(isCompactRail)
 
         NotificationCenter.default.addObserver(
@@ -551,7 +553,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             bottomFadeScrim.isHidden = true
             return
         }
-        let contentMaxY = outline.rect(ofRow: outline.numberOfRows - 1).maxY
+        let contentMaxY = outline.rect(ofRow: outline.numberOfRows - 1).maxY + 12
         let visibleMaxY = scrollView.contentView.bounds.maxY
         bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
@@ -1831,9 +1833,6 @@ public final class SidebarRowView: NSTableRowView {
             if isSidebarFocused {
                 theme.rowSelected.setFill()
                 path.fill()
-                theme.accent.withAlphaComponent(0.45).setStroke()
-                path.lineWidth = DesignTokens.strokeHairline
-                path.stroke()
             } else {
                 theme.sidebarSelected.setFill()
                 path.fill()
@@ -2144,7 +2143,8 @@ public final class SidebarCellView: NSTableCellView {
         subLabel.font = DesignTokens.typography(for: typographyTier).microMonoFont
         let state = AppState.shared
         let theme = state.resolvedTheme
-        alphaValue = node.isUnavailable ? 0.45 : 1.0
+        let isTailscaleRow = (node.kind == .tailscaleNode)
+        alphaValue = (!isTailscaleRow && node.isUnavailable) ? 0.52 : 1.0
 
         if isCompactRail {
             usesUsageBarLayout = false
@@ -2277,7 +2277,9 @@ public final class SidebarCellView: NSTableCellView {
             } else if let tagCol = node.tagColor {
                 iconView.contentTintColor = tagCol
             } else if node.kind == .tailscaleNode {
-                iconView.contentTintColor = (node.isOnline == true) ? theme.success : theme.inkTertiary
+                iconView.contentTintColor = (node.isOnline == true)
+                    ? theme.success
+                    : theme.inkSecondary.withAlphaComponent(theme.isDark ? 0.80 : 0.85)
             } else if selected {
                 iconView.contentTintColor = theme.accent
             } else {
@@ -2286,7 +2288,9 @@ public final class SidebarCellView: NSTableCellView {
 
             titleLabel.stringValue = node.title
             titleLabel.font = DesignTokens.typography(for: typographyTier).sidebarItemFont
-            titleLabel.textColor = (node.kind == .tailscaleNode && node.isOnline == false) ? theme.inkTertiary : theme.inkPrimary
+            titleLabel.textColor = (node.kind == .tailscaleNode && node.isOnline == false)
+                ? (theme.isDark ? theme.inkSecondary.withAlphaComponent(0.82) : theme.inkSecondary)
+                : theme.inkPrimary
 
             let isEject = (node.kind == .volume && node.isEjectable)
             ejectBtn.isHidden = !isEject

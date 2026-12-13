@@ -771,16 +771,16 @@ public struct ResolvedTheme: Sendable {
                 strokeStrong: NSColor(white: 0, alpha: 0.14),
                 sheetInnerStroke: NSColor.clear,
                 sheetOuterStroke: NSColor(white: 0, alpha: 0.12),
-                paneInactiveDim: NSColor(white: 0, alpha: 0.025),
+                paneInactiveDim: NSColor(white: 0, alpha: 0.022),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.08),
                 paneInnerRim: NSColor(white: 1, alpha: 0.65),
-                paneShadowOpacity: 0.065,
+                paneShadowOpacity: 0.045,
                 tabTrackBackground: ink.withAlphaComponent(0.05),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
-                inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x091321, alpha: 0.72),
-                inkTertiary: NSColor(hex: 0x091321, alpha: 0.60),
-                sidebarSectionTitle: NSColor(hex: 0x636973),
+                inkPrimary: NSColor(hex: 0x0D1521, alpha: 0.94),
+                inkSecondary: NSColor(hex: 0x555E6B),
+                inkTertiary: NSColor(hex: 0x676F7C),
+                sidebarSectionTitle: NSColor(hex: 0x646C79),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.14),
                 accentForeground: .white,
@@ -818,7 +818,7 @@ public struct ResolvedTheme: Sendable {
                 paneInactiveDim: NSColor(white: 0, alpha: 0.14),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.52),
                 paneInnerRim: NSColor(white: 1, alpha: 0.075),
-                paneShadowOpacity: 0.28,
+                paneShadowOpacity: 0.22,
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
@@ -859,16 +859,16 @@ public struct ResolvedTheme: Sendable {
                 strokeStrong: NSColor(hex: 0xCFD2D6),
                 sheetInnerStroke: NSColor.clear,
                 sheetOuterStroke: NSColor(white: 0, alpha: 0.12),
-                paneInactiveDim: NSColor(white: 0, alpha: 0.024),
+                paneInactiveDim: NSColor(white: 0, alpha: 0.022),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.08),
                 paneInnerRim: NSColor(white: 1, alpha: 0.65),
-                paneShadowOpacity: 0.065,
+                paneShadowOpacity: 0.045,
                 tabTrackBackground: ink.withAlphaComponent(0.048),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x5E6268),
-                inkTertiary: NSColor(hex: 0x666A70),
-                sidebarSectionTitle: NSColor(hex: 0x63676E),
+                inkSecondary: NSColor(hex: 0x575D66),
+                inkTertiary: NSColor(hex: 0x676D77),
+                sidebarSectionTitle: NSColor(hex: 0x636973),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.13),
                 accentForeground: .white,
@@ -906,13 +906,13 @@ public struct ResolvedTheme: Sendable {
                 paneInactiveDim: NSColor(white: 0, alpha: 0.20),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.58),
                 paneInnerRim: NSColor(white: 1, alpha: 0.075),
-                paneShadowOpacity: 0.30,
+                paneShadowOpacity: 0.24,
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
                 inkSecondary: NSColor(hex: 0x96A0AB),
-                inkTertiary: NSColor(hex: 0x7D8793),
-                sidebarSectionTitle: NSColor(hex: 0x7A8490),
+                inkTertiary: NSColor(hex: 0x8D97A5),
+                sidebarSectionTitle: NSColor(hex: 0x87919E),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.22),
                 accentForeground: NSColor(hex: 0x08101C),
@@ -947,16 +947,16 @@ public struct ResolvedTheme: Sendable {
                 strokeStrong: NSColor(white: 0, alpha: 0.15),
                 sheetInnerStroke: NSColor.clear,
                 sheetOuterStroke: NSColor(white: 0, alpha: 0.12),
-                paneInactiveDim: NSColor(white: 0, alpha: 0.022),
+                paneInactiveDim: NSColor(white: 0, alpha: 0.020),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.08),
                 paneInnerRim: NSColor(white: 1, alpha: 0.65),
-                paneShadowOpacity: 0.06,
+                paneShadowOpacity: 0.045,
                 tabTrackBackground: ink.withAlphaComponent(0.045),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x5C5C5E),
-                inkTertiary: NSColor(hex: 0x68686D),
-                sidebarSectionTitle: NSColor(hex: 0x636366),
+                inkSecondary: NSColor(hex: 0x58585C),
+                inkTertiary: NSColor(hex: 0x68686E),
+                sidebarSectionTitle: NSColor(hex: 0x636369),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.12),
                 accentForeground: .white,
@@ -994,7 +994,7 @@ public struct ResolvedTheme: Sendable {
                 paneInactiveDim: NSColor(white: 0, alpha: 0.15),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.55),
                 paneInnerRim: NSColor(white: 1, alpha: 0.075),
-                paneShadowOpacity: 0.28,
+                paneShadowOpacity: 0.22,
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
@@ -1035,16 +1035,16 @@ public struct ResolvedTheme: Sendable {
                 strokeStrong: NSColor(hex: 0xB8CDD1),
                 sheetInnerStroke: NSColor.clear,
                 sheetOuterStroke: NSColor(white: 0, alpha: 0.12),
-                paneInactiveDim: NSColor(white: 0, alpha: 0.022),
+                paneInactiveDim: NSColor(white: 0, alpha: 0.020),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.08),
                 paneInnerRim: NSColor(white: 1, alpha: 0.65),
-                paneShadowOpacity: 0.065,
+                paneShadowOpacity: 0.045,
                 tabTrackBackground: ink.withAlphaComponent(0.05),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x455E6E),
-                inkTertiary: NSColor(hex: 0x526A79),
-                sidebarSectionTitle: NSColor(hex: 0x526B7A),
+                inkSecondary: NSColor(hex: 0x475E6C),
+                inkTertiary: NSColor(hex: 0x576D7B),
+                sidebarSectionTitle: NSColor(hex: 0x536977),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.14),
                 accentForeground: .white,
@@ -1082,7 +1082,7 @@ public struct ResolvedTheme: Sendable {
                 paneInactiveDim: NSColor(white: 0, alpha: 0.22),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.60),
                 paneInnerRim: NSColor(white: 1, alpha: 0.075),
-                paneShadowOpacity: 0.32,
+                paneShadowOpacity: 0.24,
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
@@ -1123,16 +1123,16 @@ public struct ResolvedTheme: Sendable {
                 strokeStrong: NSColor(hex: 0xD8D9DA),
                 sheetInnerStroke: NSColor.clear,
                 sheetOuterStroke: NSColor(white: 0, alpha: 0.12),
-                paneInactiveDim: NSColor(white: 0, alpha: 0.022),
+                paneInactiveDim: NSColor(white: 0, alpha: 0.020),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.08),
                 paneInnerRim: NSColor(white: 1, alpha: 0.65),
-                paneShadowOpacity: 0.065,
+                paneShadowOpacity: 0.045,
                 tabTrackBackground: ink.withAlphaComponent(0.048),
                 tabActiveBorder: NSColor(white: 0, alpha: 0.09),
                 inkPrimary: ink,
-                inkSecondary: NSColor(hex: 0x575C63),
-                inkTertiary: NSColor(hex: 0x676A6F),
-                sidebarSectionTitle: NSColor(hex: 0x66645F),
+                inkSecondary: NSColor(hex: 0x585C62),
+                inkTertiary: NSColor(hex: 0x676B71),
+                sidebarSectionTitle: NSColor(hex: 0x65676B),
                 accent: accent,
                 accentSoft: accent.withAlphaComponent(0.13),
                 accentForeground: .white,
@@ -1170,7 +1170,7 @@ public struct ResolvedTheme: Sendable {
                 paneInactiveDim: NSColor(white: 0, alpha: 0.16),
                 paneBorderOuter: NSColor(white: 0, alpha: 0.55),
                 paneInnerRim: NSColor(white: 1, alpha: 0.075),
-                paneShadowOpacity: 0.28,
+                paneShadowOpacity: 0.22,
                 tabTrackBackground: NSColor(white: 1, alpha: 0.05),
                 tabActiveBorder: NSColor(white: 1, alpha: 0.11),
                 inkPrimary: ink,
@@ -1256,6 +1256,54 @@ public extension NSColor {
 
     func scalingAlpha(by factor: CGFloat) -> NSColor {
         withAlphaComponent(alphaComponent * factor)
+    }
+
+    private var srgbComponents: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+        let c = usingColorSpace(.sRGB) ?? self
+        return (c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent)
+    }
+
+    private func srgbRelativeLuminance() -> Double {
+        func linear(_ x: CGFloat) -> Double {
+            let v = Double(max(0, min(1, x)))
+            return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let c = srgbComponents
+        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    func composited(over background: NSColor) -> NSColor {
+        let f = srgbComponents
+        let b = background.srgbComponents
+        let a = f.a
+        return NSColor(
+            srgbRed: f.r * a + b.r * (1 - a),
+            green: f.g * a + b.g * (1 - a),
+            blue: f.b * a + b.b * (1 - a),
+            alpha: 1.0
+        )
+    }
+
+    func wcagContrastRatio(over background: NSColor) -> Double {
+        let bg = background.usingColorSpace(.sRGB) ?? background
+        let fg = composited(over: bg)
+        let l1 = fg.srgbRelativeLuminance()
+        let l2 = bg.srgbRelativeLuminance()
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    func blendedToEnsureContrast(over background: NSColor, minimumRatio: Double = 4.5, target: NSColor) -> NSColor {
+        if wcagContrastRatio(over: background) >= minimumRatio {
+            return self
+        }
+        for step in 1...10 {
+            let frac = CGFloat(step) * 0.1
+            let candidate = blended(withFraction: frac, of: target) ?? target
+            if candidate.wcagContrastRatio(over: background) >= minimumRatio {
+                return candidate
+            }
+        }
+        return target
     }
 }
 

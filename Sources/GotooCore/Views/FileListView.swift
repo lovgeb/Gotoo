@@ -95,7 +95,7 @@ public final class FileListView: NSView {
         let cols: [(String, String, CGFloat, CGFloat)] = [
             ("name", "名称", 290, 120),
             ("size", "大小", 84, 66),
-            ("kind", "类型", 120, 76),
+            ("kind", "类型", 156, 108),
             ("date", "修改时间", 142, 108),
             ("created", "创建时间", 142, 108),
             ("dateAdded", "添加时间", 142, 108),
@@ -178,6 +178,8 @@ public final class FileListView: NSView {
         scrollView.horizontalScrollElasticity = .none
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 4, right: 0)
         addSubview(scrollView)
 
         NotificationCenter.default.addObserver(
@@ -201,7 +203,7 @@ public final class FileListView: NSView {
         let bottomSafeInset: CGFloat = 6
         scrollView.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: max(0, bounds.height - bottomSafeInset))
         scrollView.layoutSubtreeIfNeeded()
-        bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: min(12, scrollView.frame.height))
+        bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: min(16, scrollView.frame.height))
         emptyView.frame = bounds
         syncColumnsAndLayout()
         updateBottomFadeVisibility()
@@ -233,7 +235,7 @@ public final class FileListView: NSView {
 
         let preferredWidths: [String: CGFloat] = [
             "size": 84,
-            "kind": 120,
+            "kind": 156,
             "date": 142,
             "created": 142,
             "dateAdded": 142,
@@ -1156,7 +1158,7 @@ public final class FileListRowView: NSTableRowView {
         let pill = bounds.insetBy(dx: DesignTokens.listPillInset, dy: 1)
         let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         if let customBG = customBackgroundColor, (!isSelected || !ignoreCustomColorWhenSelected) {
-            customBG.withAlphaComponent(theme.isDark ? 0.16 : 0.11).setFill()
+            customBG.withAlphaComponent(theme.isDark ? 0.14 : 0.075).setFill()
             path.fill()
         }
         if isSelected {
@@ -1413,7 +1415,18 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
             rules: settings.fileColorRules,
             enabled: settings.fileColoringEnabled
         )
-        return colors.textColor ?? theme.inkPrimary
+        guard let textColor = colors.textColor else {
+            return theme.inkPrimary
+        }
+        let effectiveBG: NSColor
+        if selected {
+            effectiveBG = theme.rowSelected.composited(over: theme.canvasBackground)
+        } else if let bg = colors.backgroundColor {
+            effectiveBG = bg.withAlphaComponent(theme.isDark ? 0.14 : 0.075).composited(over: theme.canvasBackground)
+        } else {
+            effectiveBG = theme.canvasBackground
+        }
+        return textColor.blendedToEnsureContrast(over: effectiveBG, minimumRatio: 5.0, target: theme.inkPrimary)
     }
 
     func beginRename(entry: FileEntry, onCommit: @escaping (String) -> Void) {

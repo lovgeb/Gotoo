@@ -148,9 +148,9 @@ public final class ShortcutBadgeView: NSView {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 4, yRadius: 4)
         if isHighlighted {
             label.textColor = theme.inkPrimary
-            theme.surfaceRaised.withAlphaComponent(theme.isDark ? 0.36 : 0.78).setFill()
+            theme.inkPrimary.withAlphaComponent(theme.isDark ? 0.16 : 0.09).setFill()
             path.fill()
-            theme.accent.withAlphaComponent(0.36).setStroke()
+            theme.inkPrimary.withAlphaComponent(theme.isDark ? 0.22 : 0.14).setStroke()
         } else {
             label.textColor = theme.inkSecondary
             theme.controlBg.setFill()
@@ -352,6 +352,31 @@ private enum VerticallyCenteredCellGeometry {
         let topY = forEditor ? max(rect.origin.y, rawTop) : rawTop
         return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineHeight, rect.maxY - topY))
     }
+
+    static func alignFieldEditor(_ editor: NSText, in controlView: NSView, font: NSFont?, lineHeight: CGFloat) {
+        guard controlView.bounds.height > 2,
+              let tv = editor as? NSTextView else { return }
+        let base = (controlView as? NSTextField)?.cell?.drawingRect(forBounds: controlView.bounds) ?? controlView.bounds
+        let target = shiftedRect(for: base, font: font, lineHeight: lineHeight, forEditor: true)
+        guard let clip = tv.superview as? NSClipView else { return }
+        // Keep AppKit's healthy field editor halo/bounds intact when tv's visual origin already matches target.
+        let visualOriginY = clip.frame.origin.y + (tv.frame.origin.y - clip.bounds.origin.y)
+        let widthOK = tv.frame.width >= target.width - 1.0 && clip.frame.width >= target.width - 0.5
+        if abs(visualOriginY - target.origin.y) <= 0.25 && abs(tv.frame.height - target.height) <= 0.5 && widthOK {
+            return
+        }
+        tv.textContainerInset = .zero
+        if abs(clip.frame.origin.y - target.origin.y) > 0.25 || abs(clip.frame.height - target.height) > 0.25 || abs(clip.frame.width - target.width) > 0.5 {
+            clip.frame = target
+        }
+        let resetX: CGFloat = tv.frame.width <= clip.bounds.width + 1 ? 0 : clip.bounds.origin.x
+        if abs(tv.frame.origin.y) > 0.25 || abs(tv.frame.height - target.height) > 0.25 || tv.frame.width < target.width - 0.5 {
+            tv.frame = NSRect(x: 0, y: 0, width: max(target.width, tv.frame.width), height: target.height)
+        }
+        if abs(clip.bounds.origin.y) > 0.25 || abs(clip.bounds.origin.x - resetX) > 0.25 {
+            clip.setBoundsOrigin(NSPoint(x: resetX, y: 0))
+        }
+    }
 }
 
 /// 单行无边框输入框垂直居中单元格，消除 AppKit 默认贴顶绘制及 `usesSingleLineMode` 引发的占位字与光标错层。
@@ -400,14 +425,21 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
         length selLength: Int
     ) {
         let base = super.drawingRect(forBounds: rect)
+        let lh = lineHeight(forWidth: base.width)
         let centered = VerticallyCenteredCellGeometry.shiftedRect(
             for: base,
             font: font,
-            lineHeight: lineHeight(forWidth: base.width),
+            lineHeight: lh,
             forEditor: true
         )
         isEditingOrSelecting = true
         super.select(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        VerticallyCenteredCellGeometry.alignFieldEditor(textObj, in: controlView, font: font, lineHeight: lh)
+        DispatchQueue.main.async { [weak controlView, weak textObj, weak self] in
+            guard let self, let controlView, let textObj else { return }
+            let curBase = self.drawingRect(forBounds: controlView.bounds)
+            VerticallyCenteredCellGeometry.alignFieldEditor(textObj, in: controlView, font: self.font, lineHeight: self.lineHeight(forWidth: curBase.width))
+        }
         isEditingOrSelecting = false
     }
 
@@ -419,14 +451,16 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
         event: NSEvent?
     ) {
         let base = super.drawingRect(forBounds: rect)
+        let lh = lineHeight(forWidth: base.width)
         let centered = VerticallyCenteredCellGeometry.shiftedRect(
             for: base,
             font: font,
-            lineHeight: lineHeight(forWidth: base.width),
+            lineHeight: lh,
             forEditor: true
         )
         isEditingOrSelecting = true
         super.edit(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, event: event)
+        VerticallyCenteredCellGeometry.alignFieldEditor(textObj, in: controlView, font: font, lineHeight: lh)
         isEditingOrSelecting = false
     }
 }
@@ -477,14 +511,21 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
         length selLength: Int
     ) {
         let base = super.drawingRect(forBounds: rect)
+        let lh = lineHeight(forWidth: base.width)
         let centered = VerticallyCenteredCellGeometry.shiftedRect(
             for: base,
             font: font,
-            lineHeight: lineHeight(forWidth: base.width),
+            lineHeight: lh,
             forEditor: true
         )
         isEditingOrSelecting = true
         super.select(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        VerticallyCenteredCellGeometry.alignFieldEditor(textObj, in: controlView, font: font, lineHeight: lh)
+        DispatchQueue.main.async { [weak controlView, weak textObj, weak self] in
+            guard let self, let controlView, let textObj else { return }
+            let curBase = self.drawingRect(forBounds: controlView.bounds)
+            VerticallyCenteredCellGeometry.alignFieldEditor(textObj, in: controlView, font: self.font, lineHeight: self.lineHeight(forWidth: curBase.width))
+        }
         isEditingOrSelecting = false
     }
 
@@ -496,14 +537,16 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
         event: NSEvent?
     ) {
         let base = super.drawingRect(forBounds: rect)
+        let lh = lineHeight(forWidth: base.width)
         let centered = VerticallyCenteredCellGeometry.shiftedRect(
             for: base,
             font: font,
-            lineHeight: lineHeight(forWidth: base.width),
+            lineHeight: lh,
             forEditor: true
         )
         isEditingOrSelecting = true
         super.edit(withFrame: centered, in: controlView, editor: textObj, delegate: delegate, event: event)
+        VerticallyCenteredCellGeometry.alignFieldEditor(textObj, in: controlView, font: font, lineHeight: lh)
         isEditingOrSelecting = false
     }
 }
@@ -1524,6 +1567,7 @@ public final class GotooPillButton: NSButton {
         case accent
         case ghost
         case destructive
+        case destructivePrimary
     }
 
     public enum SymbolPosition: Sendable {
@@ -1767,9 +1811,13 @@ public final class GotooPillButton: NSButton {
         switch style {
         case .accent:
             if !isEnabled {
-                bg = theme.controlBg
-                border = theme.hairline
-                fg = theme.inkTertiary
+                bg = theme.accentSoft
+                border = theme.accent.withAlphaComponent(theme.isDark ? 0.28 : 0.24)
+                fg = theme.accent.blendedToEnsureContrast(
+                    over: theme.accentSoft.composited(over: theme.windowBackground),
+                    minimumRatio: 4.5,
+                    target: theme.inkSecondary
+                )
             } else if pressed {
                 bg = theme.accent.withAlphaComponent(0.82)
                 border = nil
@@ -1785,24 +1833,33 @@ public final class GotooPillButton: NSButton {
             }
         case .neutral:
             if !isEnabled {
-                bg = theme.controlBg.scalingAlpha(by: 0.55)
-                border = theme.hairline.scalingAlpha(by: 0.5)
-                fg = theme.inkTertiary
+                bg = theme.isDark ? theme.controlBg.scalingAlpha(by: 0.72) : NSColor(white: 0, alpha: 0.032)
+                border = theme.isDark ? theme.hairline.scalingAlpha(by: 0.75) : NSColor(white: 0, alpha: 0.10)
+                let surface = theme.isDark ? theme.surfaceBackground : theme.windowBackground
+                fg = theme.inkTertiary.blendedToEnsureContrast(
+                    over: bg!.composited(over: surface),
+                    minimumRatio: 4.6,
+                    target: theme.inkSecondary
+                )
             } else if isToggledOn {
                 bg = theme.accentSoft
                 border = theme.accent.withAlphaComponent(0.32)
-                fg = theme.accent
+                fg = theme.accent.blendedToEnsureContrast(
+                    over: theme.accentSoft.composited(over: theme.surfaceRaised),
+                    minimumRatio: 4.5,
+                    target: theme.inkPrimary
+                )
             } else if pressed {
                 bg = theme.controlPressed
                 border = theme.strokeStrong
                 fg = theme.inkPrimary
             } else if hovered {
-                bg = theme.controlHover
-                border = theme.hairline
+                bg = theme.isDark ? theme.controlHover : NSColor(white: 0, alpha: 0.075)
+                border = theme.isDark ? theme.hairline : NSColor(white: 0, alpha: 0.16)
                 fg = theme.inkPrimary
             } else {
-                bg = theme.controlBg
-                border = theme.hairline
+                bg = theme.isDark ? theme.controlBg : NSColor(white: 0, alpha: 0.045)
+                border = theme.isDark ? theme.hairline : NSColor(white: 0, alpha: 0.13)
                 fg = theme.inkPrimary
             }
         case .ghost:
@@ -1829,8 +1886,8 @@ public final class GotooPillButton: NSButton {
             }
         case .destructive:
             if !isEnabled {
-                bg = theme.controlBg.scalingAlpha(by: 0.55)
-                border = theme.hairline.scalingAlpha(by: 0.5)
+                bg = theme.isDark ? theme.controlBg.scalingAlpha(by: 0.55) : NSColor(white: 0, alpha: 0.025)
+                border = theme.isDark ? theme.hairline.scalingAlpha(by: 0.5) : NSColor(white: 0, alpha: 0.08)
                 fg = theme.inkTertiary
             } else if pressed {
                 bg = theme.danger
@@ -1841,9 +1898,32 @@ public final class GotooPillButton: NSButton {
                 border = theme.danger.withAlphaComponent(0.38)
                 fg = theme.danger
             } else {
-                bg = theme.danger.withAlphaComponent(theme.isDark ? 0.16 : 0.10)
+                let dBg = theme.danger.withAlphaComponent(theme.isDark ? 0.16 : 0.10)
+                bg = dBg
                 border = theme.danger.withAlphaComponent(0.32)
-                fg = theme.danger
+                fg = theme.danger.blendedToEnsureContrast(
+                    over: dBg.composited(over: theme.windowBackground),
+                    minimumRatio: 4.6,
+                    target: theme.inkPrimary
+                )
+            }
+        case .destructivePrimary:
+            if !isEnabled {
+                bg = theme.danger.withAlphaComponent(theme.isDark ? 0.28 : 0.30)
+                border = nil
+                fg = NSColor.white.withAlphaComponent(0.75)
+            } else if pressed {
+                bg = theme.danger.withAlphaComponent(0.84)
+                border = nil
+                fg = NSColor.white
+            } else if hovered {
+                bg = theme.danger.withAlphaComponent(0.92)
+                border = nil
+                fg = NSColor.white
+            } else {
+                bg = theme.danger
+                border = nil
+                fg = NSColor.white
             }
         }
 
@@ -2250,11 +2330,11 @@ public final class GotooCardView: NSView {
 
         cardContainer.wantsLayer = true
         cardContainer.layer?.masksToBounds = true
-        cardContainer.layer?.borderWidth = 1.0
+        cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
         cardContainer.autoresizingMask = [.width, .height]
         shadowHost.addSubview(cardContainer)
 
-        innerRimLayer.borderWidth = 1.0
+        innerRimLayer.borderWidth = DesignTokens.strokeHairline
         cardContainer.layer?.addSublayer(innerRimLayer)
 
         applyTheme()
@@ -2285,16 +2365,17 @@ public final class GotooCardView: NSView {
         let theme = AppState.shared.resolvedTheme
         cardContainer.layer?.cornerRadius = cornerRadius
         cardContainer.layer?.backgroundColor = (useSheetCanvasSurface ? theme.surfaceBackground : theme.surfaceRaised).cgColor
-        cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
+        cardContainer.layer?.borderColor = (theme.isDark ? theme.paneBorderOuter : theme.hairline).cgColor
 
         innerRimLayer.cornerRadius = cornerRadius
+        innerRimLayer.isHidden = !theme.isDark
         innerRimLayer.borderColor = theme.paneInnerRim.cgColor
 
         if showsShadow {
             shadowHost.layer?.shadowColor = NSColor.black.cgColor
-            shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
-            shadowHost.layer?.shadowRadius = 4.5
-            shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)
+            shadowHost.layer?.shadowOpacity = theme.isDark ? 0.18 : 0.035
+            shadowHost.layer?.shadowRadius = 2.5
+            shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
         } else {
             shadowHost.layer?.shadowOpacity = 0
             shadowHost.layer?.shadowRadius = 0
@@ -3068,16 +3149,20 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     }
 
     public var isEditable: Bool {
-        get { textField.isEditable }
+        get { desiredEditable }
         set {
-            textField.isEditable = newValue
+            desiredEditable = newValue
+            textField.isEditable = newValue && _isEnabled
             applyTheme()
         }
     }
 
     public var isTextSelectable: Bool {
-        get { textField.isSelectable }
-        set { textField.isSelectable = newValue }
+        get { desiredSelectable }
+        set {
+            desiredSelectable = newValue
+            textField.isSelectable = newValue && _isEnabled
+        }
     }
 
     public var lineBreakMode: NSLineBreakMode {
@@ -3094,25 +3179,58 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     }
 
     public var isEnabled: Bool {
-        get { textField.isEnabled }
+        get { _isEnabled }
         set {
-            textField.isEnabled = newValue
-            alphaValue = newValue ? 1.0 : 0.6
+            _isEnabled = newValue
+            // Keep NSTextField enabled so AppKit doesn't double-dim inkTertiary below WCAG AA.
+            textField.isEnabled = true
+            textField.isEditable = desiredEditable && newValue
+            textField.isSelectable = desiredSelectable && newValue
+            textField.refusesFirstResponder = !newValue
+            if !newValue && textField.currentEditor() != nil {
+                window?.makeFirstResponder(nil)
+            }
+            alphaValue = 1.0
             applyTheme()
+        }
+    }
+
+    public var borderlessReadOnly: Bool = false {
+        didSet {
+            if borderlessReadOnly != oldValue {
+                applyTheme()
+            }
+        }
+    }
+
+    public var showsBorderOnlyWhenFocused: Bool = false {
+        didSet {
+            if showsBorderOnlyWhenFocused != oldValue {
+                applyTheme()
+            }
         }
     }
 
     private let bgView = BackgroundView(frame: .zero)
     private var isFocusedField = false
+    private var _isEnabled = true
+    private var desiredEditable = true
+    private var desiredSelectable = true
 
     public init(secure: Bool = false, frame frameRect: NSRect = .zero) {
-        self.textField = secure ? NSSecureTextField(frame: .zero) : NSTextField(frame: .zero)
+        if secure {
+            let f = CapsuleInnerSecureTextField(frame: .zero)
+            self.textField = f
+        } else {
+            let f = CapsuleInnerTextField(frame: .zero)
+            self.textField = f
+        }
         super.init(frame: frameRect)
         setup()
     }
 
     required init?(coder: NSCoder) {
-        self.textField = NSTextField(frame: .zero)
+        self.textField = CapsuleInnerTextField(frame: .zero)
         super.init(coder: coder)
         setup()
     }
@@ -3133,37 +3251,107 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         textField.focusRingType = .none
         textField.font = DesignTokens.fontSmall(12)
         textField.maximumNumberOfLines = 1
-        textField.cell?.usesSingleLineMode = true
         textField.cell?.lineBreakMode = .byTruncatingTail
         textField.delegate = self
+        if let f = textField as? CapsuleInnerTextField {
+            f.onFirstResponderChange = { [weak self] focused in
+                self?.handleFirstResponderChange(focused)
+            }
+        } else if let f = textField as? CapsuleInnerSecureTextField {
+            f.onFirstResponderChange = { [weak self] focused in
+                self?.handleFirstResponderChange(focused)
+            }
+        }
         bgView.addSubview(textField)
+        syncChildFrames()
         applyTheme()
+    }
+
+    private func handleFirstResponderChange(_ focused: Bool) {
+        isFocusedField = focused
+        syncChildFrames()
+        applyTheme()
+        if focused {
+            recenterActiveFieldEditorIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.recenterActiveFieldEditorIfNeeded()
+            }
+        }
     }
 
     public override var intrinsicContentSize: NSSize {
         NSSize(width: 240, height: 28)
     }
 
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncChildFrames()
+    }
+
     public override func layout() {
         super.layout()
+        syncChildFrames()
+    }
+
+    private func syncChildFrames() {
         bgView.frame = bounds
-        textField.frame = NSRect(
-            x: 10,
+        let leadingPad: CGFloat = (showsBorderOnlyWhenFocused && !isFocusedField) ? 0 : 10
+        let tfRect = NSRect(
+            x: leadingPad,
             y: 0,
-            width: max(40, bounds.width - 20),
+            width: max(40, bounds.width - leadingPad * 2),
             height: bounds.height
         )
+        if textField.frame != tfRect {
+            textField.frame = tfRect
+        }
+        recenterActiveFieldEditorIfNeeded()
+    }
+
+    private func recenterActiveFieldEditorIfNeeded() {
+        guard bounds.height > 2,
+              let editor = textField.currentEditor() else { return }
+        let lh = ceil(textField.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(1, textField.bounds.width), height: .greatestFiniteMagnitude)).height ?? 16)
+        VerticallyCenteredCellGeometry.alignFieldEditor(editor, in: textField, font: textField.font, lineHeight: lh)
     }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
+        let enabled = _isEnabled
+        if borderlessReadOnly && !desiredEditable {
+            bgView.backgroundColor = theme.controlBg
+            bgView.borderColor = .clear
+            bgView.borderWidth = 0
+            textField.textColor = enabled ? theme.inkPrimary : theme.inkTertiary
+            return
+        }
+        if showsBorderOnlyWhenFocused && !isFocusedField {
+            bgView.backgroundColor = .clear
+            bgView.borderColor = .clear
+            bgView.borderWidth = 0
+            textField.textColor = enabled ? theme.inkPrimary : theme.inkTertiary
+            return
+        }
         let editableBg = theme.isDark ? theme.controlBg : NSColor.white
-        bgView.backgroundColor = textField.isEditable ? editableBg : theme.surfaceBackground
-        bgView.borderColor = isFocusedField
-            ? theme.accent.withAlphaComponent(0.78)
-            : theme.strokeStrong.withAlphaComponent(textField.isEditable ? (theme.isDark ? 0.62 : 0.45) : 0.35)
-        bgView.borderWidth = isFocusedField ? 1.2 : DesignTokens.strokeHairline
-        textField.textColor = theme.inkPrimary
+        bgView.backgroundColor = (desiredEditable && enabled) ? editableBg : theme.surfaceBackground
+        if !enabled {
+            bgView.borderColor = theme.hairline.scalingAlpha(by: 0.65)
+            bgView.borderWidth = DesignTokens.strokeHairline
+            textField.textColor = theme.inkTertiary.blendedToEnsureContrast(
+                over: theme.surfaceBackground,
+                minimumRatio: 4.6,
+                target: theme.inkSecondary
+            )
+        } else if isFocusedField {
+            bgView.borderColor = theme.accent.withAlphaComponent(0.78)
+            bgView.borderWidth = 1.25
+            textField.textColor = theme.inkPrimary
+        } else {
+            let idleStroke = theme.isDark ? theme.hairline.scalingAlpha(by: 1.35) : NSColor(white: 0, alpha: 0.14)
+            bgView.borderColor = desiredEditable ? idleStroke : theme.hairline
+            bgView.borderWidth = desiredEditable ? 0.75 : DesignTokens.strokeHairline
+            textField.textColor = theme.inkPrimary
+        }
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -3177,6 +3365,10 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     public func controlTextDidBeginEditing(_ obj: Notification) {
         isFocusedField = true
         applyTheme()
+        recenterActiveFieldEditorIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            self?.recenterActiveFieldEditorIfNeeded()
+        }
     }
 
     public func controlTextDidChange(_ obj: Notification) {
@@ -3591,6 +3783,7 @@ public final class GotooStatusBadge: NSView {
 
     public private(set) var text: String = ""
     private var tint: NSColor = .systemBlue
+    private var opaqueSurface: Bool = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -3599,9 +3792,10 @@ public final class GotooStatusBadge: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    public func configure(text: String, tint: NSColor) {
+    public func configure(text: String, tint: NSColor, opaqueSurface: Bool = false) {
         self.text = text
         self.tint = tint
+        self.opaqueSurface = opaqueSurface
         isHidden = text.isEmpty
         invalidateIntrinsicContentSize()
         needsDisplay = true
@@ -3618,15 +3812,19 @@ public final class GotooStatusBadge: NSView {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
-        tint.scalingAlpha(by: theme.isDark ? 0.24 : 0.14).setFill()
+        let rawBg = tint.scalingAlpha(by: theme.isDark ? 0.24 : 0.14)
+        let badgeBg = opaqueSurface ? rawBg.composited(over: theme.surfaceRaised) : rawBg
+        badgeBg.setFill()
         path.fill()
         tint.scalingAlpha(by: theme.isDark ? 0.38 : 0.24).setStroke()
         path.lineWidth = 0.6
         path.stroke()
 
+        let effectiveSurface = opaqueSurface ? badgeBg : badgeBg.composited(over: theme.canvasBackground)
+        let fg = tint.blendedToEnsureContrast(over: effectiveSurface, minimumRatio: 4.5, target: theme.inkPrimary)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: DesignTokens.fontMicro(10),
-            .foregroundColor: tint,
+            .foregroundColor: fg,
         ]
         GotooTextMetrics.drawOpticallyCenteredText(
             text,
@@ -3908,26 +4106,96 @@ public class GotooScrollView: NSScrollView {
 /// 窗格底边柔和渐隐遮罩：吸收滚动区域底边 1–5pt 截断行的亮色图标与文字边缘，不拦截任何鼠标事件。
 @MainActor
 public final class BottomFadeScrimView: NSView {
+    private let gradientLayer = CAGradientLayer()
+
     public var baseColor: NSColor = .clear {
         didSet {
             if baseColor != oldValue {
-                needsDisplay = true
+                updateGradient()
             }
         }
     }
 
     public override var isOpaque: Bool { false }
 
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.zPosition = 50
+        // Note: CALayer uses flipped/unflipped coords depending on view; in unflipped NSView
+        // startPoint (0.5, 0) is bottom and endPoint (0.5, 1) is top in AppKit CALayer!
+        gradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        gradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        gradientLayer.locations = [0.0, 0.38, 1.0]
+        layer?.addSublayer(gradientLayer)
+        updateGradient()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    public override func draw(_ dirtyRect: NSRect) {
-        guard bounds.width > 0, bounds.height > 0, baseColor.alphaComponent > 0.01 else { return }
-        let gradient = NSGradient(colorsAndLocations:
-            (baseColor, 0.0),
-            (baseColor.withAlphaComponent(0.78), 0.38),
-            (baseColor.withAlphaComponent(0.0), 1.0)
-        )
-        gradient?.draw(in: bounds, angle: 90)
+    public override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    private func updateGradient() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if baseColor.alphaComponent <= 0.01 {
+            gradientLayer.colors = [NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor.clear.cgColor]
+        } else {
+            gradientLayer.colors = [
+                baseColor.cgColor,
+                baseColor.withAlphaComponent(0.78).cgColor,
+                baseColor.withAlphaComponent(0.0).cgColor,
+            ]
+        }
+        CATransaction.commit()
+    }
+}
+
+private final class CapsuleInnerTextField: NSTextField {
+    var onFirstResponderChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onFirstResponderChange?(true)
+        }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok {
+            onFirstResponderChange?(false)
+        }
+        return ok
+    }
+}
+
+private final class CapsuleInnerSecureTextField: NSSecureTextField {
+    var onFirstResponderChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onFirstResponderChange?(true)
+        }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok {
+            onFirstResponderChange?(false)
+        }
+        return ok
     }
 }
 

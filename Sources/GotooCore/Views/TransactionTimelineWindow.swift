@@ -42,6 +42,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private let splitHairline = HairlineView(frame: .zero)
     private let txCard = GotooCardView(frame: .zero)
     private let opsCard = GotooCardView(frame: .zero)
+    private let footerDivider = HairlineView(frame: .zero)
     private let txTable = NSTableView(frame: .zero)
     private let opsTable = NSTableView(frame: .zero)
     private let emptyTxBox = TimelineEmptyOverlayView(frame: .zero)
@@ -123,7 +124,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         txTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         txTable.headerView = nil
         txTable.backgroundColor = .clear
-        txTable.rowHeight = isEmbedded ? 38 : 46
+        txTable.rowHeight = isEmbedded ? 38 : 50
         txTable.dataSource = self
         txTable.delegate = self
 
@@ -175,7 +176,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         opsTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         opsTable.headerView = nil
         opsTable.backgroundColor = .clear
-        opsTable.rowHeight = isEmbedded ? 38 : 46
+        opsTable.rowHeight = isEmbedded ? 38 : 50
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
@@ -330,6 +331,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
     }
 
     private func buildStandaloneUI(leftScroll: GotooScrollView, rightScroll: GotooScrollView, theme: ResolvedTheme) {
+        txCard.showsShadow = false
         txCard.translatesAutoresizingMaskIntoConstraints = false
         txCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
         txCard.contentContainer.addSubview(leftScroll)
@@ -346,6 +348,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
             emptyTxBox.trailingAnchor.constraint(lessThanOrEqualTo: txCard.contentContainer.trailingAnchor, constant: -10),
         ])
 
+        opsCard.showsShadow = false
         opsCard.translatesAutoresizingMaskIntoConstraints = false
         opsCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
         let oc = opsCard.contentContainer
@@ -376,10 +379,13 @@ public final class TransactionTimelineWindowController: NSWindowController {
         splitView.addArrangedSubview(opsCard)
 
         statusLabel.font = DesignTokens.fontSmall(11.5)
-        statusLabel.textColor = theme.inkSecondary
+        statusLabel.textColor = theme.inkTertiary
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        footerDivider.translatesAutoresizingMaskIntoConstraints = false
 
         refreshBtn.toolTip = "重新加载持久化事务日志"
         refreshBtn.target = self
@@ -387,7 +393,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         refreshBtn.translatesAutoresizingMaskIntoConstraints = false
         rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        for v: NSView in [splitView, statusLabel, refreshBtn, rollbackBtn] {
+        for v: NSView in [splitView, footerDivider, statusLabel, refreshBtn, rollbackBtn] {
             timelineRoot.addSubview(v)
         }
 
@@ -395,13 +401,18 @@ public final class TransactionTimelineWindowController: NSWindowController {
             splitView.topAnchor.constraint(equalTo: timelineRoot.topAnchor, constant: 14),
             splitView.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor, constant: 14),
             splitView.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor, constant: -14),
-            splitView.bottomAnchor.constraint(equalTo: rollbackBtn.topAnchor, constant: -12),
+            splitView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+
+            footerDivider.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: rollbackBtn.topAnchor, constant: -12),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             statusLabel.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
             statusLabel.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor, constant: 14),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: refreshBtn.leadingAnchor, constant: -8),
 
-            rollbackBtn.bottomAnchor.constraint(equalTo: timelineRoot.bottomAnchor, constant: -12),
+            rollbackBtn.bottomAnchor.constraint(equalTo: timelineRoot.bottomAnchor, constant: -14),
             rollbackBtn.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor, constant: -14),
             refreshBtn.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
             refreshBtn.trailingAnchor.constraint(equalTo: rollbackBtn.leadingAnchor, constant: -8),
@@ -416,9 +427,10 @@ public final class TransactionTimelineWindowController: NSWindowController {
         }
         timelineRoot.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
         opsHeaderTitle.textColor = theme.inkPrimary
-        opsHeaderMeta.textColor = isEmbedded ? theme.inkTertiary : theme.inkSecondary
+        opsHeaderMeta.textColor = theme.inkTertiary
         opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
-        statusLabel.textColor = theme.inkSecondary
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        statusLabel.textColor = theme.inkTertiary
         summaryCountLabel.textColor = theme.inkSecondary
         inlineStatusLabel.textColor = theme.inkSecondary
         emptyTxIcon.contentTintColor = theme.inkTertiary
@@ -547,7 +559,13 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
         if tableView === txTable {
             guard let rec = records[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, TimelineTxCell.self)
-            cell.configure(record: rec, dateText: dateFormatter.string(from: rec.createdAt), isLastRow: row == records.count - 1, theme: theme)
+            cell.configure(
+                record: rec,
+                dateText: dateFormatter.string(from: rec.createdAt),
+                isSelected: tableView.isRowSelected(row),
+                isLastRow: row == records.count - 1,
+                theme: theme
+            )
             return cell
         }
         guard let ops = selectedRecord?.operations, let op = ops[safe: row] else { return nil }
@@ -558,6 +576,19 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
         if (notification.object as? NSTableView) === txTable {
+            let theme = AppState.shared.resolvedTheme
+            txTable.enumerateAvailableRowViews { rowView, rowIdx in
+                if let cell = rowView.view(atColumn: 0) as? TimelineTxCell,
+                   let rec = records[safe: rowIdx] {
+                    cell.configure(
+                        record: rec,
+                        dateText: dateFormatter.string(from: rec.createdAt),
+                        isSelected: txTable.isRowSelected(rowIdx),
+                        isLastRow: rowIdx == records.count - 1,
+                        theme: theme
+                    )
+                }
+            }
             updateDetail()
         }
     }
@@ -588,23 +619,23 @@ private final class TimelineTxCell: NSTableCellView {
         let badgeW = max(44, statusBadge.intrinsicContentSize.width)
         statusBadge.frame = NSRect(x: w - 10 - badgeW, y: floor((h - 17) / 2), width: badgeW, height: 17)
         let titleW = max(56, statusBadge.frame.minX - 18)
-        titleLbl.frame = NSRect(x: 10, y: floor(h * 0.5), width: titleW, height: 15)
-        subLbl.frame = NSRect(x: 10, y: 3, width: titleW, height: 13)
+        titleLbl.frame = NSRect(x: 10, y: floor(h * 0.52), width: titleW, height: 15)
+        subLbl.frame = NSRect(x: 10, y: 5, width: titleW, height: 13)
         divider.frame = NSRect(x: 10, y: 0, width: max(0, w - 20), height: 0.5)
     }
 
-    func configure(record: TransactionRecord, dateText: String, isLastRow: Bool, theme: ResolvedTheme) {
+    func configure(record: TransactionRecord, dateText: String, isSelected: Bool, isLastRow: Bool, theme: ResolvedTheme) {
         titleLbl.stringValue = record.title
-        titleLbl.textColor = record.status == .rolledBack ? theme.inkTertiary : theme.inkPrimary
+        titleLbl.textColor = record.status == .rolledBack ? (isSelected ? theme.inkSecondary : theme.inkTertiary) : theme.inkPrimary
         subLbl.stringValue = "\(record.origin) · \(dateText)"
-        subLbl.textColor = record.status == .rolledBack ? theme.inkTertiary : theme.inkSecondary
+        subLbl.textColor = isSelected ? theme.inkSecondary : theme.inkTertiary
         let tint: NSColor
         switch record.status {
         case .committed: tint = theme.success
         case .rolledBack: tint = theme.inkSecondary
         case .partial: tint = theme.warning
         }
-        statusBadge.configure(text: record.status.displayName, tint: tint)
+        statusBadge.configure(text: record.status.displayName, tint: tint, opaqueSurface: isSelected)
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
         needsLayout = true
@@ -637,8 +668,8 @@ private final class TimelineOpCell: NSTableCellView {
         kindBadge.frame = NSRect(x: 10, y: floor((h - 17) / 2), width: badgeW, height: 17)
         let textX = kindBadge.frame.maxX + 8
         let textW = max(72, w - textX - 10)
-        titleLbl.frame = NSRect(x: textX, y: floor(h * 0.5), width: textW, height: 15)
-        pathLbl.frame = NSRect(x: textX, y: 3, width: textW, height: 13)
+        titleLbl.frame = NSRect(x: textX, y: floor(h * 0.52), width: textW, height: 15)
+        pathLbl.frame = NSRect(x: textX, y: 5, width: textW, height: 13)
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 10), height: 0.5)
     }
 
@@ -673,7 +704,7 @@ private final class TimelineOpCell: NSTableCellView {
         }
         kindBadge.configure(text: op.kind.displayName, tint: tint)
         titleLbl.textColor = theme.inkPrimary
-        pathLbl.textColor = theme.inkSecondary
+        pathLbl.textColor = theme.inkTertiary
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
         needsLayout = true

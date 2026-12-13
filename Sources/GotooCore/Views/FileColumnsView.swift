@@ -126,6 +126,7 @@ public final class FileColumnsView: NSView {
         scrollView.verticalScrollElasticity = .none
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
         addSubview(scrollView)
 
         emptyView.isHidden = true
@@ -1054,6 +1055,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         scrollView.horizontalScrollElasticity = .none
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
         addSubview(scrollView)
         NotificationCenter.default.addObserver(
             self,
@@ -1105,7 +1107,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         layer?.backgroundColor = theme.canvasBackground.cgColor
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
-        rightHairline.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        rightHairline.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.1 : 0.75)
         table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
         table.reloadData()
         refreshRowHighlights()

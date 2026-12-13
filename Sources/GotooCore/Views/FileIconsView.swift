@@ -140,7 +140,7 @@ public final class FileIconsView: NSView {
         layout.itemSize = NSSize(width: 102, height: 108)
         layout.minimumInteritemSpacing = 10
         layout.minimumLineSpacing = 12
-        layout.sectionInset = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        layout.sectionInset = NSEdgeInsets(top: 16, left: 14, bottom: 14, right: 14)
 
         collection.collectionViewLayout = layout
         collection.dataSource = self
@@ -1003,12 +1003,13 @@ public final class FileIconGridItem: NSCollectionViewItem {
         let theme = AppState.shared.resolvedTheme
         if isDropHighlighted {
             cardView.backgroundColor = theme.accent.withAlphaComponent(0.14)
-            cardView.borderWidth = 1.8
+            cardView.borderWidth = 1.5
             cardView.borderColor = theme.accent
         } else {
+            cardView.cornerRadius = 8
             cardView.backgroundColor = isSelected ? theme.rowSelected : .clear
-            cardView.borderWidth = isSelected ? 1 : 0
-            cardView.borderColor = isSelected ? theme.accent.withAlphaComponent(0.55) : .clear
+            cardView.borderWidth = 0
+            cardView.borderColor = .clear
         }
     }
 

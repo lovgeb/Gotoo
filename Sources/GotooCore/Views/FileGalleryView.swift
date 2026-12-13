@@ -39,6 +39,8 @@ public final class FileGalleryView: NSView {
 
     private let stripScroll = GotooScrollView(frame: .zero)
     private let stripCollection = GalleryFilmstripCollectionView(frame: .zero)
+    private let stripTopHairline = HairlineView(frame: .zero)
+    private let stripTrailingFade = GalleryTrailingFadeView(frame: .zero)
 
     private var entries: [FileEntry] = []
     private var hasLoadedOnce: Bool = false
@@ -96,7 +98,7 @@ public final class FileGalleryView: NSView {
         registerForDraggedTypes([.fileURL])
 
         heroContainer.cornerRadius = DesignTokens.radiusPanel
-        heroContainer.borderWidth = 0.5
+        heroContainer.borderWidth = 0
         heroImageView.imageScaling = .scaleProportionallyUpOrDown
         heroCodeLabel.isEditable = false
         heroCodeLabel.isSelectable = true
@@ -226,6 +228,8 @@ public final class FileGalleryView: NSView {
 
         addSubview(heroContainer)
         addSubview(stripScroll)
+        addSubview(stripTopHairline)
+        addSubview(stripTrailingFade)
         applyTheme()
     }
 
@@ -238,6 +242,9 @@ public final class FileGalleryView: NSView {
         let stripH: CGFloat = 104
         let pad: CGFloat = 14
         stripScroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: stripH)
+        stripTopHairline.frame = NSRect(x: 0, y: stripH, width: bounds.width, height: DesignTokens.strokeHairline)
+        let fadeW: CGFloat = 36
+        stripTrailingFade.frame = NSRect(x: max(0, bounds.width - fadeW), y: 0, width: min(fadeW, bounds.width), height: stripH)
         let heroH = max(120, bounds.height - stripH - pad * 2)
         heroContainer.frame = NSRect(x: pad, y: stripH + pad, width: max(120, bounds.width - pad * 2), height: heroH)
 
@@ -273,8 +280,10 @@ public final class FileGalleryView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor
-        heroContainer.backgroundColor = theme.surfaceBackground
-        heroContainer.borderColor = theme.hairline
+        heroContainer.backgroundColor = theme.canvasBackground
+        heroContainer.borderColor = .clear
+        stripTopHairline.lineColor = theme.hairline
+        stripTrailingFade.baseColor = theme.canvasBackground
         heroTitleLabel.textColor = theme.inkPrimary
         heroMetaLabel.textColor = theme.inkSecondary
         heroCodeLabel.textColor = theme.inkPrimary
@@ -504,7 +513,18 @@ public final class FileGalleryView: NSView {
         activeIndex = index
         guard let entry = entries[safe: index] else { return }
         heroTitleLabel.stringValue = entry.name
-        heroMetaLabel.stringValue = "\(entry.localizedKind) · \(entry.formattedSize) · \(entry.formattedDate)"
+        let sizeOrCountText: String
+        if entry.isDirectory {
+            let options: FileManager.DirectoryEnumerationOptions = AppState.shared.settings.showHiddenFiles ? [] : [.skipsHiddenFiles]
+            if let children = try? FileManager.default.contentsOfDirectory(at: entry.url, includingPropertiesForKeys: nil, options: options) {
+                sizeOrCountText = "\(children.count) 项"
+            } else {
+                sizeOrCountText = entry.formattedSize
+            }
+        } else {
+            sizeOrCountText = entry.formattedSize
+        }
+        heroMetaLabel.stringValue = "\(entry.localizedKind) · \(sizeOrCountText) · \(entry.formattedDate)"
         let targetID = entry.id
         let previewToken = UUID()
         textPreviewToken = previewToken
@@ -843,8 +863,8 @@ public final class GalleryStripItem: NSCollectionViewItem {
             card.borderColor = theme.accent
         } else {
             card.backgroundColor = isSelected ? theme.rowSelected : .clear
-            card.borderWidth = isSelected ? 1.5 : 0
-            card.borderColor = isSelected ? theme.accent : .clear
+            card.borderWidth = isSelected ? 0.75 : 0
+            card.borderColor = isSelected ? theme.accent.withAlphaComponent(0.45) : .clear
         }
     }
 
@@ -868,4 +888,47 @@ public final class GalleryStripItem: NSCollectionViewItem {
 
 private final class FlippedGalleryCodeDocView: NSView {
     override var isFlipped: Bool { true }
+}
+
+@MainActor
+private final class GalleryTrailingFadeView: NSView {
+    private let gradientLayer = CAGradientLayer()
+
+    var baseColor: NSColor = .windowBackgroundColor {
+        didSet { updateGradient() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.zPosition = 50
+        gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        gradientLayer.locations = [0.0, 0.55, 1.0]
+        layer?.addSublayer(gradientLayer)
+        updateGradient()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    private func updateGradient() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradientLayer.colors = [
+            baseColor.withAlphaComponent(0.0).cgColor,
+            baseColor.withAlphaComponent(0.72).cgColor,
+            baseColor.withAlphaComponent(1.0).cgColor,
+        ]
+        CATransaction.commit()
+    }
 }

@@ -248,10 +248,20 @@ public final class SpatialCanvasView: NSView {
                 focusEntry = selectedEntriesList.first ?? entries.first(where: { !$0.isDirectory }) ?? entries.first
             }
             if let focus = focusEntry {
+                selectedEntriesList = [focus]
                 refreshFallbackRelations(for: focus)
+                onSelectionChanged?([focus])
                 onRequestRelations?(focus, currentDirectory)
+            } else {
+                selectedEntriesList = []
+                relationCanvas.update(focus: nil, neighbors: [])
+                onSelectionChanged?([])
             }
+        } else {
+            syncClusterSelections()
+            onSelectionChanged?(selectedEntriesList)
         }
+        updateInfoLabel()
         needsLayout = true
     }
 
@@ -304,6 +314,7 @@ public final class SpatialCanvasView: NSView {
             return (entry, edge)
         }
         relationCanvas.update(focus: focusEntry, neighbors: pairs)
+        updateInfoLabel()
     }
 
     public func selectURLs(_ urls: Set<URL>) {
@@ -384,7 +395,12 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func updateInfoLabel() {
-        infoLabel.stringValue = "\(clusters.count) 个语义簇 · 共 \(entries.count) 项 · 物理路径零修改"
+        switch submode {
+        case .smartClusters:
+            infoLabel.stringValue = "\(clusters.count) 个语义簇 · 共 \(entries.count) 项 · 物理路径零修改"
+        case .relationMap:
+            infoLabel.stringValue = "焦点关联 · 显示 \(relationCanvas.displayedCount) / \(entries.count) 项"
+        }
     }
 
     private func refreshFallbackRelations(for focus: FileEntry) {
@@ -428,6 +444,7 @@ public final class SpatialCanvasView: NSView {
         .prefix(8)
 
         relationCanvas.update(focus: focus, neighbors: Array(candidates))
+        updateInfoLabel()
     }
 
     private func buildInstantClusters(from items: [FileEntry]) -> [SemanticCluster] {
@@ -518,21 +535,20 @@ public final class SpatialCanvasView: NSView {
         let cols = w >= 860 ? 3 : (w >= 540 ? 2 : 1)
         let cardW = floor((w - pad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
 
-        var yCursor = pad
-        var idx = 0
-        while idx < clusterCardViews.count {
-            let rowEnd = min(clusterCardViews.count, idx + cols)
-            let rowSlice = clusterCardViews[idx..<rowEnd]
-            let rowH = rowSlice.map(\.preferredHeight).max() ?? 140
-            for colOffset in 0..<rowSlice.count {
-                let x = pad + CGFloat(colOffset) * (cardW + gap)
-                rowSlice[rowSlice.startIndex + colOffset].frame = NSRect(x: x, y: yCursor, width: cardW, height: rowH)
+        var colYs = Array(repeating: pad, count: cols)
+        for card in clusterCardViews {
+            var bestCol = 0
+            for col in 1..<cols where colYs[col] < colYs[bestCol] {
+                bestCol = col
             }
-            yCursor += rowH + gap
-            idx = rowEnd
+            let cardH = card.preferredHeight
+            let x = pad + CGFloat(bestCol) * (cardW + gap)
+            card.frame = NSRect(x: x, y: colYs[bestCol], width: cardW, height: cardH)
+            colYs[bestCol] += cardH + gap
         }
 
-        let contentH = clusterCardViews.isEmpty ? pad * 2 : (yCursor - gap + pad)
+        let maxColY = colYs.max() ?? pad
+        let contentH = clusterCardViews.isEmpty ? pad * 2 : (maxColY - gap + pad)
         let totalH = max(clusterScroll.bounds.height, contentH)
         clusterDoc.frame = NSRect(x: 0, y: 0, width: w, height: totalH)
         updateClusterBottomFade()
@@ -557,11 +573,11 @@ private final class ClusterCardView: NSView {
     private let countLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
     private let moreLbl = NSTextField(labelWithString: "")
-    private var rowButtons: [(btn: NSButton, entry: FileEntry)] = []
+    private var rowButtons: [(btn: ClusterItemButton, entry: FileEntry)] = []
     private var lastClickedTag: Int = -1
     private var lastClickTimestamp: TimeInterval = 0
     private let stashBtn = GotooPillButton(title: "暂存", style: .neutral)
-    private let materializeBtn = GotooPillButton(title: "物化目录", style: .accent)
+    private let materializeBtn = GotooPillButton(title: "物化目录", style: .neutral)
 
     init(cluster: SemanticCluster, entries: [FileEntry]) {
         self.cluster = cluster
@@ -603,7 +619,7 @@ private final class ClusterCardView: NSView {
         addSubview(subLbl)
 
         for (idx, entry) in entries.prefix(5).enumerated() {
-            let btn = NSButton(title: " " + entry.name, target: self, action: #selector(itemClicked(_:)))
+            let btn = ClusterItemButton(title: " " + entry.name, target: self, action: #selector(itemClicked(_:)))
             btn.isBordered = false
             btn.alignment = .left
             btn.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
@@ -628,6 +644,7 @@ private final class ClusterCardView: NSView {
         stashBtn.target = self
         stashBtn.action = #selector(stashClicked)
 
+        materializeBtn.isToggledOn = false
         materializeBtn.controlSize = .small
         materializeBtn.font = DesignTokens.fontMedium(11)
         materializeBtn.target = self
@@ -641,7 +658,7 @@ private final class ClusterCardView: NSView {
     var preferredHeight: CGFloat {
         let visibleCount = min(5, entries.count)
         let hasOverflow = entries.count > 5
-        return max(136, 70 + CGFloat(visibleCount) * 21 + (hasOverflow ? 18 : 0) + 42)
+        return max(108, 66 + CGFloat(visibleCount) * 21 + (hasOverflow ? 18 : 0) + 38)
     }
 
     override func layout() {
@@ -672,6 +689,7 @@ private final class ClusterCardView: NSView {
         let theme = AppState.shared.resolvedTheme
         for pair in rowButtons {
             let sel = selectedURLs.contains(pair.entry.url)
+            pair.btn.isRowSelected = sel
             pair.btn.contentTintColor = sel ? theme.accent : theme.inkPrimary
         }
     }
@@ -686,7 +704,8 @@ private final class ClusterCardView: NSView {
         subLbl.textColor = theme.inkSecondary
         moreLbl.textColor = theme.inkTertiary
         for pair in rowButtons {
-            pair.btn.contentTintColor = theme.inkPrimary
+            pair.btn.contentTintColor = pair.btn.isRowSelected ? theme.accent : theme.inkPrimary
+            pair.btn.refreshBackgroundColor()
         }
         stashBtn.applyTheme()
         materializeBtn.applyTheme()
@@ -729,6 +748,10 @@ private final class RelationMapCanvasView: NSView {
     private var panOffset: NSPoint = .zero
     private var nodeRects: [(index: Int, entry: FileEntry, rect: NSRect)] = []
 
+    var displayedCount: Int {
+        (focus != nil ? 1 : 0) + neighbors.count
+    }
+
     override var acceptsFirstResponder: Bool { true }
 
     func update(focus: FileEntry?, neighbors: [(FileEntry, RelationEdge)]) {
@@ -743,29 +766,14 @@ private final class RelationMapCanvasView: NSView {
         theme.canvasBackground.setFill()
         bounds.fill()
 
-        // 克制架构点阵背景
-        let step: CGFloat = 24 * zoom
-        if step >= 10 {
-            theme.hairline.scalingAlpha(by: 0.5).setFill()
-            var x = (bounds.midX + panOffset.x).truncatingRemainder(dividingBy: step)
-            while x < bounds.width {
-                var y = (bounds.midY + panOffset.y).truncatingRemainder(dividingBy: step)
-                while y < bounds.height {
-                    NSRect(x: x, y: y, width: 1.5, height: 1.5).fill()
-                    y += step
-                }
-                x += step
-            }
-        }
-
         nodeRects.removeAll()
         guard let focus else { return }
 
         let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
         let nodeScale = min(1.15, max(0.82, zoom))
-        let nodeW: CGFloat = min(136, max(112, bounds.width * 0.19)) * nodeScale
+        let nodeW: CGFloat = min(156, max(124, bounds.width * 0.21)) * nodeScale
         let nodeH: CGFloat = 42 * nodeScale
-        let centerW: CGFloat = min(168, max(136, bounds.width * 0.24))
+        let centerW: CGFloat = min(188, max(150, bounds.width * 0.25))
         let centerRect = NSRect(x: centerPt.x - centerW / 2, y: centerPt.y - 25, width: centerW, height: 50)
 
         let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
@@ -800,6 +808,8 @@ private final class RelationMapCanvasView: NSView {
             path.lineWidth = max(1.0, CGFloat(edge.affinity) * 2.2)
             theme.accent.withAlphaComponent(0.22 + CGFloat(edge.affinity) * 0.35).setStroke()
             path.stroke()
+
+            guard edge.affinity >= 0.35 else { continue }
 
             let dx = pt.x - centerPt.x
             let dy = pt.y - centerPt.y
@@ -837,10 +847,12 @@ private final class RelationMapCanvasView: NSView {
         // 2. 绘制外围关联节点
         for (i, entry, edge, _, rect) in computedPositions {
             let isSel = (selectedIndex == i)
+            let rightPart = entry.isDirectory ? "文件夹" : entry.formattedSize
             drawNodeCard(
                 rect: rect,
+                icon: ThumbnailService.shared.immediateIcon(for: entry, size: 16),
                 title: entry.name,
-                subtitle: "\(Int((edge.affinity * 100).rounded()))% · \(entry.formattedSize)",
+                subtitle: "关联 \(Int((edge.affinity * 100).rounded()))% · \(rightPart)",
                 isFocus: false,
                 isSelected: isSel,
                 theme: theme
@@ -869,8 +881,9 @@ private final class RelationMapCanvasView: NSView {
         // 4. 绘制中心焦点节点
         drawNodeCard(
             rect: centerRect,
+            icon: ThumbnailService.shared.immediateIcon(for: focus, size: 16),
             title: focus.name,
-            subtitle: "焦点核心 · \(focus.localizedKind)",
+            subtitle: "\(focus.localizedKind) · \(focus.formattedSize)",
             isFocus: true,
             isSelected: selectedIndex == -1,
             theme: theme
@@ -878,7 +891,7 @@ private final class RelationMapCanvasView: NSView {
         nodeRects.append((-1, focus, centerRect))
     }
 
-    private func drawNodeCard(rect: NSRect, title: String, subtitle: String, isFocus: Bool, isSelected: Bool, theme: ResolvedTheme) {
+    private func drawNodeCard(rect: NSRect, icon: NSImage?, title: String, subtitle: String, isFocus: Bool, isSelected: Bool, theme: ResolvedTheme) {
         let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
         if isFocus {
             theme.surfaceRaised.setFill()
@@ -889,13 +902,22 @@ private final class RelationMapCanvasView: NSView {
         }
         path.fill()
         if isFocus || isSelected {
-            theme.accent.setStroke()
-            path.lineWidth = isFocus ? 1.8 : 1.4
+            theme.accent.withAlphaComponent(isFocus ? 0.72 : 0.60).setStroke()
+            path.lineWidth = isFocus ? 1.2 : 1.0
         } else {
             (theme.isDark ? theme.strokeStrong.withAlphaComponent(0.75) : theme.hairline).setStroke()
-            path.lineWidth = 1.0
+            path.lineWidth = 0.75
         }
         path.stroke()
+
+        let textLeading: CGFloat
+        if let icon {
+            let iconRect = NSRect(x: rect.minX + 10, y: rect.midY - 8, width: 16, height: 16)
+            icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            textLeading = 32
+        } else {
+            textLeading = 10
+        }
 
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
@@ -906,12 +928,13 @@ private final class RelationMapCanvasView: NSView {
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
             .font: DesignTokens.fontMicro(10),
-            .foregroundColor: isFocus ? theme.accent : theme.inkSecondary,
+            .foregroundColor: theme.inkSecondary,
             .paragraphStyle: para
         ]
-        let tRect = NSRect(x: rect.minX + 10, y: rect.maxY - 22, width: max(20, rect.width - 20), height: 16)
+        let textW = max(20, rect.width - textLeading - 10)
+        let tRect = NSRect(x: rect.minX + textLeading, y: rect.maxY - 22, width: textW, height: 16)
         (title as NSString).draw(with: tRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
-        let sRect = NSRect(x: rect.minX + 10, y: rect.minY + 7, width: max(20, rect.width - 20), height: 14)
+        let sRect = NSRect(x: rect.minX + textLeading, y: rect.minY + 7, width: textW, height: 14)
         (subtitle as NSString).draw(with: sRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
     }
 
@@ -993,4 +1016,64 @@ private final class RelationMapCanvasView: NSView {
 
 private final class FlippedSpatialDocView: NSView {
     override var isFlipped: Bool { true }
+}
+
+@MainActor
+private final class ClusterItemButton: NSButton {
+    var isRowSelected = false {
+        didSet {
+            if isRowSelected != oldValue {
+                refreshBackgroundColor()
+            }
+        }
+    }
+    private var isHovered = false {
+        didSet {
+            if isHovered != oldValue {
+                refreshBackgroundColor()
+            }
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+    }
+
+    func refreshBackgroundColor() {
+        let theme = AppState.shared.resolvedTheme
+        let bg: NSColor
+        if isRowSelected {
+            bg = theme.rowSelected
+        } else if isHovered {
+            bg = theme.controlHover
+        } else {
+            bg = .clear
+        }
+        layer?.backgroundColor = bg.cgColor
+    }
 }

@@ -1332,12 +1332,12 @@ public final class IconToolButton: NSView {
 
         if badgeCount > 0 {
             let badgeText = "\(min(99, badgeCount))" as NSString
-            let bSize: CGFloat = 15
-            let bRect = NSRect(x: bounds.width - bSize, y: bounds.height - bSize, width: bSize, height: bSize)
+            let bSize: CGFloat = 13
+            let bRect = NSRect(x: bounds.width - 14.5, y: bounds.height - 14.5, width: bSize, height: bSize)
             theme.accent.setFill()
             NSBezierPath(ovalIn: bRect).fill()
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: DesignTokens.fontMicro(10),
+                .font: DesignTokens.fontMicro(9),
                 .foregroundColor: theme.accentForeground,
             ]
             let ts = badgeText.size(withAttributes: attrs)

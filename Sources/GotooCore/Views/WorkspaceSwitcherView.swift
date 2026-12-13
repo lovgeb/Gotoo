@@ -148,7 +148,7 @@ public final class WorkspaceSwitcherButton: NSView {
 
     public override var intrinsicContentSize: NSSize {
         let textW = fittingTitleWidth
-        let dotW: CGFloat = isModified ? 9 : 0
+        let dotW: CGFloat = (isNamedWorkspace && isModified) ? 9 : 0
         // 5(left) + 15(icon) + 5 + textW + dotW + 4 + 9(chevron) + 5(right)
         let total = 5 + 15 + 5 + textW + dotW + 4 + 9 + 5
         return NSSize(width: max(68, total), height: 26)
@@ -168,7 +168,7 @@ public final class WorkspaceSwitcherButton: NSView {
         chevronView.frame = NSRect(x: chevronX, y: 0, width: chevronW, height: h)
 
         let titleX = leftPad + iconSize + 5
-        let dotReserve: CGFloat = isModified ? 9 : 0
+        let dotReserve: CGFloat = (isNamedWorkspace && isModified) ? 9 : 0
         let rawTitleW = chevronX - 4 - dotReserve - titleX
         if rawTitleW < 24 {
             titleLabel.isHidden = true
@@ -257,7 +257,7 @@ public final class WorkspaceSwitcherButton: NSView {
             path.fill()
         }
 
-        if isModified {
+        if isNamedWorkspace && isModified {
             let dotSize: CGFloat = 5
             let renderedTextW = min(measuredTitleWidth + 2, titleLabel.frame.width)
             let dotX = min(chevronView.frame.minX - 4 - dotSize, titleLabel.frame.minX + renderedTextW + 3)

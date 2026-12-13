@@ -100,9 +100,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterField.isBordered = false
         quickFilterField.drawsBackground = false
         quickFilterField.focusRingType = .none
-        quickFilterField.cell?.usesSingleLineMode = true
-        quickFilterField.cell?.lineBreakMode = .byTruncatingTail
         quickFilterField.font = DesignTokens.fontSmall(12)
+        quickFilterField.cell?.lineBreakMode = .byTruncatingTail
         quickFilterField.placeholderString = "快速筛选当前目录 (Esc 清除)…"
         quickFilterField.delegate = self
 

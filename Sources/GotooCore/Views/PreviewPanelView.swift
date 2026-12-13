@@ -44,6 +44,8 @@ public final class PreviewPanelView: NSView {
     private let codeLabel = NSTextField(wrappingLabelWithString: "")
 
     private let metaCard = BackgroundView(frame: .zero)
+    private let metaDivider = HairlineView(frame: .zero)
+    private let actionDivider = HairlineView(frame: .zero)
     private let metaStack = FullWidthStackView(frame: .zero)
     private let kindRow = MetaRowView(key: "类型")
     private let tagsRow = MetaRowView(key: "标签")
@@ -58,7 +60,7 @@ public final class PreviewPanelView: NSView {
 
     private let tagBar = NSStackView()
     private var dotButtons: [(button: GotooHoverButton, color: NSColor)] = []
-    private let clearTagBtn = GotooPillButton(title: "清除", style: .ghost, tooltip: "清除标签")
+    private let clearTagBtn = GotooPillButton(title: "清除", style: .neutral, tooltip: "清除标签")
     private let actionBar = NSStackView()
     private let openBtn = GotooPillButton(title: "打开", symbol: "arrow.up.forward.square", style: .neutral, tooltip: "打开 (⌘O)")
     private let qlBtn = GotooPillButton(title: "预览", symbol: "eye", style: .neutral, tooltip: "快速查看 (Space)")
@@ -80,6 +82,7 @@ public final class PreviewPanelView: NSView {
     private var headerWantedVisible = false
     private var dataVisibleMetaRowIDs: Set<ObjectIdentifier> = []
     private var isCompactInspector = false
+    private var suppressVisualPreviewForGallery = false
     private var windowTypographyTier: TypographyTier = .standard
     private var isBottomPanelVisible: Bool = false
     private var inspectorTypographyTier: TypographyTier = .standard
@@ -97,6 +100,8 @@ public final class PreviewPanelView: NSView {
         let minPreviewH: CGFloat
         let visibleRowMask: Int
         let typographyTier: TypographyTier
+        let isEmptySelection: Bool
+        let suppressPreviewForGallery: Bool
     }
 
     public var isCompactInspectorMode: Bool { isCompactInspector }
@@ -174,7 +179,7 @@ public final class PreviewPanelView: NSView {
         subtitleLabel.lineBreakMode = .byTruncatingTail
 
         quickLookContainer.cornerRadius = DesignTokens.radiusPanel
-        quickLookContainer.borderWidth = 0.5
+        quickLookContainer.borderWidth = 0
 
         fallbackImageView.imageScaling = .scaleProportionallyUpOrDown
         fallbackImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -216,7 +221,7 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.addSubview(lazyPreviewBox)
 
         codeCard.cornerRadius = DesignTokens.radiusPanel
-        codeCard.borderWidth = 0.5
+        codeCard.borderWidth = 0
         codeCard.isHidden = true
         codeCard.translatesAutoresizingMaskIntoConstraints = false
         codeHeaderLabel.font = DesignTokens.fontMicro(10)
@@ -226,13 +231,17 @@ public final class PreviewPanelView: NSView {
         codeLabel.isSelectable = true
         codeLabel.font = DesignTokens.fontMonospace(10.5)
         codeLabel.lineBreakMode = .byWordWrapping
+        codeLabel.usesSingleLineMode = false
         codeLabel.translatesAutoresizingMaskIntoConstraints = false
         codeDocView.addSubview(codeLabel)
 
         codeScroll.documentView = codeDocView
         codeScroll.hasVerticalScroller = true
+        codeScroll.hasHorizontalScroller = false
         codeScroll.drawsBackground = false
         codeScroll.borderType = .noBorder
+        codeScroll.automaticallyAdjustsContentInsets = false
+        codeScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
         codeScroll.contentView.postsBoundsChangedNotifications = true
         codeScroll.translatesAutoresizingMaskIntoConstraints = false
         NotificationCenter.default.addObserver(
@@ -305,7 +314,7 @@ public final class PreviewPanelView: NSView {
             codeBottomFade.leadingAnchor.constraint(equalTo: codeScroll.leadingAnchor),
             codeBottomFade.trailingAnchor.constraint(equalTo: codeScroll.trailingAnchor),
             codeBottomFade.bottomAnchor.constraint(equalTo: codeScroll.bottomAnchor),
-            codeBottomFade.heightAnchor.constraint(equalToConstant: 12),
+            codeBottomFade.heightAnchor.constraint(equalToConstant: 22),
 
             codeLabel.topAnchor.constraint(equalTo: codeDocView.topAnchor, constant: 6),
             codeLabel.leadingAnchor.constraint(equalTo: codeDocView.leadingAnchor, constant: 6),
@@ -316,8 +325,8 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
         quickLookContainer.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
-        metaCard.cornerRadius = DesignTokens.radiusPanel
-        metaCard.borderWidth = 0.5
+        metaCard.cornerRadius = 0
+        metaCard.borderWidth = 0
         metaCard.clipsToBounds = true
         metaCard.setContentHuggingPriority(.required, for: .vertical)
         metaCard.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -343,8 +352,8 @@ public final class PreviewPanelView: NSView {
         metaStack.setContentCompressionResistancePriority(.required, for: .vertical)
         metaStack.translatesAutoresizingMaskIntoConstraints = false
         metaCard.addSubview(metaStack)
-        let mTop = metaStack.topAnchor.constraint(equalTo: metaCard.topAnchor, constant: 10)
-        let mBot = metaStack.bottomAnchor.constraint(equalTo: metaCard.bottomAnchor, constant: -10)
+        let mTop = metaStack.topAnchor.constraint(equalTo: metaCard.topAnchor, constant: 6)
+        let mBot = metaStack.bottomAnchor.constraint(equalTo: metaCard.bottomAnchor, constant: -6)
         metaStackTopConstraint = mTop
         metaStackBottomConstraint = mBot
         NSLayoutConstraint.activate([
@@ -422,10 +431,12 @@ public final class PreviewPanelView: NSView {
             eqWidth,
         ])
 
-        for v: NSView in [headerIcon, titleLabel, subtitleLabel, quickLookContainer, metaCard, tagBar, actionBar] {
+        for v: NSView in [headerIcon, titleLabel, subtitleLabel, quickLookContainer, metaDivider, metaCard, tagBar, actionDivider, actionBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             cardContainer.addSubview(v)
         }
+        metaDivider.isHidden = true
+        actionDivider.isHidden = true
 
         let headerIconTop = headerIcon.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 12)
         let headerIconW = headerIcon.widthAnchor.constraint(equalToConstant: 28)
@@ -468,8 +479,16 @@ public final class PreviewPanelView: NSView {
             metaCard.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             metaCard.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
 
+            metaDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            metaDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            metaDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
             tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -12),
+
+            actionDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            actionDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            actionDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             actionBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             actionBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
@@ -521,6 +540,12 @@ public final class PreviewPanelView: NSView {
     public func setBottomPanelVisible(_ visible: Bool) {
         guard isBottomPanelVisible != visible else { return }
         isBottomPanelVisible = visible
+        refreshAdaptiveTypographyAndLayout()
+    }
+
+    public func setSuppressVisualPreviewForGallery(_ suppress: Bool) {
+        guard suppressVisualPreviewForGallery != suppress else { return }
+        suppressVisualPreviewForGallery = suppress
         refreshAdaptiveTypographyAndLayout()
     }
 
@@ -602,13 +627,50 @@ public final class PreviewPanelView: NSView {
 
     private func applyVerticalAdaptiveLayout(availableCardHeight cardH: CGFloat) {
         let scale = DesignTokens.typography(for: inspectorTypographyTier)
+        if currentEntries.isEmpty {
+            for row in prioritizedMetaRows { row.isHidden = true }
+            headerIcon.isHidden = true
+            titleLabel.isHidden = true
+            subtitleLabel.isHidden = true
+            quickLookContainer.isHidden = false
+            quickLookContainer.backgroundColor = .clear
+            metaDivider.isHidden = true
+            metaCard.isHidden = true
+            tagBar.isHidden = true
+            actionDivider.isHidden = true
+            actionBar.isHidden = true
+            let sig = VerticalLayoutSignature(
+                showHeader: false,
+                showPreview: true,
+                showMetaCard: false,
+                showTagBar: false,
+                showActionBar: false,
+                edgePad: 12,
+                gap: 10,
+                metaPadV: 6,
+                metaRowSpacing: 5,
+                minPreviewH: 96,
+                visibleRowMask: 0,
+                typographyTier: inspectorTypographyTier,
+                isEmptySelection: true,
+                suppressPreviewForGallery: suppressVisualPreviewForGallery
+            )
+            applyVerticalSignature(sig)
+            return
+        }
+
+        let useTransparentPreviewCard = (currentEntries.count == 1 && currentEntries[0].isDirectory)
+        quickLookContainer.backgroundColor = useTransparentPreviewCard ? .clear : AppState.shared.resolvedTheme.surfaceBackground
+
         if cardH <= 20 {
             headerIcon.isHidden = !headerWantedVisible
             titleLabel.isHidden = !headerWantedVisible
             subtitleLabel.isHidden = !headerWantedVisible
-            quickLookContainer.isHidden = false
+            quickLookContainer.isHidden = suppressVisualPreviewForGallery
             metaCard.isHidden = false
+            metaDivider.isHidden = suppressVisualPreviewForGallery
             tagBar.isHidden = false
+            actionDivider.isHidden = false
             actionBar.isHidden = false
             var mask = 0
             for (idx, row) in prioritizedMetaRows.enumerated() {
@@ -618,17 +680,19 @@ public final class PreviewPanelView: NSView {
             }
             let sig = VerticalLayoutSignature(
                 showHeader: headerWantedVisible,
-                showPreview: true,
+                showPreview: !suppressVisualPreviewForGallery,
                 showMetaCard: true,
                 showTagBar: true,
                 showActionBar: true,
                 edgePad: 12,
                 gap: 10,
-                metaPadV: 10,
+                metaPadV: 6,
                 metaRowSpacing: 5,
                 minPreviewH: 96,
                 visibleRowMask: mask,
-                typographyTier: inspectorTypographyTier
+                typographyTier: inspectorTypographyTier,
+                isEmptySelection: false,
+                suppressPreviewForGallery: suppressVisualPreviewForGallery
             )
             applyVerticalSignature(sig)
             return
@@ -636,7 +700,7 @@ public final class PreviewPanelView: NSView {
 
         let edgePad: CGFloat = cardH < 240 ? 8 : 12
         let gap: CGFloat = cardH < 260 ? 6 : 10
-        let metaPadV: CGFloat = cardH < 260 ? 7 : 10
+        let metaPadV: CGFloat = cardH < 260 ? 4 : 6
         let metaRowSpacing: CGFloat = cardH < 260 ? 3 : 5
         let rowH: CGFloat = scale.inspectorMetaRowHeightEstimate
 
@@ -665,7 +729,8 @@ public final class PreviewPanelView: NSView {
             let minCoreCount = min(candidates.count, 2)
             let keyCount = min(candidates.count, 3)
 
-            let tagThreshold = (comfortPreviewH + gap)
+            let allowPreview = !suppressVisualPreviewForGallery
+            let tagThreshold = (allowPreview ? (comfortPreviewH + gap) : 0)
                 + (keyCount > 0 ? metaHeight(for: keyCount) + gap : 0)
                 + (tagBarH + gap)
             if rem >= tagThreshold {
@@ -674,16 +739,18 @@ public final class PreviewPanelView: NSView {
             }
 
             let minCoreNeed = (minPreviewH + gap) + (minCoreCount > 0 ? metaHeight(for: minCoreCount) + gap : 0)
-            if rem >= minCoreNeed {
+            if allowPreview && rem >= minCoreNeed {
                 showPreview = true
                 keptCount = minCoreCount
-                for k in (minCoreCount + 1)...candidates.count {
-                    let previewFloor = (k <= keyCount) ? minPreviewH : comfortPreviewH
-                    let needed = (metaHeight(for: k) + gap) + (previewFloor + gap)
-                    if rem >= needed {
-                        keptCount = k
-                    } else {
-                        break
+                if candidates.count > minCoreCount {
+                    for k in (minCoreCount + 1)...candidates.count {
+                        let previewFloor = (k <= keyCount) ? minPreviewH : comfortPreviewH
+                        let needed = (metaHeight(for: k) + gap) + (previewFloor + gap)
+                        if rem >= needed {
+                            keptCount = k
+                        } else {
+                            break
+                        }
                     }
                 }
             } else {
@@ -695,6 +762,11 @@ public final class PreviewPanelView: NSView {
                     }
                 }
             }
+        } else if currentEntries.isEmpty {
+            showActionBar = false
+            showTagBar = false
+            keptCount = 0
+            showPreview = !suppressVisualPreviewForGallery && availableH >= minPreviewH
         } else {
             showActionBar = availableH >= (minPreviewH + gap + actionBarH)
             var rem = availableH - (showActionBar ? (actionBarH + gap) : 0)
@@ -707,10 +779,10 @@ public final class PreviewPanelView: NSView {
                 rem -= (tagBarH + gap)
             }
 
-            showPreview = availableH >= minPreviewH
+            showPreview = !suppressVisualPreviewForGallery && availableH >= minPreviewH
             if showPreview {
                 let minEmptyMetaCount = min(candidates.count, 2)
-                if minEmptyMetaCount >= 2 {
+                if minEmptyMetaCount >= 2 && candidates.count >= minEmptyMetaCount {
                     for k in minEmptyMetaCount...candidates.count {
                         let previewFloor = (k <= 3) ? minPreviewH : comfortPreviewH
                         if rem - (metaHeight(for: k) + gap) >= previewFloor {
@@ -737,7 +809,9 @@ public final class PreviewPanelView: NSView {
         subtitleLabel.isHidden = !showHeader
         quickLookContainer.isHidden = !showPreview
         metaCard.isHidden = !showMetaCard
+        metaDivider.isHidden = !(showPreview && showMetaCard)
         tagBar.isHidden = !showTagBar
+        actionDivider.isHidden = !(showActionBar && (showMetaCard || showTagBar))
         actionBar.isHidden = !showActionBar
 
         let sig = VerticalLayoutSignature(
@@ -752,7 +826,9 @@ public final class PreviewPanelView: NSView {
             metaRowSpacing: metaRowSpacing,
             minPreviewH: minPreviewH,
             visibleRowMask: mask,
-            typographyTier: inspectorTypographyTier
+            typographyTier: inspectorTypographyTier,
+            isEmptySelection: false,
+            suppressPreviewForGallery: suppressVisualPreviewForGallery
         )
         applyVerticalSignature(sig)
     }
@@ -795,7 +871,9 @@ public final class PreviewPanelView: NSView {
 
             var prevBottom: NSLayoutYAxisAnchor = quickLookContainer.bottomAnchor
             if sig.showMetaCard {
-                next.append(metaCard.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
+                let divOffset = max(3, floor(sig.gap / 2))
+                next.append(metaDivider.topAnchor.constraint(equalTo: prevBottom, constant: divOffset))
+                next.append(metaCard.topAnchor.constraint(equalTo: metaDivider.bottomAnchor, constant: divOffset))
                 prevBottom = metaCard.bottomAnchor
             }
             if sig.showTagBar {
@@ -803,7 +881,13 @@ public final class PreviewPanelView: NSView {
                 prevBottom = tagBar.bottomAnchor
             }
             if sig.showActionBar {
-                next.append(actionBar.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
+                if !actionDivider.isHidden {
+                    let divOffset = max(3, floor(sig.gap / 2))
+                    next.append(actionDivider.topAnchor.constraint(equalTo: prevBottom, constant: divOffset))
+                    next.append(actionBar.topAnchor.constraint(equalTo: actionDivider.bottomAnchor, constant: divOffset))
+                } else {
+                    next.append(actionBar.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
+                }
                 prevBottom = actionBar.bottomAnchor
             }
             next.append(prevBottom.constraint(equalTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
@@ -831,14 +915,30 @@ public final class PreviewPanelView: NSView {
             }
 
             if sig.showActionBar {
-                next.append(actionBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
-                if let prev = lastTopBottom {
-                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: prev, constant: sig.gap))
-                } else if hasHeaderOnlyAnchor {
-                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: headerIcon.bottomAnchor, constant: sig.gap))
-                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: subtitleLabel.bottomAnchor, constant: sig.gap))
+                if sig.suppressPreviewForGallery, let prev = lastTopBottom {
+                    let divOffset = max(6, floor(sig.gap * 0.7))
+                    if !actionDivider.isHidden {
+                        next.append(actionDivider.topAnchor.constraint(equalTo: prev, constant: divOffset + 4))
+                        next.append(actionBar.topAnchor.constraint(equalTo: actionDivider.bottomAnchor, constant: divOffset))
+                    } else {
+                        next.append(actionBar.topAnchor.constraint(equalTo: prev, constant: sig.gap + 4))
+                    }
+                    next.append(actionBar.bottomAnchor.constraint(lessThanOrEqualTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
                 } else {
-                    next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: cardContainer.topAnchor, constant: sig.edgePad))
+                    next.append(actionBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
+                    if let prev = lastTopBottom {
+                        if !actionDivider.isHidden {
+                            next.append(actionDivider.topAnchor.constraint(greaterThanOrEqualTo: prev, constant: 4))
+                            next.append(actionBar.topAnchor.constraint(equalTo: actionDivider.bottomAnchor, constant: max(4, floor(sig.gap / 2))))
+                        } else {
+                            next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: prev, constant: sig.gap))
+                        }
+                    } else if hasHeaderOnlyAnchor {
+                        next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: headerIcon.bottomAnchor, constant: sig.gap))
+                        next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: subtitleLabel.bottomAnchor, constant: sig.gap))
+                    } else {
+                        next.append(actionBar.topAnchor.constraint(greaterThanOrEqualTo: cardContainer.topAnchor, constant: sig.edgePad))
+                    }
                 }
             } else if let prev = lastTopBottom {
                 next.append(prev.constraint(lessThanOrEqualTo: cardContainer.bottomAnchor, constant: -sig.edgePad))
@@ -916,10 +1016,12 @@ public final class PreviewPanelView: NSView {
     }
 
     private func syncCodeDocumentSize() {
-        let w = max(140, codeScroll.contentSize.width > 20 ? codeScroll.contentSize.width : (quickLookContainer.bounds.width - 8))
-        codeLabel.preferredMaxLayoutWidth = max(120, w - 12)
+        let scrollW = max(140, codeScroll.contentSize.width > 20 ? codeScroll.contentSize.width : (quickLookContainer.bounds.width - 8))
+        codeLabel.preferredMaxLayoutWidth = max(120, scrollW - 14)
+        codeLabel.sizeToFit()
         let fitting = codeLabel.fittingSize
-        codeDocView.frame = NSRect(x: 0, y: 0, width: w, height: max(codeScroll.contentSize.height, fitting.height + 12))
+        let docH = max(codeScroll.contentSize.height, ceil(fitting.height) + 22)
+        codeDocView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
         updateCodeBottomFade()
     }
 
@@ -941,31 +1043,35 @@ public final class PreviewPanelView: NSView {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
         shadowHost.layer?.shadowColor = NSColor.black.cgColor
-        shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
-        shadowHost.layer?.shadowRadius = 4.5
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)
+        shadowHost.layer?.shadowOpacity = theme.isDark ? 0.16 : 0.035
+        shadowHost.layer?.shadowRadius = 2.5
+        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
 
         cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
-        cardContainer.layer?.borderWidth = 0.75
-        cardContainer.layer?.borderColor = theme.paneBorderOuter.cgColor
+        cardContainer.layer?.borderWidth = DesignTokens.strokeHairline
+        cardContainer.layer?.borderColor = (theme.isDark ? theme.paneBorderOuter : theme.hairline).cgColor
+        cardContainer.innerRimLayer.isHidden = !theme.isDark
         cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
 
         titleLabel.textColor = theme.inkPrimary
         subtitleLabel.textColor = theme.inkSecondary
-        quickLookContainer.backgroundColor = theme.surfaceBackground
-        quickLookContainer.borderColor = theme.hairline
+        let useTransparentPreviewCard = currentEntries.isEmpty || (currentEntries.count == 1 && currentEntries[0].isDirectory)
+        quickLookContainer.backgroundColor = useTransparentPreviewCard ? .clear : theme.surfaceBackground
+        quickLookContainer.borderColor = .clear
         emptyPreviewIcon.contentTintColor = theme.inkTertiary.withAlphaComponent(0.55)
         emptyPreviewLabel.textColor = theme.inkTertiary
         codeCard.backgroundColor = theme.surfaceBackground
-        codeCard.borderColor = theme.hairline
+        codeCard.borderColor = .clear
         codeScroll.applyThemeToScrollers()
         codeBottomFade.baseColor = theme.surfaceBackground
         codeHeaderLabel.textColor = theme.inkTertiary
         codeLabel.textColor = theme.inkPrimary
         lazyCloudIcon.contentTintColor = theme.inkSecondary
         lazyStatusLabel.textColor = theme.inkSecondary
-        metaCard.backgroundColor = theme.surfaceBackground
-        metaCard.borderColor = theme.hairline
+        metaCard.backgroundColor = .clear
+        metaCard.borderColor = .clear
+        metaDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
+        actionDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
         for row in [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow] {
             row.applyTheme()
         }
@@ -996,21 +1102,9 @@ public final class PreviewPanelView: NSView {
             codeCard.isHidden = true
             quickLook?.isHidden = true
             quickLook?.previewItem = nil
-            kindRow.setValue("—")
-            setMetaRow(kindRow, dataVisible: true)
-            setMetaRow(tagsRow, dataVisible: false)
-            sizeRow.setValue("—")
-            setMetaRow(sizeRow, dataVisible: true)
-            setMetaRow(availabilityRow, dataVisible: false)
-            setMetaRow(sizeOnDiskRow, dataVisible: false)
-            setMetaRow(dimsRow, dataVisible: false)
-            setMetaRow(permRow, dataVisible: false)
-            modifiedRow.setValue("—")
-            setMetaRow(modifiedRow, dataVisible: true)
-            createdRow.setValue("—")
-            setMetaRow(createdRow, dataVisible: true)
-            pathRow.setValue("—")
-            setMetaRow(pathRow, dataVisible: true)
+            for row in prioritizedMetaRows {
+                setMetaRow(row, dataVisible: false)
+            }
             refreshAdaptiveVerticalLayout()
             updateTagBarEnabled(false)
             openBtn.isEnabled = false
@@ -1024,6 +1118,9 @@ public final class PreviewPanelView: NSView {
         setHeaderVisible(true)
         emptyPreviewBox.isHidden = true
         updateTagBarEnabled(true)
+
+        let useTransparentPreviewCard = (entries.count == 1 && entries[0].isDirectory)
+        quickLookContainer.backgroundColor = useTransparentPreviewCard ? .clear : AppState.shared.resolvedTheme.surfaceBackground
 
         if entries.count > 1 {
             titleLabel.stringValue = "已选择 \(entries.count) 个项目"

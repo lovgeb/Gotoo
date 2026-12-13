@@ -144,6 +144,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let conflictOverrideBtn = GotooPillButton(title: "强制替换", style: .accent)
     private let conflictCancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private var filteredShortcuts: [ShortcutDescriptor] = ShortcutRegistry.allDescriptors
+    private enum ShortcutDisplayRow {
+        case section(String)
+        case item(descriptor: ShortcutDescriptor, filteredIndex: Int)
+    }
+    private var shortcutDisplayRows: [ShortcutDisplayRow] = []
     private var recordingAction: ShortcutActionID?
     private var pendingConflict: (target: ShortcutActionID, conflict: ShortcutActionID, binding: KeyBinding)?
     private var shortcutMonitor: Any?
@@ -257,6 +262,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         content.addSubview(searchEmptyLabel)
 
         detailCard.useSheetCanvasSurface = true
+        detailCard.showsShadow = false
         detailCard.frame = NSRect(x: sideW, y: 12, width: W - sideW - 12, height: H - 24)
         detailCard.autoresizingMask = [.width, .height]
         detailCard.layoutSubtreeIfNeeded()
@@ -455,9 +461,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             parts.append("AI 就绪")
         }
         if settings.pluginSystem.enabled {
-            parts.append("插件已启用")
+            parts.append("插件开")
         } else {
-            parts.append("插件已停用")
+            parts.append("插件关")
         }
         serviceStatusCard.statusSummaryText = parts.joined(separator: " · ")
         if case .error = ts.state {
@@ -561,7 +567,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         detailContainer.addSubview(bodyScroll)
 
         bodyBottomFade.baseColor = theme.surfaceBackground
-        bodyBottomFade.frame = NSRect(x: 1, y: 10, width: max(0, W - 2), height: 14)
+        bodyBottomFade.frame = NSRect(x: 1, y: 10, width: max(0, W - 2), height: 24)
         bodyBottomFade.autoresizingMask = [.width, .maxYMargin]
         detailContainer.addSubview(bodyBottomFade)
 
@@ -1217,11 +1223,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
 
         let hideSecondsOptions = [3, 5, 10, 0]
-        let hideSecondsTitles = ["3 秒", "5 秒", "10 秒", "不自动隐藏"]
+        let hideSecondsTitles = ["3 秒", "5 秒", "10 秒", "不隐藏"]
         let selectedHideIdx = hideSecondsOptions.firstIndex(of: settings.stashAutoHideSeconds) ?? 1
 
         let expireMinuteOptions = [15, 30, 60, 0]
-        let expireMinuteTitles = ["15 分钟", "30 分钟", "60 分钟", "不自动移出"]
+        let expireMinuteTitles = ["15 分钟", "30 分钟", "60 分钟", "不移出"]
         let selectedExpireIdx = expireMinuteOptions.firstIndex(of: settings.stashAutoExpireMinutes) ?? 1
 
         var autoStashRows: [SettingRow] = [
@@ -1276,9 +1282,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 let shortPath = (stdPath as NSString).abbreviatingWithTildeInPath
                 let displayTitle = isDefaultDownloads ? "\(shortPath)（默认）" : shortPath
                 autoStashRows.append(.customView(height: 36) { [weak self] rowView, rowW, t in
-                    let removeBtn = GotooPillButton(title: "移除", style: .destructive)
+                    let removeBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "移除监控目录")
                     removeBtn.controlSize = .small
-                    removeBtn.frame = NSRect(x: rowW - 14 - 52, y: floor((36 - 22) / 2), width: 52, height: 22)
+                    removeBtn.frame = NSRect(x: rowW - 14 - 24, y: floor((36 - 24) / 2), width: 24, height: 24)
                     removeBtn.identifier = NSUserInterfaceItemIdentifier("autostash:\(stdPath)")
                     removeBtn.target = self
                     removeBtn.action = #selector(self?.deleteManageItemClicked(_:))
@@ -1631,11 +1637,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         for tpl in settings.newFileTemplates {
             let tplID = tpl.id
             let sub = tpl.makeExecutable ? "\(tpl.fileNamePattern) · 自动赋予 +x 权限" : tpl.fileNamePattern
-            tplRows.append(.customView(height: 44) { [weak self] rowView, rowW, t in
+            tplRows.append(.customView(height: 36) { [weak self] rowView, rowW, t in
                 self?.populateManageRow(
                     in: rowView,
                     width: rowW,
-                    height: 44,
+                    height: 36,
                     title: tpl.name,
                     subtitle: sub,
                     swatchHex: nil,
@@ -1678,11 +1684,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var qlRows: [SettingRow] = []
         for item in settings.quickLaunchItems {
             let itemID = item.id
-            qlRows.append(.customView(height: 44) { [weak self] rowView, rowW, t in
+            qlRows.append(.customView(height: 36) { [weak self] rowView, rowW, t in
                 self?.populateManageRow(
                     in: rowView,
                     width: rowW,
-                    height: 44,
+                    height: 36,
                     title: item.name,
                     subtitle: "\(item.kind.rawValue) · \(item.target)",
                     swatchHex: nil,
@@ -2213,7 +2219,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         reindexBtn.target = self
         reindexBtn.action = #selector(rebuildIndexClicked)
 
-        let clearIndexBtn = GotooPillButton(title: "清空索引", style: .destructive)
+        let clearIndexBtn = GotooPillButton(title: "清空索引", style: .neutral, tooltip: "清空本地语义索引数据库")
         clearIndexBtn.controlSize = .small
         clearIndexBtn.target = self
         clearIndexBtn.action = #selector(clearIndexClicked)
@@ -2337,7 +2343,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         y = addSettingGroup([
             .textField(
-                title: "社区注册表 URL (registry.json)",
+                title: "社区注册表 URL",
                 subtitle: "类似 Obsidian / Raycast 开放社区模式，开发者通过 GitHub PR 提交上架，App 内直接搜索安装",
                 field: regField
             ),
@@ -2358,17 +2364,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .info(
                 title: "预览区治愈画布槽 (slot.preview.background)",
                 subtitle: "支持治愈系漫画/插画背景：空态完整展示、昼夜切换、选中文件时自动柔和淡化护眼",
-                valueText: "P1 / P2 规划"
+                valueText: "规划中"
             ),
             .info(
                 title: "预览区 ↔ 右下角灵动伴侣槽 (slot.companion.adaptive)",
                 subtitle: "AI 角色在空态居中陪伴，选中文件时自动位移停靠至窗格右下角（含喝水/起身提醒、待办与角色自定义）",
-                valueText: "P1 / P2 规划"
+                valueText: "规划中"
             ),
             .info(
                 title: "MCP 与命令扩展槽 (slot.mcp.tools)",
                 subtitle: "插件可声明外部 MCP Server 并注册 ⌘K 命令，所有磁盘写动作强制汇入 Ghost-Diff 审批",
-                valueText: "P1 规划"
+                valueText: "规划中"
             ),
             .action(
                 title: "架构与社区贡献规范",
@@ -2597,7 +2603,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         resetShortcutsBtn.target = self
         resetShortcutsBtn.action = #selector(resetAllShortcutsClicked)
         resetShortcutsBtn.applyTheme()
-        resetShortcutsBtn.frame = NSRect(x: width - 126, y: topY - 25, width: 102, height: 24)
+        resetShortcutsBtn.frame = NSRect(x: width - 126, y: topY - 26, width: 102, height: 26)
         resetShortcutsBtn.autoresizingMask = [.minXMargin, .minYMargin]
         container.addSubview(resetShortcutsBtn)
 
@@ -2652,16 +2658,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let tableBottom: CGFloat = 16 + conflictH
         let tableH = max(80, (topY - 36) - tableBottom)
         shortcutsContainer.cornerRadius = 8
-        shortcutsContainer.borderWidth = 0.75
+        shortcutsContainer.borderWidth = DesignTokens.strokeHairline
         shortcutsContainer.backgroundColor = theme.surfaceRaised
         shortcutsContainer.borderColor = theme.isDark
-            ? theme.strokeStrong.withAlphaComponent(0.52)
-            : theme.hairline.scalingAlpha(by: 1.05)
+            ? theme.strokeStrong.withAlphaComponent(0.42)
+            : theme.hairline.scalingAlpha(by: 0.90)
         shortcutsContainer.frame = NSRect(x: 24, y: tableBottom, width: width - 48, height: tableH)
         shortcutsContainer.autoresizingMask = [.width, .height]
         container.addSubview(shortcutsContainer)
 
-        shortcutsScroll.frame = NSRect(x: 1, y: 6, width: max(0, shortcutsContainer.bounds.width - 2), height: max(20, shortcutsContainer.bounds.height - 10))
+        shortcutsScroll.frame = NSRect(x: 0, y: 1, width: shortcutsContainer.bounds.width, height: max(20, shortcutsContainer.bounds.height - 2))
+        shortcutsScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 12, right: 0)
         shortcutsScroll.autoresizingMask = [.width, .height]
         shortcutsScroll.documentView = shortcutsTable
         shortcutsScroll.hasVerticalScroller = true
@@ -2672,7 +2679,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         shortcutsContainer.addSubview(shortcutsScroll)
 
         shortcutsBottomFade.baseColor = theme.surfaceRaised
-        shortcutsBottomFade.frame = NSRect(x: 1, y: 6, width: max(0, shortcutsContainer.bounds.width - 2), height: 12)
+        shortcutsBottomFade.frame = NSRect(x: 1, y: 1, width: max(0, shortcutsContainer.bounds.width - 2), height: 18)
         shortcutsBottomFade.autoresizingMask = [.width, .maxYMargin]
         shortcutsContainer.addSubview(shortcutsBottomFade)
         let contentW = max(200, shortcutsScroll.contentSize.width)
@@ -2708,17 +2715,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         lbl.textColor = theme.inkSecondary
         lbl.frame = NSRect(x: x + 4, y: y, width: width - 8, height: 15)
         doc.addSubview(lbl)
-        return y + 21
+        return y + 18
     }
 
     private func makeGroupBox(x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> FlippedSettingsGroupBoxView {
         let box = FlippedSettingsGroupBoxView(frame: NSRect(x: x, y: y, width: width, height: 40))
         box.cornerRadius = 8
-        box.borderWidth = 0.75
+        box.borderWidth = DesignTokens.strokeHairline
         box.backgroundColor = theme.surfaceRaised
         box.borderColor = theme.isDark
-            ? theme.strokeStrong.withAlphaComponent(0.52)
-            : theme.hairline.scalingAlpha(by: 1.05)
+            ? theme.strokeStrong.withAlphaComponent(0.42)
+            : theme.hairline.scalingAlpha(by: 0.90)
         return box
     }
 
@@ -2743,7 +2750,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             sectionGroupBoxes[secTitle] = groupBox
             currentBuildingSectionTitle = nil
         }
-        return y + curY + 16
+        return y + curY + 11
     }
 
     private func buildSettingRow(_ row: SettingRow, in container: NSView, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> CGFloat {
@@ -2757,7 +2764,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 return w > textW - 2
             }()
             let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = subNeedsWrap ? 68 : (hasSub ? 52 : 38)
+            let rowH: CGFloat = subNeedsWrap ? 72 : (hasSub ? 50 : 38)
             let sw = GotooToggleSwitch(isOn: isOn, onToggle: onChange)
             sw.setAccessibilityLabel(title)
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
@@ -2774,27 +2781,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let naturalSegW = seg.intrinsicContentSize.width
             let hasSub = (subtitle?.isEmpty == false)
 
-            // 宽分段（如 5 项视图 / 6 项并发 / 4 项冲突）拆成三层：标题 -> 说明 -> 全宽分段条
+            // 宽分段（如 5 项视图 / 6 项并发 / 4 项冲突）拆成三层：标题 -> 说明 -> 分段条
             if naturalSegW > width * 0.48 {
-                let rowH: CGFloat = hasSub ? 82 : 66
+                let textW = max(140, width - padX * 2)
+                let subNeedsWrap: Bool = {
+                    guard let subtitle, !subtitle.isEmpty else { return false }
+                    let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
+                    return w > textW - 2
+                }()
+                let rowH: CGFloat = !hasSub ? 64 : (subNeedsWrap ? 98 : 80)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                     let titleLbl = NSTextField(labelWithString: title)
                     titleLbl.font = DesignTokens.fontBody(13)
                     titleLbl.textColor = theme.inkPrimary
-                    titleLbl.frame = NSRect(x: padX, y: 10, width: width - padX * 2, height: 17)
+                    titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: 17)
                     rowView.addSubview(titleLbl)
 
                     if let subtitle, !subtitle.isEmpty {
-                        let subLbl = NSTextField(labelWithString: subtitle)
+                        let subLbl = subNeedsWrap ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
                         subLbl.font = DesignTokens.fontSmall(11)
                         subLbl.textColor = theme.inkTertiary
-                        subLbl.lineBreakMode = .byTruncatingTail
-                        subLbl.frame = NSRect(x: padX, y: 29, width: width - padX * 2, height: 14)
+                        subLbl.lineBreakMode = subNeedsWrap ? .byWordWrapping : .byTruncatingTail
+                        if subNeedsWrap {
+                            subLbl.maximumNumberOfLines = 2
+                            subLbl.cell?.wraps = true
+                            subLbl.preferredMaxLayoutWidth = textW
+                        }
+                        subLbl.frame = NSRect(x: padX, y: 29, width: textW, height: subNeedsWrap ? 34 : 15)
                         rowView.addSubview(subLbl)
                     }
 
-                    let segY: CGFloat = hasSub ? 47 : 31
-                    let segW = max(240, width - padX * 2)
+                    let segY: CGFloat = !hasSub ? 31 : (subNeedsWrap ? 66 : 47)
+                    let segW = min(width - padX * 2, max(naturalSegW + 18, 280))
                     seg.frame = NSRect(x: padX, y: segY, width: segW, height: 26)
                     rowView.addSubview(seg)
                 }
@@ -2829,34 +2847,47 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         case .textField(let title, let subtitle, let field):
             let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = hasSub ? 64 : 44
-            return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                if hasSub {
+            if hasSub {
+                let textW = max(140, width - padX * 2)
+                let subNeedsWrap: Bool = {
+                    guard let subtitle, !subtitle.isEmpty else { return false }
+                    let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
+                    return w > textW - 2
+                }()
+                let rowH: CGFloat = subNeedsWrap ? 104 : 88
+                return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                     let lbl = NSTextField(labelWithString: title)
-                    lbl.font = DesignTokens.fontBody(12.5)
+                    lbl.font = DesignTokens.fontBody(13)
                     lbl.textColor = theme.inkPrimary
-                    lbl.frame = NSRect(x: padX, y: 12, width: 150, height: 17)
+                    lbl.frame = NSRect(x: padX, y: 10, width: textW, height: 17)
                     rowView.addSubview(lbl)
 
-                    field.frame = NSRect(x: 172, y: 7, width: width - 172 - padX, height: 28)
+                    field.frame = NSRect(x: padX, y: 32, width: textW, height: 28)
                     rowView.addSubview(field)
 
                     if let subtitle, !subtitle.isEmpty {
-                        let sub = NSTextField(labelWithString: subtitle)
+                        let sub = subNeedsWrap ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
                         sub.font = DesignTokens.fontSmall(11)
                         sub.textColor = theme.inkTertiary
-                        sub.lineBreakMode = .byTruncatingTail
-                        sub.frame = NSRect(x: padX, y: 41, width: width - padX * 2, height: 15)
+                        sub.lineBreakMode = subNeedsWrap ? .byWordWrapping : .byTruncatingTail
+                        if subNeedsWrap {
+                            sub.maximumNumberOfLines = 2
+                            sub.cell?.wraps = true
+                            sub.preferredMaxLayoutWidth = textW
+                        }
+                        sub.frame = NSRect(x: padX, y: 65, width: textW, height: subNeedsWrap ? 34 : 15)
                         rowView.addSubview(sub)
                     }
-                } else {
-                    let lbl = NSTextField(labelWithString: title)
-                    lbl.font = DesignTokens.fontBody(12.5)
+                }
+            } else {
+                let rowH: CGFloat = 42
+                return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
+                    let lbl = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontBody(12.5))
                     lbl.textColor = theme.inkPrimary
-                    lbl.frame = NSRect(x: padX, y: 13, width: 150, height: 17)
+                    lbl.frame = NSRect(x: padX, y: 0, width: 156, height: rowH)
                     rowView.addSubview(lbl)
 
-                    field.frame = NSRect(x: 172, y: 8, width: width - 172 - padX, height: 28)
+                    field.frame = NSRect(x: 176, y: 7, width: width - 176 - padX, height: 28)
                     rowView.addSubview(field)
                 }
             }
@@ -2880,7 +2911,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 for btn in buttons {
                     let sz = btn.intrinsicContentSize
                     let btnW = max(68, sz.width + 4)
-                    let btnH = max(24, sz.height)
+                    let btnH = max(26, sz.height)
                     rightEdge -= btnW
                     btn.frame = NSRect(x: rightEdge, y: floor((rowH - btnH) / 2), width: btnW, height: btnH)
                     rowView.addSubview(btn)
@@ -2899,13 +2930,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
 
         case .statusAction(let title, let statusLabel, let buttons):
-            let rowH: CGFloat = 54
+            var usedBtnW: CGFloat = 0
+            for btn in buttons {
+                let btnW = max(64, btn.intrinsicContentSize.width + 4)
+                usedBtnW += btnW + 8
+            }
+            let textWApprox = max(100, width - padX * 2 - usedBtnW)
+            let statusText = statusLabel.stringValue
+            let statusW = ceil((statusText as NSString).size(withAttributes: [.font: statusLabel.font ?? DesignTokens.fontSmall(11)]).width)
+            let statusNeedsWrap = !statusText.isEmpty && statusW > textWApprox - 2
+            let rowH: CGFloat = statusNeedsWrap ? 64 : 54
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 var rightEdge = width - padX
                 for btn in buttons {
                     let sz = btn.intrinsicContentSize
                     let btnW = max(64, sz.width + 4)
-                    let btnH = max(24, sz.height)
+                    let btnH = max(26, sz.height)
                     rightEdge -= btnW
                     btn.frame = NSRect(x: rightEdge, y: floor((rowH - btnH) / 2), width: btnW, height: btnH)
                     rowView.addSubview(btn)
@@ -2919,31 +2959,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 titleLbl.frame = NSRect(x: padX, y: 9, width: textW, height: 17)
                 rowView.addSubview(titleLbl)
 
-                statusLabel.frame = NSRect(x: padX, y: 29, width: textW, height: 15)
+                statusLabel.lineBreakMode = statusNeedsWrap ? .byWordWrapping : .byTruncatingTail
+                statusLabel.maximumNumberOfLines = statusNeedsWrap ? 2 : 1
+                statusLabel.frame = NSRect(x: padX, y: 29, width: textW, height: statusNeedsWrap ? 28 : 15)
                 rowView.addSubview(statusLabel)
             }
 
         case .info(let title, let subtitle, let valueText):
+            let valLbl = NSTextField.gotooOpticallyCenteredLabel(
+                valueText,
+                font: DesignTokens.fontSmall(11.5),
+                alignment: .right
+            )
+            valLbl.textColor = theme.inkTertiary
+            let valW = max(36, ceil(valLbl.intrinsicContentSize.width) + 4)
+            let textW = max(120, width - padX * 2 - valW - 14)
+            let subNeedsWrap: Bool = {
+                guard let subtitle, !subtitle.isEmpty else { return false }
+                let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
+                return w > textW - 2
+            }()
             let hasSub = (subtitle?.isEmpty == false)
-            let rowH: CGFloat = hasSub ? 52 : 38
+            let rowH: CGFloat = subNeedsWrap ? 64 : (hasSub ? 52 : 38)
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                let valLbl = NSTextField.gotooOpticallyCenteredLabel(
-                    valueText,
-                    font: DesignTokens.fontMonoDigits(11),
-                    alignment: .center
-                )
-                valLbl.textColor = theme.inkTertiary
-                let valW = max(38, ceil(valLbl.intrinsicContentSize.width) + 14)
-                let pill = BackgroundView(frame: NSRect(x: width - padX - valW, y: round(((rowH - 20) / 2) * 2) / 2, width: valW, height: 20))
-                pill.cornerRadius = 6
-                pill.borderWidth = 0.5
-                pill.backgroundColor = theme.controlBg
-                pill.borderColor = theme.hairline.scalingAlpha(by: 0.7)
-                valLbl.frame = NSRect(x: 0, y: 0, width: valW, height: 20)
-                pill.addSubview(valLbl)
-                rowView.addSubview(pill)
-                let textW = max(120, width - padX * 2 - valW - 10)
-                addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, theme: theme)
+                valLbl.frame = NSRect(x: width - padX - valW, y: 0, width: valW, height: rowH)
+                rowView.addSubview(valLbl)
+                addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, wrapSubtitle: subNeedsWrap, theme: theme)
             }
 
         case .customView(let height, let build):
@@ -2967,12 +3008,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     ) {
         let sw = GotooToggleSwitch(isOn: isOn, onToggle: onToggle)
         sw.setAccessibilityLabel(title)
-        sw.frame = NSRect(x: width - 14 - 52 - 10 - 36, y: floor((height - 20) / 2), width: 36, height: 20)
+        sw.frame = NSRect(x: width - 14 - 24 - 10 - 36, y: floor((height - 20) / 2), width: 36, height: 20)
         rowView.addSubview(sw)
 
-        let delBtn = GotooPillButton(title: "移除", style: .destructive)
+        let delBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "移除")
         delBtn.controlSize = .small
-        delBtn.frame = NSRect(x: width - 14 - 52, y: floor((height - 22) / 2), width: 52, height: 22)
+        delBtn.frame = NSRect(x: width - 14 - 24, y: floor((height - 24) / 2), width: 24, height: 24)
         delBtn.identifier = NSUserInterfaceItemIdentifier(deleteKey)
         delBtn.target = self
         delBtn.action = #selector(deleteManageItemClicked(_:))
@@ -3085,11 +3126,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         theme: ResolvedTheme
     ) {
         if let subtitle, !subtitle.isEmpty {
+            let topY: CGFloat = wrapSubtitle ? 7 : max(1, floor((rowH - 34) / 2))
             let titleLbl = NSTextField(labelWithString: title)
             titleLbl.font = DesignTokens.fontBody(13)
             titleLbl.textColor = theme.inkPrimary
             titleLbl.lineBreakMode = .byTruncatingTail
-            titleLbl.frame = NSRect(x: x, y: 9, width: textW, height: 17)
+            titleLbl.frame = NSRect(x: x, y: topY, width: textW, height: 17)
             rowView.addSubview(titleLbl)
 
             let subLbl = wrapSubtitle ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
@@ -3098,8 +3140,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             subLbl.lineBreakMode = wrapSubtitle ? .byWordWrapping : .byTruncatingTail
             if wrapSubtitle {
                 subLbl.maximumNumberOfLines = 2
+                subLbl.usesSingleLineMode = false
+                subLbl.cell?.wraps = true
+                subLbl.preferredMaxLayoutWidth = textW
             }
-            subLbl.frame = NSRect(x: x, y: 28, width: textW, height: wrapSubtitle ? 30 : 15)
+            subLbl.frame = NSRect(x: x, y: topY + 19, width: textW, height: wrapSubtitle ? 36 : 15)
             rowView.addSubview(subLbl)
         } else {
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
@@ -3125,6 +3170,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 || desc.category.localizedCaseInsensitiveContains(q)
                 || cur.localizedCaseInsensitiveContains(q)
         }
+        var rebuilt: [ShortcutDisplayRow] = []
+        var lastCategory: String?
+        for (idx, desc) in filteredShortcuts.enumerated() {
+            if desc.category != lastCategory {
+                rebuilt.append(.section(desc.category))
+                lastCategory = desc.category
+            }
+            rebuilt.append(.item(descriptor: desc, filteredIndex: idx))
+        }
+        shortcutDisplayRows = rebuilt
         shortcutsTable.reloadData()
         updateShortcutsBottomFade()
     }
@@ -3985,12 +4040,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
 extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView === shortcutsTable ? filteredShortcuts.count : sidebarRows.count
+        tableView === shortcutsTable ? shortcutDisplayRows.count : sidebarRows.count
     }
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         if tableView === shortcutsTable {
-            return 32
+            guard let displayRow = shortcutDisplayRows[safe: row] else { return 32 }
+            switch displayRow {
+            case .section: return 26
+            case .item: return 32
+            }
         }
         guard let item = sidebarRows[safe: row] else { return 32 }
         switch item {
@@ -4002,6 +4061,8 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
 
     public func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         if tableView === shortcutsTable {
+            guard let displayRow = shortcutDisplayRows[safe: row] else { return false }
+            if case .section = displayRow { return false }
             return true
         }
         guard let item = sidebarRows[safe: row] else { return false }
@@ -4013,23 +4074,34 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if tableView === shortcutsTable {
-            guard let desc = filteredShortcuts[safe: row] else { return nil }
-            let cell = Reuse.cell(tableView, ShortcutRowCell.self)
-            let custom = AppState.shared.settings.customShortcuts
-            let binding = ShortcutRegistry.effectiveBinding(for: desc.action, custom: custom)
-            let prevCategory = row > 0 ? filteredShortcuts[row - 1].category : nil
-            cell.configure(
-                descriptor: desc,
-                binding: binding,
-                isRecording: recordingAction == desc.action,
-                isCustomized: ShortcutRegistry.isCustomized(desc.action, custom: custom),
-                showCategory: prevCategory != desc.category,
-                showDivider: row < filteredShortcuts.count - 1,
-                rowIndex: row,
-                target: self,
-                action: #selector(shortcutPillClicked(_:))
-            )
-            return cell
+            guard let displayRow = shortcutDisplayRows[safe: row] else { return nil }
+            switch displayRow {
+            case .section(let title):
+                let cell = Reuse.cell(tableView, ShortcutSectionHeaderCell.self)
+                cell.configure(title: title, isFirstSection: row == 0)
+                return cell
+            case .item(let desc, let filteredIndex):
+                let cell = Reuse.cell(tableView, ShortcutRowCell.self)
+                let custom = AppState.shared.settings.customShortcuts
+                let binding = ShortcutRegistry.effectiveBinding(for: desc.action, custom: custom)
+                let showDivider: Bool
+                if case .item? = shortcutDisplayRows[safe: row + 1] {
+                    showDivider = true
+                } else {
+                    showDivider = false
+                }
+                cell.configure(
+                    descriptor: desc,
+                    binding: binding,
+                    isRecording: recordingAction == desc.action,
+                    isCustomized: ShortcutRegistry.isCustomized(desc.action, custom: custom),
+                    showDivider: showDivider,
+                    rowIndex: filteredIndex,
+                    target: self,
+                    action: #selector(shortcutPillClicked(_:))
+                )
+                return cell
+            }
         }
         guard let item = sidebarRows[safe: row] else { return nil }
         switch item {
@@ -4327,8 +4399,45 @@ private final class PrefsSearchHitCell: NSTableCellView {
 }
 
 @MainActor
+private final class ShortcutSectionHeaderCell: NSTableCellView {
+    private let bgFill = BackgroundView(frame: .zero)
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSection(11.5))
+    private let bottomLine = HairlineView(frame: .zero)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(bgFill)
+        addSubview(titleLabel)
+        addSubview(bottomLine)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        bgFill.frame = bounds
+        titleLabel.frame = NSRect(x: 14, y: 1, width: max(60, w - 28), height: max(18, h - 2))
+        bottomLine.frame = NSRect(x: 12, y: 0, width: max(40, w - 24), height: 0.5)
+    }
+
+    func configure(title: String, isFirstSection: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        bgFill.backgroundColor = theme.isDark
+            ? theme.inkPrimary.withAlphaComponent(0.06)
+            : theme.windowBackground
+        titleLabel.stringValue = title
+        titleLabel.textColor = theme.inkSecondary
+        bottomLine.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 0.95 : 0.65)
+        bottomLine.isHidden = false
+        _ = isFirstSection
+        needsLayout = true
+    }
+}
+
+@MainActor
 private final class ShortcutRowCell: NSTableCellView {
-    private let catLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMicro(10), alignment: .center)
     private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontBody(12.5))
     private let pillBtn = GotooPillButton(title: "", style: .neutral)
     private let dividerLine = HairlineView(frame: .zero)
@@ -4338,7 +4447,7 @@ private final class ShortcutRowCell: NSTableCellView {
         pillBtn.controlSize = .small
         pillBtn.font = DesignTokens.fontMonoDigits(11)
         pillBtn.horizontalPadding = 8
-        for v: NSView in [catLabel, titleLabel, pillBtn, dividerLine] { addSubview(v) }
+        for v: NSView in [titleLabel, pillBtn, dividerLine] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -4347,10 +4456,10 @@ private final class ShortcutRowCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        catLabel.frame = NSRect(x: 8, y: 0, width: 52, height: h)
-        pillBtn.frame = NSRect(x: w - 108, y: round(((h - 22) / 2) * 2) / 2, width: 96, height: 22)
-        titleLabel.frame = NSRect(x: 66, y: 0, width: max(80, w - 182), height: h)
-        dividerLine.frame = NSRect(x: 12, y: 0, width: max(40, w - 24), height: 0.5)
+        let pillW = min(116, max(38, ceil(pillBtn.intrinsicContentSize.width) + 2))
+        pillBtn.frame = NSRect(x: w - 12 - pillW, y: round(((h - 22) / 2) * 2) / 2, width: pillW, height: 22)
+        titleLabel.frame = NSRect(x: 14, y: 0, width: max(80, pillBtn.frame.minX - 24), height: h)
+        dividerLine.frame = NSRect(x: 14, y: 0, width: max(40, w - 28), height: 0.5)
     }
 
     func configure(
@@ -4358,19 +4467,16 @@ private final class ShortcutRowCell: NSTableCellView {
         binding: KeyBinding,
         isRecording: Bool,
         isCustomized: Bool,
-        showCategory: Bool,
         showDivider: Bool,
         rowIndex: Int,
         target: AnyObject?,
         action: Selector
     ) {
         let theme = AppState.shared.resolvedTheme
-        catLabel.stringValue = showCategory ? descriptor.category : ""
-        catLabel.textColor = theme.inkTertiary
         titleLabel.stringValue = descriptor.title
         titleLabel.textColor = theme.inkPrimary
         dividerLine.isHidden = !showDivider
-        dividerLine.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 0.9 : 0.55)
+        dividerLine.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 0.8 : 0.48)
 
         if isRecording {
             pillBtn.style = .accent

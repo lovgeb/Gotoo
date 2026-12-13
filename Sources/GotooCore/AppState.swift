@@ -1659,9 +1659,9 @@ public final class AppState {
                         .replacingOccurrences(of: " MB", with: "")
                     if let total = quota.totalBytes, total > 0 {
                         let totalStr = Self.compactByteFormatter.string(fromByteCount: total)
-                        sub = "\(usedStr)/\(totalStr)"
+                        sub = "已用 \(usedStr)/\(totalStr)"
                     } else {
-                        sub = Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                        sub = "已用 " + Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
                     }
                 } else {
                     sub = acc.provider.rawValue
@@ -1709,7 +1709,7 @@ public final class AppState {
                 let colorHex: String? = locKey.flatMap { locationColorHex(forLocationKey: $0) }
                 let freeText: String?
                 if let avail = vol.availableBytes, avail > 0 {
-                    freeText = Self.compactByteFormatter.string(fromByteCount: avail)
+                    freeText = "可用 " + Self.compactByteFormatter.string(fromByteCount: avail)
                 } else if vol.isReadOnly {
                     freeText = "只读"
                 } else {

@@ -65,11 +65,12 @@ public final class DedupeStudioWindowController: NSWindowController {
     private let emptyStateIcon = NSImageView()
     private let emptyStateTitle = NSTextField(labelWithString: "未发现重复文件")
     private let emptyStateSub = NSTextField(labelWithString: "可调低相似度阈值或开启「子目录」后重新扫描")
+    private let footerDivider = HairlineView(frame: .zero)
     private let scanSpinner = NSProgressIndicator(frame: .zero)
     private let statusLabel = GotooCenteredLabel(string: "")
     private let statusStack = NSStackView()
     private let cancelBtn = GotooPillButton(title: "关闭", style: .neutral)
-    private let sendToDiffBtn = GotooPillButton(title: "预览并移入废纸篓", symbol: "trash", style: .accent)
+    private let sendToDiffBtn = GotooPillButton(title: "预览并移入废纸篓", symbol: "trash", style: .destructivePrimary)
 
     private var dirMaxWidthConstraint: NSLayoutConstraint?
 
@@ -102,7 +103,7 @@ public final class DedupeStudioWindowController: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func formatThresholdTitle(_ val: Int) -> String {
-        isEmbedded ? "\(val)%" : "视觉相似度阈值：\(val)%"
+        isEmbedded ? "相似度 \(val)%" : "相似度阈值：\(val)%"
     }
 
     private func buildUI() {
@@ -189,7 +190,8 @@ public final class DedupeStudioWindowController: NSWindowController {
         scanSpinner.setContentHuggingPriority(.required, for: .horizontal)
 
         statusLabel.font = isEmbedded ? DesignTokens.fontMonoDigits(10.5) : DesignTokens.fontSmall(11)
-        statusLabel.textColor = theme.inkSecondary
+        statusLabel.textColor = theme.inkTertiary
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -331,6 +333,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         rescanBtn.target = self
         rescanBtn.action = #selector(rescanClicked)
 
+        listCard.showsShadow = false
         listCard.contentContainer.addSubview(scrollView)
         listCard.contentContainer.addSubview(emptyStateBox)
         NSLayoutConstraint.activate([
@@ -359,8 +362,10 @@ public final class DedupeStudioWindowController: NSWindowController {
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
 
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+
         for v: NSView in [headerLabel, thresholdLabel, thresholdSlider, recursiveSwitch, recursiveLabel, rescanBtn,
-                          listCard, statusStack, cancelBtn, sendToDiffBtn] {
+                          listCard, footerDivider, statusStack, cancelBtn, sendToDiffBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rootView.addSubview(v)
         }
@@ -389,13 +394,18 @@ public final class DedupeStudioWindowController: NSWindowController {
             listCard.topAnchor.constraint(equalTo: thresholdLabel.bottomAnchor, constant: 10),
             listCard.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
             listCard.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            listCard.bottomAnchor.constraint(equalTo: sendToDiffBtn.topAnchor, constant: -12),
+            listCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+
+            footerDivider.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: sendToDiffBtn.topAnchor, constant: -12),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             statusStack.centerYAnchor.constraint(equalTo: sendToDiffBtn.centerYAnchor),
             statusStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
             statusStack.trailingAnchor.constraint(lessThanOrEqualTo: cancelBtn.leadingAnchor, constant: -10),
 
-            sendToDiffBtn.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -12),
+            sendToDiffBtn.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -14),
             sendToDiffBtn.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
             cancelBtn.centerYAnchor.constraint(equalTo: sendToDiffBtn.centerYAnchor),
             cancelBtn.trailingAnchor.constraint(equalTo: sendToDiffBtn.leadingAnchor, constant: -8),
@@ -452,7 +462,8 @@ public final class DedupeStudioWindowController: NSWindowController {
         thresholdSlider.trackFillColor = theme.accent
         thresholdSlider.needsDisplay = true
         recursiveLabel.textColor = theme.inkPrimary
-        statusLabel.textColor = theme.inkSecondary
+        statusLabel.textColor = theme.inkTertiary
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         emptyStateIcon.contentTintColor = theme.inkTertiary
         emptyStateTitle.textColor = theme.inkSecondary
         emptyStateSub.textColor = theme.inkTertiary
@@ -675,7 +686,7 @@ private final class DedupeHeaderCell: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        titleLbl.font = DesignTokens.fontSection(11)
+        titleLbl.font = DesignTokens.fontMedium(11.5)
         addSubview(titleLbl)
     }
 
@@ -688,7 +699,7 @@ private final class DedupeHeaderCell: NSTableCellView {
 
     func configure(group: DuplicateGroup, theme: ResolvedTheme) {
         titleLbl.stringValue = "\(group.kind.rawValue) · \(group.title)"
-        titleLbl.textColor = theme.accent
+        titleLbl.textColor = theme.inkPrimary
         needsLayout = true
     }
 }
@@ -757,15 +768,17 @@ private final class DedupeItemCell: NSTableCellView {
         if item.selectedForTrash {
             let attr = NSAttributedString(string: name, attributes: [
                 .font: DesignTokens.fontBody(12),
-                .foregroundColor: theme.inkSecondary,
+                .foregroundColor: theme.inkTertiary,
                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
             ])
             nameLbl.attributedStringValue = attr
+            nameLbl.alphaValue = 1.0
         } else {
             nameLbl.attributedStringValue = NSAttributedString(string: name, attributes: [
                 .font: DesignTokens.fontBody(12),
                 .foregroundColor: theme.inkPrimary,
             ])
+            nameLbl.alphaValue = 1.0
         }
 
         let sizeStr = item.sizeBytes < 1000
@@ -773,7 +786,7 @@ private final class DedupeItemCell: NSTableCellView {
             : ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""
         metaLbl.stringValue = "\(sizeStr)\(dims) · \(url.deletingLastPathComponent().lastPathComponent)/"
-        metaLbl.textColor = theme.inkSecondary
+        metaLbl.textColor = theme.inkTertiary
 
         if item.isRecommendedKeeper {
             badge.configure(text: "建议保留", tint: theme.success)

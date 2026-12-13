@@ -52,14 +52,14 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private let emptyLabel = NSTextField(labelWithString: "未找到匹配的结果")
     private let footerDivider = HairlineView(frame: .zero)
     private let footerHintLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "↑↓ 选择  ·  ⏎ 执行  ·  > 输入 AI 整理意图  ·  Esc 关闭",
+        "↑↓ 选择  ·  ↵ 执行  ·  > AI 整理  ·  Esc 关闭",
         font: DesignTokens.fontMicro(10.5),
         alignment: .center
     )
 
     public init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 434),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -118,7 +118,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+        scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 12, right: 0)
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
             self,
@@ -154,13 +154,13 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         searchField.frame = NSRect(x: 40, y: h - 39, width: max(100, w - 56), height: 26)
         divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
         scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
-        bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 14)
+        bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 18)
         let contentW = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : w
         table.tableColumns.first?.width = contentW
         table.frame = NSRect(x: 0, y: 0, width: contentW, height: max(table.frame.height, scrollView.contentSize.height))
         emptyLabel.frame = NSRect(x: 20, y: 30 + max(0, h - 80) / 2, width: w - 40, height: 20)
         footerDivider.frame = NSRect(x: 0, y: 28, width: w, height: 0.5)
-        footerHintLabel.frame = NSRect(x: 14, y: 0, width: max(60, w - 28), height: 28)
+        footerHintLabel.frame = NSRect(x: 14, y: -1, width: max(60, w - 28), height: 29)
         updateBottomFadeVisibility()
     }
 
@@ -177,7 +177,7 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             bottomFade.isHidden = true
             return
         }
-        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY + 6
+        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY + 12
         let visibleMaxY = scrollView.contentView.bounds.maxY
         bottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
@@ -790,17 +790,20 @@ private final class PaletteCellView: NSTableCellView {
             styled.isTemplate = true
             iconView.image = styled
         }
-        iconView.contentTintColor = theme.accent
+        iconView.contentTintColor = isSelected ? theme.accent : theme.inkSecondary
         titleLabel.stringValue = command.title
         titleLabel.textColor = theme.inkPrimary
         subLabel.stringValue = command.subtitle
-        subLabel.textColor = theme.inkTertiary
+        subLabel.textColor = isSelected ? theme.inkSecondary : theme.inkTertiary
         badge.text = command.shortcut
         badge.isHighlighted = isSelected
         needsLayout = true
     }
 
     func setHighlighted(_ highlighted: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        iconView.contentTintColor = highlighted ? theme.accent : theme.inkSecondary
+        subLabel.textColor = highlighted ? theme.inkSecondary : theme.inkTertiary
         badge.isHighlighted = highlighted
     }
 }

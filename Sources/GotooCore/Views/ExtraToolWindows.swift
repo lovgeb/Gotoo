@@ -106,13 +106,14 @@ public final class FileInfoWindowController: NSWindowController {
         nameField.stringValue = entry.name
         nameField.font = DesignTokens.fontTitle(14.5)
         nameField.isEditable = !entry.isRemote
+        nameField.showsBorderOnlyWhenFocused = true
         nameField.onSubmit = { [weak self] _ in self?.commitRename() }
         nameField.frame = NSRect(x: 78, y: y + 21, width: W - 98, height: 27)
         content.addSubview(nameField)
 
         subtitleLabel.stringValue = "\(entry.localizedKind) · \(entry.formattedSize)"
         subtitleLabel.font = DesignTokens.fontSmall(11.5)
-        subtitleLabel.textColor = theme.inkSecondary
+        subtitleLabel.textColor = theme.inkTertiary
         subtitleLabel.frame = NSRect(x: 78, y: y + 2, width: W - 98, height: 16)
         content.addSubview(subtitleLabel)
 
@@ -120,6 +121,7 @@ public final class FileInfoWindowController: NSWindowController {
         let extraRows = (entry.isImage ? 1 : 0) + (resolvedOriginalURL != nil ? 1 : 0)
         let infoCardH: CGFloat = 102 + CGFloat(extraRows) * 28
         y -= (infoCardH + 14)
+        infoCard.showsShadow = false
         infoCard.frame = NSRect(x: 16, y: y, width: W - 32, height: infoCardH)
         content.addSubview(infoCard)
 
@@ -174,8 +176,9 @@ public final class FileInfoWindowController: NSWindowController {
         infoCard.contentContainer.addSubview(copyPathBtn)
 
         // 下半部元数据卡片（标签 + 访达备注 + POSIX 权限，紧凑贴合内边距）
-        let metaCardBottom: CGFloat = 54
+        let metaCardBottom: CGFloat = 58
         let metaCardTop = y - 12
+        metaCard.showsShadow = false
         metaCard.frame = NSRect(x: 16, y: metaCardBottom, width: W - 32, height: metaCardTop - metaCardBottom)
         content.addSubview(metaCard)
 
@@ -212,7 +215,7 @@ public final class FileInfoWindowController: NSWindowController {
 
         // Finder 备注区
         y -= 64
-        let cmtTitle = NSTextField(labelWithString: "访达备注 (Finder Comment)")
+        let cmtTitle = NSTextField(labelWithString: "访达备注")
         cmtTitle.font = DesignTokens.fontSmall(11.5)
         cmtTitle.textColor = theme.inkSecondary
         cmtTitle.frame = NSRect(x: 28, y: y + 34, width: W - 136, height: 16)
@@ -252,7 +255,7 @@ public final class FileInfoWindowController: NSWindowController {
         let currentMode = FileService.readPOSIXPermissions(for: entry.url) ?? 0o644
         permCodeLabel.stringValue = FileService.formatPOSIXPermissions(currentMode)
         permCodeLabel.font = DesignTokens.fontMonoDigits(11.5)
-        permCodeLabel.textColor = theme.accent
+        permCodeLabel.textColor = theme.inkSecondary
         permCodeLabel.frame = NSRect(x: 104, y: y + 92, width: 180, height: 16)
         content.addSubview(permCodeLabel)
 
@@ -271,7 +274,7 @@ public final class FileInfoWindowController: NSWindowController {
             let rowY = y + CGFloat(2 - rIdx) * 28 + 6
             let rl = NSTextField(labelWithString: role.0)
             rl.font = DesignTokens.fontSmall(11.5)
-            rl.textColor = theme.inkPrimary
+            rl.textColor = theme.inkSecondary
             rl.frame = NSRect(x: 32, y: rowY + 3, width: 64, height: 16)
             content.addSubview(rl)
 
@@ -304,9 +307,13 @@ public final class FileInfoWindowController: NSWindowController {
         lockedCheck.frame = NSRect(x: 28, y: y - 34, width: W - 56, height: 22)
         content.addSubview(lockedCheck)
 
+        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(footerDivider)
+
         // 底部操作条
         statusHintLabel.font = DesignTokens.fontSmall(11)
-        statusHintLabel.textColor = theme.inkSecondary
+        statusHintLabel.textColor = theme.inkTertiary
         statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 220, height: 16)
         content.addSubview(statusHintLabel)
 
@@ -317,7 +324,7 @@ public final class FileInfoWindowController: NSWindowController {
         hashBtn.frame = NSRect(x: W - 202, y: 14, width: 96, height: 28)
         content.addSubview(hashBtn)
 
-        let closeBtn = GotooPillButton(title: "关闭", style: .accent)
+        let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
         closeBtn.target = self
         closeBtn.action = #selector(closeWin)
         closeBtn.keyEquivalent = "\r"
@@ -410,8 +417,10 @@ public final class FileInfoWindowController: NSWindowController {
         let kindSummary = kindSet.count == 1 ? (kindSet.first ?? "项目") : "\(kindSet.count) 种类型"
         addMultiRow("种类", dimsValLabel, rowY: rowY, text: kindSummary)
 
-        let metaCardH: CGFloat = 94
-        y -= (metaCardH + 14)
+        let metaCardH: CGFloat = 90
+        y -= (metaCardH + 12)
+        infoCard.showsShadow = false
+        metaCard.showsShadow = false
         metaCard.frame = NSRect(x: 16, y: y, width: W - 32, height: metaCardH)
         content.addSubview(metaCard)
 
@@ -456,12 +465,16 @@ public final class FileInfoWindowController: NSWindowController {
         lockedCheck.frame = NSRect(x: 28, y: y + 14, width: W - 56, height: 22)
         content.addSubview(lockedCheck)
 
+        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(footerDivider)
+
         statusHintLabel.font = DesignTokens.fontSmall(11)
-        statusHintLabel.textColor = theme.inkSecondary
+        statusHintLabel.textColor = theme.inkTertiary
         statusHintLabel.frame = NSRect(x: 18, y: 18, width: W - 126, height: 16)
         content.addSubview(statusHintLabel)
 
-        let closeBtn = GotooPillButton(title: "关闭", style: .accent)
+        let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
         closeBtn.target = self
         closeBtn.action = #selector(closeWin)
         closeBtn.keyEquivalent = "\r"
@@ -861,6 +874,7 @@ public final class ConvertImageWindowController: NSWindowController {
         summaryLabel.frame = NSRect(x: 20, y: 260, width: W - 40, height: 18)
         content.addSubview(summaryLabel)
 
+        formCard.showsShadow = false
         formCard.frame = NSRect(x: 16, y: 58, width: W - 32, height: 190)
         content.addSubview(formCard)
 
@@ -880,6 +894,10 @@ public final class ConvertImageWindowController: NSWindowController {
         content.addSubview(formatPopUp)
 
         addLabel(qualityTitleLabel, y: 170)
+        qualitySlider.cell = ConvertSliderCell()
+        qualitySlider.minValue = 10
+        qualitySlider.maxValue = 100
+        qualitySlider.doubleValue = 88
         qualitySlider.trackFillColor = theme.accent
         qualitySlider.target = self
         qualitySlider.action = #selector(sliderChanged)
@@ -903,7 +921,8 @@ public final class ConvertImageWindowController: NSWindowController {
         resizeSwitch.frame = NSRect(x: 108, y: 131, width: 34, height: 19)
         resizeSwitch.onToggle = { [weak self] on in
             self?.maxDimField.isEnabled = on
-            self?.maxDimLbl.textColor = on ? AppState.shared.resolvedTheme.inkPrimary : AppState.shared.resolvedTheme.inkTertiary
+            let theme = AppState.shared.resolvedTheme
+            self?.maxDimLbl.textColor = on ? theme.inkPrimary : theme.inkTertiary
         }
         content.addSubview(resizeSwitch)
 
@@ -925,8 +944,12 @@ public final class ConvertImageWindowController: NSWindowController {
         note.frame = NSRect(x: 28, y: 74, width: W - 56, height: 32)
         content.addSubview(note)
 
+        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        content.addSubview(footerDivider)
+
         progressText.font = DesignTokens.fontSmall(11.5)
-        progressText.textColor = theme.inkSecondary
+        progressText.textColor = theme.inkTertiary
         progressText.frame = NSRect(x: 18, y: 20, width: W - 210, height: 16)
         content.addSubview(progressText)
 
@@ -950,7 +973,8 @@ public final class ConvertImageWindowController: NSWindowController {
         let fmt = selectedFormat
         let enabled = fmt.supportsQuality
         qualitySlider.isEnabled = enabled
-        qualitySlider.trackFillColor = enabled ? theme.accent : theme.hairline
+        qualitySlider.alphaValue = 1.0
+        qualitySlider.needsDisplay = true
         qualityTitleLabel.textColor = enabled ? theme.inkSecondary : theme.inkTertiary
         qualityValueLabel.isHidden = !enabled
         qualityHintLabel.isHidden = enabled
@@ -998,6 +1022,60 @@ public final class ConvertImageWindowController: NSWindowController {
                 self.onFinished?(okCount, failures)
                 self.window?.close()
             }
+        }
+    }
+}
+
+@MainActor
+private final class ConvertSliderCell: NSSliderCell {
+    override func drawBar(inside rect: NSRect, flipped: Bool) {
+        let theme = AppState.shared.resolvedTheme
+        let barRect = NSRect(x: rect.minX, y: rect.midY - 2, width: rect.width, height: 4)
+        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: 2, yRadius: 2)
+        let trackColor: NSColor
+        if !isEnabled {
+            trackColor = theme.isDark ? theme.inkPrimary.withAlphaComponent(0.18) : NSColor(white: 0, alpha: 0.14)
+        } else {
+            trackColor = theme.isDark ? theme.inkPrimary.withAlphaComponent(0.22) : NSColor(white: 0, alpha: 0.16)
+        }
+        trackColor.setFill()
+        trackPath.fill()
+
+        let denom = max(1e-6, maxValue - minValue)
+        let fraction = max(0, min(1, CGFloat((doubleValue - minValue) / denom)))
+        if fraction > 0.01 {
+            let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: max(4, barRect.width * fraction), height: 4)
+            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 2, yRadius: 2)
+            let fillColor = isEnabled
+                ? theme.accent
+                : (theme.isDark ? theme.inkTertiary.withAlphaComponent(0.35) : NSColor(white: 0, alpha: 0.22))
+            fillColor.setFill()
+            fillPath.fill()
+        }
+    }
+
+    override func drawKnob(_ knobRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let side = min(knobRect.width, knobRect.height) - 3
+        let circle = NSRect(
+            x: knobRect.midX - side / 2,
+            y: knobRect.midY - side / 2,
+            width: side,
+            height: side
+        )
+        let path = NSBezierPath(ovalIn: circle)
+        if !isEnabled {
+            (theme.isDark ? theme.surfaceRaised : NSColor(white: 0.94, alpha: 1)).setFill()
+            path.fill()
+            (theme.isDark ? theme.inkPrimary.withAlphaComponent(0.32) : NSColor(white: 0, alpha: 0.28)).setStroke()
+            path.lineWidth = 1.0
+            path.stroke()
+        } else {
+            (theme.isDark ? theme.inkPrimary : NSColor.white).setFill()
+            path.fill()
+            (theme.isDark ? theme.inkPrimary.withAlphaComponent(0.35) : NSColor(white: 0, alpha: 0.22)).setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
         }
     }
 }

@@ -2948,4 +2948,157 @@ struct ComprehensiveOptimizationTests {
             #expect(unhealthySpan.maxX > unhealthySpan.minX && unhealthySpan.maxY > unhealthySpan.minY)
         }
     }
+
+    @MainActor
+    @Test("GotooCapsuleTextField focused before layout stays optically centered at Retina 2x")
+    func focusedCapsuleTextFieldBeforeLayoutRetina2xOpticalCentering() throws {
+        let state = AppState.shared
+        let orig = state.settings
+        defer { state.replaceSettings(orig) }
+        state.applyTheme(preset: .classic, appearance: .light)
+        let customUI = SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue"
+        state.applyUIFontFamily(customUI)
+
+        func makeExact2xRep(for view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint, threshold: Int = 24) throws -> (minY: Double, maxY: Double, midY: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xLo = max(0, Int(floor(xMinPt * 2)))
+            let xHi = min(rep.pixelsWide - 1, Int(ceil(xMaxPt * 2)))
+            let yLo = max(0, Int(floor(yMinPt * 2)))
+            let yHi = min(rep.pixelsHigh - 1, Int(ceil(yMaxPt * 2)))
+            var loY = Int.max
+            var hiY = Int.min
+            for x in xLo...xHi {
+                for y in yLo...yHi {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > threshold && data[off + 3] > 50 {
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+            }
+            #expect(loY <= hiY)
+            return (Double(loY), Double(hiY), Double(loY + hiY) / 2.0)
+        }
+
+        // Baseline unfocused placeholder & text
+        let baseHost = BackgroundView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
+        baseHost.backgroundColor = .white
+        let baseField = GotooCapsuleTextField(frame: NSRect(x: 16, y: 16, width: 288, height: 28))
+        baseField.font = DesignTokens.fontSmall(12)
+        baseField.placeholderString = "Hg测试输入"
+        baseHost.addSubview(baseField)
+        let baseWin = NSWindow(contentRect: baseHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        baseWin.appearance = AppState.shared.resolvedTheme.appearance
+        baseWin.contentView = baseHost
+        baseHost.layoutSubtreeIfNeeded()
+
+        let basePhRep = try makeExact2xRep(for: baseField)
+        let basePhSpan = try span2x(in: basePhRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 18)
+
+        baseField.stringValue = "Hg测试输入"
+        baseHost.layoutSubtreeIfNeeded()
+        let baseTxtRep = try makeExact2xRep(for: baseField)
+        let baseTxtSpan = try span2x(in: baseTxtRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 40)
+
+        // Focus AFTER frame sizing & layout (normal interaction baseline)
+        let afterHost = BackgroundView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
+        afterHost.backgroundColor = .white
+        let afterField = GotooCapsuleTextField(frame: NSRect(x: 16, y: 16, width: 288, height: 28))
+        afterField.font = DesignTokens.fontSmall(12)
+        afterField.stringValue = "Hg测试输入"
+        afterHost.addSubview(afterField)
+        let afterWin = NSWindow(contentRect: afterHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        afterWin.appearance = AppState.shared.resolvedTheme.appearance
+        afterWin.contentView = afterHost
+        afterHost.layoutSubtreeIfNeeded()
+        afterWin.makeFirstResponder(afterField.textField)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        if let ed = afterField.textField.currentEditor() as? NSTextView {
+            ed.selectedRange = NSRange(location: ed.string.count, length: 0)
+        }
+        afterHost.layoutSubtreeIfNeeded()
+        let afterRep = try makeExact2xRep(for: afterField)
+        let afterSpan = try span2x(in: afterRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 40)
+
+        // Focus BEFORE frame sizing & layout (reproduces auto-focus P0 top-hug regression)
+        let phHost = BackgroundView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
+        phHost.backgroundColor = .white
+        let phField = GotooCapsuleTextField(frame: .zero)
+        phField.font = DesignTokens.fontSmall(12)
+        phField.placeholderString = "Hg测试输入"
+        phHost.addSubview(phField)
+        let phWin = NSWindow(contentRect: phHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        phWin.appearance = AppState.shared.resolvedTheme.appearance
+        phWin.contentView = phHost
+        phWin.makeFirstResponder(phField.textField)
+        phField.frame = NSRect(x: 16, y: 16, width: 288, height: 28)
+        phHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        phHost.layoutSubtreeIfNeeded()
+        let focusedPhRep = try makeExact2xRep(for: phField)
+        let focusedPhSpan = try span2x(in: focusedPhRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 18)
+        #expect(abs(focusedPhSpan.midY - basePhSpan.midY) <= 1.0, "Focused empty placeholder midY=\(focusedPhSpan.midY) vs baseline=\(basePhSpan.midY) | afterSpan=\(afterSpan.midY)")
+
+        // Prepopulated text focused/selected BEFORE layout
+        let txtHost = BackgroundView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
+        txtHost.backgroundColor = .white
+        let txtField = GotooCapsuleTextField(frame: .zero)
+        txtField.font = DesignTokens.fontSmall(12)
+        txtField.stringValue = "Hg测试输入"
+        txtHost.addSubview(txtField)
+        let txtWin = NSWindow(contentRect: txtHost.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        txtWin.appearance = AppState.shared.resolvedTheme.appearance
+        txtWin.contentView = txtHost
+        txtWin.makeFirstResponder(txtField.textField)
+        txtField.frame = NSRect(x: 16, y: 16, width: 288, height: 28)
+        txtHost.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        txtHost.layoutSubtreeIfNeeded()
+        if let editor = txtField.textField.currentEditor() as? NSTextView,
+           let clip = editor.superview as? NSClipView {
+            #expect(clip.frame.origin.y > 0.5, "Field editor clipView hugged top edge: y=\(clip.frame.origin.y)")
+        }
+        let focusedSelRep = try makeExact2xRep(for: txtField)
+        let focusedSelSpan = try span2x(in: focusedSelRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 35)
+        #expect(abs(focusedSelSpan.midY - baseTxtSpan.midY) <= 2.0, "Focused selected text midY=\(focusedSelSpan.midY) drifted from baseline=\(baseTxtSpan.midY)")
+
+        if let editor = txtField.textField.currentEditor() as? NSTextView {
+            editor.selectedRange = NSRange(location: editor.string.count, length: 0)
+            txtHost.layoutSubtreeIfNeeded()
+            let focusedGlyphRep = try makeExact2xRep(for: txtField)
+            let focusedGlyphSpan = try span2x(in: focusedGlyphRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 40)
+            #expect(abs(focusedGlyphSpan.midY - baseTxtSpan.midY) <= 1.0, "Focused live glyph midY=\(focusedGlyphSpan.midY) vs baseline=\(baseTxtSpan.midY) | afterSpan=\(afterSpan.midY)")
+        }
+    }
 }

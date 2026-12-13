@@ -20,8 +20,8 @@ public final class FolderBriefBarView: NSView {
         font: DesignTokens.fontSmall(11.5),
         lineBreakMode: .byTruncatingTail
     )
-    private let organizeBtn = GotooPillButton(title: "AI 整理", style: .neutral)
-    private let dedupeBtn = GotooPillButton(title: "去重", style: .neutral)
+    private let organizeBtn = GotooPillButton(title: "AI 整理", style: .ghost)
+    private let dedupeBtn = GotooPillButton(title: "去重", style: .ghost)
     private let closeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "收起")
     private let bottomHairline = HairlineView(frame: .zero)
     public private(set) var typographyTier: TypographyTier = .standard
@@ -105,8 +105,8 @@ public final class FolderBriefBarView: NSView {
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        layer?.backgroundColor = theme.surfaceBackground.cgColor
-        iconView.tintColor = theme.accent
+        layer?.backgroundColor = theme.canvasBackground.cgColor
+        iconView.tintColor = theme.inkSecondary
         summaryLabel.textColor = theme.inkSecondary
         closeBtn.needsDisplay = true
         organizeBtn.needsDisplay = true

@@ -44,9 +44,11 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
 
     private let tableView = NSTableView(frame: .zero)
+    private let footerDivider = HairlineView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "选择左右目录并扫描差异")
     private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
     private let deselectAllBtn = GotooPillButton(title: "全不选", style: .neutral)
+    private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
     private let executeBtn = GotooPillButton(title: "执行同步", symbol: "arrow.triangle.2.circlepath", style: .accent)
 
     public init(leftURL: URL, rightURL: URL) {
@@ -202,6 +204,8 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         rescanBtn.target = self
         rescanBtn.action = #selector(rescanClicked)
 
+        headerCard.showsShadow = false
+        listCard.showsShadow = false
         let hc = headerCard.contentContainer
         for v: NSView in [
             chooseLeftBtn, leftPathLabel, swapBtn, chooseRightBtn, rightPathLabel,
@@ -214,6 +218,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         NSLayoutConstraint.activate([
             chooseLeftBtn.topAnchor.constraint(equalTo: hc.topAnchor, constant: 12),
             chooseLeftBtn.leadingAnchor.constraint(equalTo: hc.leadingAnchor, constant: 14),
+            chooseLeftBtn.heightAnchor.constraint(equalToConstant: 26),
 
             leftPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             leftPathLabel.leadingAnchor.constraint(equalTo: chooseLeftBtn.trailingAnchor, constant: 8),
@@ -221,9 +226,11 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
 
             swapBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             swapBtn.centerXAnchor.constraint(equalTo: hc.centerXAnchor),
+            swapBtn.heightAnchor.constraint(equalToConstant: 26),
 
             chooseRightBtn.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             chooseRightBtn.leadingAnchor.constraint(equalTo: swapBtn.trailingAnchor, constant: 10),
+            chooseRightBtn.heightAnchor.constraint(equalToConstant: 26),
 
             rightPathLabel.centerYAnchor.constraint(equalTo: chooseLeftBtn.centerYAnchor),
             rightPathLabel.leadingAnchor.constraint(equalTo: chooseRightBtn.trailingAnchor, constant: 8),
@@ -283,7 +290,9 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         ])
 
         summaryLabel.font = DesignTokens.fontSmall(11.5)
-        summaryLabel.textColor = theme.inkSecondary
+        summaryLabel.textColor = theme.inkTertiary
+
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
 
         selectAllBtn.controlSize = .small
         selectAllBtn.target = self
@@ -293,10 +302,14 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         deselectAllBtn.target = self
         deselectAllBtn.action = #selector(deselectAllClicked)
 
+        closeBtn.keyEquivalent = "\u{1B}"
+        closeBtn.target = self
+        closeBtn.action = #selector(closeWin)
+
         executeBtn.target = self
         executeBtn.action = #selector(executeClicked)
 
-        for v: NSView in [headerCard, summaryLabel, selectAllBtn, deselectAllBtn, listCard, executeBtn] {
+        for v: NSView in [headerCard, summaryLabel, selectAllBtn, deselectAllBtn, listCard, footerDivider, closeBtn, executeBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -319,17 +332,26 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             listCard.topAnchor.constraint(equalTo: deselectAllBtn.bottomAnchor, constant: 8),
             listCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             listCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            listCard.bottomAnchor.constraint(equalTo: executeBtn.topAnchor, constant: -12),
+            listCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+
+            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: executeBtn.topAnchor, constant: -12),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             executeBtn.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             executeBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            closeBtn.centerYAnchor.constraint(equalTo: executeBtn.centerYAnchor),
+            closeBtn.trailingAnchor.constraint(equalTo: executeBtn.leadingAnchor, constant: -8),
         ])
     }
 
+    @objc private func closeWin() { window?.close() }
+
     private func updatePathLabels() {
-        leftPathLabel.stringValue = leftURL.path
+        leftPathLabel.stringValue = leftURL.lastPathComponent
         leftPathLabel.toolTip = leftURL.path
-        rightPathLabel.stringValue = rightURL.path
+        rightPathLabel.stringValue = rightURL.lastPathComponent
         rightPathLabel.toolTip = rightURL.path
     }
 
@@ -459,10 +481,10 @@ extension FolderSyncWindowController: NSTableViewDataSource, NSTableViewDelegate
 
 @MainActor
 private final class FolderSyncRowCell: NSTableCellView {
-    private let toggle = GotooToggleSwitch(isOn: true)
+    private let toggle = GotooCheckBox(title: "", isChecked: true)
     private let pathLabel = NSTextField(labelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
-    private let statusBadge = StatusPillLabel(frame: .zero)
+    private let statusBadge = GotooStatusBadge(frame: .zero)
     private let actionPop = GotooPopUpButton(frame: .zero)
     private let divider = HairlineView(frame: .zero)
 
@@ -491,13 +513,15 @@ private final class FolderSyncRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        toggle.frame = NSRect(x: 10, y: 13, width: 34, height: 19)
-        actionPop.frame = NSRect(x: w - 154, y: 10, width: 144, height: 26)
-        statusBadge.frame = NSRect(x: w - 236, y: 14, width: 72, height: 18)
-        let textW = max(80, w - 294)
-        pathLabel.frame = NSRect(x: 52, y: 24, width: textW, height: 16)
-        metaLabel.frame = NSRect(x: 52, y: 5, width: textW, height: 14)
-        divider.frame = NSRect(x: 52, y: 0, width: max(0, w - 62), height: 0.5)
+        toggle.frame = NSRect(x: 14, y: 14, width: 18, height: 18)
+        actionPop.frame = NSRect(x: w - 154, y: 10, width: 142, height: 26)
+        let badgeW = max(60, statusBadge.intrinsicContentSize.width)
+        statusBadge.frame = NSRect(x: actionPop.frame.minX - 8 - badgeW, y: 14, width: badgeW, height: 18)
+        let textX: CGFloat = 42
+        let textW = max(80, statusBadge.frame.minX - textX - 10)
+        pathLabel.frame = NSRect(x: textX, y: 24, width: textW, height: 16)
+        metaLabel.frame = NSRect(x: textX, y: 5, width: textW, height: 14)
+        divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
     private static func formatByteCount(_ bytes: Int64?) -> String {
@@ -517,14 +541,14 @@ private final class FolderSyncRowCell: NSTableCellView {
         self.onActionChanged = onSelectAction
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
-        toggle.isOn = item.isIncluded
+        toggle.isChecked = item.isIncluded
         pathLabel.stringValue = item.relativePath
         pathLabel.textColor = item.isIncluded ? theme.inkPrimary : theme.inkTertiary
 
         let lTxt = Self.formatByteCount(item.leftSize)
         let rTxt = Self.formatByteCount(item.rightSize)
         metaLabel.stringValue = "左：\(lTxt)  ·  右：\(rTxt)"
-        metaLabel.textColor = theme.inkSecondary
+        metaLabel.textColor = theme.inkTertiary
 
         let badgeColor: NSColor
         switch item.status {
@@ -538,32 +562,5 @@ private final class FolderSyncRowCell: NSTableCellView {
         let idx = FolderSyncAction.allCases.firstIndex(of: item.action) ?? 0
         actionPop.setItems(FolderSyncAction.allCases.map(\.rawValue), selectedIndex: idx)
         needsLayout = true
-    }
-}
-
-@MainActor
-private final class StatusPillLabel: NSView {
-    private var text = ""
-    private var tint: NSColor = .systemBlue
-
-    func configure(text: String, tint: NSColor) {
-        self.text = text
-        self.tint = tint
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5)
-        tint.withAlphaComponent(0.14).setFill()
-        path.fill()
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: DesignTokens.fontMicro(10),
-            .foregroundColor: tint,
-        ]
-        let sz = (text as NSString).size(withAttributes: attrs)
-        (text as NSString).draw(
-            at: NSPoint(x: floor((bounds.width - sz.width) / 2), y: floor((bounds.height - sz.height) / 2)),
-            withAttributes: attrs
-        )
     }
 }

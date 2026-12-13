@@ -27,10 +27,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded && pendingCard.superview == nil }
 
     private let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
-    private let scanNowBtn = GotooPillButton(title: "立即扫描规则", symbol: "magnifyingglass", style: .neutral)
-    private let scanNowIconBtn = IconToolButton(symbol: "magnifyingglass", tooltip: "立即按已启用的 AST 规则扫描监听目录")
+    private let scanNowBtn = GotooPillButton(title: "立即扫描规则", symbol: "arrow.clockwise", style: .neutral)
+    private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的 AST 规则扫描监听目录")
     private let dismissAllIconBtn = IconToolButton(symbol: "trash", tooltip: "清空待审建议（不会删除原文件）")
     private let inlineStatusLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontSmall(10.5), alignment: .right)
+    private let footerDivider = HairlineView(frame: .zero)
     private let statusLabel = NSTextField(labelWithString: "")
 
     // Tab 0: Pending Inbox
@@ -344,16 +345,19 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         scanNowBtn.action = #selector(scanAllNow)
 
         statusLabel.font = DesignTokens.fontSmall(11)
-        statusLabel.textColor = theme.inkSecondary
+        statusLabel.textColor = theme.inkTertiary
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for v: NSView in [tabSeg, scanNowBtn, pendingContainer, rulesContainer, statusLabel] {
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+
+        for v: NSView in [tabSeg, scanNowBtn, pendingContainer, rulesContainer, footerDivider, statusLabel] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rootView.addSubview(v)
         }
 
         // Pending tab
+        pendingCard.showsShadow = false
         configureTable(pendingTable, identifier: "pending", rowHeight: 46)
         let pendingScroll = makeEdgeScroll(for: pendingTable)
         pendingCard.contentContainer.addSubview(pendingScroll)
@@ -385,8 +389,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             pendingCard.topAnchor.constraint(equalTo: pendingContainer.topAnchor),
             pendingCard.leadingAnchor.constraint(equalTo: pendingContainer.leadingAnchor),
             pendingCard.trailingAnchor.constraint(equalTo: pendingContainer.trailingAnchor),
-            pendingCard.bottomAnchor.constraint(equalTo: approveAllBtn.topAnchor, constant: -10),
-            approveAllBtn.bottomAnchor.constraint(equalTo: pendingContainer.bottomAnchor),
+            pendingCard.bottomAnchor.constraint(equalTo: approveAllBtn.topAnchor, constant: -24),
+            approveAllBtn.bottomAnchor.constraint(equalTo: pendingContainer.bottomAnchor, constant: -2),
             approveAllBtn.trailingAnchor.constraint(equalTo: pendingContainer.trailingAnchor),
             dismissAllBtn.centerYAnchor.constraint(equalTo: approveAllBtn.centerYAnchor),
             dismissAllBtn.trailingAnchor.constraint(equalTo: approveAllBtn.leadingAnchor, constant: -8),
@@ -407,6 +411,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         astPreviewLbl.textColor = theme.inkTertiary
         astPreviewLbl.lineBreakMode = .byTruncatingTail
 
+        rulesCard.showsShadow = false
         configureTable(rulesTable, identifier: "rule", rowHeight: 52)
         let rulesScroll = makeEdgeScroll(for: rulesTable)
         rulesCard.contentContainer.addSubview(rulesScroll)
@@ -442,8 +447,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             execModePop.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
             execModePop.trailingAnchor.constraint(equalTo: addRuleBtn.leadingAnchor, constant: -8),
             execModePop.widthAnchor.constraint(equalToConstant: 145),
-            execModePop.heightAnchor.constraint(equalToConstant: 26),
+            execModePop.heightAnchor.constraint(equalToConstant: 28),
             addRuleBtn.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
+            addRuleBtn.heightAnchor.constraint(equalToConstant: 28),
             addRuleBtn.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
             astPreviewLbl.topAnchor.constraint(equalTo: promptField.bottomAnchor, constant: 6),
             astPreviewLbl.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
@@ -473,7 +479,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             rulesContainer.topAnchor.constraint(equalTo: tabSeg.bottomAnchor, constant: 10),
             rulesContainer.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
             rulesContainer.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            rulesContainer.bottomAnchor.constraint(equalTo: approveAllBtn.topAnchor, constant: -8),
+            rulesContainer.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+            footerDivider.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: approveAllBtn.topAnchor, constant: -12),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
             statusLabel.centerYAnchor.constraint(equalTo: approveAllBtn.centerYAnchor),
             statusLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
         ])
@@ -591,8 +601,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             window.backgroundColor = theme.windowBackground
         }
         rootView.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
-        statusLabel.textColor = theme.inkSecondary
+        statusLabel.textColor = theme.inkTertiary
         inlineStatusLabel.textColor = theme.inkTertiary
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         astPreviewLbl.textColor = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
             ? theme.inkTertiary
             : theme.accent
@@ -869,9 +880,9 @@ private final class InboxPendingCell: NSTableCellView {
         titleLbl.stringValue = item.matchedURL.lastPathComponent
         titleLbl.textColor = theme.inkPrimary
         subLbl.stringValue = "规则「\(item.ruleName)」· \(item.proposedPlan.summary)"
-        subLbl.textColor = theme.inkSecondary
+        subLbl.textColor = theme.inkTertiary
         divider.isHidden = isLastRow
-        divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
         reviewBtn.tag = row
         reviewBtn.target = target
         reviewBtn.action = approveAction
@@ -885,7 +896,7 @@ private final class InboxRuleCell: NSTableCellView {
     private let titleLbl = NSTextField(labelWithString: "")
     private let modeBadge = GotooStatusBadge(frame: .zero)
     private let astLbl = NSTextField(labelWithString: "")
-    private let deleteBtn = GotooPillButton(title: "删除", style: .destructive)
+    private let deleteBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "删除规则")
     private let divider = HairlineView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
@@ -905,8 +916,8 @@ private final class InboxRuleCell: NSTableCellView {
         let w = bounds.width
         let h = bounds.height
         toggle.frame = NSRect(x: 12, y: floor((h - 19) / 2), width: 34, height: 19)
-        deleteBtn.frame = NSRect(x: w - 66, y: floor((h - 22) / 2), width: 54, height: 22)
-        titleLbl.frame = NSRect(x: 54, y: floor(h * 0.5), width: max(80, w - 128), height: 15)
+        deleteBtn.frame = NSRect(x: w - 36, y: floor((h - 24) / 2), width: 24, height: 24)
+        titleLbl.frame = NSRect(x: 54, y: floor(h * 0.5), width: max(80, w - 98), height: 15)
         let badgeW = max(54, modeBadge.intrinsicContentSize.width)
         modeBadge.frame = NSRect(x: 54, y: 3, width: badgeW, height: 16)
         let astX = modeBadge.frame.maxX + 6
@@ -935,10 +946,10 @@ private final class InboxRuleCell: NSTableCellView {
         let modeTint = (rule.executionMode == .reviewFirst) ? theme.warning : theme.accent
         modeBadge.configure(text: rule.executionMode.rawValue, tint: modeTint)
         astLbl.stringValue = astSummary.replacingOccurrences(of: " · →", with: " →")
-        astLbl.textColor = theme.inkSecondary
+        astLbl.textColor = theme.inkTertiary
 
         divider.isHidden = isLastRow
-        divider.lineColor = theme.hairline.scalingAlpha(by: 0.55)
+        divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
 
         deleteBtn.tag = row
         deleteBtn.target = target
