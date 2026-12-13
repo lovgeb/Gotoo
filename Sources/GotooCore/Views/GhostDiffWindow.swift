@@ -16,7 +16,8 @@ public enum AIPlanExecutor {
         journal: TransactionJournal?,
         settings: AISettings = AISettings()
     ) -> ExecutionReport {
-        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings)
+        let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: settings)
+        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings, allowedRoots: allowedRoots)
         let approvedOps = safePlan.operations.filter(\.isApproved)
         guard !approvedOps.isEmpty else {
             return ExecutionReport(transactionID: nil, succeededCount: 0, skippedCount: safePlan.operations.count, errors: [])
@@ -46,6 +47,10 @@ public enum AIPlanExecutor {
 
             case .move, .rename:
                 guard let src = op.sourceURL, let dst = op.destinationURL else { continue }
+                if op.kind == .rename && !PrivacyGuard.hasSameParentDirectory(src, dst) {
+                    errors.append("重命名不允许跨目录：\(src.lastPathComponent)")
+                    continue
+                }
                 guard fm.fileExists(atPath: src.path) else { continue }
                 if fm.fileExists(atPath: dst.path) && src.path.lowercased() != dst.path.lowercased() {
                     errors.append("目标已存在：\(dst.lastPathComponent)")
@@ -568,8 +573,12 @@ private final class GhostDiffRowCell: NSTableCellView {
 
     private static func shortenPath(_ path: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) {
-            return "~" + String(path.dropFirst(home.count))
+        if path == home {
+            return "~"
+        }
+        let homePrefix = home.hasSuffix("/") ? home : home + "/"
+        if path.hasPrefix(homePrefix) {
+            return "~/" + String(path.dropFirst(homePrefix.count))
         }
         return path
     }
@@ -634,6 +643,7 @@ private final class GhostDiffRowCell: NSTableCellView {
 
         let srcName = op.sourceURL?.lastPathComponent ?? ""
         let dstName = op.destinationURL?.lastPathComponent ?? ""
+        let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
         let shortDest = op.destinationURL.map { Self.shortenPath($0.path) } ?? ""
         let shortParent = op.destinationURL.map { Self.shortenPath($0.deletingLastPathComponent().path) } ?? ""
         let conflictPrefix = op.hasConflict ? "⚠ 同名冲突 · " : ""
@@ -646,27 +656,26 @@ private final class GhostDiffRowCell: NSTableCellView {
         case .move:
             pathLabel.stringValue = srcName
             rationaleLabel.stringValue = "\(conflictPrefix)移至 \(shortParent)"
-            let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
             toolTip = "\(shortSrc) → \(shortDest)"
         case .rename:
             pathLabel.stringValue = "\(srcName)  →  \(dstName)"
-            rationaleLabel.stringValue = "\(conflictPrefix)\(op.rationale)"
-            toolTip = "\(srcName) → \(shortDest)"
+            let parentSummary = shortParent.isEmpty ? "" : "\(shortParent) · "
+            rationaleLabel.stringValue = "\(conflictPrefix)\(parentSummary)\(op.rationale)"
+            toolTip = "\(shortSrc) → \(shortDest)"
         case .moveToTrash:
             pathLabel.stringValue = srcName
-            rationaleLabel.stringValue = "移入废纸篓 · \(op.rationale)"
-            toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
+            rationaleLabel.stringValue = "移入废纸篓 · \(shortSrc) · \(op.rationale)"
+            toolTip = shortSrc
         case .updateFinderTags:
             let payload = op.commentOrTags.joined(separator: "、")
             pathLabel.stringValue = payload.isEmpty ? "「\(srcName)」更新标签" : "「\(srcName)」添加标签：\(payload)"
-            let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
             rationaleLabel.stringValue = "\(shortSrc) · \(op.rationale)"
             toolTip = shortSrc
         case .updateFinderComment:
             pathLabel.stringValue = srcName
             let payload = op.commentOrTags.joined(separator: ", ")
-            rationaleLabel.stringValue = payload.isEmpty ? op.rationale : "\(payload) · \(op.rationale)"
-            toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
+            rationaleLabel.stringValue = payload.isEmpty ? "\(shortSrc) · \(op.rationale)" : "\(shortSrc) · \(payload) · \(op.rationale)"
+            toolTip = shortSrc
         }
 
         let conflictTone = theme.warning.blendedToEnsureContrast(

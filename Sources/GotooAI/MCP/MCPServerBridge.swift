@@ -277,7 +277,12 @@ public final class MCPServerBridge: @unchecked Sendable {
             let scopeURL = dirStr.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             let rawHits = await indexStore.search(query: query, scopeDirectory: scopeURL, limit: limit)
             let hits = rawHits.filter { hit in
-                let ignore = PrivacyGuard.loadGotooIgnore(around: hit.url.deletingLastPathComponent())
+                let std = hit.url.standardizedFileURL
+                let res = hit.url.resolvingSymlinksInPath().standardizedFileURL
+                var ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
+                if res.path != std.path {
+                    ignore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: res.deletingLastPathComponent()))
+                }
                 return !PrivacyGuard.isSensitive(url: hit.url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
             }
             let payload: [[String: Any]] = hits.map {
@@ -313,30 +318,13 @@ public final class MCPServerBridge: @unchecked Sendable {
             return encodeToolText(id: id, text: "operations 不能为空", isError: true)
         }
 
-        let snap = loadWorkspaceSnapshot()
-        let allowedRoots: [String] = {
-            var raw: [String] = []
-            if !snap.activeDirectory.isEmpty { raw.append(snap.activeDirectory) }
-            raw.append(contentsOf: snap.openDirectories.filter { !$0.isEmpty })
-            raw.append(contentsOf: settings.indexedRoots.filter { !$0.isEmpty })
-            var normalized: [String] = []
-            var seen = Set<String>()
-            for path in raw {
-                let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-                if !resolved.isEmpty, seen.insert(resolved).inserted {
-                    normalized.append(resolved)
-                }
-            }
-            return normalized
-        }()
-
-        func isPathWithinAllowedWorkspace(_ url: URL) -> Bool {
-            guard !allowedRoots.isEmpty else { return true }
-            let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-            return allowedRoots.contains { root in
-                let prefix = root.hasSuffix("/") ? root : root + "/"
-                return resolved == root || resolved.hasPrefix(prefix)
-            }
+        let allowedRootURLs = PrivacyGuard.allowedRootURLs(from: settings)
+        guard !allowedRootURLs.isEmpty else {
+            return encodeToolText(
+                id: id,
+                text: "安全策略拒绝：未配置任何允许的索引根目录（indexedRoots 为空）",
+                isError: true
+            )
         }
 
         func isProtectedByPrivacyOrIgnore(_ url: URL) -> Bool {
@@ -362,8 +350,12 @@ public final class MCPServerBridge: @unchecked Sendable {
                     isError: true
                 )
             }
-            let src = (item["source_path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-            let dst = (item["destination_path"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            let src = (item["source_path"] as? String).flatMap {
+                $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
+            }
+            let dst = (item["destination_path"] as? String).flatMap {
+                $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)
+            }
 
             if let src, isProtectedByPrivacyOrIgnore(src) {
                 rejectedSensitive += 1
@@ -373,11 +365,11 @@ public final class MCPServerBridge: @unchecked Sendable {
                 rejectedSensitive += 1
                 continue
             }
-            if let src, !isPathWithinAllowedWorkspace(src) {
+            if let src, !PrivacyGuard.isWithinAllowedRoots(src, allowedRoots: allowedRootURLs) {
                 rejectedOutOfScope += 1
                 continue
             }
-            if let dst, !isPathWithinAllowedWorkspace(dst) {
+            if let dst, !PrivacyGuard.isWithinAllowedRoots(dst, allowedRoots: allowedRootURLs) {
                 rejectedOutOfScope += 1
                 continue
             }
@@ -406,7 +398,8 @@ public final class MCPServerBridge: @unchecked Sendable {
                 isCloudSuggestion: false,
                 operations: ops
             ),
-            settings: settings
+            settings: settings,
+            allowedRoots: allowedRootURLs
         )
 
         guard !plan.operations.isEmpty else {

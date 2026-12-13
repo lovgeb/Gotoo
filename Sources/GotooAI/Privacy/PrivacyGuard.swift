@@ -11,7 +11,8 @@ public enum PrivacyGuard {
     ]
 
     public static let sensitiveDirectoryNames: Set<String> = [
-        ".ssh", ".gnupg", ".aws", ".kube", ".docker", "keychains"
+        ".ssh", ".gnupg", ".aws", ".kube", ".docker", "keychains",
+        "launchagents", "launchdaemons", "startupitems", "application scripts"
     ]
 
     public static let sensitiveExtensions: Set<String> = [
@@ -21,8 +22,85 @@ public enum PrivacyGuard {
     public static let sensitiveFileNames: Set<String> = [
         ".env", ".env.local", ".env.production", ".env.development",
         ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa",
-        "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml"
+        "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml",
+        ".zshrc", ".zshenv", ".zprofile", ".zlogin",
+        ".bashrc", ".bash_profile", ".bash_login", ".profile", ".gitconfig"
     ]
+
+    public static var protectedSupportDirectoryURLs: [URL] {
+        var urls: [URL] = []
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            urls.append(appSupport.appendingPathComponent("Gotoo", isDirectory: true))
+        }
+        urls.append(
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Gotoo", isDirectory: true)
+        )
+        return urls
+    }
+
+    private static func isPath(_ candidateLower: String, withinDirectory rootLower: String) -> Bool {
+        let prefix = rootLower.hasSuffix("/") ? rootLower : rootLower + "/"
+        return candidateLower == rootLower || candidateLower.hasPrefix(prefix)
+    }
+
+    private static func isProtectedSupportPath(_ url: URL) -> Bool {
+        let candidateLower = url.path.lowercased()
+        for dir in protectedSupportDirectoryURLs {
+            let stdDir = dir.standardizedFileURL.path.lowercased()
+            let resDir = dir.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            if isPath(candidateLower, withinDirectory: stdDir) || isPath(candidateLower, withinDirectory: resDir) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func allowedRootURLs(from settings: AISettings) -> [URL] {
+        settings.indexedRoots
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+    }
+
+    public static func enforcedAllowedRoots(for plan: AIActionPlan, settings: AISettings) -> [URL]? {
+        if case .mcpAgent = plan.origin {
+            return allowedRootURLs(from: settings)
+        }
+        return nil
+    }
+
+    public static func isWithinAllowedRoots(_ url: URL, allowedRoots: [URL]) -> Bool {
+        guard url.isFileURL else { return false }
+        let normalizedRoots: [(std: String, res: String)] = allowedRoots.compactMap { root in
+            guard root.isFileURL else { return nil }
+            let std = root.standardizedFileURL.path.lowercased()
+            let res = root.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            guard !std.isEmpty, !res.isEmpty else { return nil }
+            return (std: std, res: res)
+        }
+        guard !normalizedRoots.isEmpty else { return false }
+
+        let stdPath = url.standardizedFileURL.path.lowercased()
+        let resPath = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+
+        let stdAllowed = normalizedRoots.contains { root in
+            isPath(stdPath, withinDirectory: root.std) || isPath(stdPath, withinDirectory: root.res)
+        }
+        let resAllowed = normalizedRoots.contains { root in
+            isPath(resPath, withinDirectory: root.res)
+        }
+        return stdAllowed && resAllowed
+    }
+
+    public static func hasSameParentDirectory(_ sourceURL: URL, _ destinationURL: URL) -> Bool {
+        let stdSrcParent = sourceURL.standardizedFileURL.deletingLastPathComponent()
+        let stdDstParent = destinationURL.standardizedFileURL.deletingLastPathComponent()
+        let stdSame = stdSrcParent.path.lowercased() == stdDstParent.path.lowercased()
+        let resSame = stdSrcParent.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+            == stdDstParent.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        return stdSame && resSame
+    }
 
     public static func isSensitive(url: URL, customPatterns: [String] = [], ignorePatterns: [String] = []) -> Bool {
         guard url.isFileURL else { return false }
@@ -34,6 +112,7 @@ public enum PrivacyGuard {
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
 
         for candidate in urlsToCheck {
+            if isProtectedSupportPath(candidate) { return true }
             let components = candidate.pathComponents
             for comp in components {
                 let compLower = comp.lowercased()
@@ -84,6 +163,7 @@ public enum PrivacyGuard {
         let std = url.standardizedFileURL
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL
         for candidate in (std.path == resolved.path ? [std] : [std, resolved]) {
+            if isProtectedSupportPath(candidate) { return true }
             let lower = candidate.lastPathComponent.lowercased()
             if builtinExcludedDirectories.contains(lower) || sensitiveDirectoryNames.contains(lower) {
                 return true
@@ -136,24 +216,34 @@ public enum PrivacyGuard {
 
     /// 校验与净化外部/LLM 产出的计划：
     /// - 剔除涉及敏感凭证路径的任何操作
+    /// - 强制校验允许的根目录边界与同目录重命名约束
     /// - 标记目标路径已存在的冲突项并默认取消自动勾选冲突项
     public static func validatePlan(
         _ plan: AIActionPlan,
         settings: AISettings = AISettings(),
         allowedRoot: URL? = nil
     ) -> AIActionPlan {
+        validatePlan(
+            plan,
+            settings: settings,
+            allowedRoots: allowedRoot.map { [$0] }
+        )
+    }
+
+    public static func validatePlan(
+        _ plan: AIActionPlan,
+        settings: AISettings = AISettings(),
+        allowedRoots: [URL]?
+    ) -> AIActionPlan {
         let fm = FileManager.default
         var validated = plan
         var reservedDestinations = Set<String>()
         var plannedCreatedDirs = Set<String>()
         var cleanOps: [AIFileOperation] = []
-        let resolvedRootLower = allowedRoot?.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
 
         func isWithinAllowedRoot(_ url: URL) -> Bool {
-            guard let root = resolvedRootLower else { return true }
-            let resolvedPath = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-            let prefix = root.hasSuffix("/") ? root : root + "/"
-            return resolvedPath == root || resolvedPath.hasPrefix(prefix)
+            guard let roots = allowedRoots else { return true }
+            return isWithinAllowedRoots(url, allowedRoots: roots)
         }
 
         for var op in plan.operations {
@@ -165,6 +255,10 @@ public enum PrivacyGuard {
                 guard op.sourceURL != nil, op.destinationURL != nil else { continue }
             case .moveToTrash, .updateFinderTags, .updateFinderComment:
                 guard op.sourceURL != nil else { continue }
+            }
+
+            if op.kind == .rename, let src = op.sourceURL, let dst = op.destinationURL {
+                guard hasSameParentDirectory(src, dst) else { continue }
             }
 
             if let src = op.sourceURL {

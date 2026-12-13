@@ -5510,7 +5510,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)? = nil) {
-        let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai)
+        let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: state.settings.ai)
+        let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai, allowedRoots: allowedRoots)
         guard !validated.operations.isEmpty else {
             state.setStatus("当前规划没有可执行的安全文件变更（已屏蔽敏感路径）", severity: .info)
             return
@@ -5526,7 +5527,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func presentNextQueuedGhostDiff() {
         while !pendingGhostDiffQueue.isEmpty {
             let next = pendingGhostDiffQueue.removeFirst()
-            let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai)
+            let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: next.plan, settings: state.settings.ai)
+            let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai, allowedRoots: allowedRoots)
             guard !validated.operations.isEmpty else {
                 continue
             }

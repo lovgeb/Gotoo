@@ -6895,4 +6895,63 @@ struct GotooTests {
         #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
         #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
     }
+
+    @Test("AIPlanExecutor re-enforces indexedRoots for MCP plans and rejects cross-directory rename")
+    func aiPlanExecutorEnforcesMCPRootContainmentAndSameDirRename() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let root = dir.appendingPathComponent("AllowedRoot", isDirectory: true)
+        let sub = root.appendingPathComponent("Sub", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let srcInRoot = root.appendingPathComponent("doc.txt")
+        let srcOutside = outside.appendingPathComponent("secret_marker.txt")
+        try Data("hello".utf8).write(to: srcInRoot)
+        try Data("outside".utf8).write(to: srcOutside)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-exec.sqlite"))
+        let journal = TransactionJournal(database: db)
+
+        var scopedSettings = AISettings()
+        scopedSettings.indexedRoots = [root.path]
+
+        let tamperedMCPPlan = AIActionPlan(
+            origin: .mcpAgent(clientName: "TamperedPendingPlan"),
+            title: "Tampered MCP plan",
+            summary: "Should drop out-of-root and cross-directory rename operations",
+            operations: [
+                AIFileOperation(kind: .move, sourceURL: srcInRoot, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "escape root", isApproved: true),
+                AIFileOperation(kind: .move, sourceURL: srcOutside, destinationURL: root.appendingPathComponent("imported.txt"), rationale: "outside source", isApproved: true),
+                AIFileOperation(kind: .rename, sourceURL: srcInRoot, destinationURL: sub.appendingPathComponent("doc_moved.txt"), rationale: "cross-dir rename", isApproved: true),
+                AIFileOperation(kind: .rename, sourceURL: srcInRoot, destinationURL: root.appendingPathComponent("doc_renamed.txt"), rationale: "valid same-dir rename", isApproved: true)
+            ]
+        )
+
+        let report = AIPlanExecutor.execute(plan: tamperedMCPPlan, journal: journal, settings: scopedSettings)
+        #expect(report.errors.isEmpty)
+        #expect(report.succeededCount == 1)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("doc_renamed.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent("escaped.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: sub.appendingPathComponent("doc_moved.txt").path))
+        #expect(FileManager.default.fileExists(atPath: srcOutside.path))
+
+        // Empty indexedRoots must fail closed for MCP plans
+        var emptySettings = AISettings()
+        emptySettings.indexedRoots = []
+        let failClosedPlan = AIActionPlan(
+            origin: .mcpAgent(clientName: "TamperedPendingPlan"),
+            title: "Empty roots MCP plan",
+            summary: "Should fail closed",
+            operations: [
+                AIFileOperation(kind: .rename, sourceURL: root.appendingPathComponent("doc_renamed.txt"), destinationURL: root.appendingPathComponent("doc_v2.txt"), rationale: "blocked when empty", isApproved: true)
+            ]
+        )
+        let closedReport = AIPlanExecutor.execute(plan: failClosedPlan, journal: journal, settings: emptySettings)
+        #expect(closedReport.succeededCount == 0)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("doc_renamed.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("doc_v2.txt").path))
+    }
 }
