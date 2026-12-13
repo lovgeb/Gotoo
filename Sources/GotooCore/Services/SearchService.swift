@@ -39,12 +39,89 @@ public struct SearchQuery: Sendable {
     /// 顶层是 OR 组，每组内部是 AND 条件。
     public let orGroups: [[Term]]
     public let rawQuery: String
+    /// Minimal `URLResourceKey` set required for directory traversal and matching this query.
+    public let requiredResourceKeys: [URLResourceKey]
+    private let evaluationGroups: [[Term]]
     private let compiledRegexes: [String: NSRegularExpression]
+
+    private static let imageExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns"
+    ]
+    private static let archiveExtensions: Set<String> = [
+        "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar"
+    ]
+    private static let videoExtensions: Set<String> = [
+        "mov", "mp4", "m4v", "avi", "mkv", "webm"
+    ]
+    private static let audioExtensions: Set<String> = [
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "aiff"
+    ]
+    private static let documentExtensions: Set<String> = [
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "txt", "md", "csv"
+    ]
+    private static let codeExtensions: Set<String> = [
+        "swift", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "xml", "html", "css", "c", "cpp", "h", "hpp", "rs", "go", "java", "kt", "sh", "zsh"
+    ]
+
+    /// Lightweight candidate built from a URL and minimal prefetched `URLResourceValues`.
+    /// Mirrors `FileService.makeEntry` and `FileEntry.init` derivation rules without hydrating full entries.
+    internal struct Candidate {
+        let url: URL
+        let name: String
+        let fileExtension: String
+        let isDirectory: Bool
+        let isPackage: Bool
+        private let resourceValues: URLResourceValues?
+
+        init(url: URL, resourceValues: URLResourceValues?) {
+            let resolvedName = url.lastPathComponent
+            let resolvedExt = url.pathExtension.isEmpty
+                ? (resolvedName as NSString).pathExtension.lowercased()
+                : url.pathExtension.lowercased()
+            self.url = url
+            self.name = resolvedName
+            self.fileExtension = resolvedExt
+            self.isDirectory = resourceValues?.isDirectory ?? false
+            self.isPackage = resourceValues?.isPackage ?? false
+            self.resourceValues = resourceValues
+        }
+
+        var isImage: Bool {
+            SearchQuery.imageExtensions.contains(fileExtension)
+        }
+
+        var isArchive: Bool {
+            SearchQuery.archiveExtensions.contains(fileExtension)
+        }
+
+        var fileSize: Int64? {
+            if isDirectory && !isPackage { return nil }
+            let rawSize = resourceValues?.fileSize ?? resourceValues?.totalFileSize
+            return rawSize.map { Int64($0) }
+        }
+
+        var modificationDate: Date? {
+            resourceValues?.contentModificationDate
+        }
+
+        var localizedKind: String {
+            resourceValues?.localizedTypeDescription
+                ?? (isDirectory ? "文件夹" : (fileExtension.isEmpty ? "文稿" : "\(fileExtension.uppercased()) 文件"))
+        }
+
+        var tagNames: [String] {
+            resourceValues?.tagNames ?? []
+        }
+    }
 
     public init(rawQuery: String) {
         self.rawQuery = rawQuery
         let parsed = Self.parse(rawQuery)
         self.orGroups = parsed
+        self.evaluationGroups = parsed.map { group in
+            group.sorted { Self.evaluationCost(of: $0) < Self.evaluationCost(of: $1) }
+        }
+        self.requiredResourceKeys = Self.computeRequiredResourceKeys(for: parsed)
         var regexMap: [String: NSRegularExpression] = [:]
         for group in parsed {
             for term in group {
@@ -57,14 +134,80 @@ public struct SearchQuery: Sendable {
         self.compiledRegexes = regexMap
     }
 
+    private static func evaluationCost(of term: Term) -> Int {
+        switch term {
+        case .ext, .kind:
+            return 0
+        case .regex:
+            return 1
+        case .size, .modifiedWithinDays:
+            return 2
+        case .text:
+            return 3
+        case .tag:
+            return 4
+        }
+    }
+
+    private static func computeRequiredResourceKeys(for groups: [[Term]]) -> [URLResourceKey] {
+        guard !groups.isEmpty && !groups.allSatisfy(\.isEmpty) else {
+            return FileService.standardResourceKeys
+        }
+
+        var keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey]
+        var needsLocalizedKind = false
+        var needsSize = false
+        var needsModificationDate = false
+        var needsTags = false
+
+        for group in groups {
+            for term in group {
+                switch term {
+                case .text:
+                    needsLocalizedKind = true
+                case .size:
+                    needsSize = true
+                case .modifiedWithinDays:
+                    needsModificationDate = true
+                case .tag:
+                    needsTags = true
+                case .regex, .ext, .kind:
+                    break
+                }
+            }
+        }
+
+        if needsLocalizedKind {
+            keys.append(.localizedTypeDescriptionKey)
+        }
+        if needsSize {
+            keys.append(.fileSizeKey)
+            keys.append(.totalFileSizeKey)
+        }
+        if needsModificationDate {
+            keys.append(.contentModificationDateKey)
+        }
+        if needsTags {
+            keys.append(.tagNamesKey)
+        }
+        return keys
+    }
+
     public var isEmpty: Bool {
         orGroups.isEmpty || orGroups.allSatisfy(\.isEmpty)
     }
 
     public func matches(_ entry: FileEntry, now: Date = Date()) -> Bool {
         guard !isEmpty else { return true }
-        return orGroups.contains { andTerms in
+        return evaluationGroups.contains { andTerms in
             !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, entry: entry, now: now) }
+        }
+    }
+
+    internal func matches(_ candidate: Candidate, now: Date = Date()) -> Bool {
+        guard !isEmpty else { return true }
+        return evaluationGroups.contains { andTerms in
+            !andTerms.isEmpty && andTerms.allSatisfy { matchesTerm($0, candidate: candidate, now: now) }
         }
     }
 
@@ -88,7 +231,7 @@ public struct SearchQuery: Sendable {
             return neg ? !hit : hit
 
         case .kind(let kind, let neg):
-            let hit = matchesKind(kind, entry: entry)
+            let hit = matchesKind(kind, isDirectory: entry.isDirectory, fileExtension: entry.fileExtension, isImage: entry.isImage, isArchive: entry.isArchive)
             return neg ? !hit : hit
 
         case .size(let op, let threshold, let neg):
@@ -112,16 +255,65 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    private func matchesKind(_ kind: KindFilter, entry: FileEntry) -> Bool {
-        let ext = entry.fileExtension
+    private func matchesTerm(_ term: Term, candidate: Candidate, now: Date) -> Bool {
+        switch term {
+        case .text(let needle, let neg):
+            let hit = candidate.name.localizedCaseInsensitiveContains(needle)
+                || candidate.localizedKind.localizedCaseInsensitiveContains(needle)
+            return neg ? !hit : hit
+
+        case .regex(let pattern, let neg):
+            guard let re = compiledRegexes[pattern] else {
+                return false
+            }
+            let range = NSRange(candidate.name.startIndex..<candidate.name.endIndex, in: candidate.name)
+            let hit = re.firstMatch(in: candidate.name, range: range) != nil
+            return neg ? !hit : hit
+
+        case .ext(let ext, let neg):
+            let hit = candidate.fileExtension == ext
+            return neg ? !hit : hit
+
+        case .kind(let kind, let neg):
+            let hit = matchesKind(kind, isDirectory: candidate.isDirectory, fileExtension: candidate.fileExtension, isImage: candidate.isImage, isArchive: candidate.isArchive)
+            return neg ? !hit : hit
+
+        case .size(let op, let threshold, let neg):
+            guard let sz = candidate.fileSize else { return false }
+            let hit: Bool
+            switch op {
+            case .greaterThan: hit = sz > threshold
+            case .lessThan: hit = sz < threshold
+            }
+            return neg ? !hit : hit
+
+        case .modifiedWithinDays(let days, let neg):
+            guard let mod = candidate.modificationDate else { return false }
+            let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 86400)
+            let hit = mod >= cutoff
+            return neg ? !hit : hit
+
+        case .tag(let t, let neg):
+            let hit = candidate.tagNames.contains { $0.localizedCaseInsensitiveContains(t) }
+            return neg ? !hit : hit
+        }
+    }
+
+    private func matchesKind(
+        _ kind: KindFilter,
+        isDirectory: Bool,
+        fileExtension ext: String,
+        isImage: Bool,
+        isArchive: Bool
+    ) -> Bool {
         switch kind {
-        case .folder: return entry.isDirectory
-        case .image: return entry.isImage
-        case .video: return ["mov", "mp4", "m4v", "avi", "mkv", "webm"].contains(ext)
-        case .audio: return ["mp3", "m4a", "aac", "wav", "flac", "ogg", "aiff"].contains(ext)
-        case .document: return ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "txt", "md", "csv"].contains(ext)
-        case .code: return ["swift", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "xml", "html", "css", "c", "cpp", "h", "hpp", "rs", "go", "java", "kt", "sh", "zsh"].contains(ext)
-        case .archive: return entry.isArchive
+        case .folder: return isDirectory
+        case .image: return isImage
+        case .video: return Self.videoExtensions.contains(ext)
+        case .audio: return Self.audioExtensions.contains(ext)
+        case .document: return Self.documentExtensions.contains(ext)
+        case .code: return Self.codeExtensions.contains(ext)
+        case .archive: return isArchive
         }
     }
 
@@ -285,6 +477,16 @@ public final class CancellationToken: @unchecked Sendable {
 
 public enum SearchService {
 
+    internal struct SearchDiagnostics: Sendable {
+        let prefetchedKeys: [URLResourceKey]
+        let visitedItemCount: Int
+        let hydratedEntryCount: Int
+
+        var totalPrefetchKeyRequests: Int {
+            visitedItemCount * prefetchedKeys.count
+        }
+    }
+
     /// Cancellable recursive folder search supporting full SearchQuery syntax.
     public static func searchDirectory(
         at root: URL,
@@ -294,23 +496,53 @@ public enum SearchService {
         limit: Int = 400,
         isCancelled: @Sendable @escaping () -> Bool
     ) -> [FileEntry] {
+        searchDirectoryInternal(
+            at: root,
+            query: query,
+            showHidden: showHidden,
+            maxDepth: maxDepth,
+            limit: limit,
+            isCancelled: isCancelled
+        ).entries
+    }
+
+    internal static func searchDirectoryInternal(
+        at root: URL,
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400,
+        isCancelled: @Sendable @escaping () -> Bool
+    ) -> (entries: [FileEntry], diagnostics: SearchDiagnostics) {
         struct DirIdentity: Hashable {
             let dev: dev_t
             let ino: ino_t
         }
 
-        func dirIdentity(for url: URL) -> DirIdentity? {
+        func rootDirIdentity(for url: URL) -> DirIdentity? {
             var st = stat()
             guard stat(url.path, &st) == 0 else { return nil }
             return DirIdentity(dev: st.st_dev, ino: st.st_ino)
         }
 
+        func childDirInfo(for url: URL) -> (isSymlink: Bool, identity: DirIdentity)? {
+            var st = stat()
+            guard lstat(url.path, &st) == 0 else { return nil }
+            let isSymlink = (st.st_mode & S_IFMT) == S_IFLNK
+            return (isSymlink, DirIdentity(dev: st.st_dev, ino: st.st_ino))
+        }
+
         let fm = FileManager.default
         var results: [FileEntry] = []
-        let keys = Set(FileService.standardResourceKeys)
+        let prefetchKeys = query.requiredResourceKeys
+        let prefetchKeySet = Set(prefetchKeys)
+        let standardKeySet = Set(FileService.standardResourceKeys)
+        let isQueryEmpty = query.isEmpty
         let searchNow = Date()
+        var visitedItemCount = 0
+        var hydratedEntryCount = 0
         var visitedDirs = Set<DirIdentity>()
-        if let rootID = dirIdentity(for: root) {
+        if let rootID = rootDirIdentity(for: root) {
             visitedDirs.insert(rootID)
         }
 
@@ -319,20 +551,41 @@ public enum SearchService {
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
             guard let children = try? fm.contentsOfDirectory(
                 at: dir,
-                includingPropertiesForKeys: FileService.standardResourceKeys,
+                includingPropertiesForKeys: prefetchKeys,
                 options: options
             ) else { return }
 
             var subdirs: [URL] = []
             for item in children {
                 if isCancelled() || results.count >= limit { return }
-                let entry = FileService.makeEntry(for: item, keys: keys)
-                if query.matches(entry, now: searchNow) {
+                visitedItemCount += 1
+
+                let isDirectory: Bool
+                let isPackage: Bool
+                let isKnownSymlink: Bool
+
+                if isQueryEmpty {
+                    let entry = FileService.makeEntry(for: item, keys: standardKeySet)
+                    hydratedEntryCount += 1
                     results.append(entry)
+                    isDirectory = entry.isDirectory
+                    isPackage = entry.isPackage
+                    isKnownSymlink = entry.isSymlink
+                } else {
+                    let values = try? item.resourceValues(forKeys: prefetchKeySet)
+                    let candidate = SearchQuery.Candidate(url: item, resourceValues: values)
+                    if query.matches(candidate, now: searchNow) {
+                        results.append(FileService.makeEntry(for: item, keys: standardKeySet))
+                        hydratedEntryCount += 1
+                    }
+                    isDirectory = candidate.isDirectory
+                    isPackage = candidate.isPackage
+                    isKnownSymlink = false
                 }
-                if entry.isDirectory && !entry.isPackage && !entry.isSymlink && depth < maxDepth {
-                    if let id = dirIdentity(for: item) {
-                        if visitedDirs.insert(id).inserted {
+
+                if isDirectory && !isPackage && !isKnownSymlink && depth < maxDepth {
+                    if let info = childDirInfo(for: item) {
+                        if !info.isSymlink && visitedDirs.insert(info.identity).inserted {
                             subdirs.append(item)
                         }
                     } else {
@@ -347,7 +600,12 @@ public enum SearchService {
         }
 
         walk(root, depth: 0)
-        return results
+        let diagnostics = SearchDiagnostics(
+            prefetchedKeys: prefetchKeys,
+            visitedItemCount: visitedItemCount,
+            hydratedEntryCount: hydratedEntryCount
+        )
+        return (results, diagnostics)
     }
 }
 
