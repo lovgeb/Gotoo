@@ -1,4 +1,5 @@
 import Foundation
+import GotooAI
 import Security
 
 // MARK: - HTTP 传输抽象
@@ -28,8 +29,16 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
 
     private let session: URLSession
 
+    internal var sessionDelegate: URLSessionDelegate? {
+        session.delegate
+    }
+
     public init(configuration: URLSessionConfiguration = .ephemeral) {
-        self.session = URLSession(configuration: configuration)
+        self.session = URLSession(
+            configuration: configuration,
+            delegate: HTTPRedirectPolicyDelegate(),
+            delegateQueue: nil
+        )
     }
 
     deinit {
@@ -145,7 +154,7 @@ private final class LockedTaskBox: @unchecked Sendable {
     }
 }
 
-private final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+internal final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL
     private let onProgress: @Sendable (Double, Int64, Int64) -> Void
     private let completion: @Sendable (OpResult) -> Void
@@ -177,6 +186,22 @@ private final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadD
         let activeSession = lock.withLock { session }
         activeSession?.finishTasksAndInvalidate()
         completion(result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request
+            )
+        )
     }
 
     func urlSession(
@@ -279,7 +304,13 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request
+            )
+        )
     }
 
     public func urlSession(
