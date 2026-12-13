@@ -2509,6 +2509,7 @@ public final class InnerRimCardView: NSView {
 public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
 
     public var onTextChanged: ((String) -> Void)?
+    public var onCommandSelector: ((Selector) -> Bool)?
     public let textField = NSTextField(frame: .zero)
 
     public var stringValue: String {
@@ -2524,7 +2525,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         set { textField.placeholderString = newValue }
     }
 
-    private let bgView = BackgroundView(frame: .zero)
+    let bgView = BackgroundView(frame: .zero)
     private let iconView = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 11.5, weight: .medium, accessibilityLabel: "搜索")
     private let clearBtn = GotooPillButton(symbol: "xmark.circle.fill", style: .ghost, compactIconOnly: true, tooltip: "清空搜索")
     private var isFocusedField = false
@@ -2611,6 +2612,10 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     public func controlTextDidChange(_ obj: Notification) {
         updateClearButtonVisibility()
         onTextChanged?(textField.stringValue)
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        onCommandSelector?(commandSelector) ?? false
     }
 
     private func updateClearButtonVisibility() {

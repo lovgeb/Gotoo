@@ -1178,10 +1178,10 @@ public final class FileListRowView: NSTableRowView {
 }
 
 @MainActor
-private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
+final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private let iconView = NSImageView()
     private let symlinkBadge = NSImageView()
-    private let nameField = NSTextField(frame: .zero)
+    let nameField = NSTextField(frame: .zero)
     private let cloudBadgeView = NSImageView()
     private let transferSpinner = NSProgressIndicator(frame: .zero)
     private let transferLabel = NSTextField(labelWithString: "")
@@ -1351,6 +1351,8 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = false
         nameField.isSelectable = false
         nameField.drawsBackground = false
+        nameField.layer?.borderWidth = 0
+        nameField.layer?.borderColor = nil
         nameField.font = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
         nameField.stringValue = entry.displayName(showExtension: showExtension)
         nameField.textColor = resolvedNameColor(selected: selected, entry: entry, theme: theme)
@@ -1436,7 +1438,12 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = true
         nameField.isSelectable = true
         nameField.drawsBackground = true
-        nameField.backgroundColor = AppState.shared.resolvedTheme.surfaceRaised
+        let theme = AppState.shared.resolvedTheme
+        nameField.backgroundColor = theme.surfaceRaised
+        nameField.wantsLayer = true
+        nameField.layer?.cornerRadius = 4
+        nameField.layer?.borderWidth = 1.5
+        nameField.layer?.borderColor = theme.accent.cgColor
         window?.makeFirstResponder(nameField)
         if let editor = nameField.currentEditor() {
             let ext = (entry.name as NSString).pathExtension
@@ -1472,6 +1479,8 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = false
         nameField.isSelectable = false
         nameField.drawsBackground = false
+        nameField.layer?.borderWidth = 0
+        nameField.layer?.borderColor = nil
         let handler = renameCommit
         renameCommit = nil
         var v: NSView? = superview

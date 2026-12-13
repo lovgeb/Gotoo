@@ -5513,6 +5513,150 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("Text fields render 1.5pt accent focus borders on editing and clear on blur, dismiss, and reuse")
+    func textFieldsRenderAccentFocusBorders() {
+        let theme = AppState.shared.resolvedTheme
+        let expectedAccentBorder = theme.accent.withAlphaComponent(0.85)
+        let expectedHairlineWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        let expectedPaletteUnfocusedWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : 0.5
+        let dummyTextView = NSTextView(frame: .zero)
+
+        // 1. TerminalCompletionPopupView & GotooCapsuleSearchField: focus border + command forwarding
+        let popup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 340, height: 180))
+        let s1 = TerminalCommandSuggestion(
+            command: "git status",
+            ghostSuffix: "",
+            score: 100,
+            count: 2,
+            lastUsedAt: Date(),
+            scopeMatched: true,
+            source: .gotoo,
+            matchedRanges: []
+        )
+        let s2 = TerminalCommandSuggestion(
+            command: "git diff",
+            ghostSuffix: "",
+            score: 90,
+            count: 1,
+            lastUsedAt: Date(),
+            scopeMatched: true,
+            source: .gotoo,
+            matchedRanges: []
+        )
+        popup.configure(mode: .historySearch, suggestions: [s1, s2], selectedIndex: 0, limitToCurrentScope: true, scopeLabel: "Gotoo")
+        #expect(popup.searchField.textField.delegate === popup.searchField)
+
+        popup.searchField.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popup.searchField.textField)
+        )
+        #expect(popup.searchField.bgView.borderWidth == 1.5)
+        #expect(popup.searchField.bgView.borderColor == expectedAccentBorder)
+
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.moveDown(_:))))
+        #expect(popup.selectedIndex == 1)
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.moveUp(_:))))
+        #expect(popup.selectedIndex == 0)
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        #expect(popup.limitToCurrentScope == false)
+
+        var dismissedPopup = false
+        popup.onDismissRequested = { _ in dismissedPopup = true }
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        #expect(dismissedPopup)
+
+        var deletedCommand: String?
+        popup.onDeleteSuggestion = { deletedCommand = $0.command }
+        popup.searchField.stringValue = ""
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.deleteBackward(_:))))
+        #expect(deletedCommand == "git status")
+
+        popup.searchField.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: popup.searchField.textField)
+        )
+        #expect(popup.searchField.bgView.borderWidth == expectedHairlineWidth)
+
+        // 2. CommandPaletteView searchField focus border + dismiss reset
+        let palette = CommandPaletteView()
+        palette.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: palette.searchField)
+        )
+        #expect(palette.searchContainer.borderWidth == 1.5)
+        #expect(palette.searchContainer.borderColor == expectedAccentBorder)
+
+        palette.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: palette.searchField)
+        )
+        #expect(palette.searchContainer.borderWidth == expectedPaletteUnfocusedWidth)
+
+        palette.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: palette.searchField)
+        )
+        #expect(palette.searchContainer.borderWidth == 1.5)
+        palette.dismiss()
+        #expect(palette.searchContainer.borderWidth == expectedPaletteUnfocusedWidth)
+
+        // 3. WorkspacePopoverController searchField and nameField focus borders + popover close reset
+        let popover = WorkspacePopoverController()
+        _ = popover.view
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.searchField)
+        )
+        #expect(popover.searchContainer.borderWidth == 1.5)
+        #expect(popover.searchContainer.borderColor == expectedAccentBorder)
+
+        popover.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: popover.searchField)
+        )
+        #expect(popover.searchContainer.borderWidth == expectedHairlineWidth)
+
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.nameField)
+        )
+        #expect(popover.nameFieldBg.borderWidth == 1.5)
+        #expect(popover.nameFieldBg.borderColor == expectedAccentBorder)
+
+        popover.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: popover.nameField)
+        )
+        #expect(popover.nameFieldBg.borderWidth == expectedHairlineWidth)
+
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.searchField)
+        )
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.nameField)
+        )
+        popover.closePopover()
+        #expect(popover.searchContainer.borderWidth == expectedHairlineWidth)
+        #expect(popover.nameFieldBg.borderWidth == expectedHairlineWidth)
+
+        // 4. FileNameCellView inline rename focus border + finishRename + cell reuse cleanup
+        let cell = FileNameCellView(frame: NSRect(x: 0, y: 0, width: 240, height: 28))
+        let entry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/focus_test.txt"),
+            isDirectory: false,
+            fileSize: 128,
+            modificationDate: Date()
+        )
+        cell.configure(entry: entry, selected: false, showExtension: true)
+        cell.beginRename(entry: entry) { _ in }
+        #expect(cell.nameField.wantsLayer == true)
+        #expect(cell.nameField.layer?.cornerRadius == 4)
+        #expect(cell.nameField.layer?.borderWidth == 1.5)
+        #expect(cell.nameField.layer?.borderColor == theme.accent.cgColor)
+
+        #expect(cell.control(cell.nameField, textView: dummyTextView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        #expect(cell.nameField.layer?.borderWidth == 0)
+        #expect(cell.nameField.layer?.borderColor == nil)
+
+        cell.beginRename(entry: entry) { _ in }
+        #expect(cell.nameField.layer?.borderWidth == 1.5)
+        cell.configure(entry: entry, selected: false, showExtension: true)
+        #expect(cell.nameField.layer?.borderWidth == 0)
+        #expect(cell.nameField.layer?.borderColor == nil)
+    }
+
+    @MainActor
     @Test("Inspector toggle preserves right panel geometry without drift across repeated cycles")
     func inspectorTogglePreservesGeometryWithoutDrift() {
         let state = AppState.shared

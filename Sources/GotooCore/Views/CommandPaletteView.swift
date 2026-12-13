@@ -43,8 +43,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private var semanticTask: Task<Void, Never>?
 
     private let container = FloatingSurfaceView(frame: .zero)
+    let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
-    private let searchField = NSTextField(frame: .zero)
+    let searchField = NSTextField(frame: .zero)
+    private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let bottomFade = BottomFadeScrimView(frame: .zero)
@@ -136,7 +138,11 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         footerHintLabel.font = DesignTokens.fontMicro(10.5)
         footerHintLabel.alignment = .center
 
-        for v: NSView in [searchIcon, searchField, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
+        searchContainer.cornerRadius = DesignTokens.radiusControl
+        searchContainer.addSubview(searchIcon)
+        searchContainer.addSubview(searchField)
+
+        for v: NSView in [searchContainer, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
             container.innerContentView.addSubview(v)
         }
         contentView = container
@@ -150,8 +156,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         let host = container.innerContentView
         let w = host.bounds.width > 0 ? host.bounds.width : 520
         let h = host.bounds.height > 0 ? host.bounds.height : 420
-        searchIcon.frame = NSRect(x: 16, y: h - 39, width: 16, height: 26)
-        searchField.frame = NSRect(x: 40, y: h - 39, width: max(100, w - 56), height: 26)
+        searchContainer.frame = NSRect(x: 10, y: h - 42, width: max(120, w - 20), height: 32)
+        let cw = searchContainer.frame.width
+        searchIcon.frame = NSRect(x: 8, y: 3, width: 16, height: 26)
+        searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38), height: 26)
         divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
         scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
         bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 18)
@@ -182,11 +190,24 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         bottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
+    private func updateSearchContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        if isSearchFocused {
+            searchContainer.backgroundColor = container.isUsingLiquidGlass ? .clear : theme.surfaceRaised
+            searchContainer.borderColor = theme.accent.withAlphaComponent(0.85)
+            searchContainer.borderWidth = 1.5
+        } else {
+            searchContainer.backgroundColor = container.isUsingLiquidGlass ? .clear : theme.controlBg
+            searchContainer.borderColor = theme.hairline
+            searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : 0.5
+        }
+    }
+
     public func applyTheme() {
         let state = AppState.shared
         let theme = state.resolvedTheme
         appearance = theme.appearance
         container.applyAppearance(theme: theme, useLiquidGlass: state.settings.ai.enableLiquidGlass)
+        updateSearchContainerAppearance(theme: theme)
         searchIcon.tintColor = theme.inkSecondary
         searchField.textColor = theme.inkPrimary
         divider.lineColor = theme.hairline
@@ -221,6 +242,8 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     public func dismiss() {
         semanticTask?.cancel()
         semanticTask = nil
+        isSearchFocused = false
+        updateSearchContainerAppearance()
         orderOut(nil)
     }
 
@@ -661,6 +684,20 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             if tc == qChars[qi] { qi += 1 }
         }
         return qi == qChars.count ? 40 : 0
+    }
+
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        if obj.object as? NSTextField === searchField {
+            isSearchFocused = true
+            updateSearchContainerAppearance()
+        }
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if obj.object as? NSTextField === searchField {
+            isSearchFocused = false
+            updateSearchContainerAppearance()
+        }
     }
 
     public func controlTextDidChange(_ obj: Notification) {
