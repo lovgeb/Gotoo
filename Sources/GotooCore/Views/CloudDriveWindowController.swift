@@ -670,6 +670,21 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         relayout()
     }
 
+    private func validateCustomBaseURLIfPresent() -> Bool {
+        let raw = customBaseURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return true }
+        do {
+            _ = try CloudURLValidator.validateBaseURL(raw, purpose: "自定义 Base URL")
+            return true
+        } catch let err as FileOpError {
+            setStatus("自定义 Base URL 无效：\(err.message)", kind: .error)
+            return false
+        } catch {
+            setStatus("自定义 Base URL 无效：\(error.localizedDescription)", kind: .error)
+            return false
+        }
+    }
+
     private func currentAccountDraft(id: UUID) -> CloudDriveAccount {
         let customBase = customBaseURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         switch selectedProvider {
@@ -733,6 +748,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func startGoogleOAuthClicked() {
+        guard validateCustomBaseURLIfPresent() else { return }
         let clientID = googleClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientID.isEmpty else {
             setStatus("请先填写 Google OAuth Client ID", kind: .error)
@@ -780,6 +796,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func authenticatePan123Clicked() {
+        guard validateCustomBaseURLIfPresent() else { return }
         let clientID = panClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientSecret = panClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientID.isEmpty, !clientSecret.isEmpty else {
@@ -826,6 +843,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func testQuotaClicked() {
+        guard validateCustomBaseURLIfPresent() else { return }
         let accountID = editingAccountID ?? UUID()
         editingAccountID = accountID
         let service = AppState.shared.cloudDriveService
@@ -892,6 +910,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func saveClicked() {
+        guard validateCustomBaseURLIfPresent() else { return }
         let accountID = editingAccountID ?? UUID()
         editingAccountID = accountID
         let service = AppState.shared.cloudDriveService

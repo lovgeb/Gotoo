@@ -668,7 +668,7 @@ struct CloudAndDrivesTests {
         let bigURL = dir.appendingPathComponent("large.bin")
         try payload.write(to: bigURL)
 
-        let sessionURI = "https://upload.mock.test/resumable/sess-1"
+        let sessionURI = "https://drive.mock.test/resumable/sess-1"
         let initHeaders = LockedBox<[String: String]>([:])
         transport.sendHandler = { request, _ in
             #expect(request.url?.path == "/upload/drive/v3/files")
@@ -1236,7 +1236,7 @@ struct CloudAndDrivesTests {
                             "reuse": false,
                             "preuploadID": "pre-multi",
                             "sliceSize": 1000,
-                            "servers": ["https://upload-node.123pan.test"],
+                            "servers": ["https://upload-node.123pan.com"],
                         ],
                     ]
                 )
@@ -1267,7 +1267,7 @@ struct CloudAndDrivesTests {
 
         let uploadedSlices = LockedBox<[Data]>([])
         transport.uploadHandler = { request, bodyData, _, _, onProgress in
-            #expect(request.url?.absoluteString == "https://upload-node.123pan.test/upload/v2/file/slice")
+            #expect(request.url?.absoluteString == "https://upload-node.123pan.com/upload/v2/file/slice")
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer tok-u")
             #expect(request.value(forHTTPHeaderField: "Platform") == "open_platform")
             let ct = request.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -2457,7 +2457,7 @@ struct CloudAndDrivesTests {
         let fileURL = dir.appendingPathComponent("partial308.bin")
         try originalData.write(to: fileURL)
 
-        let sessionURI = "https://upload.mock.test/resumable/partial-308"
+        let sessionURI = "https://drive.mock.test/resumable/partial-308"
         transport.sendHandler = { request, _ in
             let resp = MockCloudTransport.httpResponse(
                 url: request.url!,
@@ -2705,5 +2705,435 @@ struct CloudAndDrivesTests {
         #expect(paneView.locationIndicationMode == .softGlow)
         #expect(paneView.layer?.borderWidth == 1.5)
         #expect((paneView.layer?.shadowOpacity ?? 0) > 0)
+    }
+
+    // MARK: - 8. Cloud URL Validation & Redirect Guard Tests
+
+    @Test("CloudURLValidator accepts valid HTTPS endpoints and rejects non-HTTPS, loopback, link-local, and private IP targets")
+    func cloudURLValidatorRulesAndOptIn() throws {
+        // Valid HTTPS URLs (including existing mock/e2e test domains)
+        let validURLs = [
+            "https://drive.mock.test",
+            "https://pan123.mock.test",
+            "https://cdn.e2e.test/701",
+            "https://www.googleapis.com/drive/v3/files",
+            "https://open-api.123pan.com/api/v1/user/info",
+        ]
+        for raw in validURLs {
+            let url = try #require(URL(string: raw))
+            let validated = try CloudURLValidator.validate(url)
+            #expect(validated == url)
+        }
+
+        // Rejected schemes, empty host, loopback, link-local, and private IPs
+        let rejectedURLs = [
+            "http://drive.mock.test/api",
+            "http://127.0.0.1:19999/upload",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+            "https:///missing-host",
+            "https://localhost/api",
+            "https://sub.localhost/api",
+            "https://127.0.0.1:8443/api",
+            "https://[::1]/api",
+            "https://[::ffff:127.0.0.1]/api",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/internal",
+            "https://172.16.0.1/internal",
+            "https://192.168.1.1/internal",
+            "https://[fe80::1]/internal",
+            "https://[fc00::1]/internal",
+        ]
+        for raw in rejectedURLs {
+            let url = try #require(URL(string: raw))
+            do {
+                _ = try CloudURLValidator.validate(url)
+                Issue.record("Expected CloudURLValidator to reject \(raw)")
+            } catch is FileOpError {
+                // Expected
+            }
+        }
+
+        // Explicit loopback opt-in for unit tests allows HTTPS loopback, still rejects HTTP and link-local
+        let httpsLoopback = try #require(URL(string: "https://127.0.0.1:8443/mock"))
+        #expect(try CloudURLValidator.validate(httpsLoopback, allowLoopbackForTesting: true) == httpsLoopback)
+
+        let httpLoopback = try #require(URL(string: "http://127.0.0.1:8443/mock"))
+        do {
+            _ = try CloudURLValidator.validate(httpLoopback, allowLoopbackForTesting: true)
+            Issue.record("Expected HTTP loopback to be rejected even with allowLoopbackForTesting")
+        } catch is FileOpError {
+            // Expected
+        }
+
+        let linkLocal = try #require(URL(string: "https://169.254.169.254/latest/meta-data"))
+        do {
+            _ = try CloudURLValidator.validate(linkLocal, allowLoopbackForTesting: true)
+            Issue.record("Expected link-local IP to be rejected even with allowLoopbackForTesting")
+        } catch is FileOpError {
+            // Expected
+        }
+
+        // Host and domain suffix boundary matching
+        #expect(CloudURLValidator.hostMatches("www.googleapis.com", allowedDomainSuffixes: [".googleapis.com"]))
+        #expect(CloudURLValidator.hostMatches("googleapis.com", allowedDomainSuffixes: [".googleapis.com"]))
+        #expect(!CloudURLValidator.hostMatches("evilgoogleapis.com", allowedDomainSuffixes: [".googleapis.com"]))
+        #expect(!CloudURLValidator.hostMatches("googleapis.com.evil.com", allowedDomainSuffixes: [".googleapis.com"]))
+    }
+
+    @Test("Pan123Client and GoogleDriveClient reject non-HTTPS and loopback customBaseURL without transport requests")
+    func clientsRejectInvalidCustomBaseURL() async throws {
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let panClient = Pan123Client(transport: transport, secretStore: secrets, retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0))
+        let googleClient = GoogleDriveClient(transport: transport, secretStore: secrets, retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0))
+
+        for badBase in ["http://127.0.0.1:19999", "http://pan123.mock.test", "file:///etc/passwd", "https://localhost:8443"] {
+            let panAccount = CloudDriveAccount(provider: .cloud123, displayName: "Bad Pan", customBaseURL: badBase)
+            panClient.saveToken(CloudOAuthToken(accessToken: "secret-pan-tok", expiresAt: Date().addingTimeInterval(3600)), accountID: panAccount.id)
+            do {
+                _ = try await panClient.fetchQuota(account: panAccount)
+                Issue.record("Expected Pan123Client to reject customBaseURL \(badBase)")
+            } catch let err as FileOpError {
+                #expect(!err.message.isEmpty)
+                #expect(!err.message.contains("secret-pan-tok"))
+            }
+
+            let gAccount = CloudDriveAccount(provider: .googleDrive, displayName: "Bad Google", customClientID: "cid", customBaseURL: badBase)
+            googleClient.saveToken(CloudOAuthToken(accessToken: "secret-g-tok", expiresAt: Date().addingTimeInterval(3600)), accountID: gAccount.id)
+            do {
+                _ = try await googleClient.fetchQuota(account: gAccount)
+                Issue.record("Expected GoogleDriveClient to reject customBaseURL \(badBase)")
+            } catch let err as FileOpError {
+                #expect(!err.message.isEmpty)
+                #expect(!err.message.contains("secret-g-tok"))
+            }
+        }
+        #expect(transport.recordedRequests.isEmpty)
+    }
+
+    @Test("Pan123Client.uploadFile rejects http://127.0.0.1 and untrusted server hosts without sending upload requests")
+    func pan123UploadRejectsUntrustedSliceServerHosts() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("payload.bin")
+        try Data("pan123-slice-test-body".utf8).write(to: fileURL)
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "123测试盘",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveToken(CloudOAuthToken(accessToken: "pan-secret-tok", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
+
+        let maliciousServers = [
+            "http://127.0.0.1:19999",
+            "https://127.0.0.1:19999",
+            "https://evil.attacker.example",
+            "https://123pan.com.evil.example",
+        ]
+        for badServer in maliciousServers {
+            transport.sendHandler = { request, _ in
+                try MockCloudTransport.jsonResponse(
+                    url: request.url!,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": [
+                            "reuse": false,
+                            "preuploadID": "pre-bad",
+                            "sliceSize": 1024,
+                            "servers": [badServer],
+                        ],
+                    ]
+                )
+            }
+            let res = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
+            switch res {
+            case .success:
+                Issue.record("Expected Pan123Client.uploadFile to reject server \(badServer)")
+            case .failure(let err):
+                #expect(!err.message.isEmpty)
+                #expect(!err.message.contains("pan-secret-tok"))
+            }
+        }
+        #expect(transport.recordedRequests.filter { $0.kind == .upload }.isEmpty)
+
+        // Allowlisted Pan123 upload domain suffixes and configured base host succeed
+        let allowedServers = [
+            "https://pan123.mock.test",
+            "https://upload.123pan.com",
+            "https://upload.123pan.cn",
+            "https://node.123684.com",
+            "https://node.123952.com",
+        ]
+        for goodServer in allowedServers {
+            transport.sendHandler = { request, _ in
+                let url = request.url!
+                if url.path == "/upload/v2/file/create" {
+                    return try MockCloudTransport.jsonResponse(
+                        url: url,
+                        object: [
+                            "code": 0,
+                            "message": "ok",
+                            "data": [
+                                "reuse": false,
+                                "preuploadID": "pre-good",
+                                "sliceSize": 1024,
+                                "servers": [goodServer],
+                            ],
+                        ]
+                    )
+                }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["completed": true, "fileID": 777]]
+                )
+            }
+            transport.uploadHandler = { request, _, _, _, onProgress in
+                onProgress(1.0, 22, 22)
+                let (data, resp) = try! MockCloudTransport.jsonResponse(url: request.url!, object: ["code": 0, "message": "ok"])
+                return .success((data, resp))
+            }
+            let res = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
+            if case .failure(let err) = res {
+                Issue.record("Expected Pan123Client.uploadFile to accept \(goodServer), got error: \(err.message)")
+            }
+        }
+    }
+
+    @Test("Pan123Client.downloadFile rejects file://, http://, loopback, and link-local downloadUrl without calling transport.download")
+    func pan123DownloadRejectsUnsafeURLs() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "123测试盘",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveToken(CloudOAuthToken(accessToken: "pan-dl-tok", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
+
+        let unsafeURLs = [
+            "file:///etc/passwd",
+            "http://cdn.presigned.test/file",
+            "http://127.0.0.1:8080/secret",
+            "https://127.0.0.1/secret",
+            "https://localhost/secret",
+            "https://169.254.169.254/latest/meta-data",
+        ]
+        for badURL in unsafeURLs {
+            transport.sendHandler = { request, _ in
+                try MockCloudTransport.jsonResponse(
+                    url: request.url!,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["downloadUrl": badURL],
+                    ]
+                )
+            }
+            let res = await client.downloadFile(
+                account: account,
+                fileID: "123",
+                filename: "out.txt",
+                to: dir.appendingPathComponent("out.txt")
+            )
+            switch res {
+            case .success:
+                Issue.record("Expected Pan123Client.downloadFile to reject \(badURL)")
+            case .failure(let err):
+                #expect(!err.message.isEmpty)
+            }
+        }
+        #expect(transport.recordedRequests.filter { $0.kind == .download }.isEmpty)
+    }
+
+    @Test("GoogleDriveClient.uploadResumable rejects http://, loopback, and cross-host Location without leaking Authorization")
+    func googleDriveResumableUploadRejectsUnsafeLocation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let totalSize = Int(GoogleDriveClient.resumableThresholdBytes) + 1024
+        let bigFile = dir.appendingPathComponent("resumable-guard.bin")
+        try Data(repeating: 0x42, count: totalSize).write(to: bigFile)
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "My Drive",
+            customClientID: "cid",
+            customBaseURL: "https://drive.mock.test"
+        )
+        client.saveToken(CloudOAuthToken(accessToken: "gdrive-secret-tok", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
+
+        let unsafeLocations = [
+            "http://drive.mock.test/resumable/sess-http",
+            "http://127.0.0.1:19999/resumable/sess-loopback",
+            "https://127.0.0.1:19999/resumable/sess-loopback-tls",
+            "https://evil.attacker.example/resumable/sess-evil",
+            "https://googleapis.com.evil.example/resumable/sess-spoof",
+        ]
+        for badLocation in unsafeLocations {
+            transport.sendHandler = { request, _ in
+                let resp = MockCloudTransport.httpResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    headers: ["Location": badLocation]
+                )
+                return (Data(), resp)
+            }
+            let res = await client.uploadFile(account: account, localURL: bigFile, parentFolderID: "root")
+            switch res {
+            case .success:
+                Issue.record("Expected GoogleDriveClient.uploadResumable to reject Location \(badLocation)")
+            case .failure(let err):
+                #expect(!err.message.isEmpty)
+                #expect(!err.message.contains("gdrive-secret-tok"))
+            }
+        }
+        #expect(transport.recordedRequests.filter { $0.kind == .upload }.isEmpty)
+
+        // Official .googleapis.com Location host is accepted
+        transport.sendHandler = { request, _ in
+            let resp = MockCloudTransport.httpResponse(
+                url: request.url!,
+                statusCode: 200,
+                headers: ["Location": "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=ok"]
+            )
+            return (Data(), resp)
+        }
+        transport.uploadHandler = { request, _, _, _, onProgress in
+            onProgress(1.0, Int64(totalSize), Int64(totalSize))
+            let (data, resp) = try! MockCloudTransport.jsonResponse(
+                url: request.url!,
+                statusCode: 200,
+                object: ["id": "up-ok", "name": "resumable-guard.bin", "mimeType": "application/octet-stream", "size": "\(totalSize)"]
+            )
+            return .success((data, resp))
+        }
+        let okRes = await client.uploadFile(account: account, localURL: bigFile, parentFolderID: "root")
+        if case .failure(let err) = okRes {
+            Issue.record("Expected .googleapis.com Location to succeed, got: \(err.message)")
+        }
+    }
+
+    @Test("CloudUploadTransferDelegate and CloudDownloadTransferDelegate block non-HTTPS redirects and strip Authorization cross-origin")
+    func transferDelegatesGuardRedirectsAndStripCrossOriginAuth() throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let originURL = try #require(URL(string: "https://drive.mock.test/api/v1/resource"))
+        var originalReq = URLRequest(url: originURL)
+        originalReq.setValue("Bearer super-secret-token", forHTTPHeaderField: "Authorization")
+        let dummyTask = session.dataTask(with: originalReq)
+
+        func evaluateUploadRedirect(
+            delegate: CloudUploadTransferDelegate,
+            statusCode: Int = 302,
+            to targetString: String
+        ) throws -> URLRequest? {
+            let targetURL = try #require(URL(string: targetString))
+            var nextReq = URLRequest(url: targetURL)
+            nextReq.setValue("Bearer super-secret-token", forHTTPHeaderField: "Authorization")
+            let resp = MockCloudTransport.httpResponse(url: originURL, statusCode: statusCode, headers: ["Location": targetString])
+            let resultBox = LockedBox<URLRequest?>(nil)
+            delegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
+                resultBox.withLock { $0 = req }
+            }
+            return resultBox.current
+        }
+
+        func evaluateDownloadRedirect(
+            delegate: CloudDownloadTransferDelegate,
+            statusCode: Int = 302,
+            to targetString: String
+        ) throws -> URLRequest? {
+            let targetURL = try #require(URL(string: targetString))
+            var nextReq = URLRequest(url: targetURL)
+            nextReq.setValue("Bearer super-secret-token", forHTTPHeaderField: "Authorization")
+            let resp = MockCloudTransport.httpResponse(url: originURL, statusCode: statusCode, headers: ["Location": targetString])
+            let resultBox = LockedBox<URLRequest?>(nil)
+            delegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
+                resultBox.withLock { $0 = req }
+            }
+            return resultBox.current
+        }
+
+        let uploadDelegate = CloudUploadTransferDelegate(onProgress: { _, _, _ in }, completion: { _ in })
+
+        // 308 Resume Incomplete stays suppressed
+        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, statusCode: 308, to: "https://drive.mock.test/next") == nil)
+
+        // Same-origin HTTPS redirect preserves Authorization
+        let uploadSameOrigin = try evaluateUploadRedirect(delegate: uploadDelegate, to: "https://drive.mock.test/api/v2/resource")
+        #expect(uploadSameOrigin?.url?.absoluteString == "https://drive.mock.test/api/v2/resource")
+        #expect(uploadSameOrigin?.value(forHTTPHeaderField: "Authorization") == "Bearer super-secret-token")
+
+        // Cross-origin HTTPS redirect strips Authorization
+        let uploadCrossOrigin = try evaluateUploadRedirect(delegate: uploadDelegate, to: "https://cdn.other.test/upload/target")
+        #expect(uploadCrossOrigin?.url?.absoluteString == "https://cdn.other.test/upload/target")
+        #expect(uploadCrossOrigin?.value(forHTTPHeaderField: "Authorization") == nil)
+
+        // Non-HTTPS, file://, and loopback redirects are rejected
+        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, to: "http://drive.mock.test/api/v2/resource") == nil)
+        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, to: "file:///etc/passwd") == nil)
+        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, to: "https://127.0.0.1:8443/steal") == nil)
+
+        // Host-restricted upload delegate blocks disallowed host
+        let restrictedUploadDelegate = CloudUploadTransferDelegate(
+            allowedRedirectHosts: ["drive.mock.test"],
+            onProgress: { _, _, _ in },
+            completion: { _ in }
+        )
+        #expect(try evaluateUploadRedirect(delegate: restrictedUploadDelegate, to: "https://evil.other.test/steal") == nil)
+
+        // Download delegate checks
+        let downloadDest = FileManager.default.temporaryDirectory.appendingPathComponent("redirect-guard-dl-\(UUID().uuidString)")
+        let downloadDelegate = CloudDownloadTransferDelegate(
+            destinationURL: downloadDest,
+            onProgress: { _, _, _ in },
+            completion: { _ in }
+        )
+
+        let downloadSameOrigin = try evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://drive.mock.test/download/v2")
+        #expect(downloadSameOrigin?.value(forHTTPHeaderField: "Authorization") == "Bearer super-secret-token")
+
+        let downloadCrossOrigin = try evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://cdn.other.test/download/v2")
+        #expect(downloadCrossOrigin?.url?.absoluteString == "https://cdn.other.test/download/v2")
+        #expect(downloadCrossOrigin?.value(forHTTPHeaderField: "Authorization") == nil)
+
+        #expect(try evaluateDownloadRedirect(delegate: downloadDelegate, to: "http://cdn.other.test/download/v2") == nil)
+        #expect(try evaluateDownloadRedirect(delegate: downloadDelegate, to: "file:///etc/passwd") == nil)
+        #expect(try evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://127.0.0.1/download") == nil)
+
+        let restrictedDownloadDelegate = CloudDownloadTransferDelegate(
+            destinationURL: downloadDest,
+            allowedRedirectHosts: ["drive.mock.test"],
+            onProgress: { _, _, _ in },
+            completion: { _ in }
+        )
+        #expect(try evaluateDownloadRedirect(delegate: restrictedDownloadDelegate, to: "https://evil.other.test/download") == nil)
     }
 }

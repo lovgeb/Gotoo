@@ -6,6 +6,12 @@ import Foundation
 public final class Pan123Client: Sendable {
 
     public static let defaultBaseURL = "https://open-api.123pan.com"
+    public static let allowedUploadDomainSuffixes: [String] = [
+        ".123pan.com",
+        ".123pan.cn",
+        ".123684.com",
+        ".123952.com",
+    ]
     public static let defaultSliceSize: Int64 = 16 * 1024 * 1024
     private static let maxPaginationPages = 50
     private static let maxAsyncPollAttempts = 20
@@ -458,9 +464,19 @@ public final class Pan123Client: Sendable {
                 return .failure(FileOpError(message: "123云盘未返回 preuploadID"))
             }
 
+            let baseURLString = resolvedBaseURLString(for: account)
+            let baseURL = try CloudURLValidator.validateBaseURL(baseURLString, purpose: "123云盘 API 地址")
+            let allowedHosts: Set<String> = baseURL.host.map { Set([CloudURLValidator.normalizedHost($0)]) } ?? []
+
             let sliceServerBase = createData.servers?.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-                ?? resolvedBaseURLString(for: account)
+                ?? baseURLString
             let sliceURL = try makeAbsoluteURL(baseString: sliceServerBase, path: "/upload/v2/file/slice")
+            try CloudURLValidator.validate(
+                sliceURL,
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: Self.allowedUploadDomainSuffixes,
+                purpose: "123云盘分片上传地址"
+            )
             let sliceSize = max(1, createData.sliceSize ?? Self.defaultSliceSize)
             let totalSlices = Int((fileSize + sliceSize - 1) / sliceSize)
 
@@ -675,9 +691,11 @@ public final class Pan123Client: Sendable {
                 req.httpMethod = "GET"
                 return req
             }
-            guard let downloadURL = URL(string: info.downloadUrl) else {
+            let trimmedDownloadURL = info.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedDownloadURL.isEmpty, let downloadURL = URL(string: trimmedDownloadURL) else {
                 return .failure(FileOpError(message: "123云盘返回的下载地址无效"))
             }
+            try CloudURLValidator.validate(downloadURL, purpose: "123云盘下载地址")
             // CDN 签名直链严禁附带 Authorization 或 Platform 头
             let cleanRequest = URLRequest(url: downloadURL, timeoutInterval: 120)
             return await transport.download(
@@ -798,8 +816,10 @@ public final class Pan123Client: Sendable {
         path: String,
         queryItems: [URLQueryItem] = []
     ) throws -> URL {
-        guard var comps = URLComponents(string: baseString) else {
-            throw FileOpError(message: "无效的 123云盘 API 地址：\(baseString)")
+        let trimmedBase = baseString.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try CloudURLValidator.validateBaseURL(trimmedBase, purpose: "123云盘 API 地址")
+        guard var comps = URLComponents(string: trimmedBase) else {
+            throw FileOpError(message: "无效的 123云盘 API 地址")
         }
         let existingPath = comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path
         let subPath = path.hasPrefix("/") ? path : "/\(path)"
@@ -810,7 +830,7 @@ public final class Pan123Client: Sendable {
         guard let url = comps.url else {
             throw FileOpError(message: "无法构造 123云盘请求 URL")
         }
-        return url
+        return try CloudURLValidator.validate(url, purpose: "123云盘 API 地址")
     }
 
     private func parseInt64IDs(_ ids: [String]) throws -> [Int64] {
