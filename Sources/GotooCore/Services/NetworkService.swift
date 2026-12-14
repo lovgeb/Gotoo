@@ -684,8 +684,8 @@ public enum NetworkService {
 
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            outBox.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            outBox.append((try? outPipe.fileHandleForReading.readToEnd()) ?? Data())
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullOut = outBox.snapshot()
             let fullErr = errBox.snapshot()
 
@@ -1101,7 +1101,8 @@ public enum NetworkService {
             process.terminate()
             return .failure(FileOpError(message: "SSH 连接测试超时"))
         }
-        let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+        let errText = String(data: errData, encoding: .utf8) ?? ""
         if process.terminationStatus == 0 {
             return .success("SSH 免密连接就绪")
         }

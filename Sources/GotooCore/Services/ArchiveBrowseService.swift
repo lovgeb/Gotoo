@@ -580,17 +580,20 @@ public enum ArchiveBrowseService {
         let outPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = FileHandle.nullDevice
+        var processStarted = false
         do {
             if processBox?.isCancelled == true { return nil }
             try process.run()
+            processStarted = true
             processBox?.attach(process)
             var collected = Data()
             let handle = outPipe.fileHandleForReading
             while collected.count < maxBytes {
                 if processBox?.isCancelled == true { break }
                 let remaining = maxBytes - collected.count
-                let chunk = handle.readData(ofLength: min(32 * 1024, remaining))
-                if chunk.isEmpty { break }
+                guard let chunk = try handle.read(upToCount: min(32 * 1024, remaining)), !chunk.isEmpty else {
+                    break
+                }
                 collected.append(chunk)
             }
             let cancelled = processBox?.isCancelled == true
@@ -608,6 +611,12 @@ public enum ArchiveBrowseService {
             }
             return collected
         } catch {
+            if processStarted {
+                if process.isRunning {
+                    process.terminate()
+                }
+                process.waitUntilExit()
+            }
             processBox?.clear()
             return nil
         }

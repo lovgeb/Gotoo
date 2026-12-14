@@ -56,8 +56,8 @@ struct IterationOptimizationTests {
         process.standardOutput = out
         process.standardError = err
         try process.run()
-        let outData = out.fileHandleForReading.readDataToEndOfFile()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        let outData = try out.fileHandleForReading.readToEnd() ?? Data()
+        let errData = try err.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         return (process.terminationStatus, outData, errData)
     }

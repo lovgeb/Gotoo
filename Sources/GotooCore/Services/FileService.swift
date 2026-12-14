@@ -2016,7 +2016,7 @@ public enum FileService {
             try process.run()
             process.waitUntilExit()
             errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
                 try? fm.removeItem(at: normalizedArchiveURL)
@@ -2084,7 +2084,7 @@ public enum FileService {
             try process.run()
             process.waitUntilExit()
             errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
                 return .failure(FileOpError(message: "解压已取消"))

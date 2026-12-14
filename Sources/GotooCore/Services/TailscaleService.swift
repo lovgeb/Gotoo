@@ -452,8 +452,12 @@ public enum TailscaleService {
 
         outPipe.fileHandleForReading.readabilityHandler = nil
         errPipe.fileHandleForReading.readabilityHandler = nil
-        outBox.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-        errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+        if let remainingOut = try? outPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
+            outBox.append(remainingOut)
+        }
+        if let remainingErr = try? errPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
+            errBox.append(remainingErr)
+        }
 
         let outData = outBox.snapshot()
         if !outData.isEmpty {

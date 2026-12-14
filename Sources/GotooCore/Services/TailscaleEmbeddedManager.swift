@@ -330,7 +330,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(3.0)
         while Date() < deadline {
             if !proc.isRunning {
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
                 let errStr = String(data: errData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return errStr.isEmpty ? "gotoo-tsnet 守护进程异常退出 (code \(proc.terminationStatus))" : errStr
