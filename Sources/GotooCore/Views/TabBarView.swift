@@ -57,6 +57,13 @@ public final class TabBarView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        recomputeRects()
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        recomputeRects()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -110,7 +117,10 @@ public final class TabBarView: NSView {
 
     private func recomputeRects() {
         tabRects.removeAll()
-        let target = DesignTokens.minPointerTarget
+        let target = max(
+            DesignTokens.minPointerTarget,
+            min(max(DesignTokens.minPointerTarget, bounds.height - 6), ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale))
+        )
         let plusWidth: CGFloat = target + 2
         let trackLeft: CGFloat = 8
         let trackRight: CGFloat = max(trackLeft + 80, bounds.width - DesignTokens.windowEdgeMargin)

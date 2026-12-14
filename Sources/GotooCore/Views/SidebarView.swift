@@ -703,7 +703,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         refreshFilterUIState()
         scrollView.applyThemeToScrollers()
-        outline.rowHeight = AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier)
+        outline.rowHeight = AppState.shared.settings.density.scaledSidebarRowHeight(for: typographyTier)
+        if outline.numberOfRows > 0 {
+            outline.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<outline.numberOfRows))
+        }
         outline.reloadData()
         expandAllSections()
         updateBottomFadeVisibility()
@@ -825,8 +828,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let h = bounds.height
         let w = bounds.width
         let headerH = headerHeight
-        let footerH = DesignTokens.statusBarHeight + 2
-        let target = DesignTokens.minPointerTarget
+        let footerH = DesignTokens.scaledStatusBarHeight + 2
+        let target = max(DesignTokens.minPointerTarget, min(footerH - 4, ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale)))
         let btnY = floor((footerH - target) / 2)
 
         if usesCompactFilterChrome {
@@ -1429,6 +1432,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     public func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+        let s = DesignTokens.activeTextScale
         if let node = item as? SidebarNode {
             let isFirst = (displayedNodes.first?.id == node.id)
             if isCompactRail {
@@ -1441,18 +1445,21 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 return 28
             }
             if node.kind == .section {
-                return isFirst ? 24 : 34
+                let base: CGFloat = isFirst ? 24 : 34
+                return s <= 1.0 ? base : ceil(base * s)
             }
             if (node.kind == .volume || node.kind == .cloudAccount),
                AppState.shared.settings.volumeSpaceDisplay == .usageBar,
                node.usageFraction != nil {
-                return max(36, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 10)
+                let base = max(36, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 10)
+                return s <= 1.0 ? base : ceil(base * s)
             }
             if node.usesStackedSubtitleLayout {
-                return max(38, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 12)
+                let base = max(38, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 12)
+                return s <= 1.0 ? base : ceil(base * s)
             }
         }
-        return AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier)
+        return AppState.shared.settings.density.scaledSidebarRowHeight(for: typographyTier)
     }
 
     public func outlineViewItemDidExpand(_ notification: Notification) {
@@ -2774,7 +2781,7 @@ public final class SidebarCellView: NSTableCellView {
         if isSec {
             let labelY: CGFloat = isFirstSection ? 4 : 5
             let titleY = labelY - 1
-            let titleH: CGFloat = 16
+            let titleH: CGFloat = max(16, ceil(16 * DesignTokens.activeTextScale))
             let titleMidY = titleY + titleH / 2
             let hasDisclosure = !disclosureView.isHidden
             let hasAction = !actionBtn.isHidden
@@ -2821,12 +2828,15 @@ public final class SidebarCellView: NSTableCellView {
         let subW: CGFloat = subLabel.isHidden ? 0 : min(min(110, max(40, rawSubW)), maxSubForTitle)
 
         if usesUsageBarLayout {
-            let topY = max(14, h - 19)
+            let s = DesignTokens.activeTextScale
+            let titleH = max(15, ceil(15 * s))
+            let subH = max(13, ceil(13 * s))
+            let topY = max(14, h - titleH - 4)
             let titleW = max(36, subAvailableRight - textX - (subW > 0 ? subW + 6 : 0))
-            titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: 15)
+            titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleH)
             if !subLabel.isHidden {
                 subLabel.frame = subW > 0
-                    ? NSRect(x: subAvailableRight - subW, y: topY + 1, width: subW, height: 13)
+                    ? NSRect(x: subAvailableRight - subW, y: topY + max(1, floor((titleH - subH) / 2)), width: subW, height: subH)
                     : .zero
             }
             let trackW = max(24, rightEdge - textX)
@@ -2834,9 +2844,10 @@ public final class SidebarCellView: NSTableCellView {
             let frac = min(1.0, max(0.04, currentNode?.usageFraction ?? 0))
             usageFillView.frame = NSRect(x: 0, y: 0, width: max(3, trackW * CGFloat(frac)), height: 3)
         } else if usesStackedSubtitleLayout && !subLabel.isHidden {
+            let s = DesignTokens.activeTextScale
             let fullTextW = max(36, subAvailableRight - textX)
-            let titleH: CGFloat = 16
-            let subH: CGFloat = 13
+            let titleH: CGFloat = max(16, ceil(16 * s))
+            let subH: CGFloat = max(13, ceil(13 * s))
             let lineGap: CGFloat = 1
             let blockH = titleH + lineGap + subH
             let blockBottom = round(((h - blockH) / 2) * 2) / 2

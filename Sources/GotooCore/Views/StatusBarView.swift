@@ -60,6 +60,11 @@ public final class StatusBarView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        refreshFontsForCurrentTier()
+    }
+
+    private func refreshFontsForCurrentTier() {
+        let tier = typographyTier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
         for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
@@ -222,6 +227,7 @@ public final class StatusBarView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
+        refreshFontsForCurrentTier()
         summaryLabel.textColor = theme.inkSecondary
         aiBriefLabel.textColor = theme.inkSecondary
         freeSpaceLabel.textColor = theme.inkSecondary
@@ -339,8 +345,12 @@ public final class StatusBarView: NSView {
         aiClusterSep.isHidden = true
         aiClusterSep.frame = .zero
 
-        let btnY = floor((h - 20) / 2)
-        let iconBtnW: CGFloat = 24
+        let labelFont = freeSpaceLabel.font
+        let fontLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
+        let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
+        let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))
+        let btnY = floor((h - itemH) / 2)
+        let iconBtnW: CGFloat = max(24, ceil(24 * DesignTokens.activeTextScale))
         let aiGap: CGFloat = 4
 
         func layoutAIBriefCluster(minX: CGFloat, rightEdge: CGFloat, btnY: CGFloat) -> CGFloat {
@@ -359,21 +369,21 @@ public final class StatusBarView: NSView {
             let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
             if avail >= fullBtnW {
                 aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: 20)
+                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: itemH)
             } else {
                 aiOrganizeBtn.compactIconOnly = true
                 aiOrganizeBtn.horizontalPadding = 5
                 aiOrganizeBtn.title = ""
                 aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: 20)
+                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
             }
 
             let maxBriefW = aiOrganizeBtn.frame.minX - 6 - minX
             if !aiBriefLabel.stringValue.isEmpty && maxBriefW >= 54 {
-                let desiredBriefW = min(180, ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
+                let desiredBriefW = min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
                 let briefW = min(maxBriefW, desiredBriefW)
                 aiBriefLabel.isHidden = false
-                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: 20)
+                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: itemH)
                 return aiBriefLabel.frame.minX
             } else {
                 aiBriefLabel.isHidden = true
@@ -392,9 +402,9 @@ public final class StatusBarView: NSView {
                 let groupW = iconW + iconGap + textW
                 let groupX = msgX + floor(max(0, (msgMaxW - groupW) / 2))
                 messageIconView.isHidden = false
-                messageIconView.frame = NSRect(x: groupX, y: btnY, width: iconW, height: 20)
+                messageIconView.frame = NSRect(x: groupX, y: btnY, width: iconW, height: itemH)
                 messageLabel.isHidden = false
-                messageLabel.frame = NSRect(x: groupX + iconW + iconGap, y: btnY, width: textW, height: 20)
+                messageLabel.frame = NSRect(x: groupX + iconW + iconGap, y: btnY, width: textW, height: itemH)
             } else {
                 messageIconView.isHidden = true
                 messageIconView.frame = .zero
@@ -411,14 +421,14 @@ public final class StatusBarView: NSView {
             let rightW = max(80, rMaxX - rMinX)
             let desiredSpaceW: CGFloat = freeSpaceLabel.stringValue.isEmpty
                 ? 0
-                : min(180, ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
+                : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
 
             super.layout()
 
             // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置简化目录简报与「AI 整理」，中间留给状态消息
-            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: 20)
-            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
-            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: itemH)
+            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
+            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
 
             let msgX = aiTimelineBtn.frame.maxX + 8
             let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
@@ -427,7 +437,7 @@ public final class StatusBarView: NSView {
             layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
 
             // 右栏：左端对齐任务队列纯图标按钮，右端对齐磁盘可用空间
-            taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: 20)
+            taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: itemH)
 
             let showProg = lastActiveTasks > 0 && (rightW - iconBtnW - min(desiredSpaceW, 110) - 16 >= 42)
             taskProgress.isHidden = !showProg
@@ -440,7 +450,7 @@ public final class StatusBarView: NSView {
             if !freeSpaceLabel.stringValue.isEmpty && availSpaceW >= 54 {
                 freeSpaceLabel.isHidden = false
                 let spaceW = min(availSpaceW, max(54, desiredSpaceW))
-                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: 20)
+                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: itemH)
             } else {
                 freeSpaceLabel.isHidden = true
                 freeSpaceLabel.frame = .zero
@@ -454,20 +464,21 @@ public final class StatusBarView: NSView {
         let compactBar = w > 0 && w < 680
         super.layout()
 
-        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: 20)
-        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
-        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: itemH)
+        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
+        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
 
         let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
         freeSpaceLabel.isHidden = !showFreeSpace
+        let maxSpaceW = compactBar ? 136 : max(220, ceil(220 * DesignTokens.activeTextScale))
         let spaceW: CGFloat = showFreeSpace
-            ? min(compactBar ? 136 : 220, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
+            ? min(maxSpaceW, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
             : 0
         let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
-        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: 20)
+        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: itemH)
 
         let taskX = rightEdge - spaceW - spaceGap - iconBtnW
-        taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: 20)
+        taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: itemH)
 
         let showProg = lastActiveTasks > 0 && w >= 520
         taskProgress.isHidden = !showProg

@@ -147,7 +147,7 @@ public final class PaneView: NSView {
         CATransaction.setDisableActions(true)
         shadowHost.frame = bounds
         cardContainer.frame = shadowHost.bounds
-        let hh: CGFloat = headerVisible ? DesignTokens.paneHeaderHeight : 0
+        let hh: CGFloat = headerVisible ? DesignTokens.scaledPaneHeaderHeight : 0
         header.isHidden = !headerVisible
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: hh)
         browserView.frame = NSRect(x: 0, y: hh, width: bounds.width, height: max(0, bounds.height - hh))
@@ -341,6 +341,7 @@ public final class PaneView: NSView {
         applyActiveAppearance(isMultiPane: isMultiPane)
         self.locationIndicationMode = AppState.shared.settings.locationIndicationMode
         applyLocationRingAppearance()
+        needsLayout = true
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -483,6 +484,11 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     }
 
     public func applyTheme() {
+        let scale = DesignTokens.typography(for: typographyTier)
+        pathLabel.font = scale.controlFont
+        pathEditor.font = scale.controlFont
+        shortcutHintLabel.font = scale.microFont
+        syncBadge.font = scale.microFont
         for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn] {
             btn.needsDisplay = true
         }
@@ -491,6 +497,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
             pathEditor.textColor = theme.inkPrimary
         }
         locationIconView.needsDisplay = true
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -814,7 +821,10 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     public override func layout() {
         super.layout()
         let h = bounds.height
-        let btnSize = DesignTokens.minPointerTarget
+        let btnSize = min(
+            max(DesignTokens.minPointerTarget, ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale)),
+            max(DesignTokens.minPointerTarget, h - 4)
+        )
         let btnGap: CGFloat = 2
         let btnY = round(((h - btnSize) / 2) * 2) / 2
         for b in [backBtn, fwdBtn, upBtn] {
@@ -838,8 +848,9 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
                 copyOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             }
             if syncOn {
-                rx -= 30
-                syncBadge.frame = NSRect(x: rx, y: 0, width: 26, height: h)
+                let badgeW = max(26, ceil(26 * DesignTokens.activeTextScale))
+                rx -= (badgeW + 4)
+                syncBadge.frame = NSRect(x: rx, y: 0, width: badgeW, height: h)
             }
         } else {
             splitLayoutBtn.frame = .zero

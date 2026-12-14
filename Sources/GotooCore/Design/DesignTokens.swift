@@ -110,6 +110,28 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
             return max(14, iconSize - 1)
         }
     }
+
+    public func scaledListRowHeight(for textScale: CGFloat, tier: TypographyTier = .standard) -> CGFloat {
+        let base = effectiveListRowHeight(for: tier)
+        let s = DesignTokens.clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    public func scaledSidebarRowHeight(for textScale: CGFloat, tier: TypographyTier = .standard) -> CGFloat {
+        let base = effectiveSidebarRowHeight(for: tier)
+        let s = DesignTokens.clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    @MainActor
+    public func scaledListRowHeight(for tier: TypographyTier = .standard) -> CGFloat {
+        scaledListRowHeight(for: DesignTokens.activeTextScale, tier: tier)
+    }
+
+    @MainActor
+    public func scaledSidebarRowHeight(for tier: TypographyTier = .standard) -> CGFloat {
+        scaledSidebarRowHeight(for: DesignTokens.activeTextScale, tier: tier)
+    }
 }
 
 /// 三档自适应排版层级：覆盖桌面全屏、MacBook 14"/16" 1/4 屏以及底栏弹起后的局部紧凑卡片。
@@ -264,6 +286,36 @@ public enum DesignTokens {
     public static let paneCornerRadius: CGFloat = 10
     public static let paneGutter: CGFloat = 8
 
+    public static func clampedTextScale(_ scale: CGFloat) -> CGFloat {
+        guard scale.isFinite else { return 1.0 }
+        return min(2.0, max(1.0, scale))
+    }
+
+    public static func scaledTitleToolbarHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? titleToolbarHeight : ceil(titleToolbarHeight * (1.0 + (s - 1.0) * 0.5))
+    }
+
+    public static func scaledTabBarHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? tabBarHeight : ceil(tabBarHeight * s)
+    }
+
+    public static func scaledPaneHeaderHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? paneHeaderHeight : ceil(paneHeaderHeight * s)
+    }
+
+    public static func scaledStatusBarHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? statusBarHeight : ceil(statusBarHeight * s)
+    }
+
+    @MainActor public static var scaledTitleToolbarHeight: CGFloat { scaledTitleToolbarHeight(for: activeTextScale) }
+    @MainActor public static var scaledTabBarHeight: CGFloat { scaledTabBarHeight(for: activeTextScale) }
+    @MainActor public static var scaledPaneHeaderHeight: CGFloat { scaledPaneHeaderHeight(for: activeTextScale) }
+    @MainActor public static var scaledStatusBarHeight: CGFloat { scaledStatusBarHeight(for: activeTextScale) }
+
     public static let sidebarDefaultWidth: CGFloat = 224
     public static let sidebarMinWidth: CGFloat = 180
     public static let sidebarMaxWidth: CGFloat = 320
@@ -381,6 +433,7 @@ public enum DesignTokens {
         case ui
         case uiMonoDigits
         case monospace
+        case terminal
     }
 
     private struct FontSpec: Hashable {
@@ -398,6 +451,7 @@ public enum DesignTokens {
 
     @MainActor public private(set) static var activeUIFontFamily: String = ""
     @MainActor public private(set) static var activeTerminalFontFamily: String = ""
+    @MainActor public private(set) static var activeTextScale: CGFloat = 1.0
     @MainActor private static var resolvedFontCache: [FontSpec: NSFont] = [:]
     @MainActor private static var vendedFontSpecs: [FontIdentityKey: FontSpec] = [:]
 
@@ -408,6 +462,14 @@ public enum DesignTokens {
         guard normUI != activeUIFontFamily || normTerm != activeTerminalFontFamily else { return }
         activeUIFontFamily = normUI
         activeTerminalFontFamily = normTerm
+        resolvedFontCache.removeAll(keepingCapacity: true)
+    }
+
+    @MainActor
+    public static func configureTextScale(_ scale: CGFloat) {
+        let clamped = clampedTextScale(scale)
+        guard abs(clamped - activeTextScale) > 0.0001 else { return }
+        activeTextScale = clamped
         resolvedFontCache.removeAll(keepingCapacity: true)
     }
 
@@ -435,12 +497,13 @@ public enum DesignTokens {
         if let hit = resolvedFontCache[spec] {
             return hit
         }
+        let effectiveSize = (role == .terminal) ? size : (size * activeTextScale)
         let font: NSFont
         switch role {
         case .ui:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeUIFontFamily,
-                size: size,
+                size: effectiveSize,
                 weight: weight,
                 monospacedFallback: false,
                 tabularDigits: false
@@ -448,15 +511,15 @@ public enum DesignTokens {
         case .uiMonoDigits:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeUIFontFamily,
-                size: size,
+                size: effectiveSize,
                 weight: weight,
                 monospacedFallback: false,
                 tabularDigits: true
             )
-        case .monospace:
+        case .monospace, .terminal:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeTerminalFontFamily,
-                size: size,
+                size: effectiveSize,
                 weight: weight,
                 monospacedFallback: true,
                 tabularDigits: false
@@ -466,7 +529,7 @@ public enum DesignTokens {
             resolvedFontCache.removeAll(keepingCapacity: true)
         }
         resolvedFontCache[spec] = font
-        if vendedFontSpecs.count >= 1024 {
+        if vendedFontSpecs.count >= 4096 {
             vendedFontSpecs.removeAll(keepingCapacity: true)
         }
         vendedFontSpecs[fontIdentityKey(for: font)] = spec
@@ -515,7 +578,7 @@ public enum DesignTokens {
 
     @MainActor
     public static func fontTerminal(_ size: CGFloat = 12.0, weight: NSFont.Weight = .regular) -> NSFont {
-        vendedFont(role: .monospace, size: size, weight: weight)
+        vendedFont(role: .terminal, size: size, weight: weight)
     }
 
     @MainActor

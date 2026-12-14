@@ -263,6 +263,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         viewMenu.addItem(makeItem("缩小图标", #selector(zoomOutIcons), key: "-", mods: [.command], actionID: .zoomOut))
         viewMenu.addItem(makeItem("重置图标大小", #selector(resetIconZoom), key: "0", mods: [.command], actionID: .zoomReset))
         viewMenu.addItem(.separator())
+        viewMenu.addItem(makeItem("放大文字", #selector(zoomInText), key: "=", mods: [.command]))
+        viewMenu.addItem(makeItem("缩小文字", #selector(zoomOutText), key: "-", mods: [.command]))
+        viewMenu.addItem(makeItem("实际大小", #selector(resetTextSize), key: "0", mods: [.command]))
+        viewMenu.addItem(.separator())
         viewMenu.addItem(makeItem("切换窗格布局", #selector(cycleLayout), key: "d", mods: [.command], actionID: .cycleLayout))
         layoutSubMenu.removeAllItems()
         layoutMenuItems.removeAll()
@@ -741,6 +745,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return mainController?.canCloseEmbeddedTerminalTab == true
         case #selector(zoomInIcons), #selector(zoomOutIcons), #selector(resetIconZoom):
             return pane?.viewMode == .icons
+        case #selector(zoomInText):
+            return state.settings.textScale < 2.0 - 0.001
+        case #selector(zoomOutText):
+            return state.settings.textScale > 1.0 + 0.001
+        case #selector(resetTextSize):
+            return abs(state.settings.textScale - 1.0) > 0.001
         default:
             return true
         }
@@ -813,6 +823,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func zoomInIcons() { mainController?.zoomInIcons() }
     @objc private func zoomOutIcons() { mainController?.zoomOutIcons() }
     @objc private func resetIconZoom() { mainController?.resetIconZoom() }
+    @objc private func zoomInText() { state.zoomInTextScale() }
+    @objc private func zoomOutText() { state.zoomOutTextScale() }
+    @objc private func resetTextSize() { state.resetTextScale() }
     @objc private func cycleLayout() { mainController?.cyclePaneLayout() }
     @objc private func selectPaneLayout(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let layout = PaneLayout(rawValue: raw) {

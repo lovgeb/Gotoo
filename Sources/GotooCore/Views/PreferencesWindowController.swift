@@ -984,6 +984,56 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardW = width - 48
 
         y = addSectionHeading("默认视图与节奏", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let textScalePresets: [Double] = [1.0, 1.25, 1.5, 1.75, 2.0]
+        let currentTextScalePct = Int(round(settings.textScale * 100.0))
+        let nearestScaleIdx = textScalePresets.enumerated().min(by: {
+            abs($0.element - settings.textScale) < abs($1.element - settings.textScale)
+        })?.offset ?? 0
+        let activeScale = DesignTokens.activeTextScale
+        let scaleTitleH = max(17, ceil(17 * activeScale))
+        let scaleSubH = max(15, ceil(15 * activeScale))
+        let scaleCtrlH = max(26, ceil(26 * activeScale))
+        let scaleRowH = 10 + scaleTitleH + 4 + scaleSubH + 8 + scaleCtrlH + 10
+        let textScaleRow: SettingRow = .customView(height: scaleRowH) { [weak self] rowView, rowW, t in
+            let padX: CGFloat = 14
+            let textW = max(140, rowW - padX * 2)
+            let titleLbl = NSTextField(labelWithString: "全局界面文字缩放")
+            titleLbl.font = DesignTokens.fontBody(13)
+            titleLbl.textColor = t.inkPrimary
+            titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: scaleTitleH)
+            rowView.addSubview(titleLbl)
+
+            let subLbl = NSTextField(labelWithString: "当前：\(currentTextScalePct)% · 支持在「视图」菜单使用 ⌘= / ⌘- / ⌘0 实时缩放（100%–200%）")
+            subLbl.font = DesignTokens.fontSmall(11)
+            subLbl.textColor = t.inkTertiary
+            subLbl.lineBreakMode = .byTruncatingTail
+            subLbl.frame = NSRect(x: padX, y: 10 + scaleTitleH + 4, width: textW, height: scaleSubH)
+            rowView.addSubview(subLbl)
+
+            let ctrlY = 10 + scaleTitleH + 4 + scaleSubH + 8
+            let resetBtn = GotooPillButton(title: "重置", style: .neutral)
+            resetBtn.controlSize = .small
+            resetBtn.setAccessibilityLabel("重置全局界面文字缩放为 100%")
+            resetBtn.isEnabled = abs(settings.textScale - 1.0) > 0.001
+            resetBtn.target = self
+            resetBtn.action = #selector(PreferencesWindowController.resetTextScaleClicked)
+            let resetW = max(60, ceil(resetBtn.intrinsicContentSize.width) + 8)
+
+            let seg = GotooSegmentedPill(titles: textScalePresets.map { "\(Int(round($0 * 100)))%" })
+            seg.setAccessibilityLabel("全局界面文字缩放")
+            seg.selectedIndex = nearestScaleIdx
+            seg.onSelect = { idx in
+                let preset = textScalePresets[safe: idx] ?? 1.0
+                AppState.shared.applyTextScale(preset)
+            }
+            let maxSegW = max(160, rowW - padX * 2 - resetW - 10)
+            let segW = min(maxSegW, max(seg.intrinsicContentSize.width + 18, 260))
+            seg.frame = NSRect(x: padX, y: ctrlY, width: segW, height: scaleCtrlH)
+            resetBtn.frame = NSRect(x: rowW - padX - resetW, y: ctrlY, width: resetW, height: scaleCtrlH)
+            rowView.addSubview(seg)
+            rowView.addSubview(resetBtn)
+        }
+
         y = addSettingGroup([
             .segmented(
                 title: "新建标签/窗格默认视图",
@@ -1003,6 +1053,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 guard let d = DensityMode.allCases[safe: idx] else { return }
                 AppState.shared.applyDensity(d)
             },
+            textScaleRow,
             .segmented(
                 title: "界面动效档位",
                 subtitle: "影响侧栏折叠与呼吸指示灯；若开启系统减弱动态效果则自动停用",
@@ -2837,12 +2888,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func addSectionHeading(_ title: String, to doc: NSView, x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> CGFloat {
         sectionYOffsets[title] = y
         currentBuildingSectionTitle = title
+        let headingH = max(15, ceil(15 * DesignTokens.activeTextScale))
         let lbl = NSTextField(labelWithString: title)
         lbl.font = DesignTokens.fontSmall(11.5)
         lbl.textColor = theme.inkSecondary
-        lbl.frame = NSRect(x: x + 4, y: y, width: width - 8, height: 15)
+        lbl.frame = NSRect(x: x + 4, y: y, width: width - 8, height: headingH)
         doc.addSubview(lbl)
-        return y + 18
+        return y + headingH + 3
     }
 
     private func makeGroupBox(x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> FlippedSettingsGroupBoxView {
@@ -3253,12 +3305,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         theme: ResolvedTheme
     ) {
         if let subtitle, !subtitle.isEmpty {
-            let topY: CGFloat = wrapSubtitle ? 7 : max(1, floor((rowH - 34) / 2))
+            let s = DesignTokens.activeTextScale
+            let titleH = max(17, ceil(17 * s))
+            let subH = wrapSubtitle ? max(36, ceil(36 * s)) : max(15, ceil(15 * s))
+            let gap: CGFloat = 2
+            let blockH = titleH + gap + subH
+            let topY: CGFloat = wrapSubtitle ? 7 : max(1, floor((rowH - blockH) / 2))
             let titleLbl = NSTextField(labelWithString: title)
             titleLbl.font = DesignTokens.fontBody(13)
             titleLbl.textColor = theme.inkPrimary
             titleLbl.lineBreakMode = .byTruncatingTail
-            titleLbl.frame = NSRect(x: x, y: topY, width: textW, height: 17)
+            titleLbl.frame = NSRect(x: x, y: topY, width: textW, height: titleH)
             rowView.addSubview(titleLbl)
 
             let subLbl = wrapSubtitle ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
@@ -3271,7 +3328,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 subLbl.cell?.wraps = true
                 subLbl.preferredMaxLayoutWidth = textW
             }
-            subLbl.frame = NSRect(x: x, y: topY + 19, width: textW, height: wrapSubtitle ? 36 : 15)
+            subLbl.frame = NSRect(x: x, y: topY + titleH + gap, width: textW, height: subH)
             rowView.addSubview(subLbl)
         } else {
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
@@ -3988,6 +4045,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         AppState.shared.updateSettings { $0.folderSortPreferences.removeAll() }
         AppState.shared.applyGlobalSortDefaults(applyToActivePane: true)
         showPage(.interface)
+    }
+
+    @objc private func resetTextScaleClicked() {
+        AppState.shared.resetTextScale()
     }
 
     @objc private func addColorRuleClicked() {
