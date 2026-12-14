@@ -1678,11 +1678,3 @@ public final class PaneViewActionProxy {
 
     public init() {}
 }
-
-/// 自定义细分割线 NSSplitView（极简发丝分割线风格）。
-public final class HairlineSplitView: NSSplitView {
-    public override var dividerThickness: CGFloat { 1.0 }
-    public override var dividerColor: NSColor {
-        MainActor.assumeIsolated { AppState.shared.resolvedTheme.hairline }
-    }
-}
