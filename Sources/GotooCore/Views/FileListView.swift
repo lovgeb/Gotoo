@@ -813,8 +813,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if case .groupHeader(let title, let count, _) = displayRows[safe: row] {
-            let cell = Reuse.cell(tableView, FileListGroupHeaderCellView.self)
-            cell.configure(title: title, count: count, typographyTier: typographyTier)
+            let cell = Reuse.cell(tableView, FileGroupHeaderView.self)
+            cell.configure(title: title, count: count, typographyTier: typographyTier, horizontalInsets: .list)
             return cell
         }
         guard let entry = entryAtRow(row) else { return nil }
@@ -1569,88 +1569,5 @@ private final class FileListGroupRowView: NSTableRowView {
         let theme = AppState.shared.resolvedTheme
         theme.canvasBackground.setFill()
         bounds.fill()
-    }
-}
-
-@MainActor
-private final class FileListGroupHeaderCellView: NSTableCellView {
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let countBadge = BackgroundView(frame: .zero)
-    private let countLabel = NSTextField(labelWithString: "")
-    private let line = HairlineView(frame: .zero)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        let titleCell = OpticallyCenteredTextFieldCell(textCell: "")
-        titleCell.lineBreakMode = .byTruncatingTail
-        titleLabel.cell = titleCell
-        titleLabel.font = DesignTokens.fontSection(11.5)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.usesSingleLineMode = true
-        titleLabel.maximumNumberOfLines = 1
-
-        countBadge.cornerRadius = 6.5
-        let countCell = OpticallyCenteredTextFieldCell(textCell: "")
-        countCell.alignment = .center
-        countLabel.cell = countCell
-        countLabel.font = DesignTokens.fontMonoDigits(10, weight: .medium)
-        countLabel.alignment = .center
-        countBadge.addSubview(countLabel)
-
-        addSubview(titleLabel)
-        addSubview(countBadge)
-        addSubview(line)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layout() {
-        super.layout()
-        layoutContent()
-    }
-
-    private func layoutContent() {
-        let h = bounds.height
-        guard h > 0, bounds.width > 0 else { return }
-        let left = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let rightMargin = DesignTokens.listPillInset
-
-        let rawCountW = countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 15)).width
-            ?? countLabel.intrinsicContentSize.width
-        let cntW = max(22, ceil(rawCountW) + 10)
-
-        let maxTitleW = max(24, bounds.width - left - cntW - rightMargin - 14)
-        let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
-            ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 16)
-        let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
-        titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)
-
-        let badgeX = left + titleW + 6
-        let badgeY = round(((h - 15) / 2) * 2) / 2
-        countBadge.frame = NSRect(x: badgeX, y: badgeY, width: cntW, height: 15)
-        countLabel.frame = NSRect(x: 0, y: 0, width: cntW, height: 15)
-
-        let lineX = badgeX + cntW + 10
-        let lineW = max(0, bounds.width - lineX - rightMargin)
-        line.isHidden = lineW < 8
-        line.frame = NSRect(x: lineX, y: round(((h - 0.5) / 2) * 2) / 2, width: lineW, height: 0.5)
-    }
-
-    func configure(title: String, count: Int, typographyTier: TypographyTier = .standard) {
-        let theme = AppState.shared.resolvedTheme
-        let scale = DesignTokens.typography(for: typographyTier)
-        titleLabel.font = scale.groupHeaderFont
-        countLabel.font = scale.microMonoFont
-        titleLabel.stringValue = title
-        titleLabel.toolTip = title
-        titleLabel.textColor = theme.inkPrimary
-        countLabel.stringValue = "\(count)"
-        countLabel.textColor = theme.inkSecondary
-        countBadge.backgroundColor = theme.controlBg
-        line.lineColor = theme.hairline
-        needsLayout = true
-        if bounds.width > 0 {
-            layoutContent()
-        }
     }
 }
