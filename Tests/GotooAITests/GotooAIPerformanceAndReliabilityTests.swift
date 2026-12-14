@@ -5,6 +5,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import Vision
 @testable import GotooAI
 
 @Suite("GotooAI Performance and Reliability Tests")

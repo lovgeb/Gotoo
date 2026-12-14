@@ -295,18 +295,10 @@ public actor SemanticIndexStore {
         }
 
         let generation = clearGeneration
-        let maxConcurrency = min(toIndex.count, ContentExtractor.recommendedExtractionConcurrency)
-        var payloads: [PreparedIndexPayload] = []
-        payloads.reserveCapacity(toIndex.count)
-
-        await withTaskGroup(of: PreparedIndexPayload?.self) { group in
-            var nextIndex = 0
-            for _ in 0..<maxConcurrency {
-                let item = toIndex[nextIndex]
-                nextIndex += 1
+        let payloads: [PreparedIndexPayload] = await withTaskGroup(of: (Int, PreparedIndexPayload?).self) { group in
+            for (idx, item) in toIndex.enumerated() {
                 group.addTask {
-                    guard !Task.isCancelled else { return nil }
-                    return await ContentExtractor.runOffPool(onCancel: { nil }) {
+                    let payload: PreparedIndexPayload? = await ContentExtractor.runOffPool(onCancel: { nil }) {
                         Self.preparePayload(
                             url: item.url,
                             inode: item.inode,
@@ -315,31 +307,14 @@ public actor SemanticIndexStore {
                             ctime: item.ctime
                         )
                     }
+                    return (idx, payload)
                 }
             }
-
-            while let payload = await group.next() {
-                if let payload {
-                    payloads.append(payload)
-                }
-                if Task.isCancelled || clearGeneration != generation { break }
-                if nextIndex < toIndex.count {
-                    let item = toIndex[nextIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        guard !Task.isCancelled else { return nil }
-                        return await ContentExtractor.runOffPool(onCancel: { nil }) {
-                            Self.preparePayload(
-                                url: item.url,
-                                inode: item.inode,
-                                sizeBytes: item.sizeBytes,
-                                mtime: item.mtime,
-                                ctime: item.ctime
-                            )
-                        }
-                    }
-                }
+            var ordered = Array<PreparedIndexPayload?>(repeating: nil, count: toIndex.count)
+            for await (idx, payload) in group {
+                ordered[idx] = payload
             }
+            return ordered.compactMap { $0 }
         }
 
         guard !Task.isCancelled, clearGeneration == generation, !payloads.isEmpty else {
@@ -349,6 +324,14 @@ public actor SemanticIndexStore {
         var indexed = 0
         try? db.inTransaction {
             for payload in payloads {
+                if Task.isCancelled || clearGeneration != generation { break }
+                guard let currentMeta = fileMetaIfNeedsIndex(url: payload.stdURL),
+                      currentMeta.inode == payload.inode,
+                      currentMeta.sizeBytes == payload.sizeBytes,
+                      abs(currentMeta.mtime - payload.mtime) < 0.01,
+                      abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+                    continue
+                }
                 if persistPayload(payload) {
                     indexed += 1
                 }
