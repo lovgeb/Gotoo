@@ -748,10 +748,7 @@ public final class AppState {
     }
 
     public func replaceSettings(_ newSettings: UserSettings) {
-        var sanitized = newSettings
-        sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
-        sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
-        sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitized = SettingsStore.sanitizeImportedSettings(newSettings)
         settings = sanitized
         SettingsStore.save(settings, to: settingsURL)
         TaskQueue.shared.maxConcurrent = sanitized.maxConcurrentTasks

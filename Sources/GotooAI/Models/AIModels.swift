@@ -15,11 +15,14 @@ public enum AIProviderPreference: String, CaseIterable, Codable, Sendable {
 }
 
 public struct AISettings: Codable, Sendable, Equatable {
+    public static let defaultOllamaBaseURL = "http://127.0.0.1:11434/v1"
+    public static let defaultCloudBaseURL = "https://api.openai.com/v1"
+
     public var privacyMode: AIPrivacyMode = .strictLocal
     public var providerPreference: AIProviderPreference = .auto
-    public var ollamaBaseURL: String = "http://127.0.0.1:11434/v1"
+    public var ollamaBaseURL: String = AISettings.defaultOllamaBaseURL
     public var ollamaModel: String = "qwen2.5:7b"
-    public var cloudBaseURL: String = "https://api.openai.com/v1"
+    public var cloudBaseURL: String = AISettings.defaultCloudBaseURL
     public var cloudModel: String = "gpt-4o-mini"
     public var indexedRoots: [String] = AISettings.defaultIndexedRoots()
     public var showFolderBrief: Bool = true
@@ -40,9 +43,9 @@ public struct AISettings: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         privacyMode = try c.decodeIfPresent(AIPrivacyMode.self, forKey: .privacyMode) ?? .strictLocal
         providerPreference = try c.decodeIfPresent(AIProviderPreference.self, forKey: .providerPreference) ?? .auto
-        ollamaBaseURL = try c.decodeIfPresent(String.self, forKey: .ollamaBaseURL) ?? "http://127.0.0.1:11434/v1"
+        ollamaBaseURL = try c.decodeIfPresent(String.self, forKey: .ollamaBaseURL) ?? AISettings.defaultOllamaBaseURL
         ollamaModel = try c.decodeIfPresent(String.self, forKey: .ollamaModel) ?? "qwen2.5:7b"
-        cloudBaseURL = try c.decodeIfPresent(String.self, forKey: .cloudBaseURL) ?? "https://api.openai.com/v1"
+        cloudBaseURL = try c.decodeIfPresent(String.self, forKey: .cloudBaseURL) ?? AISettings.defaultCloudBaseURL
         cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "gpt-4o-mini"
         indexedRoots = try c.decodeIfPresent([String].self, forKey: .indexedRoots) ?? AISettings.defaultIndexedRoots()
         showFolderBrief = try c.decodeIfPresent(Bool.self, forKey: .showFolderBrief) ?? true

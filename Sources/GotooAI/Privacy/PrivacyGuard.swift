@@ -119,6 +119,23 @@ public enum PrivacyGuard {
         return matchesRoot(resolvedLower) && matchesRoot(stdLower)
     }
 
+    public static func isLoopbackEndpoint(_ urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              var host = components.host,
+              !host.isEmpty else {
+            return false
+        }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        let normalized = host.lowercased()
+        return normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1"
+    }
+
     public static func canSendToCloud(urls: [URL], settings: AISettings) -> Bool {
         guard settings.privacyMode == .hybridOptIn else { return false }
         for u in urls {
