@@ -84,9 +84,11 @@ private final class LoopbackHTTPFileServer: @unchecked Sendable {
             let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             var response = Data(header.utf8)
             response.append(body)
-            connection.send(content: response, completion: .contentProcessed { _ in
-                connection.cancel()
-            })
+            connection.send(
+                content: response,
+                completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
         }
     }
 }

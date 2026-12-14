@@ -77,7 +77,8 @@ public final class AppState {
         let env = ProcessInfo.processInfo.environment
         if env["XCTestConfigurationFilePath"] != nil
             || env["XCTestBundlePath"] != nil
-            || env["XCTestSessionIdentifier"] != nil {
+            || env["XCTestSessionIdentifier"] != nil
+        {
             return true
         }
         let procName = ProcessInfo.processInfo.processName.lowercased()
@@ -270,7 +271,8 @@ public final class AppState {
                     Task { @MainActor in self?.refreshFinderFavoritesAsync(force: false) }
                 }
             }
-            let isTestEnv = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            let isTestEnv =
+                ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
                 || ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
             if !isTestEnv && loaded.tailscaleEmbeddedEnabled && loaded.tailscaleConnectionMode != .systemApp {
                 enableEmbeddedTailscale(authKey: nil)
@@ -771,7 +773,8 @@ public final class AppState {
         if settings.autoInstallAppPackages != prevAutoInstall
             || settings.autoEjectAfterAppInstall != prevAutoEject
             || settings.autoStashNewItems != prevAutoStash
-            || settings.autoStashDirectories != prevAutoStashDirs {
+            || settings.autoStashDirectories != prevAutoStashDirs
+        {
             emit(.automationSettings)
         }
         if settings.hoverBarMenusEnabled != prevHoverBarMenus {
@@ -821,9 +824,11 @@ public final class AppState {
         guard settings.appearanceMode == .system else { return }
         NSApp?.appearance = nil
         let next = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: .system)
-        guard next.isDark != resolvedTheme.isDark
-            || next.isIncreasedContrast != resolvedTheme.isIncreasedContrast
-            || next.differentiateWithoutColor != resolvedTheme.differentiateWithoutColor else { return }
+        guard
+            next.isDark != resolvedTheme.isDark
+                || next.isIncreasedContrast != resolvedTheme.isIncreasedContrast
+                || next.differentiateWithoutColor != resolvedTheme.differentiateWithoutColor
+        else { return }
         resolvedTheme = next
         for window in NSApp?.windows ?? [] {
             window.appearance = resolvedTheme.appearance
@@ -943,7 +948,8 @@ public final class AppState {
                 let pane = tabs[tIdx].panes[pIdx]
                 guard !pane.isSearching else { continue }
                 let isActive = (pane.id == activeID)
-                let shouldApply = !settings.rememberFolderSort
+                let shouldApply =
+                    !settings.rememberFolderSort
                     || !settings.hasCustomSortPreference(for: pane.currentURL)
                     || (applyToActivePane && isActive)
                 if shouldApply {
@@ -973,11 +979,13 @@ public final class AppState {
         let activeSummary = activePane.map {
             PaneItemCountFormatter.format(totalCount: $0.entries.count, selectedEntries: $0.selectedEntries)
         }
-        guard !AccessibilityAnnouncementService.isRedundantItemCountSummary(
-            trimmed,
-            severity: severity,
-            paneSummaryText: activeSummary
-        ) else {
+        guard
+            !AccessibilityAnnouncementService.isRedundantItemCountSummary(
+                trimmed,
+                severity: severity,
+                paneSummaryText: activeSummary
+            )
+        else {
             return
         }
         announcementService.announceStatus(trimmed, severity: severity)
@@ -1128,8 +1136,9 @@ public final class AppState {
 
     public func selectNextTab() {
         guard tabs.count > 1,
-              let curID = activeTabID,
-              let idx = tabs.firstIndex(where: { $0.id == curID }) else { return }
+            let curID = activeTabID,
+            let idx = tabs.firstIndex(where: { $0.id == curID })
+        else { return }
         performBatch {
             let nextIdx = (idx + 1) % tabs.count
             activeTabID = tabs[nextIdx].id
@@ -1139,8 +1148,9 @@ public final class AppState {
 
     public func selectPreviousTab() {
         guard tabs.count > 1,
-              let curID = activeTabID,
-              let idx = tabs.firstIndex(where: { $0.id == curID }) else { return }
+            let curID = activeTabID,
+            let idx = tabs.firstIndex(where: { $0.id == curID })
+        else { return }
         performBatch {
             let prevIdx = (idx - 1 + tabs.count) % tabs.count
             activeTabID = tabs[prevIdx].id
@@ -1215,12 +1225,14 @@ public final class AppState {
 
     public func moveTab(from sourceIndex: Int, to destinationIndex: Int) {
         guard tabs.indices.contains(sourceIndex),
-              tabs.indices.contains(destinationIndex),
-              sourceIndex != destinationIndex else {
+            tabs.indices.contains(destinationIndex),
+            sourceIndex != destinationIndex
+        else {
             return
         }
         guard let allowedRange = TabBarView.allowedMoveRange(forIndex: sourceIndex, in: tabs),
-              allowedRange.contains(destinationIndex) else {
+            allowedRange.contains(destinationIndex)
+        else {
             return
         }
         let item = tabs.remove(at: sourceIndex)
@@ -1249,7 +1261,8 @@ public final class AppState {
 
     public func setActivePane(id paneID: UUID) {
         guard let tIdx = activeTabIndex,
-              tabs[tIdx].panes.contains(where: { $0.id == paneID }) else { return }
+            tabs[tIdx].panes.contains(where: { $0.id == paneID })
+        else { return }
         if tabs[tIdx].activePaneID == paneID { return }
         tabs[tIdx].activePaneID = paneID
         emit(.activeTab)
@@ -1296,8 +1309,9 @@ public final class AppState {
 
     public func swapFirstTwoPanes() {
         guard let tIdx = activeTabIndex,
-              tabs[tIdx].layout.paneCount >= 2,
-              tabs[tIdx].panes.count >= 2 else { return }
+            tabs[tIdx].layout.paneCount >= 2,
+            tabs[tIdx].panes.count >= 2
+        else { return }
         var a = tabs[tIdx].panes[0]
         var b = tabs[tIdx].panes[1]
         swap(&a.currentURL, &b.currentURL)
@@ -1575,12 +1589,14 @@ public final class AppState {
                 || savedLayout.rightPanelMode != currentLayout.rightPanelMode
                 || savedLayout.showStash != currentLayout.showStash
                 || (savedLayout.showSidebar && abs(savedLayout.sidebarWidth - currentLayout.sidebarWidth) > 6.0)
-                || (savedLayout.showPreview && abs(savedLayout.previewWidth - currentLayout.previewWidth) > 6.0) {
+                || (savedLayout.showPreview && abs(savedLayout.previewWidth - currentLayout.previewWidth) > 6.0)
+            {
                 windowLayoutChanged = true
             }
             if let savedFrame = savedLayout.windowFrame,
-               let currentFrame = currentLayout.windowFrame,
-               !savedFrame.isApproximatelyEqual(to: currentFrame, tolerance: 8.0) {
+                let currentFrame = currentLayout.windowFrame,
+                !savedFrame.isApproximatelyEqual(to: currentFrame, tolerance: 8.0)
+            {
                 windowLayoutChanged = true
             }
         }
@@ -1624,7 +1640,8 @@ public final class AppState {
 
     private func makeRestoredPane(from savedPath: String, viewMode: ViewMode, home: URL) -> PaneState {
         if let cloudURL = URL(string: savedPath),
-           let parsed = CloudLocationURL.parse(cloudURL) {
+            let parsed = CloudLocationURL.parse(cloudURL)
+        {
             var pane = makeInitialPane(url: cloudURL, viewMode: viewMode)
             pane.activeCloudAccountID = parsed.accountID
             pane.cloudFolderID = parsed.remoteID
@@ -1671,14 +1688,15 @@ public final class AppState {
                     }
                 }
                 let activePaneID = panes[safe: item.activePaneIndex]?.id ?? panes.first?.id
-                restored.append(WindowTab(
-                    customTitle: item.customTitle,
-                    isPinned: item.isPinned,
-                    layout: item.layout,
-                    panes: panes,
-                    activePaneID: activePaneID,
-                    syncBrowsing: item.syncBrowsing
-                ))
+                restored.append(
+                    WindowTab(
+                        customTitle: item.customTitle,
+                        isPinned: item.isPinned,
+                        layout: item.layout,
+                        panes: panes,
+                        activePaneID: activePaneID,
+                        syncBrowsing: item.syncBrowsing
+                    ))
             }
             tabs = restored
             activeTabID = restored[safe: activeTabIndex]?.id ?? restored.first?.id
@@ -1867,7 +1885,8 @@ public final class AppState {
         }
         guard pane.currentURL.isFileURL else { return nil }
         let panePath = pane.currentURL.standardizedFileURL.path
-        let matched = cachedVolumeInfos
+        let matched =
+            cachedVolumeInfos
             .filter { vol in
                 let volPath = vol.url.standardizedFileURL.path
                 if volPath == "/" {
@@ -2021,29 +2040,31 @@ public final class AppState {
             let hideKey = SidebarNode.finderFavoriteHideKey(path: stdPath)
             let isHidden = hiddenItemSet.contains(hideKey)
             if isHidden && !showHiddenItems { continue }
-            favChildren.append(SidebarNode(
-                id: "finder-fav-\(stdPath)",
-                kind: .location,
-                title: fav.title,
-                iconName: fav.iconName,
-                path: stdPath,
-                subtitle: isHidden ? "已隐藏" : nil,
-                isUnavailable: !pathExists(stdPath),
-                isHiddenItem: isHidden
-            ))
+            favChildren.append(
+                SidebarNode(
+                    id: "finder-fav-\(stdPath)",
+                    kind: .location,
+                    title: fav.title,
+                    iconName: fav.iconName,
+                    path: stdPath,
+                    subtitle: isHidden ? "已隐藏" : nil,
+                    isUnavailable: !pathExists(stdPath),
+                    isHiddenItem: isHidden
+                ))
         }
 
         for bm in settings.bookmarks {
             let exists = pathExists(bm.path)
-            favChildren.append(SidebarNode(
-                id: "bm-\(bm.id.uuidString)",
-                kind: .bookmark,
-                title: bm.title,
-                iconName: bm.iconName,
-                path: bm.path,
-                bookmarkID: bm.id,
-                isUnavailable: !exists
-            ))
+            favChildren.append(
+                SidebarNode(
+                    id: "bm-\(bm.id.uuidString)",
+                    kind: .bookmark,
+                    title: bm.title,
+                    iconName: bm.iconName,
+                    path: bm.path,
+                    bookmarkID: bm.id,
+                    isUnavailable: !exists
+                ))
         }
         favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
         favChildren = favChildren.filter {
@@ -2071,7 +2092,8 @@ public final class AppState {
 
         var cloudChildren: [SidebarNode] = []
         if settings.showCloudLocations {
-            let orderedAccounts = settings.cloudAccounts.filter { $0.provider == .googleDrive }
+            let orderedAccounts =
+                settings.cloudAccounts.filter { $0.provider == .googleDrive }
                 + settings.cloudAccounts.filter { $0.provider != .googleDrive }
             for acc in orderedAccounts where matches(acc.displayName) || matches(acc.provider.rawValue) {
                 let hideKey = SidebarNode.cloudAccountHideKey(id: acc.id)
@@ -2095,20 +2117,21 @@ public final class AppState {
                 }
                 let sub = isHidden ? "已隐藏 · \(baseSub)" : baseSub
                 let rootURL = CloudLocationURL.make(provider: acc.provider, accountID: acc.id, remoteID: acc.rootFolderID)
-                cloudChildren.append(SidebarNode(
-                    id: "cloud-acc-\(acc.id.uuidString)",
-                    kind: .cloudAccount,
-                    title: acc.displayName,
-                    iconName: acc.provider.symbolName,
-                    path: rootURL.absoluteString,
-                    subtitle: sub,
-                    cloudAccountID: acc.id,
-                    locationKey: locKey,
-                    locationColorHex: locationColorHex(forLocationKey: locKey),
-                    usageFraction: quota?.usageFraction,
-                    isUnavailable: !acc.isEnabled,
-                    isHiddenItem: isHidden
-                ))
+                cloudChildren.append(
+                    SidebarNode(
+                        id: "cloud-acc-\(acc.id.uuidString)",
+                        kind: .cloudAccount,
+                        title: acc.displayName,
+                        iconName: acc.provider.symbolName,
+                        path: rootURL.absoluteString,
+                        subtitle: sub,
+                        cloudAccountID: acc.id,
+                        locationKey: locKey,
+                        locationColorHex: locationColorHex(forLocationKey: locKey),
+                        usageFraction: quota?.usageFraction,
+                        isUnavailable: !acc.isEnabled,
+                        isHiddenItem: isHidden
+                    ))
             }
 
             let sortedRoots = cachedCloudProviderRoots.sorted { lhs, rhs in
@@ -2119,16 +2142,17 @@ public final class AppState {
                 let hideKey = SidebarNode.cloudPathHideKey(path: root.url.path)
                 let isHidden = hiddenItemSet.contains(hideKey)
                 if isHidden && !showHiddenItems { continue }
-                cloudChildren.append(SidebarNode(
-                    id: "cloud-\(root.url.path)",
-                    kind: .cloud,
-                    title: root.name,
-                    iconName: root.isICloud ? "icloud.fill" : "externaldrive.badge.icloud",
-                    path: root.url.path,
-                    subtitle: isHidden ? "已隐藏" : nil,
-                    isUnavailable: !pathExists(root.url.path),
-                    isHiddenItem: isHidden
-                ))
+                cloudChildren.append(
+                    SidebarNode(
+                        id: "cloud-\(root.url.path)",
+                        kind: .cloud,
+                        title: root.name,
+                        iconName: root.isICloud ? "icloud.fill" : "externaldrive.badge.icloud",
+                        path: root.url.path,
+                        subtitle: isHidden ? "已隐藏" : nil,
+                        isUnavailable: !pathExists(root.url.path),
+                        isHiddenItem: isHidden
+                    ))
             }
         }
 
@@ -2152,24 +2176,26 @@ public final class AppState {
                 } else {
                     baseFreeText = nil
                 }
-                let freeText: String? = isHidden
+                let freeText: String? =
+                    isHidden
                     ? (baseFreeText.map { "已隐藏 · \($0)" } ?? "已隐藏")
                     : baseFreeText
-                volumeChildren.append(SidebarNode(
-                    id: "vol-\(vol.url.path)",
-                    kind: .volume,
-                    title: vol.name,
-                    iconName: vol.isStartupDisk ? "internaldrive.fill" : "externaldrive.fill",
-                    path: vol.url.path,
-                    subtitle: freeText,
-                    volumeInfo: vol,
-                    locationKey: locKey,
-                    locationColorHex: colorHex,
-                    usageFraction: vol.usageFraction,
-                    isEjectable: vol.isEjectable && !vol.isStartupDisk,
-                    isUnavailable: !pathExists(vol.url.path),
-                    isHiddenItem: isHidden
-                ))
+                volumeChildren.append(
+                    SidebarNode(
+                        id: "vol-\(vol.url.path)",
+                        kind: .volume,
+                        title: vol.name,
+                        iconName: vol.isStartupDisk ? "internaldrive.fill" : "externaldrive.fill",
+                        path: vol.url.path,
+                        subtitle: freeText,
+                        volumeInfo: vol,
+                        locationKey: locKey,
+                        locationColorHex: colorHex,
+                        usageFraction: vol.usageFraction,
+                        isEjectable: vol.isEjectable && !vol.isStartupDisk,
+                        isUnavailable: !pathExists(vol.url.path),
+                        isHiddenItem: isHidden
+                    ))
             }
         }
 
@@ -2185,25 +2211,28 @@ public final class AppState {
                 let icon = (srv.kind == .ssh) ? "terminal" : "server.rack"
                 let isLocal = localIdentity.classify(serverConfig: srv).isLocal
                 let cleanHost = srv.host.trimmingCharacters(in: .whitespacesAndNewlines)
-                let hostSuffix = (!cleanHost.isEmpty && cleanHost.caseInsensitiveCompare(srv.name) != .orderedSame)
+                let hostSuffix =
+                    (!cleanHost.isEmpty && cleanHost.caseInsensitiveCompare(srv.name) != .orderedSame)
                     ? " · \(cleanHost)"
                     : ""
-                let baseSub = isLocal
+                let baseSub =
+                    isLocal
                     ? "本机 · \(srv.kind.rawValue)\(hostSuffix)"
                     : "\(srv.kind.rawValue)\(hostSuffix)"
                 let subtitle = isHidden ? "已隐藏 · \(baseSub)" : baseSub
-                serverChildren.append(SidebarNode(
-                    id: "srv-\(srv.id.uuidString)",
-                    kind: .server,
-                    title: srv.name,
-                    iconName: icon,
-                    subtitle: subtitle,
-                    serverID: srv.id,
-                    locationKey: locKey,
-                    locationColorHex: locationColorHex(forLocationKey: locKey),
-                    isLocalMachine: isLocal,
-                    isHiddenItem: isHidden
-                ))
+                serverChildren.append(
+                    SidebarNode(
+                        id: "srv-\(srv.id.uuidString)",
+                        kind: .server,
+                        title: srv.name,
+                        iconName: icon,
+                        subtitle: subtitle,
+                        serverID: srv.id,
+                        locationKey: locKey,
+                        locationColorHex: locationColorHex(forLocationKey: locKey),
+                        isLocalMachine: isLocal,
+                        isHiddenItem: isHidden
+                    ))
             }
             if settings.showSSHConfigHosts {
                 let savedAliases = Set(settings.savedServers.map { $0.name.lowercased() })
@@ -2214,16 +2243,17 @@ public final class AppState {
                     let isHidden = hiddenItemSet.contains(hideKey)
                     if isHidden && !showHiddenItems { continue }
                     let subtitle = isHidden ? "已隐藏 · \(hostEntry.subtitle)" : hostEntry.subtitle
-                    serverChildren.append(SidebarNode(
-                        id: "sshcfg-\(hostEntry.alias)",
-                        kind: .sshConfigHost,
-                        title: hostEntry.alias,
-                        iconName: "terminal.fill",
-                        subtitle: subtitle,
-                        sshConfigAlias: hostEntry.alias,
-                        isLocalMachine: false,
-                        isHiddenItem: isHidden
-                    ))
+                    serverChildren.append(
+                        SidebarNode(
+                            id: "sshcfg-\(hostEntry.alias)",
+                            kind: .sshConfigHost,
+                            title: hostEntry.alias,
+                            iconName: "terminal.fill",
+                            subtitle: subtitle,
+                            sshConfigAlias: hostEntry.alias,
+                            isLocalMachine: false,
+                            isHiddenItem: isHidden
+                        ))
                 }
             }
         }
@@ -2250,17 +2280,19 @@ public final class AppState {
                 }
                 if matchingPeers.isEmpty {
                     if filter.isEmpty {
-                        let emptySub = hiddenRemotePeerCount > 0
+                        let emptySub =
+                            hiddenRemotePeerCount > 0
                             ? "已隐藏 \(hiddenRemotePeerCount) 项"
                             : (tailscaleStatus.source == .embedded ? "内置已连" : "已连接")
-                        tailscaleChildren.append(SidebarNode(
-                            id: "ts-empty",
-                            kind: .tailscaleStatus,
-                            title: "暂无其他 Tailscale 设备",
-                            iconName: "bolt.horizontal.circle",
-                            subtitle: emptySub,
-                            isUnavailable: false
-                        ))
+                        tailscaleChildren.append(
+                            SidebarNode(
+                                id: "ts-empty",
+                                kind: .tailscaleStatus,
+                                title: "暂无其他 Tailscale 设备",
+                                iconName: "bolt.horizontal.circle",
+                                subtitle: emptySub,
+                                isUnavailable: false
+                            ))
                     }
                 } else {
                     for peer in matchingPeers {
@@ -2268,21 +2300,22 @@ public final class AppState {
                         let isHidden = hiddenItemSet.contains(hideKey)
                         let locKey = "tailscale:\(peer.id)"
                         let subtitle = isHidden ? "已隐藏 · \(peer.shortSubtitle)" : peer.shortSubtitle
-                        tailscaleChildren.append(SidebarNode(
-                            id: "ts-\(peer.id)",
-                            kind: .tailscaleNode,
-                            title: peer.hostName,
-                            iconName: peer.symbolName,
-                            subtitle: subtitle,
-                            locationKey: locKey,
-                            locationColorHex: locationColorHex(forLocationKey: locKey),
-                            isUnavailable: !peer.isOnline,
-                            tailscaleNodeID: peer.id,
-                            isOnline: peer.isOnline,
-                            supportsTailscaleSSH: peer.supportsTailscaleSSH,
-                            isLocalMachine: false,
-                            isHiddenItem: isHidden
-                        ))
+                        tailscaleChildren.append(
+                            SidebarNode(
+                                id: "ts-\(peer.id)",
+                                kind: .tailscaleNode,
+                                title: peer.hostName,
+                                iconName: peer.symbolName,
+                                subtitle: subtitle,
+                                locationKey: locKey,
+                                locationColorHex: locationColorHex(forLocationKey: locKey),
+                                isUnavailable: !peer.isOnline,
+                                tailscaleNodeID: peer.id,
+                                isOnline: peer.isOnline,
+                                supportsTailscaleSSH: peer.supportsTailscaleSSH,
+                                isLocalMachine: false,
+                                isHiddenItem: isHidden
+                            ))
                     }
                 }
             } else if filter.isEmpty {
@@ -2295,14 +2328,15 @@ public final class AppState {
                 case .error: subtitle = "点击检查"
                 case .running: subtitle = "已连接"
                 }
-                tailscaleChildren.append(SidebarNode(
-                    id: "ts-status",
-                    kind: .tailscaleStatus,
-                    title: tailscaleStatus.state.statusDescription,
-                    iconName: tailscaleStatus.state == .needsLogin ? "person.crop.circle.badge.exclamationmark" : "bolt.horizontal.circle",
-                    subtitle: subtitle,
-                    isUnavailable: false
-                ))
+                tailscaleChildren.append(
+                    SidebarNode(
+                        id: "ts-status",
+                        kind: .tailscaleStatus,
+                        title: tailscaleStatus.state.statusDescription,
+                        iconName: tailscaleStatus.state == .needsLogin ? "person.crop.circle.badge.exclamationmark" : "bolt.horizontal.circle",
+                        subtitle: subtitle,
+                        isUnavailable: false
+                    ))
             }
         }
 

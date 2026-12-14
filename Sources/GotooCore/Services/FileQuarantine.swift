@@ -17,8 +17,9 @@ public enum FileQuarantine {
     public static func sanitizeSourceURL(_ url: URL?) -> URL? {
         guard let url, !url.isFileURL else { return nil }
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: true),
-              let scheme = comps.scheme?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !scheme.isEmpty else {
+            let scheme = comps.scheme?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !scheme.isEmpty
+        else {
             return nil
         }
         comps.user = nil
@@ -32,8 +33,9 @@ public enum FileQuarantine {
     /// 提取来源站点 Origin URL（仅保留 scheme / host / port，不含凭据、路径、查询参数或片段）。
     public static func sanitizeOriginURL(_ url: URL?) -> URL? {
         guard let sanitized = sanitizeSourceURL(url),
-              var comps = URLComponents(url: sanitized, resolvingAgainstBaseURL: true),
-              let host = comps.host, !host.isEmpty else {
+            var comps = URLComponents(url: sanitized, resolvingAgainstBaseURL: true),
+            let host = comps.host, !host.isEmpty
+        else {
             return nil
         }
         comps.user = nil

@@ -7,7 +7,7 @@ import Foundation
 public final class AutoInboxEngine: Sendable {
 
     private static let transientDownloadExtensions: Set<String> = [
-        "crdownload", "download", "part", "partial", "tmp"
+        "crdownload", "download", "part", "partial", "tmp",
     ]
     private static let sqlVariableChunkSize = 500
 
@@ -47,7 +47,7 @@ public final class AutoInboxEngine: Sendable {
                 .text(astJSON),
                 .text(rule.executionMode.rawValue),
                 .int(rule.isEnabled ? 1 : 0),
-                .double(rule.createdAt.timeIntervalSince1970)
+                .double(rule.createdAt.timeIntervalSince1970),
             ]
         )
     }
@@ -114,7 +114,8 @@ public final class AutoInboxEngine: Sendable {
                 return nil
             }
             guard let planText = row.text(4),
-                  let plan = try? dec.decode(AIActionPlan.self, from: Data(planText.utf8)) else {
+                let plan = try? dec.decode(AIActionPlan.self, from: Data(planText.utf8))
+            else {
                 return nil
             }
             return PendingInboxItem(
@@ -192,11 +193,13 @@ public final class AutoInboxEngine: Sendable {
         guard rule.isEnabled else { return ([], []) }
         let fm = FileManager.default
         let watchURL = URL(fileURLWithPath: rule.watchDirectory).resolvingSymlinksInPath().standardizedFileURL
-        guard let children = try? fm.contentsOfDirectory(
-            at: watchURL,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let children = try? fm.contentsOfDirectory(
+                at: watchURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return ([], [])
         }
 
@@ -222,8 +225,9 @@ public final class AutoInboxEngine: Sendable {
                 continue
             }
             let resolved = fileURL.resolvingSymlinksInPath().standardizedFileURL
-            if Self.transientDownloadExtensions.contains(std.pathExtension.lowercased()) ||
-                Self.transientDownloadExtensions.contains(resolved.pathExtension.lowercased()) {
+            if Self.transientDownloadExtensions.contains(std.pathExtension.lowercased())
+                || Self.transientDownloadExtensions.contains(resolved.pathExtension.lowercased())
+            {
                 continue
             }
             let vals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
@@ -235,7 +239,8 @@ public final class AutoInboxEngine: Sendable {
                 effectiveIgnore.append(contentsOf: PrivacyGuard.loadGotooIgnore(around: resolved.deletingLastPathComponent()))
             }
             guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: effectiveIgnore),
-                  !PrivacyGuard.isSensitive(url: resolved, customPatterns: settings.customIgnorePatterns, ignorePatterns: effectiveIgnore) else {
+                !PrivacyGuard.isSensitive(url: resolved, customPatterns: settings.customIgnorePatterns, ignorePatterns: effectiveIgnore)
+            else {
                 continue
             }
 
@@ -243,8 +248,8 @@ public final class AutoInboxEngine: Sendable {
             if destRootLower != watchLower {
                 let stdLower = std.path.lowercased()
                 let resLower = resolved.path.lowercased()
-                if stdLower == destRootLower || stdLower.hasPrefix(destRootPrefixLower) ||
-                    resLower == destRootLower || resLower.hasPrefix(destRootPrefixLower) {
+                if stdLower == destRootLower || stdLower.hasPrefix(destRootPrefixLower) || resLower == destRootLower || resLower.hasPrefix(destRootPrefixLower)
+                {
                     continue
                 }
             }
@@ -265,7 +270,8 @@ public final class AutoInboxEngine: Sendable {
                     proposedPlan: plan
                 )
                 if let planData = try? enc.encode(plan),
-                   let planStr = String(data: planData, encoding: .utf8) {
+                    let planStr = String(data: planData, encoding: .utf8)
+                {
                     existingPaths.insert(std.path)
                     pendingInserts.append((item: item, matchedPath: std.path, planJSON: planStr))
                     queued.append(item)
@@ -288,7 +294,7 @@ public final class AutoInboxEngine: Sendable {
                             .text(entry.item.ruleName),
                             .text(entry.matchedPath),
                             .text(entry.planJSON),
-                            .double(entry.item.createdAt.timeIntervalSince1970)
+                            .double(entry.item.createdAt.timeIntervalSince1970),
                         ]
                     )
                 }
@@ -299,11 +305,7 @@ public final class AutoInboxEngine: Sendable {
 
     public func matchesFile(_ url: URL, values: URLResourceValues? = nil, ast: WatchRuleAST) async -> Bool {
         // 拒绝没有任何过滤条件的空 AST 误匹配目录中的全部文件
-        if ast.extensions.isEmpty &&
-            ast.nameKeywords.isEmpty &&
-            ast.contentKeywords.isEmpty &&
-            ast.minAgeDays == nil &&
-            ast.minSizeBytes == nil {
+        if ast.extensions.isEmpty && ast.nameKeywords.isEmpty && ast.contentKeywords.isEmpty && ast.minAgeDays == nil && ast.minSizeBytes == nil {
             return false
         }
 
@@ -358,21 +360,22 @@ public final class AutoInboxEngine: Sendable {
                     operations: []
                 )
             }
-            return PrivacyGuard.validatePlan(AIActionPlan(
-                origin: .autoInbox(ruleName: rule.name),
-                title: "收件箱打标：\(fileURL.lastPathComponent)",
-                summary: "命中规则「\(rule.name)」，添加标签「\(tag)」",
-                providerName: "AutoInbox AST 规则",
-                operations: [
-                    AIFileOperation(
-                        kind: .updateFinderTags,
-                        sourceURL: fileURL,
-                        commentOrTags: [tag],
-                        rationale: "匹配监控规则「\(rule.name)」",
-                        confidence: 0.94
-                    )
-                ]
-            ), settings: settings)
+            return PrivacyGuard.validatePlan(
+                AIActionPlan(
+                    origin: .autoInbox(ruleName: rule.name),
+                    title: "收件箱打标：\(fileURL.lastPathComponent)",
+                    summary: "命中规则「\(rule.name)」，添加标签「\(tag)」",
+                    providerName: "AutoInbox AST 规则",
+                    operations: [
+                        AIFileOperation(
+                            kind: .updateFinderTags,
+                            sourceURL: fileURL,
+                            commentOrTags: [tag],
+                            rationale: "匹配监控规则「\(rule.name)」",
+                            confidence: 0.94
+                        )
+                    ]
+                ), settings: settings)
         }
 
         let resolvedDirPath = rule.ast.destinationTemplate
@@ -409,28 +412,31 @@ public final class AutoInboxEngine: Sendable {
 
         var ops: [AIFileOperation] = []
         if !FileManager.default.fileExists(atPath: destDir.path) {
-            ops.append(AIFileOperation(
-                kind: .createDirectory,
-                destinationURL: destDir,
-                rationale: "收件箱规则自动建档目录",
-                confidence: 0.95
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: .createDirectory,
+                    destinationURL: destDir,
+                    rationale: "收件箱规则自动建档目录",
+                    confidence: 0.95
+                ))
         }
-        ops.append(AIFileOperation(
-            kind: .move,
-            sourceURL: fileURL,
-            destinationURL: targetFileURL,
-            rationale: "命中规则「\(rule.name)」",
-            confidence: 0.92
-        ))
+        ops.append(
+            AIFileOperation(
+                kind: .move,
+                sourceURL: fileURL,
+                destinationURL: targetFileURL,
+                rationale: "命中规则「\(rule.name)」",
+                confidence: 0.92
+            ))
 
-        return PrivacyGuard.validatePlan(AIActionPlan(
-            origin: .autoInbox(ruleName: rule.name),
-            title: "收件箱归档：\(fileURL.lastPathComponent)",
-            summary: "规则「\(rule.name)」建议移至 \(destDir.lastPathComponent)",
-            providerName: "AutoInbox AST 规则",
-            operations: ops
-        ), settings: settings)
+        return PrivacyGuard.validatePlan(
+            AIActionPlan(
+                origin: .autoInbox(ruleName: rule.name),
+                title: "收件箱归档：\(fileURL.lastPathComponent)",
+                summary: "规则「\(rule.name)」建议移至 \(destDir.lastPathComponent)",
+                providerName: "AutoInbox AST 规则",
+                operations: ops
+            ), settings: settings)
     }
 
     private func expandDestinationPrefix(_ template: String) -> String {

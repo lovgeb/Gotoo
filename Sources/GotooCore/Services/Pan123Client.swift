@@ -57,7 +57,8 @@ public final class Pan123Client: Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(token),
-              let json = String(data: data, encoding: .utf8) else {
+            let json = String(data: data, encoding: .utf8)
+        else {
             return false
         }
         return secretStore.saveSecret(json, key: Self.tokenSecretKey(accountID: accountID))
@@ -65,7 +66,8 @@ public final class Pan123Client: Sendable {
 
     public func loadToken(accountID: UUID) -> CloudOAuthToken? {
         guard let json = secretStore.loadSecret(key: Self.tokenSecretKey(accountID: accountID)),
-              let data = json.data(using: .utf8) else {
+            let data = json.data(using: .utf8)
+        else {
             return nil
         }
         let decoder = JSONDecoder()
@@ -84,8 +86,9 @@ public final class Pan123Client: Sendable {
             clientSecret: clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         guard !creds.clientID.isEmpty, !creds.clientSecret.isEmpty,
-              let data = try? JSONEncoder().encode(creds),
-              let json = String(data: data, encoding: .utf8) else {
+            let data = try? JSONEncoder().encode(creds),
+            let json = String(data: data, encoding: .utf8)
+        else {
             return false
         }
         return secretStore.saveSecret(json, key: Self.credentialsSecretKey(accountID: accountID))
@@ -93,7 +96,8 @@ public final class Pan123Client: Sendable {
 
     public func loadCredentials(accountID: UUID) -> Credentials? {
         guard let json = secretStore.loadSecret(key: Self.credentialsSecretKey(accountID: accountID)),
-              let data = json.data(using: .utf8) else {
+            let data = json.data(using: .utf8)
+        else {
             return nil
         }
         return try? JSONDecoder().decode(Credentials.self, from: data)
@@ -446,13 +450,14 @@ public final class Pan123Client: Sendable {
             let parentInt = Int64(parentFolderID) ?? 0
 
             let createURL = try makeAPIURL(account: account, path: "/upload/v2/file/create")
-            let createReqBody = try JSONEncoder().encode(CreateFileRequest(
-                parentFileID: parentInt,
-                filename: resolvedName,
-                etag: md5Hex,
-                size: fileSize,
-                duplicate: duplicate
-            ))
+            let createReqBody = try JSONEncoder().encode(
+                CreateFileRequest(
+                    parentFileID: parentInt,
+                    filename: resolvedName,
+                    etag: md5Hex,
+                    size: fileSize,
+                    duplicate: duplicate
+                ))
 
             let createData: CreateFileData = try await sendAuthorizedAPI(account: account) { _ in
                 var req = URLRequest(url: createURL, timeoutInterval: 25)
@@ -489,7 +494,8 @@ public final class Pan123Client: Sendable {
             let baseURL = try CloudURLValidator.validateBaseURL(baseURLString, purpose: "123云盘 API 地址")
             let allowedHosts: Set<String> = baseURL.host.map { Set([CloudURLValidator.normalizedHost($0)]) } ?? []
 
-            let sliceServerBase = createData.servers?.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            let sliceServerBase =
+                createData.servers?.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
                 ?? baseURLString
             let sliceURL = try makeAbsoluteURL(baseString: sliceServerBase, path: "/upload/v2/file/slice")
             try CloudURLValidator.validate(
@@ -893,7 +899,8 @@ public final class Pan123Client: Sendable {
             syncState = .cloudOnly
             diskSize = nil
         } else if let cacheManager,
-                  cacheManager.isMaterialized(accountID: account.id, remoteID: remoteID, filename: item.filename) {
+            cacheManager.isMaterialized(accountID: account.id, remoteID: remoteID, filename: item.filename)
+        {
             syncState = .materialized
             diskSize = cacheManager.cachedSizeOnDisk(accountID: account.id, remoteID: remoteID, filename: item.filename) ?? 0
         } else {
@@ -989,7 +996,8 @@ public final class Pan123Client: Sendable {
 
     public static func parseDate(_ raw: String?) -> Date? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else {
+            !trimmed.isEmpty
+        else {
             return nil
         }
         return dateParser.parse(trimmed)

@@ -18,52 +18,52 @@ struct TerminalEnhancedTests {
     @Test("TailscaleService.parseStatusJSON decodes Running state, peers sorting, SSH capability, and edge states")
     func tailscaleStatusParsing() {
         let json = """
-        {
-          "BackendState": "Running",
-          "MagicDNSSuffix": "tailnet-abc.ts.net.",
-          "CurrentTailnet": { "Name": "my-tailnet" },
-          "Self": {
-            "ID": "self-1",
-            "HostName": "macbook-pro",
-            "DNSName": "macbook-pro.tailnet-abc.ts.net.",
-            "TailscaleIPs": ["100.64.0.1", "fd7a::1"],
-            "OS": "macOS",
-            "Online": true,
-            "Active": true
-          },
-          "Peer": {
-            "node-offline": {
-              "ID": "n-off",
-              "HostName": "archive-nas",
-              "DNSName": "archive-nas.tailnet-abc.ts.net.",
-              "TailscaleIPs": ["100.64.0.99"],
-              "OS": "linux",
-              "Online": false,
-              "Active": false
-            },
-            "node-gpu": {
-              "ID": "n-gpu",
-              "HostName": "prod-gpu-01",
-              "DNSName": "prod-gpu-01.tailnet-abc.ts.net.",
-              "TailscaleIPs": ["100.64.0.20", "fd7a::20"],
-              "OS": "linux",
-              "Online": true,
-              "Active": true,
-              "SSHHostKeys": ["ssh-ed25519 AAAA..."],
-              "LastSeen": "2026-12-10T10:30:00Z"
-            },
-            "node-dev": {
-              "ID": "n-dev",
-              "HostName": "dev-box",
-              "DNSName": "",
-              "TailscaleIPs": ["100.64.0.12"],
-              "OS": "linux",
-              "Online": true,
-              "Active": false
+            {
+              "BackendState": "Running",
+              "MagicDNSSuffix": "tailnet-abc.ts.net.",
+              "CurrentTailnet": { "Name": "my-tailnet" },
+              "Self": {
+                "ID": "self-1",
+                "HostName": "macbook-pro",
+                "DNSName": "macbook-pro.tailnet-abc.ts.net.",
+                "TailscaleIPs": ["100.64.0.1", "fd7a::1"],
+                "OS": "macOS",
+                "Online": true,
+                "Active": true
+              },
+              "Peer": {
+                "node-offline": {
+                  "ID": "n-off",
+                  "HostName": "archive-nas",
+                  "DNSName": "archive-nas.tailnet-abc.ts.net.",
+                  "TailscaleIPs": ["100.64.0.99"],
+                  "OS": "linux",
+                  "Online": false,
+                  "Active": false
+                },
+                "node-gpu": {
+                  "ID": "n-gpu",
+                  "HostName": "prod-gpu-01",
+                  "DNSName": "prod-gpu-01.tailnet-abc.ts.net.",
+                  "TailscaleIPs": ["100.64.0.20", "fd7a::20"],
+                  "OS": "linux",
+                  "Online": true,
+                  "Active": true,
+                  "SSHHostKeys": ["ssh-ed25519 AAAA..."],
+                  "LastSeen": "2026-12-10T10:30:00Z"
+                },
+                "node-dev": {
+                  "ID": "n-dev",
+                  "HostName": "dev-box",
+                  "DNSName": "",
+                  "TailscaleIPs": ["100.64.0.12"],
+                  "OS": "linux",
+                  "Online": true,
+                  "Active": false
+                }
+              }
             }
-          }
-        }
-        """
+            """
 
         let snap = TailscaleService.parseStatusJSON(Data(json.utf8), cliPath: "/usr/local/bin/tailscale")
         #expect(snap.state == .running)
@@ -114,34 +114,34 @@ struct TerminalEnhancedTests {
         let confD = dir.appendingPathComponent("conf.d", isDirectory: true)
         try FileManager.default.createDirectory(at: confD, withIntermediateDirectories: true)
         let extraConf = """
-        Host staging
-            HostName 10.0.2.50
-            User deploy
-            Port=2222
-            IdentityFile "~/.ssh/id_staging"
-        """
+            Host staging
+                HostName 10.0.2.50
+                User deploy
+                Port=2222
+                IdentityFile "~/.ssh/id_staging"
+            """
         try extraConf.write(to: confD.appendingPathComponent("work.conf"), atomically: true, encoding: .utf8)
 
         let mainConfig = """
-        # Global comment
-        Include conf.d/*.conf
+            # Global comment
+            Include conf.d/*.conf
 
-        Host prod prod-alias *.ignored !excluded
-            HostName 192.168.10.20 # inline comment
-            User ubuntu
-            Port 2200
-            ProxyJump bastion
-            ForwardAgent yes
+            Host prod prod-alias *.ignored !excluded
+                HostName 192.168.10.20 # inline comment
+                User ubuntu
+                Port 2200
+                ProxyJump bastion
+                ForwardAgent yes
 
-        Match host *.internal
-            User match-should-not-bleed
+            Match host *.internal
+                User match-should-not-bleed
 
-        Host *
-            ServerAliveInterval 60
-        """
+            Host *
+                ServerAliveInterval 60
+            """
 
         let entries = SSHConfigParser.parse(content: mainConfig, baseDirectory: dir)
-        #expect(entries.count == 3) // staging, prod, prod-alias
+        #expect(entries.count == 3)  // staging, prod, prod-alias
 
         let staging = try #require(entries.first(where: { $0.alias == "staging" }))
         #expect(staging.hostName == "10.0.2.50")
@@ -250,7 +250,7 @@ struct TerminalEnhancedTests {
         // 'a' (0x61) metafied => 0x83, 0x41
         var zshData = Data(": 1700000100:0;git status\n".utf8)
         zshData.append(contentsOf: Data(": 1700000200:2;echo ".utf8))
-        zshData.append(contentsOf: [0x83, 0x41, 0x0a]) // echoes "echo a"
+        zshData.append(contentsOf: [0x83, 0x41, 0x0a])  // echoes "echo a"
         zshData.append(contentsOf: Data(": 1700000300:0;docker compose \\\nup -d\n".utf8))
         let zshParsed = TerminalCommandMemoryStore.parseZshHistory(data: zshData)
         #expect(zshParsed.count == 3)
@@ -270,11 +270,11 @@ struct TerminalEnhancedTests {
 
         // 3. Fish history
         let fishText = """
-        - cmd: swift test --filter Foo
-          when: 1700000800
-        - cmd: echo hello\\nworld
-          when: 1700000900
-        """
+            - cmd: swift test --filter Foo
+              when: 1700000800
+            - cmd: echo hello\\nworld
+              when: 1700000900
+            """
         let fishParsed = TerminalCommandMemoryStore.parseFishHistory(text: fishText)
         #expect(fishParsed.count == 2)
         #expect(fishParsed[0].command == "swift test --filter Foo")
@@ -344,16 +344,16 @@ struct TerminalEnhancedTests {
     @Test("Legacy UserSettings and ServerConnectionConfig decode cleanly without new fields")
     func legacySettingsAndServerDecoding() throws {
         let legacyServerJSON = """
-        {
-          "name": "Legacy SFTP",
-          "kind": "SFTP",
-          "host": "files.example.com",
-          "port": 22,
-          "username": "alice",
-          "basePath": "/home/alice",
-          "useTLS": false
-        }
-        """
+            {
+              "name": "Legacy SFTP",
+              "kind": "SFTP",
+              "host": "files.example.com",
+              "port": 22,
+              "username": "alice",
+              "basePath": "/home/alice",
+              "useTLS": false
+            }
+            """
         let srv = try JSONDecoder().decode(ServerConnectionConfig.self, from: Data(legacyServerJSON.utf8))
         #expect(srv.proxyJump == nil)
         #expect(srv.useTailscaleSSH == false)
@@ -607,7 +607,9 @@ struct TerminalEnhancedTests {
 
     // MARK: - 8. SSH Config 继承/Include、SFTP 参数与 Tailscale Starting/CapMap
 
-    @Test("SSHConfigParser handles Host * / negation inheritance, multi-block recursive Includes, and SSHConnectionService URI path stripping + username backfill")
+    @Test(
+        "SSHConfigParser handles Host * / negation inheritance, multi-block recursive Includes, and SSHConnectionService URI path stripping + username backfill"
+    )
     func sshConfigInheritanceMultiIncludeAndLaunchSpecBackfill() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -629,32 +631,32 @@ struct TerminalEnhancedTests {
         """.write(to: teamB.appendingPathComponent("bastion.conf"), atomically: true, encoding: .utf8)
 
         let config = """
-        Include conf.d/*/*.conf
+            Include conf.d/*/*.conf
 
-        Host api.internal
-            User apiuser
+            Host api.internal
+                User apiuser
 
-        Host *.internal !bastion.internal
-            Port 2222
-            ProxyJump bastion.internal
-            ForwardAgent yes
+            Host *.internal !bastion.internal
+                Port 2222
+                ProxyJump bastion.internal
+                ForwardAgent yes
 
-        Host *
-            User fallbackuser
-            Port 2200
-            ForwardAgent no
-        """
+            Host *
+                User fallbackuser
+                Port 2200
+                ForwardAgent no
+            """
         let entries = SSHConfigParser.parse(content: config, baseDirectory: dir)
         let api = try #require(entries.first(where: { $0.alias == "api.internal" }))
         #expect(api.hostName == "10.10.1.10")
-        #expect(api.user == "apiuser") // first-match-wins over Host *
-        #expect(api.port == 2222) // inherited from Host *.internal over Host *
+        #expect(api.user == "apiuser")  // first-match-wins over Host *
+        #expect(api.port == 2222)  // inherited from Host *.internal over Host *
         #expect(api.proxyJump == "bastion.internal")
         #expect(api.forwardAgent == true)
 
         let bastion = try #require(entries.first(where: { $0.alias == "bastion.internal" }))
         #expect(bastion.user == "jumpuser")
-        #expect(bastion.port == 2200) // !bastion.internal excluded from *.internal, fell back to Host *
+        #expect(bastion.port == 2200)  // !bastion.internal excluded from *.internal, fell back to Host *
         #expect(bastion.proxyJump == nil)
         #expect(bastion.forwardAgent == false)
 
@@ -741,24 +743,24 @@ struct TerminalEnhancedTests {
     @Test("TailscaleService decodes Starting BackendState and CapMap SSH capability URI")
     func tailscaleStartingStateAndCapMapSSH() {
         let json = """
-        {
-          "BackendState": "Starting",
-          "Peer": {
-            "node-cap": {
-              "ID": "n-cap",
-              "HostName": "cap-ssh-box",
-              "DNSName": "cap-ssh-box.ts.net.",
-              "TailscaleIPs": ["100.64.0.77"],
-              "OS": "linux",
-              "Online": true,
-              "Active": false,
-              "CapMap": {
-                "https://tailscale.com/cap/ssh": []
+            {
+              "BackendState": "Starting",
+              "Peer": {
+                "node-cap": {
+                  "ID": "n-cap",
+                  "HostName": "cap-ssh-box",
+                  "DNSName": "cap-ssh-box.ts.net.",
+                  "TailscaleIPs": ["100.64.0.77"],
+                  "OS": "linux",
+                  "Online": true,
+                  "Active": false,
+                  "CapMap": {
+                    "https://tailscale.com/cap/ssh": []
+                  }
+                }
               }
             }
-          }
-        }
-        """
+            """
         let snap = TailscaleService.parseStatusJSON(Data(json.utf8))
         #expect(snap.state == .starting)
         #expect(snap.peers.count == 1)
@@ -787,16 +789,16 @@ struct TerminalEnhancedTests {
         #expect(tracker.canShowSuggestions == true)
 
         tracker.handleControl(.moveWordLeft)
-        #expect(tracker.cursorOffset == 14) // before "fix"
+        #expect(tracker.cursorOffset == 14)  // before "fix"
         #expect(tracker.canShowSuggestions == false)
 
         tracker.handleControl(.moveWordLeft)
-        #expect(tracker.cursorOffset == 11) // before "-m"
+        #expect(tracker.cursorOffset == 11)  // before "-m"
 
         tracker.handleControl(.moveWordRight)
-        #expect(tracker.cursorOffset == 13) // after "-m"
+        #expect(tracker.cursorOffset == 13)  // after "-m"
         tracker.handleControl(.moveWordRight)
-        #expect(tracker.cursorOffset == 17) // at end
+        #expect(tracker.cursorOffset == 17)  // at end
         #expect(tracker.canShowSuggestions == true)
     }
 
@@ -818,30 +820,32 @@ struct TerminalEnhancedTests {
         canvas.onSendBytes = { sent.append($0) }
 
         // Primary vs alternate-screen Option-Left / Option-Right
-        let optLeft = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.option],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{F702}",
-            charactersIgnoringModifiers: "\u{F702}",
-            isARepeat: false,
-            keyCode: 123
-        ))
-        let optRight = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.option],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{F703}",
-            charactersIgnoringModifiers: "\u{F703}",
-            isARepeat: false,
-            keyCode: 124
-        ))
+        let optLeft = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.option],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F702}",
+                charactersIgnoringModifiers: "\u{F702}",
+                isARepeat: false,
+                keyCode: 123
+            ))
+        let optRight = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.option],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F703}",
+                charactersIgnoringModifiers: "\u{F703}",
+                isARepeat: false,
+                keyCode: 124
+            ))
 
         canvas.keyDown(with: optLeft)
         canvas.keyDown(with: optRight)
@@ -878,18 +882,19 @@ struct TerminalEnhancedTests {
             intercepted = true
             return true
         }
-        let ctrlShiftW = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control, .shift],
-            timestamp: 0,
-            windowNumber: win.windowNumber,
-            context: nil,
-            characters: "W",
-            charactersIgnoringModifiers: "w",
-            isARepeat: false,
-            keyCode: 13
-        ))
+        let ctrlShiftW = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control, .shift],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "W",
+                charactersIgnoringModifiers: "w",
+                isARepeat: false,
+                keyCode: 13
+            ))
         #expect(canvas.performKeyEquivalent(with: ctrlShiftW) == true)
         #expect(intercepted == true)
     }
@@ -917,18 +922,19 @@ struct TerminalEnhancedTests {
             forwardedBytes.append(str)
             origSend?(str)
         }
-        let ctrlR = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{12}",
-            charactersIgnoringModifiers: "r",
-            isARepeat: false,
-            keyCode: 15
-        ))
+        let ctrlR = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{12}",
+                charactersIgnoringModifiers: "r",
+                isARepeat: false,
+                keyCode: 15
+            ))
         panel.canvasView.keyDown(with: ctrlR)
         #expect(panel.completionPopup.isHidden == true)
         #expect(forwardedBytes == ["\u{12}"])
@@ -988,7 +994,9 @@ struct TerminalEnhancedTests {
 
     // MARK: - 10. Gate 2 发现缺陷回归测试
 
-    @Test("Gate 2 regressions: IPv6 SFTP, popup Ctrl+R, restartSession reset, quickConnect bounds, quoted ProxyJump, bare TOKEN & IPv6 scope, 6+ tab bar clamping")
+    @Test(
+        "Gate 2 regressions: IPv6 SFTP, popup Ctrl+R, restartSession reset, quickConnect bounds, quoted ProxyJump, bare TOKEN & IPv6 scope, 6+ tab bar clamping"
+    )
     @MainActor
     func gate2EmpiricalFixRegressions() throws {
         let dir = try makeTempDir()
@@ -1030,18 +1038,19 @@ struct TerminalEnhancedTests {
         popup.layoutSubtreeIfNeeded()
         #expect(popup.limitToCurrentScope == true)
 
-        let ctrlR = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control],
-            timestamp: 0,
-            windowNumber: win.windowNumber,
-            context: nil,
-            characters: "\u{12}",
-            charactersIgnoringModifiers: "r",
-            isARepeat: false,
-            keyCode: 15
-        ))
+        let ctrlR = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "\u{12}",
+                charactersIgnoringModifiers: "r",
+                isARepeat: false,
+                keyCode: 15
+            ))
         win.sendEvent(ctrlR)
         #expect(popup.limitToCurrentScope == false)
         win.sendEvent(ctrlR)
@@ -1068,10 +1077,10 @@ struct TerminalEnhancedTests {
 
         // 5. SSHConfigParser unquotes quoted ProxyJump values
         let sshCfg = """
-        Host quoted-jump
-            HostName 10.0.5.10
-            ProxyJump "bastion.internal"
-        """
+            Host quoted-jump
+                HostName 10.0.5.10
+                ProxyJump "bastion.internal"
+            """
         let parsedHosts = SSHConfigParser.parse(content: sshCfg)
         let quotedJumpEntry = try #require(parsedHosts.first(where: { $0.alias == "quoted-jump" }))
         #expect(quotedJumpEntry.proxyJump == "bastion.internal")
@@ -1110,9 +1119,10 @@ struct TerminalEnhancedTests {
         #expect(chips.allSatisfy { $0.frame.maxX <= addBtn.frame.minX && $0.frame.minX >= 0 })
 
         // 8. EmbeddedTerminalPanelView.openSSHSession rejects invalid target cleanly with false
-        #expect(panel.openSSHSession(
-            target: .quickConnect(host: "-oProxyCommand=id", port: 22, username: "alice", identityFile: nil, proxyJump: nil, remotePath: nil)
-        ) == false)
+        #expect(
+            panel.openSSHSession(
+                target: .quickConnect(host: "-oProxyCommand=id", port: 22, username: "alice", identityFile: nil, proxyJump: nil, remotePath: nil)
+            ) == false)
     }
 
     @Test("TailscaleService.parseISO8601Date and parseStatusJSON handle fractional/basic fallback, concurrency, and batch runtime")
@@ -1143,26 +1153,27 @@ struct TerminalEnhancedTests {
             case 2: lastSeen = basicStr
             default: lastSeen = (i % 8 == 3) ? "" : "invalid-ts"
             }
-            peerEntries.append("""
-            "peer-\(i)": {
-              "ID": "id-\(i)",
-              "HostName": "host-\(i)",
-              "DNSName": "host-\(i).tailnet-abc.ts.net.",
-              "TailscaleIPs": ["100.64.\(i / 256).\(i % 256)"],
-              "OS": "linux",
-              "Online": true,
-              "Active": false,
-              "LastSeen": "\(lastSeen)"
-            }
-            """)
+            peerEntries.append(
+                """
+                "peer-\(i)": {
+                  "ID": "id-\(i)",
+                  "HostName": "host-\(i)",
+                  "DNSName": "host-\(i).tailnet-abc.ts.net.",
+                  "TailscaleIPs": ["100.64.\(i / 256).\(i % 256)"],
+                  "OS": "linux",
+                  "Online": true,
+                  "Active": false,
+                  "LastSeen": "\(lastSeen)"
+                }
+                """)
         }
         let payload = """
-        {
-          "BackendState": "Running",
-          "MagicDNSSuffix": "tailnet-abc.ts.net.",
-          "Peer": { \(peerEntries.joined(separator: ",")) }
-        }
-        """
+            {
+              "BackendState": "Running",
+              "MagicDNSSuffix": "tailnet-abc.ts.net.",
+              "Peer": { \(peerEntries.joined(separator: ",")) }
+            }
+            """
         let payloadData = Data(payload.utf8)
 
         let snap = TailscaleService.parseStatusJSON(payloadData)

@@ -422,7 +422,8 @@ private final class HistorySearchTextFieldCell: NSTextFieldCell {
 
     private func shiftedRect(for rect: NSRect, forEditor: Bool) -> NSRect {
         let activeFont = font ?? DesignTokens.fontSmall(12)
-        let offset = forEditor
+        let offset =
+            forEditor
             ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
             : GotooTextMetrics.inputCellOpticalCenterOffsetFromTop(for: activeFont)
         let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
@@ -431,7 +432,8 @@ private final class HistorySearchTextFieldCell: NSTextFieldCell {
     }
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        let targetFrame = isEditingOrSelecting
+        let targetFrame =
+            isEditingOrSelecting
             ? cellFrame
             : shiftedRect(for: cellFrame, forEditor: false)
         super.drawInterior(withFrame: targetFrame, in: controlView)
@@ -507,13 +509,13 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
             return
         }
         switch event.keyCode {
-        case 125: // Down arrow
+        case 125:  // Down arrow
             onMoveSelection?(1)
             return
-        case 126: // Up arrow
+        case 126:  // Up arrow
             onMoveSelection?(-1)
             return
-        case 51, 117: // Delete / Forward Delete
+        case 51, 117:  // Delete / Forward Delete
             if mode == .historySearch, suggestions.indices.contains(selectedIndex) {
                 onDeleteRow?(selectedIndex)
                 return
@@ -533,12 +535,13 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseMoved(with event: NSEvent) {

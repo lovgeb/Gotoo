@@ -17,9 +17,12 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
 
     public init(stateRootURL: URL? = nil) {
         let fm = FileManager.default
-        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let appSupport =
+            fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        let root = stateRootURL ?? appSupport
+        let root =
+            stateRootURL
+            ?? appSupport
             .appendingPathComponent("Gotoo", isDirectory: true)
             .appendingPathComponent("tailscale", isDirectory: true)
         self.stateRootURL = root
@@ -331,7 +334,8 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         while Date() < deadline {
             if !proc.isRunning {
                 let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let errStr = String(data: errData, encoding: .utf8)?
+                let errStr =
+                    String(data: errData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return errStr.isEmpty ? "gotoo-tsnet 守护进程异常退出 (code \(proc.terminationStatus))" : errStr
             }
@@ -509,7 +513,8 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         let crlf = Data("\r\n".utf8)
         while idx < data.endIndex {
             guard let lineEnd = data.range(of: crlf, in: idx..<data.endIndex) else { break }
-            let sizeLine = String(data: data[idx..<lineEnd.lowerBound], encoding: .utf8)?
+            let sizeLine =
+                String(data: data[idx..<lineEnd.lowerBound], encoding: .utf8)?
                 .split(separator: ";").first?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard let chunkSize = Int(sizeLine, radix: 16), chunkSize >= 0 else { break }

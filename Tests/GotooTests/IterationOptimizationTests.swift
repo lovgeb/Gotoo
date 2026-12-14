@@ -528,9 +528,11 @@ struct IterationOptimizationTests {
         #expect(immediateCancelled.bytes == 0)
 
         let seenCount = AtomicIntBox()
-        let partialCancelled = FileService.calculateDirectorySize(at: sizeDir, isCancelled: {
-            seenCount.increment() > 5
-        })
+        let partialCancelled = FileService.calculateDirectorySize(
+            at: sizeDir,
+            isCancelled: {
+                seenCount.increment() > 5
+            })
         #expect(partialCancelled.itemCount < 25)
         #expect(partialCancelled.bytes < 25 * 1024)
 
@@ -830,7 +832,7 @@ struct IterationOptimizationTests {
             p.cloudFolderID = "folder-xyz"
             p.cloudBreadcrumbs = [
                 CloudBreadcrumb(id: account.rootFolderID, name: account.displayName),
-                CloudBreadcrumb(id: "folder-xyz", name: "folder-xyz")
+                CloudBreadcrumb(id: "folder-xyz", name: "folder-xyz"),
             ]
         }
         state.updatePane(id: tab.panes[1].id) { p in
@@ -854,10 +856,11 @@ struct IterationOptimizationTests {
         #expect(restored.panes[0].currentURL == cloudURL)
         #expect(restored.panes[0].activeCloudAccountID == account.id)
         #expect(restored.panes[0].cloudFolderID == "folder-xyz")
-        #expect(restored.panes[0].cloudBreadcrumbs == [
-            CloudBreadcrumb(id: account.rootFolderID, name: "Work GDrive"),
-            CloudBreadcrumb(id: "folder-xyz", name: "folder-xyz")
-        ])
+        #expect(
+            restored.panes[0].cloudBreadcrumbs == [
+                CloudBreadcrumb(id: account.rootFolderID, name: "Work GDrive"),
+                CloudBreadcrumb(id: "folder-xyz", name: "folder-xyz"),
+            ])
         #expect(restored.panes[1].currentURL.standardizedFileURL == localDir.standardizedFileURL)
         #expect(restored.panes[1].activeCloudAccountID == nil)
 
@@ -871,14 +874,15 @@ struct IterationOptimizationTests {
         #expect(fallbackTab.panes[0].currentURL == cloudURL)
         #expect(fallbackTab.panes[0].activeCloudAccountID == account.id)
         #expect(fallbackTab.panes[0].cloudFolderID == "folder-xyz")
-        #expect(fallbackTab.panes[0].cloudBreadcrumbs == [
-            CloudBreadcrumb(id: "folder-xyz", name: "folder-xyz")
-        ])
+        #expect(
+            fallbackTab.panes[0].cloudBreadcrumbs == [
+                CloudBreadcrumb(id: "folder-xyz", name: "folder-xyz")
+            ])
 
         // Legacy POSIX-only SavedWorkspace JSON still decodes and activates cleanly
         let legacyJSON = """
-        {"id":"11111111-1111-1111-1111-111111111111","name":"LegacyPOSIX","tabs":[{"layout":"单窗格","panePaths":["\(localDir.path)"],"viewModes":["列表"]}],"updatedAt":"2026-01-01T00:00:00Z"}
-        """
+            {"id":"11111111-1111-1111-1111-111111111111","name":"LegacyPOSIX","tabs":[{"layout":"单窗格","panePaths":["\(localDir.path)"],"viewModes":["列表"]}],"updatedAt":"2026-01-01T00:00:00Z"}
+            """
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         let legacyWS = try dec.decode(SavedWorkspace.self, from: Data(legacyJSON.utf8))

@@ -423,7 +423,8 @@ struct BatchStateAndSpatialGuardTests {
                 controller.activateWorkspace(id: target.id)
                 await controller.waitForPendingDirectoryLoads()
                 if let pid = state.activePane?.id,
-                   let spatial = controller.workspaceGrid.paneView(for: pid)?.browserView.spatialView {
+                    let spatial = controller.workspaceGrid.paneView(for: pid)?.browserView.spatialView
+                {
                     spatialRebuildTotal += spatial.rebuildClusterCardsCountForTesting
                     spatial.resetPerformanceCountersForTesting()
                 }

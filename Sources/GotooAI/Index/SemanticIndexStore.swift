@@ -150,13 +150,14 @@ public actor SemanticIndexStore {
             }
 
             if let meta = fileMetaIfNeedsIndex(url: std, preloaded: preloadedMeta[std.path], queryIfMissing: false) {
-                toIndex.append(PendingIndexTarget(
-                    url: std,
-                    inode: meta.inode,
-                    sizeBytes: meta.sizeBytes,
-                    mtime: meta.mtime,
-                    ctime: meta.ctime
-                ))
+                toIndex.append(
+                    PendingIndexTarget(
+                        url: std,
+                        inode: meta.inode,
+                        sizeBytes: meta.sizeBytes,
+                        mtime: meta.mtime,
+                        ctime: meta.ctime
+                    ))
             } else {
                 skipped += 1
             }
@@ -199,10 +200,11 @@ public actor SemanticIndexStore {
                 for payload in payloads {
                     if Task.isCancelled || clearGeneration != generation { break }
                     guard let currentMeta = fileMetaIfNeedsIndex(url: payload.stdURL),
-                          currentMeta.inode == payload.inode,
-                          currentMeta.sizeBytes == payload.sizeBytes,
-                          abs(currentMeta.mtime - payload.mtime) < 0.01,
-                          abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+                        currentMeta.inode == payload.inode,
+                        currentMeta.sizeBytes == payload.sizeBytes,
+                        abs(currentMeta.mtime - payload.mtime) < 0.01,
+                        abs(currentMeta.ctime - payload.ctime) < 0.01
+                    else {
                         continue
                     }
                     if persistPayload(payload) {
@@ -278,13 +280,14 @@ public actor SemanticIndexStore {
                 return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
             }
             if let meta = fileMetaIfNeedsIndex(url: std, preloaded: preloadedMeta[std.path], queryIfMissing: false) {
-                toIndex.append(PendingIndexTarget(
-                    url: std,
-                    inode: meta.inode,
-                    sizeBytes: meta.sizeBytes,
-                    mtime: meta.mtime,
-                    ctime: meta.ctime
-                ))
+                toIndex.append(
+                    PendingIndexTarget(
+                        url: std,
+                        inode: meta.inode,
+                        sizeBytes: meta.sizeBytes,
+                        mtime: meta.mtime,
+                        ctime: meta.ctime
+                    ))
             } else {
                 skipped += 1
             }
@@ -326,10 +329,11 @@ public actor SemanticIndexStore {
             for payload in payloads {
                 if Task.isCancelled || clearGeneration != generation { break }
                 guard let currentMeta = fileMetaIfNeedsIndex(url: payload.stdURL),
-                      currentMeta.inode == payload.inode,
-                      currentMeta.sizeBytes == payload.sizeBytes,
-                      abs(currentMeta.mtime - payload.mtime) < 0.01,
-                      abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+                    currentMeta.inode == payload.inode,
+                    currentMeta.sizeBytes == payload.sizeBytes,
+                    abs(currentMeta.mtime - payload.mtime) < 0.01,
+                    abs(currentMeta.ctime - payload.ctime) < 0.01
+                else {
                     continue
                 }
                 if persistPayload(payload) {
@@ -354,23 +358,26 @@ public actor SemanticIndexStore {
             if recursive {
                 let prefix = stdDir.hasSuffix("/") ? stdDir : stdDir + "/"
                 let escaped = escapeLike(prefix) + "%"
-                rows = (try? db.query(
-                    "SELECT file_id, path FROM indexed_files WHERE path = ? OR path LIKE ? ESCAPE '\\';",
-                    bindings: [.text(stdDir), .text(escaped)],
-                    mapRow: { ($0.int(0), $0.text(1) ?? "") }
-                )) ?? []
+                rows =
+                    (try? db.query(
+                        "SELECT file_id, path FROM indexed_files WHERE path = ? OR path LIKE ? ESCAPE '\\';",
+                        bindings: [.text(stdDir), .text(escaped)],
+                        mapRow: { ($0.int(0), $0.text(1) ?? "") }
+                    )) ?? []
             } else {
-                rows = (try? db.query(
-                    "SELECT file_id, path FROM indexed_files WHERE parent_path = ?;",
-                    bindings: [.text(stdDir)],
-                    mapRow: { ($0.int(0), $0.text(1) ?? "") }
-                )) ?? []
+                rows =
+                    (try? db.query(
+                        "SELECT file_id, path FROM indexed_files WHERE parent_path = ?;",
+                        bindings: [.text(stdDir)],
+                        mapRow: { ($0.int(0), $0.text(1) ?? "") }
+                    )) ?? []
             }
         } else {
-            rows = (try? db.query(
-                "SELECT file_id, path FROM indexed_files;",
-                mapRow: { ($0.int(0), $0.text(1) ?? "") }
-            )) ?? []
+            rows =
+                (try? db.query(
+                    "SELECT file_id, path FROM indexed_files;",
+                    mapRow: { ($0.int(0), $0.text(1) ?? "") }
+                )) ?? []
         }
 
         let missingIDs = rows.filter { !$0.path.isEmpty && !fm.fileExists(atPath: $0.path) }.map(\.id)
@@ -399,11 +406,12 @@ public actor SemanticIndexStore {
     private func collectCandidateURLs(in directory: URL, recursive: Bool, maxFiles: Int) -> [URL] {
         let fm = FileManager.default
         if !recursive {
-            let items = (try? fm.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
+            let items =
+                (try? fm.contentsOfDirectory(
+                    at: directory,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
             return items.filter { url in
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 return !isDir && !PrivacyGuard.shouldSkipDirectory(url)
@@ -438,27 +446,29 @@ public actor SemanticIndexStore {
         if recursive {
             let prefix = stdDir.hasSuffix("/") ? stdDir : stdDir + "/"
             let escaped = escapeLike(prefix) + "%"
-            rows = (try? db.query(
-                "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path = ? OR path LIKE ? ESCAPE '\\';",
-                bindings: [.text(stdDir), .text(escaped)],
-                mapRow: {
-                    (
-                        $0.text(0) ?? "",
-                        ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
-                    )
-                }
-            )) ?? []
+            rows =
+                (try? db.query(
+                    "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path = ? OR path LIKE ? ESCAPE '\\';",
+                    bindings: [.text(stdDir), .text(escaped)],
+                    mapRow: {
+                        (
+                            $0.text(0) ?? "",
+                            ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
+                        )
+                    }
+                )) ?? []
         } else {
-            rows = (try? db.query(
-                "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE parent_path = ?;",
-                bindings: [.text(stdDir)],
-                mapRow: {
-                    (
-                        $0.text(0) ?? "",
-                        ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
-                    )
-                }
-            )) ?? []
+            rows =
+                (try? db.query(
+                    "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE parent_path = ?;",
+                    bindings: [.text(stdDir)],
+                    mapRow: {
+                        (
+                            $0.text(0) ?? "",
+                            ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
+                        )
+                    }
+                )) ?? []
         }
         var map: [String: ExistingFileMeta] = [:]
         map.reserveCapacity(rows.count)
@@ -476,16 +486,17 @@ public actor SemanticIndexStore {
             let chunk = Array(paths[start..<min(paths.count, start + 500)])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
             let bindings = chunk.map { SQLiteDatabase.BindValue.text($0) }
-            let rows = (try? db.query(
-                "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path IN (\(placeholders));",
-                bindings: bindings,
-                mapRow: {
-                    (
-                        $0.text(0) ?? "",
-                        ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
-                    )
-                }
-            )) ?? []
+            let rows =
+                (try? db.query(
+                    "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path IN (\(placeholders));",
+                    bindings: bindings,
+                    mapRow: {
+                        (
+                            $0.text(0) ?? "",
+                            ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
+                        )
+                    }
+                )) ?? []
             for (path, meta) in rows where !path.isEmpty {
                 map[path] = meta
             }
@@ -522,10 +533,11 @@ public actor SemanticIndexStore {
         }
 
         if let existing,
-           existing.inode == inode,
-           existing.sizeBytes == sizeBytes,
-           abs(existing.mtime - mtime) < 0.01,
-           abs(existing.ctime - ctime) < 0.01 {
+            existing.inode == inode,
+            existing.sizeBytes == sizeBytes,
+            abs(existing.mtime - mtime) < 0.01,
+            abs(existing.ctime - ctime) < 0.01
+        {
             return nil
         }
         return (inode, sizeBytes, mtime, ctime)
@@ -556,7 +568,7 @@ public actor SemanticIndexStore {
             url.deletingLastPathComponent().lastPathComponent,
             extracted.finderComment,
             extracted.tagNames.joined(separator: " "),
-            String(extracted.text.prefix(2400))
+            String(extracted.text.prefix(2400)),
         ].filter { !$0.isEmpty }.joined(separator: "\n")
 
         let vec = SemanticEmbedder.embed(text: combinedForEmbed)
@@ -610,7 +622,7 @@ public actor SemanticIndexStore {
                             .int(payload.sizeBytes), .double(payload.mtime), .double(payload.ctime),
                             .text(extracted.kind),
                             extracted.ocrText.map(SQLiteDatabase.BindValue.text) ?? .null,
-                            .text(payload.briefText), .double(now), .int(oldRow)
+                            .text(payload.briefText), .double(now), .int(oldRow),
                         ]
                     )
                     targetFileID = oldRow
@@ -626,7 +638,7 @@ public actor SemanticIndexStore {
                             .text(ext), .int(payload.sizeBytes), .double(payload.mtime), .double(payload.ctime),
                             .text(extracted.kind),
                             extracted.ocrText.map(SQLiteDatabase.BindValue.text) ?? .null,
-                            .text(payload.briefText), .double(now)
+                            .text(payload.briefText), .double(now),
                         ]
                     )
                 }
@@ -636,7 +648,7 @@ public actor SemanticIndexStore {
                     bindings: [
                         .int(targetFileID), .text(fileName), .text(payload.pathTokens),
                         .text(payload.ftsText),
-                        .text([extracted.finderComment, extracted.tagNames.joined(separator: " ")].joined(separator: " "))
+                        .text([extracted.finderComment, extracted.tagNames.joined(separator: " ")].joined(separator: " ")),
                     ]
                 )
 
@@ -647,7 +659,7 @@ public actor SemanticIndexStore {
                     """,
                     bindings: [
                         .int(targetFileID), .text(SemanticEmbedder.modelID),
-                        .int(Int64(SemanticEmbedder.dimension)), .blob(payload.vecData)
+                        .int(Int64(SemanticEmbedder.dimension)), .blob(payload.vecData),
                     ]
                 )
 
@@ -659,7 +671,7 @@ public actor SemanticIndexStore {
                         """,
                         bindings: [
                             .int(targetFileID), .int(Int64(extracted.pixelWidth)),
-                            .int(Int64(extracted.pixelHeight)), .blob(printData)
+                            .int(Int64(extracted.pixelHeight)), .blob(printData),
                         ]
                     )
                 }
@@ -697,46 +709,48 @@ public actor SemanticIndexStore {
 
     private func ensureEmbeddingsHydrated() {
         guard !hasHydratedEmbeddings else { return }
-        let totalCount = Int((try? db.query(
-            "SELECT COUNT(*) FROM file_embeddings WHERE model_id = ?;",
-            bindings: [.text(SemanticEmbedder.modelID)],
-            mapRow: { $0.int(0) }
-        ).first) ?? 0)
+        let totalCount = Int(
+            (try? db.query(
+                "SELECT COUNT(*) FROM file_embeddings WHERE model_id = ?;",
+                bindings: [.text(SemanticEmbedder.modelID)],
+                mapRow: { $0.int(0) }
+            ).first) ?? 0)
 
         let isComplete = totalCount <= maxCachedEmbeddings
         let sql: String
         let bindings: [SQLiteDatabase.BindValue]
         if isComplete {
             sql = """
-            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-            FROM file_embeddings e
-            JOIN indexed_files f ON f.file_id = e.file_id
-            WHERE e.model_id = ?;
-            """
+                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+                FROM file_embeddings e
+                JOIN indexed_files f ON f.file_id = e.file_id
+                WHERE e.model_id = ?;
+                """
             bindings = [.text(SemanticEmbedder.modelID)]
         } else {
             sql = """
-            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-            FROM file_embeddings e
-            JOIN indexed_files f ON f.file_id = e.file_id
-            WHERE e.model_id = ?
-            ORDER BY f.modified_at DESC
-            LIMIT ?;
-            """
+                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+                FROM file_embeddings e
+                JOIN indexed_files f ON f.file_id = e.file_id
+                WHERE e.model_id = ?
+                ORDER BY f.modified_at DESC
+                LIMIT ?;
+                """
             bindings = [.text(SemanticEmbedder.modelID), .int(Int64(maxCachedEmbeddings))]
         }
-        let rows = (try? db.query(sql, bindings: bindings) { row in
-            CachedEmbeddingEntry(
-                fileID: row.int(0),
-                path: row.text(1) ?? "",
-                fileName: row.text(2) ?? "",
-                ext: row.text(3) ?? "",
-                kind: row.text(4) ?? "other",
-                ocrText: row.text(5),
-                summaryBrief: row.text(6),
-                vector: VectorMath.decodeFloat32(row.blob(7) ?? Data())
-            )
-        }) ?? []
+        let rows =
+            (try? db.query(sql, bindings: bindings) { row in
+                CachedEmbeddingEntry(
+                    fileID: row.int(0),
+                    path: row.text(1) ?? "",
+                    fileName: row.text(2) ?? "",
+                    ext: row.text(3) ?? "",
+                    kind: row.text(4) ?? "other",
+                    ocrText: row.text(5),
+                    summaryBrief: row.text(6),
+                    vector: VectorMath.decodeFloat32(row.blob(7) ?? Data())
+                )
+            }) ?? []
 
         var next: [Int64: CachedEmbeddingEntry] = [:]
         var order: [Int64] = []
@@ -766,33 +780,34 @@ public actor SemanticIndexStore {
         let bindings: [SQLiteDatabase.BindValue]
         if let scopeStdPath, let scopePrefix {
             sql = """
-            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-            FROM file_embeddings e
-            JOIN indexed_files f ON f.file_id = e.file_id
-            WHERE e.model_id = ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\');
-            """
+                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+                FROM file_embeddings e
+                JOIN indexed_files f ON f.file_id = e.file_id
+                WHERE e.model_id = ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\');
+                """
             bindings = [.text(SemanticEmbedder.modelID), .text(scopeStdPath), .text(escapeLike(scopePrefix) + "%")]
         } else {
             sql = """
-            SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
-            FROM file_embeddings e
-            JOIN indexed_files f ON f.file_id = e.file_id
-            WHERE e.model_id = ?;
-            """
+                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+                FROM file_embeddings e
+                JOIN indexed_files f ON f.file_id = e.file_id
+                WHERE e.model_id = ?;
+                """
             bindings = [.text(SemanticEmbedder.modelID)]
         }
-        return (try? db.query(sql, bindings: bindings) { row in
-            CachedEmbeddingEntry(
-                fileID: row.int(0),
-                path: row.text(1) ?? "",
-                fileName: row.text(2) ?? "",
-                ext: row.text(3) ?? "",
-                kind: row.text(4) ?? "other",
-                ocrText: row.text(5),
-                summaryBrief: row.text(6),
-                vector: VectorMath.decodeFloat32(row.blob(7) ?? Data())
-            )
-        }) ?? []
+        return
+            (try? db.query(sql, bindings: bindings) { row in
+                CachedEmbeddingEntry(
+                    fileID: row.int(0),
+                    path: row.text(1) ?? "",
+                    fileName: row.text(2) ?? "",
+                    ext: row.text(3) ?? "",
+                    kind: row.text(4) ?? "other",
+                    ocrText: row.text(5),
+                    summaryBrief: row.text(6),
+                    vector: VectorMath.decodeFloat32(row.blob(7) ?? Data())
+                )
+            }) ?? []
     }
 
     public var cachedEmbeddingCount: Int {
@@ -948,35 +963,36 @@ public actor SemanticIndexStore {
             let bindings: [SQLiteDatabase.BindValue]
             if let scopeStdPath, let scopePrefix {
                 sql = """
-                SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
-                FROM files_fts
-                JOIN indexed_files f ON f.file_id = files_fts.rowid
-                WHERE files_fts MATCH ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\')
-                ORDER BY rank_score ASC
-                LIMIT 200;
-                """
+                    SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
+                    FROM files_fts
+                    JOIN indexed_files f ON f.file_id = files_fts.rowid
+                    WHERE files_fts MATCH ? AND (f.path = ? OR f.path LIKE ? ESCAPE '\\')
+                    ORDER BY rank_score ASC
+                    LIMIT 200;
+                    """
                 bindings = [.text(ftsQuery), .text(scopeStdPath), .text(escapeLike(scopePrefix) + "%")]
             } else {
                 sql = """
-                SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
-                FROM files_fts
-                JOIN indexed_files f ON f.file_id = files_fts.rowid
-                WHERE files_fts MATCH ?
-                ORDER BY rank_score ASC
-                LIMIT 200;
-                """
+                    SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
+                    FROM files_fts
+                    JOIN indexed_files f ON f.file_id = files_fts.rowid
+                    WHERE files_fts MATCH ?
+                    ORDER BY rank_score ASC
+                    LIMIT 200;
+                    """
                 bindings = [.text(ftsQuery)]
             }
-            let rows = (try? db.query(sql, bindings: bindings) { row in
-                (
-                    id: row.int(0),
-                    path: row.text(1) ?? "",
-                    name: row.text(2) ?? "",
-                    kind: row.text(3) ?? "other",
-                    ocr: row.text(4),
-                    brief: row.text(5)
-                )
-            }) ?? []
+            let rows =
+                (try? db.query(sql, bindings: bindings) { row in
+                    (
+                        id: row.int(0),
+                        path: row.text(1) ?? "",
+                        name: row.text(2) ?? "",
+                        kind: row.text(3) ?? "other",
+                        ocr: row.text(4),
+                        brief: row.text(5)
+                    )
+                }) ?? []
 
             for (rankIdx, r) in rows.enumerated() where inScope(r.path) {
                 map[r.id] = Candidate(
@@ -1057,14 +1073,15 @@ public actor SemanticIndexStore {
             }
 
             let snippet = cand.ocrText?.replacingOccurrences(of: "\n", with: " ") ?? cand.summaryBrief ?? cand.kind
-            hits.append(SearchHit(
-                url: URL(fileURLWithPath: cand.path),
-                fileName: cand.fileName,
-                kind: cand.kind,
-                score: totalScore,
-                matchReason: reason,
-                snippet: String(snippet.prefix(120))
-            ))
+            hits.append(
+                SearchHit(
+                    url: URL(fileURLWithPath: cand.path),
+                    fileName: cand.fileName,
+                    kind: cand.kind,
+                    score: totalScore,
+                    matchReason: reason,
+                    snippet: String(snippet.prefix(120))
+                ))
         }
 
         hits.sort {
@@ -1084,26 +1101,29 @@ public actor SemanticIndexStore {
     ) async -> [SearchHit] {
         let clampedLimit = max(1, min(200, limit))
         let std = targetURL.standardizedFileURL
-        let targetFileID = (try? db.query(
-            """
-            SELECT f.file_id
-            FROM visual_prints vp
-            JOIN indexed_files f ON f.file_id = vp.file_id
-            WHERE f.path = ?;
-            """,
-            bindings: [.text(std.path)],
-            mapRow: { $0.int(0) }
-        ))?.first
+        let targetFileID =
+            (try? db.query(
+                """
+                SELECT f.file_id
+                FROM visual_prints vp
+                JOIN indexed_files f ON f.file_id = vp.file_id
+                WHERE f.path = ?;
+                """,
+                bindings: [.text(std.path)],
+                mapRow: { $0.int(0) }
+            ))?.first
 
         let refObs: VNFeaturePrintObservation?
         if let targetFileID {
             if let cached = cachedVisualPrint(for: targetFileID, promote: scopeDirectory != nil) {
                 refObs = cached
-            } else if let blob = (try? db.query(
-                "SELECT print_blob FROM visual_prints WHERE file_id = ?;",
-                bindings: [.int(targetFileID)],
-                mapRow: { $0.blob(0) ?? Data() }
-            ))?.first {
+            } else if let blob =
+                (try? db.query(
+                    "SELECT print_blob FROM visual_prints WHERE file_id = ?;",
+                    bindings: [.int(targetFileID)],
+                    mapRow: { $0.blob(0) ?? Data() }
+                ))?.first
+            {
                 visualBlobRowsRead += 1
                 if scopeDirectory != nil || visualPrintCache.count < maxVisualPrintCacheCount {
                     refObs = unarchiveAndCacheVisualPrint(fileID: targetFileID, blob: blob)
@@ -1141,36 +1161,37 @@ public actor SemanticIndexStore {
             let scopePrefix = scopeStdPath.hasSuffix("/") ? scopeStdPath : scopeStdPath + "/"
             let scopeUpperBound = String(scopePrefix.dropLast()) + "0"
             candidateSQL = """
-            SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
-            FROM visual_prints vp
-            JOIN indexed_files f ON f.file_id = vp.file_id
-            WHERE f.path != ? AND (f.path = ? OR (f.path >= ? AND f.path < ?));
-            """
+                SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
+                FROM visual_prints vp
+                JOIN indexed_files f ON f.file_id = vp.file_id
+                WHERE f.path != ? AND (f.path = ? OR (f.path >= ? AND f.path < ?));
+                """
             candidateBindings = [
                 .text(std.path),
                 .text(scopeStdPath),
                 .text(scopePrefix),
-                .text(scopeUpperBound)
+                .text(scopeUpperBound),
             ]
         } else {
             candidateSQL = """
-            SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
-            FROM visual_prints vp
-            JOIN indexed_files f ON f.file_id = vp.file_id
-            WHERE f.path != ?;
-            """
+                SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
+                FROM visual_prints vp
+                JOIN indexed_files f ON f.file_id = vp.file_id
+                WHERE f.path != ?;
+                """
             candidateBindings = [.text(std.path)]
         }
 
-        let allCandidates = (try? db.query(candidateSQL, bindings: candidateBindings) { row in
-            VisualCandidate(
-                fileID: row.int(0),
-                path: row.text(1) ?? "",
-                name: row.text(2) ?? "",
-                width: Int(row.int(3)),
-                height: Int(row.int(4))
-            )
-        }) ?? []
+        let allCandidates =
+            (try? db.query(candidateSQL, bindings: candidateBindings) { row in
+                VisualCandidate(
+                    fileID: row.int(0),
+                    path: row.text(1) ?? "",
+                    name: row.text(2) ?? "",
+                    width: Int(row.int(3)),
+                    height: Int(row.int(4))
+                )
+            }) ?? []
 
         let fm = FileManager.default
         let liveCandidates = allCandidates.filter { !$0.path.isEmpty && fm.fileExists(atPath: $0.path) }
@@ -1185,14 +1206,15 @@ public actor SemanticIndexStore {
             guard let dist = ContentExtractor.visualDistance(refObs, observation) else { return }
             guard dist <= maxDistance else { return }
             let sim = max(0.0, 1.0 - Double(dist) / 1.5)
-            hits.append(SearchHit(
-                url: URL(fileURLWithPath: candidate.path),
-                fileName: candidate.name,
-                kind: "image",
-                score: sim,
-                matchReason: "视觉相似 \(Int((sim * 100).rounded()))%",
-                snippet: "\(candidate.width)×\(candidate.height)"
-            ))
+            hits.append(
+                SearchHit(
+                    url: URL(fileURLWithPath: candidate.path),
+                    fileName: candidate.name,
+                    kind: "image",
+                    score: sim,
+                    matchReason: "视觉相似 \(Int((sim * 100).rounded()))%",
+                    snippet: "\(candidate.width)×\(candidate.height)"
+                ))
         }
 
         for candidate in liveCandidates {
@@ -1215,12 +1237,13 @@ public actor SemanticIndexStore {
                 bindings.append(.int(candidate.fileID))
             }
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
-            let blobRows = (try? db.query(
-                "SELECT file_id, print_blob FROM visual_prints WHERE file_id IN (\(placeholders));",
-                bindings: bindings
-            ) { row in
-                (fileID: row.int(0), blob: row.blob(1) ?? Data())
-            }) ?? []
+            let blobRows =
+                (try? db.query(
+                    "SELECT file_id, print_blob FROM visual_prints WHERE file_id IN (\(placeholders));",
+                    bindings: bindings
+                ) { row in
+                    (fileID: row.int(0), blob: row.blob(1) ?? Data())
+                }) ?? []
 
             visualBlobRowsRead += blobRows.count
 
@@ -1268,17 +1291,20 @@ public actor SemanticIndexStore {
 
         let targetVec: [Float]
         if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path })
-            ?? candidates.first(where: { $0.path == std.path }) {
+            ?? candidates.first(where: { $0.path == std.path })
+        {
             targetVec = cachedTarget.vector
-        } else if let dbBlob = (try? db.query(
-            """
-            SELECT e.vector_blob FROM file_embeddings e
-            JOIN indexed_files f ON f.file_id = e.file_id
-            WHERE e.model_id = ? AND f.path = ? LIMIT 1;
-            """,
-            bindings: [.text(SemanticEmbedder.modelID), .text(std.path)],
-            mapRow: { $0.blob(0) ?? Data() }
-        ))?.first, !dbBlob.isEmpty {
+        } else if let dbBlob =
+            (try? db.query(
+                """
+                SELECT e.vector_blob FROM file_embeddings e
+                JOIN indexed_files f ON f.file_id = e.file_id
+                WHERE e.model_id = ? AND f.path = ? LIMIT 1;
+                """,
+                bindings: [.text(SemanticEmbedder.modelID), .text(std.path)],
+                mapRow: { $0.blob(0) ?? Data() }
+            ))?.first, !dbBlob.isEmpty
+        {
             targetVec = VectorMath.decodeFloat32(dbBlob)
         } else {
             let computedVec: [Float]? = await ContentExtractor.runOffPool(onCancel: { nil }) {
@@ -1327,12 +1353,13 @@ public actor SemanticIndexStore {
         // 查询单个父目录更快；若路径混合则按需逐批查
         let parents = Set(paths.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path })
         for parent in parents {
-            let rows = (try? db.query(
-                "SELECT path, kind, ocr_text, summary_brief FROM indexed_files WHERE parent_path = ?;",
-                bindings: [.text(parent)]
-            ) { row in
-                (path: row.text(0) ?? "", kind: row.text(1) ?? "", ocr: row.text(2), brief: row.text(3))
-            }) ?? []
+            let rows =
+                (try? db.query(
+                    "SELECT path, kind, ocr_text, summary_brief FROM indexed_files WHERE parent_path = ?;",
+                    bindings: [.text(parent)]
+                ) { row in
+                    (path: row.text(0) ?? "", kind: row.text(1) ?? "", ocr: row.text(2), brief: row.text(3))
+                }) ?? []
             for r in rows {
                 map[r.path] = (r.kind, r.ocr, r.brief)
             }
@@ -1371,15 +1398,18 @@ public actor SemanticIndexStore {
         }
 
         var buckets: [String: Bucket] = [
-            "finance": Bucket(id: "finance", title: "发票、报价与合同凭证", subtitle: "识别到报销/发票/合同关键词", symbol: "doc.text.magnifyingglass", folderName: "Finance & Contracts"),
+            "finance": Bucket(
+                id: "finance", title: "发票、报价与合同凭证", subtitle: "识别到报销/发票/合同关键词", symbol: "doc.text.magnifyingglass", folderName: "Finance & Contracts"),
             "screenshots": Bucket(id: "screenshots", title: "屏幕截图与界面记录", subtitle: "截图文件及含 OCR 界面文本", symbol: "macwindow", folderName: "Screenshots"),
             "design": Bucket(id: "design", title: "图片与视觉设计稿", subtitle: "位图、海报与视觉素材", symbol: "photo.on.rectangle.angled", folderName: "Design & Images"),
-            "code": Bucket(id: "code", title: "源码与工程配置", subtitle: "Swift / Web / JSON / 脚本文件", symbol: "chevron.left.forwardslash.chevron.right", folderName: "Source & Configs"),
+            "code": Bucket(
+                id: "code", title: "源码与工程配置", subtitle: "Swift / Web / JSON / 脚本文件", symbol: "chevron.left.forwardslash.chevron.right",
+                folderName: "Source & Configs"),
             "docs": Bucket(id: "docs", title: "文档、PDF 与笔记", subtitle: "文档、Markdown 与阅读资料", symbol: "book.closed", folderName: "Documents"),
             "archives": Bucket(id: "archives", title: "压缩包与安装包", subtitle: "ZIP / DMG / PKG / TAR 归档", symbol: "archivebox", folderName: "Archives"),
             "media": Bucket(id: "media", title: "音视频媒体", subtitle: "音频与视频录制", symbol: "film", folderName: "Media"),
             "folders": Bucket(id: "folders", title: "子文件夹", subtitle: "当前目录下级目录", symbol: "folder", folderName: "Subfolders"),
-            "other": Bucket(id: "other", title: "其他未分类项目", subtitle: "通用文件", symbol: "doc", folderName: "Misc")
+            "other": Bucket(id: "other", title: "其他未分类项目", subtitle: "通用文件", symbol: "doc", folderName: "Misc"),
         ]
 
         let financeKeywords = ["invoice", "receipt", "bill", "contract", "quote", "发票", "收据", "报销", "合同", "报价"]
@@ -1439,15 +1469,16 @@ public actor SemanticIndexStore {
         let fm = FileManager.default
         let stdDir = directory.standardizedFileURL.path
         // Phase 1: 仅读取轻量元数据并校验磁盘存活，达到 41 张时提前终止，避免超限目录读取任何 print_blob
-        let imageMetaRows = (try? db.query(
-            """
-            SELECT f.file_id, f.path
-            FROM visual_prints vp
-            JOIN indexed_files f ON f.file_id = vp.file_id
-            WHERE f.parent_path = ?;
-            """,
-            bindings: [.text(stdDir)]
-        ) { row in (fileID: row.int(0), path: row.text(1) ?? "") }) ?? []
+        let imageMetaRows =
+            (try? db.query(
+                """
+                SELECT f.file_id, f.path
+                FROM visual_prints vp
+                JOIN indexed_files f ON f.file_id = vp.file_id
+                WHERE f.parent_path = ?;
+                """,
+                bindings: [.text(stdDir)]
+            ) { row in (fileID: row.int(0), path: row.text(1) ?? "") }) ?? []
 
         var liveImageIDs: [Int64] = []
         liveImageIDs.reserveCapacity(min(41, imageMetaRows.count))
@@ -1500,12 +1531,13 @@ public actor SemanticIndexStore {
             if !missedIDs.isEmpty {
                 let placeholders = Array(repeating: "?", count: missedIDs.count).joined(separator: ", ")
                 let bindings = missedIDs.map { SQLiteDatabase.BindValue.int($0) }
-                let blobRows = (try? db.query(
-                    "SELECT file_id, print_blob FROM visual_prints WHERE file_id IN (\(placeholders));",
-                    bindings: bindings
-                ) { row in
-                    (fileID: row.int(0), blob: row.blob(1) ?? Data())
-                }) ?? []
+                let blobRows =
+                    (try? db.query(
+                        "SELECT file_id, print_blob FROM visual_prints WHERE file_id IN (\(placeholders));",
+                        bindings: bindings
+                    ) { row in
+                        (fileID: row.int(0), blob: row.blob(1) ?? Data())
+                    }) ?? []
                 visualBlobRowsRead += blobRows.count
                 for row in blobRows {
                     if let obs = unarchiveAndCacheVisualPrint(fileID: row.fileID, blob: row.blob) {
@@ -1518,7 +1550,8 @@ public actor SemanticIndexStore {
                 for i in 0..<(observations.count - 1) {
                     for j in (i + 1)..<observations.count {
                         if let d = ContentExtractor.visualDistance(observations[i], observations[j]),
-                           d < 0.25 {
+                            d < 0.25
+                        {
                             approxDupPairs += 1
                         }
                     }
@@ -1527,7 +1560,8 @@ public actor SemanticIndexStore {
         }
 
         let categoryOrder = ["文件夹", "文档", "代码", "图片", "音视频", "压缩包", "其他"]
-        let sortedCats = catCounts
+        let sortedCats =
+            catCounts
             .map { (label: $0.key, count: $0.value) }
             .sorted { lhs, rhs in
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
@@ -1564,13 +1598,16 @@ public actor SemanticIndexStore {
         var seen = Set<String>()
         var ordered: [String] = []
         for tok in tokens {
-            let safe = tok
+            let safe =
+                tok
                 .replacingOccurrences(of: "\"", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !safe.isEmpty else { continue }
-            let isSingleCJK = safe.unicodeScalars.count == 1 && safe.unicodeScalars.allSatisfy {
-                (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
-            }
+            let isSingleCJK =
+                safe.unicodeScalars.count == 1
+                && safe.unicodeScalars.allSatisfy {
+                    (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
+                }
             guard safe.count >= 2 || isSingleCJK else { continue }
             if seen.insert(safe).inserted {
                 ordered.append(safe)

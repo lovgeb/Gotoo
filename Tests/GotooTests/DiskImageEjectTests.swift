@@ -23,11 +23,12 @@ struct DiskImageEjectTests {
             appContainingPaths: Set<String> = [],
             failureReasonByMountPath: [String: String] = [:]
         ) {
-            let result: Result<Data, Error> = if let plistError {
-                .failure(plistError)
-            } else {
-                .success(plistData)
-            }
+            let result: Result<Data, Error> =
+                if let plistError {
+                    .failure(plistError)
+                } else {
+                    .success(plistData)
+                }
             self.state = OSAllocatedUnfairLock(
                 initialState: State(
                     plistResult: result,
@@ -59,141 +60,141 @@ struct DiskImageEjectTests {
     }
 
     private static let realisticMultiImagePlistXML = """
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-    <plist version="1.0">
-    <dict>
-        <key>framework</key>
-        <string>710.60.3</string>
-        <key>images</key>
-        <array>
-            <dict>
-                <key>image-path</key>
-                <string>/Users/tester/Downloads/GoogleChrome.dmg</string>
-                <key>image-type</key>
-                <string>read-only disk image</string>
-                <key>system-entities</key>
-                <array>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>GUID_partition_scheme</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk6</string>
-                    </dict>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>Apple_HFS</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk6s1</string>
-                        <key>mount-point</key>
-                        <string>/Volumes/Chrome</string>
-                        <key>volume-kind</key>
-                        <string>hfs</string>
-                    </dict>
-                </array>
-            </dict>
-            <dict>
-                <key>image-path</key>
-                <string>/Users/tester/Downloads/Cursor-universal.dmg</string>
-                <key>image-type</key>
-                <string>read-only disk image</string>
-                <key>system-entities</key>
-                <array>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>GUID_partition_scheme</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk7</string>
-                    </dict>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>7C3457EF-0000-11AA-AA11-00306543ECAC</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk7s1</string>
-                    </dict>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>EF57347C-0000-11AA-AA11-00306543ECAC</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk8</string>
-                    </dict>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>41504653-0000-11AA-AA11-00306543ECAC</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk8s1</string>
-                        <key>mount-point</key>
-                        <string>/Volumes/Cursor</string>
-                        <key>volume-kind</key>
-                        <string>apfs</string>
-                    </dict>
-                </array>
-            </dict>
-            <dict>
-                <key>image-path</key>
-                <string>/System/Library/AssetsV2/com_apple_MobileAsset_watchOSSimulatorRuntime/094-12229.dmg</string>
-                <key>system-entities</key>
-                <array>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>41504653-0000-11AA-AA11-00306543ECAC</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk5s1</string>
-                        <key>mount-point</key>
-                        <string>/Library/Developer/CoreSimulator/Volumes/watchOS_24R5305f</string>
-                        <key>volume-kind</key>
-                        <string>apfs</string>
-                    </dict>
-                </array>
-            </dict>
-            <dict>
-                <key>image-path</key>
-                <string>/Users/tester/Downloads/SystemImage.dmg</string>
-                <key>system-entities</key>
-                <array>
-                    <dict>
-                        <key>dev-entry</key>
-                        <string>/dev/disk9s1</string>
-                        <key>mount-point</key>
-                        <string>/System/Volumes/Preboot</string>
-                    </dict>
-                    <dict>
-                        <key>dev-entry</key>
-                        <string>/dev/disk9s2</string>
-                        <key>mount-point</key>
-                        <string>/</string>
-                    </dict>
-                    <dict>
-                        <key>dev-entry</key>
-                        <string>/dev/disk9s3</string>
-                        <key>mount-point</key>
-                        <string>/Volumes/.timemachine/local</string>
-                    </dict>
-                </array>
-            </dict>
-            <dict>
-                <key>image-path</key>
-                <string>/Users/tester/Backups/PhotosBackup.sparsebundle</string>
-                <key>image-type</key>
-                <string>sparse bundle disk image</string>
-                <key>system-entities</key>
-                <array>
-                    <dict>
-                        <key>content-hint</key>
-                        <string>Apple_APFS</string>
-                        <key>dev-entry</key>
-                        <string>/dev/disk10s1</string>
-                        <key>mount-point</key>
-                        <string>/Volumes/PhotosBackup</string>
-                        <key>volume-kind</key>
-                        <string>apfs</string>
-                    </dict>
-                </array>
-            </dict>
-        </array>
-    </dict>
-    </plist>
-    """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>framework</key>
+            <string>710.60.3</string>
+            <key>images</key>
+            <array>
+                <dict>
+                    <key>image-path</key>
+                    <string>/Users/tester/Downloads/GoogleChrome.dmg</string>
+                    <key>image-type</key>
+                    <string>read-only disk image</string>
+                    <key>system-entities</key>
+                    <array>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>GUID_partition_scheme</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk6</string>
+                        </dict>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>Apple_HFS</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk6s1</string>
+                            <key>mount-point</key>
+                            <string>/Volumes/Chrome</string>
+                            <key>volume-kind</key>
+                            <string>hfs</string>
+                        </dict>
+                    </array>
+                </dict>
+                <dict>
+                    <key>image-path</key>
+                    <string>/Users/tester/Downloads/Cursor-universal.dmg</string>
+                    <key>image-type</key>
+                    <string>read-only disk image</string>
+                    <key>system-entities</key>
+                    <array>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>GUID_partition_scheme</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk7</string>
+                        </dict>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>7C3457EF-0000-11AA-AA11-00306543ECAC</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk7s1</string>
+                        </dict>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>EF57347C-0000-11AA-AA11-00306543ECAC</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk8</string>
+                        </dict>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>41504653-0000-11AA-AA11-00306543ECAC</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk8s1</string>
+                            <key>mount-point</key>
+                            <string>/Volumes/Cursor</string>
+                            <key>volume-kind</key>
+                            <string>apfs</string>
+                        </dict>
+                    </array>
+                </dict>
+                <dict>
+                    <key>image-path</key>
+                    <string>/System/Library/AssetsV2/com_apple_MobileAsset_watchOSSimulatorRuntime/094-12229.dmg</string>
+                    <key>system-entities</key>
+                    <array>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>41504653-0000-11AA-AA11-00306543ECAC</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk5s1</string>
+                            <key>mount-point</key>
+                            <string>/Library/Developer/CoreSimulator/Volumes/watchOS_24R5305f</string>
+                            <key>volume-kind</key>
+                            <string>apfs</string>
+                        </dict>
+                    </array>
+                </dict>
+                <dict>
+                    <key>image-path</key>
+                    <string>/Users/tester/Downloads/SystemImage.dmg</string>
+                    <key>system-entities</key>
+                    <array>
+                        <dict>
+                            <key>dev-entry</key>
+                            <string>/dev/disk9s1</string>
+                            <key>mount-point</key>
+                            <string>/System/Volumes/Preboot</string>
+                        </dict>
+                        <dict>
+                            <key>dev-entry</key>
+                            <string>/dev/disk9s2</string>
+                            <key>mount-point</key>
+                            <string>/</string>
+                        </dict>
+                        <dict>
+                            <key>dev-entry</key>
+                            <string>/dev/disk9s3</string>
+                            <key>mount-point</key>
+                            <string>/Volumes/.timemachine/local</string>
+                        </dict>
+                    </array>
+                </dict>
+                <dict>
+                    <key>image-path</key>
+                    <string>/Users/tester/Backups/PhotosBackup.sparsebundle</string>
+                    <key>image-type</key>
+                    <string>sparse bundle disk image</string>
+                    <key>system-entities</key>
+                    <array>
+                        <dict>
+                            <key>content-hint</key>
+                            <string>Apple_APFS</string>
+                            <key>dev-entry</key>
+                            <string>/dev/disk10s1</string>
+                            <key>mount-point</key>
+                            <string>/Volumes/PhotosBackup</string>
+                            <key>volume-kind</key>
+                            <string>apfs</string>
+                        </dict>
+                    </array>
+                </dict>
+            </array>
+        </dict>
+        </plist>
+        """
 
     @Test("parseHdiutilInfoPlist parses multi-partition DMGs and skips unsafe system mount points")
     func parseRealisticHdiutilPlist() {
@@ -237,28 +238,28 @@ struct DiskImageEjectTests {
         #expect(DiskImageEjectService.parseHdiutilInfoPlist(Data("not a plist".utf8)).isEmpty)
 
         let noMountPlist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <plist version="1.0">
-        <dict>
-            <key>images</key>
-            <array>
-                <dict>
-                    <key>image-path</key>
-                    <string>/Users/tester/Downloads/Unmounted.dmg</string>
-                    <key>system-entities</key>
-                    <array>
-                        <dict>
-                            <key>dev-entry</key>
-                            <string>/dev/disk12</string>
-                            <key>content-hint</key>
-                            <string>GUID_partition_scheme</string>
-                        </dict>
-                    </array>
-                </dict>
-            </array>
-        </dict>
-        </plist>
-        """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0">
+            <dict>
+                <key>images</key>
+                <array>
+                    <dict>
+                        <key>image-path</key>
+                        <string>/Users/tester/Downloads/Unmounted.dmg</string>
+                        <key>system-entities</key>
+                        <array>
+                            <dict>
+                                <key>dev-entry</key>
+                                <string>/dev/disk12</string>
+                                <key>content-hint</key>
+                                <string>GUID_partition_scheme</string>
+                            </dict>
+                        </array>
+                    </dict>
+                </array>
+            </dict>
+            </plist>
+            """
         #expect(DiskImageEjectService.parseHdiutilInfoPlist(Data(noMountPlist.utf8)).isEmpty)
     }
 
@@ -288,28 +289,28 @@ struct DiskImageEjectTests {
     @Test("ejectAllAppDiskImages returns empty report when zero app disk images are mounted")
     func ejectWhenEmpty() async {
         let onlySparsebundlePlist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <plist version="1.0">
-        <dict>
-            <key>images</key>
-            <array>
-                <dict>
-                    <key>image-path</key>
-                    <string>/Users/tester/Backups/Archive.sparsebundle</string>
-                    <key>system-entities</key>
-                    <array>
-                        <dict>
-                            <key>dev-entry</key>
-                            <string>/dev/disk11s1</string>
-                            <key>mount-point</key>
-                            <string>/Volumes/Archive</string>
-                        </dict>
-                    </array>
-                </dict>
-            </array>
-        </dict>
-        </plist>
-        """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0">
+            <dict>
+                <key>images</key>
+                <array>
+                    <dict>
+                        <key>image-path</key>
+                        <string>/Users/tester/Backups/Archive.sparsebundle</string>
+                        <key>system-entities</key>
+                        <array>
+                            <dict>
+                                <key>dev-entry</key>
+                                <string>/dev/disk11s1</string>
+                                <key>mount-point</key>
+                                <string>/Volumes/Archive</string>
+                            </dict>
+                        </array>
+                    </dict>
+                </array>
+            </dict>
+            </plist>
+            """
         let backend = MockDiskImageEjectBackend(plistData: Data(onlySparsebundlePlist.utf8))
         let service = DiskImageEjectService(backend: backend)
 
@@ -373,7 +374,7 @@ struct DiskImageEjectTests {
             plistData: Data(Self.realisticMultiImagePlistXML.utf8),
             failureReasonByMountPath: [
                 "/Volumes/Chrome": "资源正忙",
-                "/Volumes/Cursor": "权限不足"
+                "/Volumes/Cursor": "权限不足",
             ]
         )
         let service = DiskImageEjectService(backend: backend)

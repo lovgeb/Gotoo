@@ -208,17 +208,22 @@ public struct BatchRenameRule: Codable, Sendable, Equatable {
 
         case .aiSemantic:
             let dStr = RenamePresetStore.formatDate(referenceDate, format: "yyyy-MM-dd")
-            let cleaned = stem
+            let cleaned =
+                stem
                 .replacingOccurrences(of: "IMG_", with: "")
                 .replacingOccurrences(of: "Screenshot ", with: "")
                 .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
             let topic = cleaned.isEmpty ? "item" : String(cleaned.prefix(24))
             let lower = name.lowercased()
-            let kindLabel = lower.contains("invoice") || lower.contains("发票") ? "发票"
-                : (lower.contains("screenshot") || lower.contains("截图") ? "截图"
+            let kindLabel =
+                lower.contains("invoice") || lower.contains("发票")
+                ? "发票"
+                : (lower.contains("screenshot") || lower.contains("截图")
+                    ? "截图"
                     : (ext.lowercased() == "pdf" ? "文档" : "文件"))
             let pat = aiPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "{date}_{kind}_{topic}" : aiPattern
-            let rendered = pat
+            let rendered =
+                pat
                 .replacingOccurrences(of: "{date}", with: dStr)
                 .replacingOccurrences(of: "{YYYY}", with: String(dStr.prefix(4)))
                 .replacingOccurrences(of: "{kind}", with: kindLabel)

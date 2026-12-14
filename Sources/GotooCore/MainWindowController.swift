@@ -53,7 +53,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var pendingBottomAICollapse: Bool = false
     private var lastNonExpandedBottomAIHeight: CGFloat = BottomAIPanelView.defaultHeight
     private var isBottomAIPanelExpanded: Bool = false
-    private var bottomAIAnimState: (startDate: Date, duration: TimeInterval, startH: CGFloat, targetH: CGFloat, startAlpha: CGFloat, targetAlpha: CGFloat, hidingOnComplete: Bool)?
+    private var bottomAIAnimState:
+        (startDate: Date, duration: TimeInterval, startH: CGFloat, targetH: CGFloat, startAlpha: CGFloat, targetAlpha: CGFloat, hidingOnComplete: Bool)?
     nonisolated(unsafe) private var bottomAIAnimTimer: DispatchSourceTimer?
     private var isCompactWindowMode: Bool = false
     public private(set) var currentTypographyTier: TypographyTier = .standard
@@ -235,7 +236,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.delegate = self
         mainSplitView.collapsedLeadingEdgeDragRectProvider = { [weak self] sv in
             guard let self,
-                  self.mainSplitView.isSubviewCollapsed(self.sidebarView) || self.sidebarView.isHidden else {
+                self.mainSplitView.isSubviewCollapsed(self.sidebarView) || self.sidebarView.isHidden
+            else {
                 return .zero
             }
             let topInset = self.effectiveToolbarHeight
@@ -312,7 +314,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         layoutWindowSubtree()
 
         let wantCompact = state.settings.sidebarCompactRail || isCompactWindowMode
-        let sw = wantCompact
+        let sw =
+            wantCompact
             ? DesignTokens.sidebarCompactRailWidth
             : CGFloat(max(Double(DesignTokens.sidebarMinWidth), state.settings.sidebarWidth))
         isApplyingResponsiveLayout = true
@@ -381,7 +384,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView,
-           let content = firstContentKeyView(in: activeBrowser) {
+            let content = firstContentKeyView(in: activeBrowser)
+        {
             return content
         }
         if let gridContent = firstContentKeyView(in: workspaceGrid) {
@@ -417,8 +421,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.setWindowActive(true)
         workspaceGrid.refreshWindowFocusState()
         if window?.isVisible == true,
-           !state.tabs.isEmpty,
-           Date().timeIntervalSince(lastForegroundResyncAt) >= 0.8 {
+            !state.tabs.isEmpty,
+            Date().timeIntervalSince(lastForegroundResyncAt) >= 0.8
+        {
             lastForegroundResyncAt = Date()
             resyncVisibleLocalPanes()
         }
@@ -542,7 +547,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if sidebarView.bounds.width > 0 {
                 sidebarW = sidebarView.bounds.width
             } else {
-                sidebarW = sidebarView.isCompactRail
+                sidebarW =
+                    sidebarView.isCompactRail
                     ? DesignTokens.sidebarCompactRailWidth
                     : DesignTokens.sidebarMinWidth
             }
@@ -586,10 +592,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func updateResponsiveLayoutMode(windowSize: NSSize) {
         let windowWidth = windowSize.width
         let windowHeight = windowSize.height
-        let desiredTypographyTier: TypographyTier = (
-            (windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold)
-                || (windowHeight > 0 && windowHeight < DesignTokens.compactWindowHeightThreshold)
-        ) ? .compact : .standard
+        let desiredTypographyTier: TypographyTier =
+            ((windowWidth > 0 && windowWidth < DesignTokens.compactWindowWidthThreshold)
+                || (windowHeight > 0 && windowHeight < DesignTokens.compactWindowHeightThreshold)) ? .compact : .standard
         if desiredTypographyTier != currentTypographyTier {
             currentTypographyTier = desiredTypographyTier
             applyWindowTypographyTier(desiredTypographyTier)
@@ -603,7 +608,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isCompactWindowMode = shouldBeCompact
         let wantCompactRail = shouldBeCompact || state.settings.sidebarCompactRail
         if sidebarVisible {
-            let targetSidebarW = wantCompactRail
+            let targetSidebarW =
+                wantCompactRail
                 ? DesignTokens.sidebarCompactRailWidth
                 : CGFloat(max(Double(DesignTokens.sidebarMinWidth), state.settings.sidebarWidth))
             mainSplitView.setPosition(targetSidebarW, ofDividerAt: 0)
@@ -697,7 +703,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let w = rightColumnView.bounds.width
         let centerMinX: CGFloat = sidebarVisible ? 4 : DesignTokens.windowEdgeMargin
         let defaultMaxX = max(centerMinX + 80, floor(w - DesignTokens.windowEdgeMargin))
-        let rightVisible = previewVisible
+        let rightVisible =
+            previewVisible
             && !rightPanelContainer.isHidden
             && !contentSplitView.isSubviewCollapsed(rightPanelContainer)
             && rightPanelContainer.frame.width > 0
@@ -830,13 +837,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func scheduleSplitSettingsPersistence(for resizedSplit: NSSplitView?) {
-        let newShowSidebar: Bool? = (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
+        let newShowSidebar: Bool? =
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
             ? sidebarVisible : nil
-        let newSidebarW: Double? = (sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+        let newSidebarW: Double? =
+            (sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width) : nil
-        let newCompactRail: Bool? = (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0 && sidebarView.isCompactRail != state.settings.sidebarCompactRail)
+        let newCompactRail: Bool? =
+            (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0
+                && sidebarView.isCompactRail != state.settings.sidebarCompactRail)
             ? sidebarView.isCompactRail : nil
-        let newPreviewW: Double? = (!isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === contentSplitView && previewVisible && !rightPanelContainer.isHidden && !contentSplitView.isSubviewCollapsed(rightPanelContainer) && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+        let newPreviewW: Double? =
+            (!isApplyingRightPanelLayout && !isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === contentSplitView && previewVisible
+                && !rightPanelContainer.isHidden && !contentSplitView.isSubviewCollapsed(rightPanelContainer) && !isCompactWindowMode
+                && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
             ? Double(rightPanelContainer.bounds.width) : nil
         guard newShowSidebar != nil || newSidebarW != nil || newCompactRail != nil || newPreviewW != nil else { return }
 
@@ -1126,8 +1140,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         tabBarView.onMoveTab = { [weak self] f, t in self?.state.moveTab(from: f, to: t) }
         tabBarView.onDropURLsToTab = { [weak self] tabID, urls, isCopy in
             guard let self,
-                  let tab = self.state.tabs.first(where: { $0.id == tabID }),
-                  let pane = tab.activePane else { return }
+                let tab = self.state.tabs.first(where: { $0.id == tabID }),
+                let pane = tab.activePane
+            else { return }
             self.handleDrop(urls: urls, to: pane.currentURL, forceCopy: isCopy, paneID: pane.id)
         }
 
@@ -1495,72 +1510,82 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func setupObservers() {
-        observerIDs.append(state.observe(.theme) { [weak self] in
-            self?.applyThemeToAll()
-        })
-        observerIDs.append(state.observe(.terminalSettings) { [weak self] in
-            guard let self else { return }
-            self.terminalPanel.applyFont(
-                familyName: self.state.settings.terminalFontFamily,
-                size: CGFloat(self.state.settings.embeddedTerminalFontSize)
-            )
-            self.terminalPanel.syncCursorBlinkState()
-            self.syncToolbarAndStatus()
-        })
-        observerIDs.append(state.observe(.shortcuts) { [weak self] in
-            guard let self else { return }
-            self.toolbarView.refreshShortcutTooltips()
-            self.bottomAIPanel.refreshShortcutTooltips()
-            self.statusBar.refreshShortcutTooltips()
-            self.previewPanel.refreshShortcutTooltips()
-            self.terminalPanel.refreshShortcutTooltips()
-            self.stashShelf.refreshShortcutTooltips()
-            self.sidebarView.refreshShortcutTooltips()
-            self.workspaceGrid.refreshShortcutTooltips()
-            self.syncSidebarZoomButton()
-            self.syncWorkspace()
-        })
-        observerIDs.append(state.observe(.automationSettings) { [weak self] in
-            guard let self else { return }
-            self.stashShelf.setAutoStashEnabled(self.state.settings.autoStashNewItems)
-            self.syncAutoStashService()
-        })
-        observerIDs.append(state.observe(.interactionSettings) { [weak self] in
-            self?.syncHoverBarMenusEnabled()
-        })
-        observerIDs.append(state.observe(.sidebar, fireImmediately: true) { [weak self] in
-            guard let self else { return }
-            self.sidebarView.setNodes(self.state.sidebarNodes)
-        })
-        observerIDs.append(state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
-            guard let self else { return }
-            if topics.contains(.layout) {
-                self.reloadAllVisiblePanes()
-            }
-            self.syncTabBar()
-            self.syncWorkspace()
-            self.syncToolbarAndStatus()
-        })
-        observerIDs.append(state.observe(.workspace) { [weak self] in
-            self?.syncWorkspaceSwitcher()
-        })
-        observerIDs.append(state.observe(.status) { [weak self] in
-            self?.syncStatusBarOnly()
-        })
-        observerIDs.append(state.observe(.stash) { [weak self] in
-            guard let self else { return }
-            self.stashShelf.setItems(self.state.stashItems)
-            if self.state.stashItems.isEmpty && self.stashOpenedByAutoDetect {
-                self.stashOpenedByAutoDetect = false
-                self.stashShelf.cancelAutoHideCountdown()
-                if self.stashVisible {
-                    self.setStashVisible(false)
+        observerIDs.append(
+            state.observe(.theme) { [weak self] in
+                self?.applyThemeToAll()
+            })
+        observerIDs.append(
+            state.observe(.terminalSettings) { [weak self] in
+                guard let self else { return }
+                self.terminalPanel.applyFont(
+                    familyName: self.state.settings.terminalFontFamily,
+                    size: CGFloat(self.state.settings.embeddedTerminalFontSize)
+                )
+                self.terminalPanel.syncCursorBlinkState()
+                self.syncToolbarAndStatus()
+            })
+        observerIDs.append(
+            state.observe(.shortcuts) { [weak self] in
+                guard let self else { return }
+                self.toolbarView.refreshShortcutTooltips()
+                self.bottomAIPanel.refreshShortcutTooltips()
+                self.statusBar.refreshShortcutTooltips()
+                self.previewPanel.refreshShortcutTooltips()
+                self.terminalPanel.refreshShortcutTooltips()
+                self.stashShelf.refreshShortcutTooltips()
+                self.sidebarView.refreshShortcutTooltips()
+                self.workspaceGrid.refreshShortcutTooltips()
+                self.syncSidebarZoomButton()
+                self.syncWorkspace()
+            })
+        observerIDs.append(
+            state.observe(.automationSettings) { [weak self] in
+                guard let self else { return }
+                self.stashShelf.setAutoStashEnabled(self.state.settings.autoStashNewItems)
+                self.syncAutoStashService()
+            })
+        observerIDs.append(
+            state.observe(.interactionSettings) { [weak self] in
+                self?.syncHoverBarMenusEnabled()
+            })
+        observerIDs.append(
+            state.observe(.sidebar, fireImmediately: true) { [weak self] in
+                guard let self else { return }
+                self.sidebarView.setNodes(self.state.sidebarNodes)
+            })
+        observerIDs.append(
+            state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
+                guard let self else { return }
+                if topics.contains(.layout) {
+                    self.reloadAllVisiblePanes()
                 }
-            } else if !self.state.stashItems.isEmpty && !self.stashVisible {
-                self.setStashVisible(true)
-            }
-            self.syncToolbarAndStatus()
-        })
+                self.syncTabBar()
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+            })
+        observerIDs.append(
+            state.observe(.workspace) { [weak self] in
+                self?.syncWorkspaceSwitcher()
+            })
+        observerIDs.append(
+            state.observe(.status) { [weak self] in
+                self?.syncStatusBarOnly()
+            })
+        observerIDs.append(
+            state.observe(.stash) { [weak self] in
+                guard let self else { return }
+                self.stashShelf.setItems(self.state.stashItems)
+                if self.state.stashItems.isEmpty && self.stashOpenedByAutoDetect {
+                    self.stashOpenedByAutoDetect = false
+                    self.stashShelf.cancelAutoHideCountdown()
+                    if self.stashVisible {
+                        self.setStashVisible(false)
+                    }
+                } else if !self.state.stashItems.isEmpty && !self.stashVisible {
+                    self.setStashVisible(true)
+                }
+                self.syncToolbarAndStatus()
+            })
 
         taskListenerID = TaskQueue.shared.addChangeListener { [weak self] in
             self?.syncStatusBarOnly()
@@ -1574,24 +1599,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let closedObjectID = note.object.map { ObjectIdentifier($0 as AnyObject) }
             MainActor.assumeIsolated {
                 guard let self, let closedObjectID else { return }
-                if self.batchRenameWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.batchRenameWindow = nil }
-                else if self.hashWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.hashWindow = nil }
-                else if self.matchSelectWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.matchSelectWindow = nil }
-                else if self.syncSelectWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.syncSelectWindow = nil }
-                else if self.compressWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.compressWindow = nil }
-                else if self.serverWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.serverWindow = nil }
-                else if self.cloudDriveController?.window.map(ObjectIdentifier.init) == closedObjectID { self.cloudDriveController = nil }
-                else if self.fileInfoWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.fileInfoWindow = nil }
-                else if self.convertImageWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.convertImageWindow = nil }
-                else if self.ghostDiffWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                if self.batchRenameWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.batchRenameWindow = nil
+                } else if self.hashWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.hashWindow = nil
+                } else if self.matchSelectWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.matchSelectWindow = nil
+                } else if self.syncSelectWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.syncSelectWindow = nil
+                } else if self.compressWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.compressWindow = nil
+                } else if self.serverWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.serverWindow = nil
+                } else if self.cloudDriveController?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.cloudDriveController = nil
+                } else if self.fileInfoWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.fileInfoWindow = nil
+                } else if self.convertImageWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.convertImageWindow = nil
+                } else if self.ghostDiffWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.ghostDiffWindow = nil
                     self.presentNextQueuedGhostDiff()
+                } else if self.timelineWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.timelineWindow = nil
+                } else if self.dedupeWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.dedupeWindow = nil
+                } else if self.autoInboxWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.autoInboxWindow = nil
+                } else if self.folderSyncWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.folderSyncWindow = nil
+                } else if self.archiveInspectorWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.archiveInspectorWindow = nil
                 }
-                else if self.timelineWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.timelineWindow = nil }
-                else if self.dedupeWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.dedupeWindow = nil }
-                else if self.autoInboxWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.autoInboxWindow = nil }
-                else if self.folderSyncWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.folderSyncWindow = nil }
-                else if self.archiveInspectorWindow?.window.map(ObjectIdentifier.init) == closedObjectID { self.archiveInspectorWindow = nil }
             }
         }
     }
@@ -1639,9 +1678,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(state.settings.workspaces)
         publishExternalContext()
         if let window,
-           window.firstResponder == nil
-            || window.firstResponder === window
-            || window.firstResponder === sidebarZoomButton {
+            window.firstResponder == nil
+                || window.firstResponder === window
+                || window.firstResponder === sidebarZoomButton
+        {
             sidebarZoomButton.clearKeyboardFocusRing()
             workspaceGrid.activePaneView(for: state.activeTab)?.browserView.focusContentView()
         }
@@ -1767,7 +1807,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             && pane.activeCloudAccountID == nil
             && pane.activeServerID == nil
             && pane.currentURL.isFileURL
-            && !pane.entries.isEmpty {
+            && !pane.entries.isEmpty
+        {
             activeSpatialPaneIDs.insert(pane.id)
         }
 
@@ -1801,8 +1842,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard !Task.isCancelled,
-                          self.lastSpatialClusterKeyByPane[pid] == key,
-                          self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.standardizedFileURL.path == key.directoryPath else {
+                        self.lastSpatialClusterKeyByPane[pid] == key,
+                        self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.standardizedFileURL.path == key.directoryPath
+                    else {
                         return
                     }
                     self.spatialClusterTasks.removeValue(forKey: pid)
@@ -1829,41 +1871,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var ops: [AIFileOperation] = []
 
         if !dirExists {
-            ops.append(AIFileOperation(
-                kind: .createDirectory,
-                destinationURL: targetDir,
-                rationale: "物化语义簇「\(cluster.title)」目标目录",
-                confidence: 0.96
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: .createDirectory,
+                    destinationURL: targetDir,
+                    rationale: "物化语义簇「\(cluster.title)」目标目录",
+                    confidence: 0.96
+                ))
         }
 
         let existingTags: [String]
         if dirExists,
-           let values = try? targetDir.resourceValues(forKeys: [.tagNamesKey]),
-           let tags = values.tagNames {
+            let values = try? targetDir.resourceValues(forKeys: [.tagNamesKey]),
+            let tags = values.tagNames
+        {
             existingTags = tags
         } else {
             existingTags = []
         }
 
         if !shortTag.isEmpty && !existingTags.contains(shortTag) {
-            ops.append(AIFileOperation(
-                kind: .updateFinderTags,
-                sourceURL: targetDir,
-                commentOrTags: existingTags + [shortTag],
-                rationale: "为新建目录自动添加超短识别标签「\(shortTag)」",
-                confidence: 0.96
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: .updateFinderTags,
+                    sourceURL: targetDir,
+                    commentOrTags: existingTags + [shortTag],
+                    rationale: "为新建目录自动添加超短识别标签「\(shortTag)」",
+                    confidence: 0.96
+                ))
         }
 
         for src in cluster.urls {
-            ops.append(AIFileOperation(
-                kind: .move,
-                sourceURL: src,
-                destinationURL: targetDir.appendingPathComponent(src.lastPathComponent),
-                rationale: "将语义相关条目移入「\(cluster.suggestedFolderName)」",
-                confidence: 0.92
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: .move,
+                    sourceURL: src,
+                    destinationURL: targetDir.appendingPathComponent(src.lastPathComponent),
+                    rationale: "将语义相关条目移入「\(cluster.suggestedFolderName)」",
+                    confidence: 0.92
+                ))
         }
 
         return AIActionPlan(
@@ -1883,12 +1929,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func refreshFolderBriefForVisiblePanes(tab: WindowTab) {
         guard state.settings.ai.showFolderBrief,
-              let pane = tab.activePane,
-              !pane.isSearching,
-              pane.activeServerID == nil,
-              pane.activeCloudAccountID == nil,
-              pane.currentURL.isFileURL,
-              !pane.entries.isEmpty else {
+            let pane = tab.activePane,
+            !pane.isSearching,
+            pane.activeServerID == nil,
+            pane.activeCloudAccountID == nil,
+            pane.currentURL.isFileURL,
+            !pane.entries.isEmpty
+        else {
             for task in folderBriefTasks.values {
                 task.cancel()
                 folderBriefTaskCancelCountForTesting += 1
@@ -1932,11 +1979,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard !Task.isCancelled,
-                      self.folderBriefGeneration == gen,
-                      self.lastFolderBriefKeyByPane[pid] == key,
-                      let active = self.state.activePane,
-                      active.id == pid,
-                      active.currentURL.standardizedFileURL.path == key.directoryPath else { return }
+                    self.folderBriefGeneration == gen,
+                    self.lastFolderBriefKeyByPane[pid] == key,
+                    let active = self.state.activePane,
+                    active.id == pid,
+                    active.currentURL.standardizedFileURL.path == key.directoryPath
+                else { return }
                 self.folderBriefTasks.removeValue(forKey: pid)
                 self.statusBar.updateFolderBrief(brief)
             }
@@ -2068,11 +2116,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == token else { return }
 
             guard let currentPane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
-                  currentPane.activeCloudAccountID == nil,
-                  currentPane.activeServerID == nil,
-                  !currentPane.isSearching,
-                  currentPane.currentURL.isFileURL,
-                  currentPane.currentURL.standardizedFileURL.path == targetPath else {
+                currentPane.activeCloudAccountID == nil,
+                currentPane.activeServerID == nil,
+                !currentPane.isSearching,
+                currentPane.currentURL.isFileURL,
+                currentPane.currentURL.standardizedFileURL.path == targetPath
+            else {
                 return
             }
 
@@ -2143,7 +2192,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if let parsedRemote = RemoteLocationURL.parse(url),
-           let cfg = resolveServerConfig(id: parsedRemote.serverID) {
+            let cfg = resolveServerConfig(id: parsedRemote.serverID)
+        {
             loadRemoteDirectory(config: cfg, path: parsedRemote.remotePath, into: paneID, recordHistory: recordHistory)
             return
         }
@@ -2214,17 +2264,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         // 双窗格同步浏览：在后台检查另一侧窗格同名子目录或共同父目录存在性，再异步跟随导航（不抢占焦点）
         if propagateSync, let tab = state.activeTab, tab.syncBrowsing, tab.layout.paneCount > 1,
-           let folder = oldFolderName {
+            let folder = oldFolderName
+        {
             let newName = std.lastPathComponent
             let candidates: [(paneID: UUID, siblingURL: URL, parentURL: URL, shouldCheckParent: Bool)] =
                 tab.panes.prefix(tab.layout.paneCount).compactMap { other in
                     guard other.id != paneID,
-                          other.activeCloudAccountID == nil,
-                          other.activeServerID == nil,
-                          other.currentURL.isFileURL else { return nil }
+                        other.activeCloudAccountID == nil,
+                        other.activeServerID == nil,
+                        other.currentURL.isFileURL
+                    else { return nil }
                     let candidate = other.currentURL.appendingPathComponent(newName)
                     let parent = other.currentURL.deletingLastPathComponent()
-                    let shouldCheckParent = (std.lastPathComponent == parent.lastPathComponent || newName != folder)
+                    let shouldCheckParent =
+                        (std.lastPathComponent == parent.lastPathComponent || newName != folder)
                         && parent.lastPathComponent == newName
                     return (other.id, candidate, parent, shouldCheckParent)
                 }
@@ -2290,7 +2343,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func reloadPane(_ paneID: UUID, selecting pendingSelection: Set<URL>?) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if let cloudID = pane.activeCloudAccountID {
-            let folderID = pane.cloudFolderID
+            let folderID =
+                pane.cloudFolderID
                 ?? CloudLocationURL.parse(pane.currentURL)?.remoteID
                 ?? state.cloudAccount(id: cloudID)?.rootFolderID
                 ?? "root"
@@ -2305,7 +2359,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let srvID = pane.activeServerID,
-           let cfg = resolveServerConfig(id: srvID) {
+            let cfg = resolveServerConfig(id: srvID)
+        {
             loadRemoteDirectory(config: cfg, path: pane.remotePath ?? cfg.basePath, into: paneID)
             return
         }
@@ -2332,9 +2387,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let settings = state.settings
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             guard pane.activeCloudAccountID == nil,
-                  pane.activeServerID == nil,
-                  !pane.isSearching,
-                  pane.currentURL.isFileURL else { continue }
+                pane.activeServerID == nil,
+                !pane.isSearching,
+                pane.currentURL.isFileURL
+            else { continue }
             scheduleLocalDirectoryLoad(
                 for: pane.id,
                 url: pane.currentURL,
@@ -2384,7 +2440,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let parsed = CloudLocationURL.parse(url) {
             for pane in tab.panes.prefix(tab.layout.paneCount) {
                 if pane.activeCloudAccountID == parsed.accountID,
-                   (pane.cloudFolderID ?? CloudLocationURL.parse(pane.currentURL)?.remoteID) == parsed.remoteID {
+                    (pane.cloudFolderID ?? CloudLocationURL.parse(pane.currentURL)?.remoteID) == parsed.remoteID
+                {
                     reloadPane(pane.id)
                 }
             }
@@ -2414,7 +2471,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func goBack(paneID: UUID? = nil) {
         let pid = paneID ?? state.activePane?.id
         guard let pid, let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-              let prev = pane.backStack.last else { return }
+            let prev = pane.backStack.last
+        else { return }
         state.updatePane(id: pid) { p in
             p.forwardStack.append(p.currentURL)
             p.backStack.removeLast()
@@ -2425,7 +2483,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func goForward(paneID: UUID? = nil) {
         let pid = paneID ?? state.activePane?.id
         guard let pid, let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-              let next = pane.forwardStack.last else { return }
+            let next = pane.forwardStack.last
+        else { return }
         state.updatePane(id: pid) { p in
             p.backStack.append(p.currentURL)
             p.forwardStack.removeLast()
@@ -2448,7 +2507,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let srvID = pane.activeServerID,
-           let cfg = resolveServerConfig(id: srvID) {
+            let cfg = resolveServerConfig(id: srvID)
+        {
             let curRemote = pane.remotePath ?? "/"
             let trimmed = curRemote == "/" ? "/" : (curRemote as NSString).deletingLastPathComponent
             let parentRemote = trimmed.isEmpty ? "/" : trimmed
@@ -2471,14 +2531,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func openEntry(_ entry: FileEntry, inPane paneID: UUID) {
         if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
-           let cloudID = pane.activeCloudAccountID ?? CloudLocationURL.parse(entry.url)?.accountID {
+            let cloudID = pane.activeCloudAccountID ?? CloudLocationURL.parse(entry.url)?.accountID
+        {
             openCloudEntry(entry, accountID: cloudID, inPane: paneID)
             return
         }
         if entry.isRemote {
             guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
-                  let srvID = pane.activeServerID,
-                  let cfg = resolveServerConfig(id: srvID) else { return }
+                let srvID = pane.activeServerID,
+                let cfg = resolveServerConfig(id: srvID)
+            else { return }
             if entry.isDirectory {
                 let remotePath = entry.url.path.isEmpty ? "/" : entry.url.path
                 loadRemoteDirectory(config: cfg, path: remotePath, into: paneID)
@@ -2552,7 +2614,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func openExternalURLs(_ urls: [URL], preferCurrentPaneIfSingleLaunch: Bool = false) {
-        let isAutomatedEnv = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
+        let isAutomatedEnv =
+            ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
             || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         if !isAutomatedEnv {
             showWindow(nil)
@@ -2611,7 +2674,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func revealExternalURLs(_ urls: [URL]) {
-        let isAutomatedEnv = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
+        let isAutomatedEnv =
+            ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
             || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         if !isAutomatedEnv {
             showWindow(nil)
@@ -2656,10 +2720,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func showPackageContents(for overrideEntry: FileEntry? = nil) {
         guard let pid = state.activePane?.id,
-              let target = overrideEntry ?? activeSelection.first,
-              target.isPackage,
-              !target.isRemote,
-              target.url.isFileURL else {
+            let target = overrideEntry ?? activeSelection.first,
+            target.isPackage,
+            !target.isRemote,
+            target.url.isFileURL
+        else {
             return
         }
         navigatePane(pid, to: target.url)
@@ -2667,9 +2732,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func showOriginal(for overrideEntry: FileEntry? = nil) {
         guard let pid = state.activePane?.id,
-              let target = overrideEntry ?? activeSelection.first,
-              !target.isRemote,
-              let original = FileService.resolveOriginalURL(for: target.url) else {
+            let target = overrideEntry ?? activeSelection.first,
+            !target.isRemote,
+            let original = FileService.resolveOriginalURL(for: target.url)
+        else {
             state.setStatus("未能解析原身路径", severity: .info)
             return
         }
@@ -2773,9 +2839,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func activeTargetDirectory(for pane: PaneState) -> URL {
         if pane.viewMode == .columns,
-           let pv = workspaceGrid.paneView(for: pane.id),
-           let colDir = pv.browserView.columnsView.activeColumnDirectoryURL,
-           colDir.isFileURL {
+            let pv = workspaceGrid.paneView(for: pane.id),
+            let colDir = pv.browserView.columnsView.activeColumnDirectoryURL,
+            colDir.isFileURL
+        {
             return colDir
         }
         return pane.currentURL
@@ -2784,8 +2851,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func reloadAndSelect(urls: [URL], inPane paneID: UUID, directory: URL) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if pane.viewMode == .columns,
-           directory.standardizedFileURL.path != pane.currentURL.standardizedFileURL.path,
-           let pv = workspaceGrid.paneView(for: paneID) {
+            directory.standardizedFileURL.path != pane.currentURL.standardizedFileURL.path,
+            let pv = workspaceGrid.paneView(for: paneID)
+        {
             let depth = pv.browserView.columnsView.activeColumnDepth
             pv.browserView.columnsView.reloadColumn(at: depth, directory: directory, selecting: urls.first)
             let updatedSelection = pv.browserView.columnsView.selectedEntries
@@ -2903,7 +2971,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func toggleSortDirection(paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
-              let current = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+            let current = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
         setSortAscending(!current.sortAscending, paneID: pid)
     }
 
@@ -2924,7 +2993,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func toggleGroupByKind(paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
-              let current = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+            let current = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
         setGroupBy(current.groupBy == .kind ? .none : .kind, paneID: pid)
     }
 
@@ -2959,7 +3029,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func resetFolderSortToDefault(paneID: UUID? = nil) {
         guard let pid = paneID ?? state.activePane?.id,
-              let pane = state.activeTab?.panes.first(where: { $0.id == pid }) else { return }
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid })
+        else { return }
         let targetURL = pane.currentURL
         state.updateSettings { $0.clearFolderSortPreference(for: targetURL) }
         let def = state.settings.defaultSortPreference
@@ -2998,20 +3069,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.updateSettings { $0.showSidebar = sidebarVisible }
         let dur = state.settings.motionSpeed.effectiveDuration
         if dur > 0 {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = dur
-                sidebarView.animator().isHidden = !sidebarVisible
-            }, completionHandler: { [weak self] in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.window?.invalidateCursorRects(for: self.mainSplitView)
-                }
-            })
+            NSAnimationContext.runAnimationGroup(
+                { ctx in
+                    ctx.duration = dur
+                    sidebarView.animator().isHidden = !sidebarVisible
+                },
+                completionHandler: { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.window?.invalidateCursorRects(for: self.mainSplitView)
+                    }
+                })
         } else {
             sidebarView.isHidden = !sidebarVisible
         }
         if sidebarVisible {
-            let targetW = sidebarView.isCompactRail
+            let targetW =
+                sidebarView.isCompactRail
                 ? DesignTokens.sidebarCompactRailWidth
                 : CGFloat(state.settings.sidebarWidth)
             mainSplitView.setPosition(targetW, ofDividerAt: 0)
@@ -3134,8 +3208,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @discardableResult
     public func focusSidebarFromActivePane() -> Bool {
         guard sidebarVisible,
-              !sidebarView.isHidden,
-              !mainSplitView.isSubviewCollapsed(sidebarView) else {
+            !sidebarView.isHidden,
+            !mainSplitView.isSubviewCollapsed(sidebarView)
+        else {
             return false
         }
         let focused = sidebarView.focusOutline()
@@ -3146,7 +3221,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @discardableResult
     public func focusActiveFileBrowserPane() -> Bool {
         guard let activeID = state.activePane?.id,
-              let paneView = workspaceGrid.paneView(for: activeID) else {
+            let paneView = workspaceGrid.paneView(for: activeID)
+        else {
             return false
         }
         paneView.browserView.focusContentView()
@@ -3184,7 +3260,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let isTerminalFocus: Bool = {
             guard previewVisible && rightPanelMode == .terminal,
-                  let responder = window?.firstResponder as? NSView else { return false }
+                let responder = window?.firstResponder as? NSView
+            else { return false }
             return responder === terminalPanel || responder.isDescendant(of: terminalPanel)
         }()
 
@@ -3258,8 +3335,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard previewVisible && rightPanelMode == .terminal else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if terminalPanel.activeSessionCount >= 2,
-           event.keyCode == 48,
-           mods == [.control] || mods == [.control, .shift] {
+            event.keyCode == 48,
+            mods == [.control] || mods == [.control, .shift]
+        {
             if !event.isARepeat {
                 if mods.contains(.shift) {
                     terminalPanel.selectPreviousSession()
@@ -3343,7 +3421,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let account = state.cloudAccount(id: cloudID)
+        {
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -3467,8 +3546,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             previewPanel.setEntries(entries)
             syncStatusBarOnly()
             if QLPreviewPanel.sharedPreviewPanelExists(),
-               let panel = QLPreviewPanel.shared(),
-               panel.isVisible {
+                let panel = QLPreviewPanel.shared(),
+                panel.isVisible
+            {
                 panel.reloadData()
             }
         }
@@ -3572,13 +3652,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let pane = state.activePane else { return }
         guard let name = promptInput(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
         if let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let account = state.cloudAccount(id: cloudID)
+        {
             let parentID = pane.cloudFolderID ?? account.rootFolderID
             createCloudFolder(name: name, account: account, parentFolderID: parentID, paneID: pane.id)
             return
         }
         if let srvID = pane.activeServerID,
-           let cfg = resolveServerConfig(id: srvID) {
+            let cfg = resolveServerConfig(id: srvID)
+        {
             createRemoteDirectory(name: name, config: cfg, parentRemotePath: pane.remotePath ?? "/", paneID: pane.id)
             return
         }
@@ -3651,11 +3733,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func renameSelected() {
         if let pane = state.activePane,
-           pane.activeCloudAccountID == nil,
-           pane.activeServerID == nil,
-           (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns),
-           let pv = workspaceGrid.activePaneView(for: state.activeTab),
-           pv.browserView.startInlineRename() {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns),
+            let pv = workspaceGrid.activePaneView(for: state.activeTab),
+            pv.browserView.startInlineRename()
+        {
             return
         }
         if let pane = state.activePane, pane.activeServerID != nil {
@@ -3667,8 +3750,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let pane = state.activePane,
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             guard let newName = promptInput(title: "重命名云端项目", message: "当前名称：\(first.name)", initial: first.name) else { return }
             renameCloudEntry(first, to: newName, account: account, paneID: pane.id)
             return
@@ -3679,14 +3763,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
         if let pid = paneID,
-           let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             renameCloudEntry(entry, to: newName, account: account, paneID: pid)
             return
         }
         if let parsed = CloudLocationURL.parse(entry.url),
-           let account = state.cloudAccount(id: parsed.accountID) {
+            let account = state.cloudAccount(id: parsed.accountID)
+        {
             renameCloudEntry(entry, to: newName, account: account, paneID: paneID)
             return
         }
@@ -3749,7 +3835,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let isMove = (mode == .cut)
 
         if let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let account = state.cloudAccount(id: cloudID)
+        {
             let folderID = pane.cloudFolderID ?? account.rootFolderID
             let localFiles = urls.filter { $0.isFileURL }
             let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
@@ -3890,8 +3977,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) {
         if let pane = state.activePane,
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             let sel = overrideEntries ?? activeSelection
             guard !sel.isEmpty else { return }
             trashCloudEntries(sel, account: account, paneID: pane.id)
@@ -3965,8 +4053,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) {
         if let pane = state.activePane,
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             let sel = overrideEntries ?? activeSelection
             guard !sel.isEmpty else { return }
             deleteCloudEntriesPermanently(sel, account: account, paneID: pane.id)
@@ -4023,7 +4112,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         // 云端目标：本地 -> 云端上传 或 同账号云端移动
         if let dstCloudID = dst.activeCloudAccountID,
-           let dstAccount = state.cloudAccount(id: dstCloudID) {
+            let dstAccount = state.cloudAccount(id: dstCloudID)
+        {
             let dstFolderID = dst.cloudFolderID ?? dstAccount.rootFolderID
             if src.activeCloudAccountID == nil && src.activeServerID == nil {
                 uploadLocalURLsToCloud(entries.map(\.url), account: dstAccount, folderID: dstFolderID, paneID: dst.id)
@@ -4032,8 +4122,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if src.activeCloudAccountID == dstCloudID, isMove {
                 let sourceParentIDs: [String]? = {
                     guard let srcFolder = src.cloudFolderID,
-                          !srcFolder.isEmpty,
-                          srcFolder != GoogleDriveClient.sharedDrivesVirtualID else {
+                        !srcFolder.isEmpty,
+                        srcFolder != GoogleDriveClient.sharedDrivesVirtualID
+                    else {
                         return nil
                     }
                     return [srcFolder]
@@ -4054,7 +4145,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         // 云端源 -> 本地目标下载
         if let srcCloudID = src.activeCloudAccountID,
-           let srcAccount = state.cloudAccount(id: srcCloudID) {
+            let srcAccount = state.cloudAccount(id: srcCloudID)
+        {
             guard dst.activeServerID == nil && dst.currentURL.isFileURL else {
                 state.setStatus("目标窗格不支持接收云端下载", severity: .error)
                 return
@@ -4093,7 +4185,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let pane = state.activePane else { return }
         guard !entries.isEmpty else { return }
         if let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let account = state.cloudAccount(id: cloudID)
+        {
             let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
             let localURLs = localEntries.map(\.url)
             guard !localURLs.isEmpty else {
@@ -4132,7 +4225,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func pasteClipboardIntoStash() {
         let pb = NSPasteboard.general
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty {
+            !urls.isEmpty
+        {
             let entries = urls.filter { FileManager.default.fileExists(atPath: $0.path) }.map { FileService.makeEntry(for: $0) }
             if !entries.isEmpty {
                 recordStashUserInteraction()
@@ -4142,9 +4236,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
         if let img = NSImage(pasteboard: pb),
-           let tiff = img.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]) {
+            let tiff = img.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff),
+            let png = rep.representation(using: .png, properties: [:])
+        {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooStashClipboard", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let df = DateFormatter()
@@ -4167,7 +4262,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func handleDrop(urls: [URL], to dest: URL, forceCopy: Bool, paneID: UUID) {
         if let parsedDest = CloudLocationURL.parse(dest),
-           let account = state.cloudAccount(id: parsedDest.accountID) {
+            let account = state.cloudAccount(id: parsedDest.accountID)
+        {
             let localURLs = urls.filter(\.isFileURL)
             if !localURLs.isEmpty {
                 uploadLocalURLsToCloud(localURLs, account: account, folderID: parsedDest.remoteID, paneID: paneID)
@@ -4182,8 +4278,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if let pane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }),
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             let folderID = pane.cloudFolderID ?? account.rootFolderID
             let localURLs = urls.filter(\.isFileURL)
             if !localURLs.isEmpty {
@@ -4411,12 +4508,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         case .sshConfigHost:
             if let alias = node.sshConfigAlias,
-               let entry = state.sshConfigHosts.first(where: { $0.alias == alias }) {
+                let entry = state.sshConfigHosts.first(where: { $0.alias == alias })
+            {
                 openEmbeddedSSHSession(target: .sshConfigHost(entry))
             }
         case .tailscaleNode:
             if let tid = node.tailscaleNodeID,
-               let tsNode = state.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+                let tsNode = state.tailscaleStatus.peers.first(where: { $0.id == tid })
+            {
                 let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
                 if node.isLocalMachine || localIdentity.classify(tailscaleNode: tsNode).isLocal {
                     openEmbeddedSSHSession(
@@ -4455,7 +4554,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func connectSavedServer(id: UUID) {
         guard let cfg = resolveServerConfig(id: id),
-              let pid = state.activePane?.id else { return }
+            let pid = state.activePane?.id
+        else { return }
         if cfg.kind == .ssh {
             openEmbeddedSSHSession(target: .savedServer(cfg))
             return
@@ -4472,8 +4572,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     ) {
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         if !forceRemote,
-           (config.kind == .sftp || config.kind == .smb),
-           case .local(let reason) = localIdentity.classify(serverConfig: config) {
+            (config.kind == .sftp || config.kind == .smb),
+            case .local(let reason) = localIdentity.classify(serverConfig: config)
+        {
             let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
             let localURL: URL
             if trimmed.isEmpty || trimmed == "~" || trimmed == "~/" {
@@ -4501,8 +4602,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         case .smb, .ftp:
             let res = NetworkService.openNativeMount(config: config)
-            if case .failure(let err) = res { state.setStatus(err.message, severity: .error) }
-            else { state.setStatus("已通过系统挂载：\(config.name)", severity: .info) }
+            if case .failure(let err) = res {
+                state.setStatus(err.message, severity: .error)
+            } else {
+                state.setStatus("已通过系统挂载：\(config.name)", severity: .info)
+            }
 
         case .webdav:
             let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
@@ -4622,8 +4726,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func activeRemoteContext() -> (pane: PaneState, config: ServerConnectionConfig)? {
         guard let pane = state.activePane,
-              let srvID = pane.activeServerID,
-              let cfg = resolveServerConfig(id: srvID) else { return nil }
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID)
+        else { return nil }
         return (pane, cfg)
     }
 
@@ -4675,7 +4780,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func downloadRemoteEntry() {
         guard let (pane, cfg) = activeRemoteContext(),
-              let entry = activeSelection.first, !entry.isDirectory else { return }
+            let entry = activeSelection.first, !entry.isDirectory
+        else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = entry.name
         guard panel.runModal() == .OK, let destURL = panel.url else { return }
@@ -4773,10 +4879,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             title: "上传 \(urls.count) 项 → \(cfg.name)",
             destination: FileManager.default.temporaryDirectory
         ) { [weak self] taskItem, onProgress in
-            let totalBytesAll = max(1, targets.reduce(Int64(0)) { acc, pair in
-                let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
-                return acc + sz
-            })
+            let totalBytesAll = max(
+                1,
+                targets.reduce(Int64(0)) { acc, pair in
+                    let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
+                    return acc + sz
+                })
             var completedBefore: Int64 = 0
             for (localURL, remoteTarget) in targets {
                 if taskItem.isCancelled {
@@ -5013,7 +5121,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let first = sel.first {
                 let tab = state.addTab(url: first.url)
                 if let firstPaneID = tab.panes.first?.id,
-                   let parsed = CloudLocationURL.parse(first.url) {
+                    let parsed = CloudLocationURL.parse(first.url)
+                {
                     loadCloudDirectory(
                         paneID: firstPaneID,
                         accountID: parsed.accountID,
@@ -5163,9 +5272,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return override.standardizedFileURL
         }
         guard let pane = state.activePane,
-              pane.activeCloudAccountID == nil,
-              pane.activeServerID == nil,
-              pane.currentURL.isFileURL else {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        else {
             return nil
         }
         return pane.currentURL.standardizedFileURL
@@ -5173,9 +5283,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func updateEmbeddedTerminalDirectoryIfNeeded(pane: PaneState?) {
         guard let pane,
-              pane.activeCloudAccountID == nil,
-              pane.activeServerID == nil,
-              pane.currentURL.isFileURL else {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        else {
             return
         }
         terminalPanel.updateActiveFolder(pane.currentURL, autoFollow: state.settings.embeddedTerminalFollowFolder)
@@ -5221,10 +5332,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func openEmbeddedTerminal(in directory: URL? = nil, toggleIfAlreadyActive: Bool = false) {
         if directory == nil,
-           let pane = state.activePane,
-           let srvID = pane.activeServerID,
-           let cfg = resolveServerConfig(id: srvID),
-           (cfg.kind == .sftp || cfg.kind == .ssh) {
+            let pane = state.activePane,
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID),
+            (cfg.kind == .sftp || cfg.kind == .ssh)
+        {
             if toggleIfAlreadyActive && previewVisible && rightPanelMode == .terminal {
                 setRightPanelVisible(false)
                 return
@@ -5238,7 +5350,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             resolvedDir = local
         } else {
             resolvedDir = FileManager.default.homeDirectoryForCurrentUser
-            if directory != nil || state.activePane?.currentURL.isFileURL == false || state.activePane?.activeCloudAccountID != nil || state.activePane?.activeServerID != nil {
+            if directory != nil || state.activePane?.currentURL.isFileURL == false || state.activePane?.activeCloudAccountID != nil
+                || state.activePane?.activeServerID != nil
+            {
                 state.setStatus("云端/远程目录暂不支持本地终端，已打开主目录终端", severity: .info)
             }
         }
@@ -5249,8 +5363,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
             if terminalPanel.isSessionRunning,
-               let curPath = terminalPanel.currentDirectoryPath,
-               URL(fileURLWithPath: curPath).resolvingSymlinksInPath().path == resolvedDir.resolvingSymlinksInPath().path {
+                let curPath = terminalPanel.currentDirectoryPath,
+                URL(fileURLWithPath: curPath).resolvingSymlinksInPath().path == resolvedDir.resolvingSymlinksInPath().path
+            {
                 setRightPanelVisible(false)
                 return
             }
@@ -5443,9 +5558,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func openActiveOrSelectionInEditor() {
         guard let pane = state.activePane,
-              pane.activeCloudAccountID == nil,
-              pane.activeServerID == nil,
-              pane.currentURL.isFileURL else {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        else {
             state.setStatus("仅支持在编辑器中打开本地目录或文件", severity: .info)
             return
         }
@@ -5457,9 +5573,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func newFileFromTemplate(id: UUID) {
         guard let pane = state.activePane,
-              pane.activeCloudAccountID == nil,
-              pane.activeServerID == nil,
-              pane.currentURL.isFileURL else {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        else {
             state.setStatus("云端/远程目录暂不支持模板创建文件", severity: .info)
             return
         }
@@ -5477,9 +5594,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func runQuickLaunch(id: UUID) {
         guard let pane = state.activePane,
-              pane.activeCloudAccountID == nil,
-              pane.activeServerID == nil,
-              pane.currentURL.isFileURL else {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        else {
             state.setStatus("快捷启动仅支持本地工作区上下文", severity: .info)
             return
         }
@@ -5525,9 +5643,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("请先选择可共享的本地文件或文件夹", severity: .info)
             return
         }
-        guard let anchor = anchorView
-            ?? workspaceGrid.activePaneView(for: state.activeTab)?.browserView
-            ?? window?.contentView else { return }
+        guard
+            let anchor = anchorView
+                ?? workspaceGrid.activePaneView(for: state.activeTab)?.browserView
+                ?? window?.contentView
+        else { return }
         let picker = NSSharingServicePicker(items: localURLs)
         let rect = NSRect(x: anchor.bounds.midX - 1, y: anchor.bounds.midY - 1, width: 2, height: 2)
         picker.show(relativeTo: rect, of: anchor, preferredEdge: .minY)
@@ -5712,13 +5832,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "resetFolderSort": resetFolderSortToDefault()
             default:
                 if key.hasPrefix("cloudAccount:"),
-                   let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))) {
+                    let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count)))
+                {
                     selectCloudAccount(id: id)
                 } else if key.hasPrefix("quickLaunch:"),
-                          let id = UUID(uuidString: String(key.dropFirst("quickLaunch:".count))) {
+                    let id = UUID(uuidString: String(key.dropFirst("quickLaunch:".count)))
+                {
                     runQuickLaunch(id: id)
                 } else if key.hasPrefix("newTemplate:"),
-                          let id = UUID(uuidString: String(key.dropFirst("newTemplate:".count))) {
+                    let id = UUID(uuidString: String(key.dropFirst("newTemplate:".count)))
+                {
                     newFileFromTemplate(id: id)
                 } else if key.hasPrefix("tailscaleSSH:") {
                     let tid = String(key.dropFirst("tailscaleSSH:".count))
@@ -5728,8 +5851,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         )
                     }
                 } else if key.hasPrefix("sshSavedServer:"),
-                          let id = UUID(uuidString: String(key.dropFirst("sshSavedServer:".count))),
-                          let srv = resolveServerConfig(id: id) {
+                    let id = UUID(uuidString: String(key.dropFirst("sshSavedServer:".count))),
+                    let srv = resolveServerConfig(id: id)
+                {
                     openEmbeddedSSHSession(target: .savedServer(srv))
                 } else if key.hasPrefix("sshConfig:") {
                     let alias = String(key.dropFirst("sshConfig:".count))
@@ -6035,7 +6159,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         pendingBottomAICollapse = false
         bottomAIPanel.setCollapsePreviewActive(false)
         bottomAIPanelVisible = false
-        let startH = bottomAIPanel.bounds.height > 0
+        let startH =
+            bottomAIPanel.bounds.height > 0
             ? bottomAIPanel.bounds.height
             : min(maxBottomAIPanelHeight(), max(BottomAIPanelView.minHeight, CGFloat(state.settings.bottomAIPanelHeight)))
         animateBottomAIPanel(
@@ -6058,12 +6183,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard bottomAIPanelVisible else { return }
         let maxH = maxBottomAIPanelHeight()
         let expandedTarget = min(maxH, max(360, round(maxH * 0.80)))
-        let currentH = liveBottomAIPanelHeight
+        let currentH =
+            liveBottomAIPanelHeight
             ?? (bottomAIPanel.bounds.height > 0 ? bottomAIPanel.bounds.height : CGFloat(state.settings.bottomAIPanelHeight))
 
         let targetH: CGFloat
         if isBottomAIPanelExpanded || currentH >= expandedTarget - 16 {
-            let fallback = (lastNonExpandedBottomAIHeight >= BottomAIPanelView.minHeight && lastNonExpandedBottomAIHeight < expandedTarget - 20)
+            let fallback =
+                (lastNonExpandedBottomAIHeight >= BottomAIPanelView.minHeight && lastNonExpandedBottomAIHeight < expandedTarget - 20)
                 ? lastNonExpandedBottomAIHeight
                 : BottomAIPanelView.defaultHeight
             targetH = min(maxH, max(BottomAIPanelView.minHeight, round(fallback)))
@@ -6247,9 +6374,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func syncBottomAIPanelDirectoryContext() {
         guard bottomAIPanelVisible,
-              bottomAIPanel.mode == .dedupe,
-              let activeDir = state.activePane?.currentURL,
-              activeDir.isFileURL else {
+            bottomAIPanel.mode == .dedupe,
+            let activeDir = state.activePane?.currentURL,
+            activeDir.isFileURL
+        else {
             dedupeWindow?.setPendingDirectoryHint(nil)
             return
         }
@@ -6284,11 +6412,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func promptAIOrganizeActiveFolder() {
         guard let dir = state.activePane?.currentURL else { return }
         let defaultPrompt = "按文件类型与 OCR 主题智能分类整理当前目录"
-        guard let intent = promptInput(
-            title: "AI 整理规划（先看 Ghost-Diff 再执行）",
-            message: "描述「\(dir.lastPathComponent)」的整理目标（如：按发票年份归档 / 把超过90天草稿移入 _Archive）",
-            initial: defaultPrompt
-        ) else { return }
+        guard
+            let intent = promptInput(
+                title: "AI 整理规划（先看 Ghost-Diff 再执行）",
+                message: "描述「\(dir.lastPathComponent)」的整理目标（如：按发票年份归档 / 把超过90天草稿移入 _Archive）",
+                initial: defaultPrompt
+            )
+        else { return }
         runAIIntent(intent)
     }
 
@@ -6441,11 +6571,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func promptSaveWorkspace() {
-        guard let name = promptInput(
-            title: "保存当前工作区",
-            message: "将所有标签页、分栏与窗口布局保存为命名工作区",
-            initial: state.activeWorkspace?.name ?? "我的工作区"
-        ) else { return }
+        guard
+            let name = promptInput(
+                title: "保存当前工作区",
+                message: "将所有标签页、分栏与窗口布局保存为命名工作区",
+                initial: state.activeWorkspace?.name ?? "我的工作区"
+            )
+        else { return }
         saveCurrentWorkspace(
             name: name,
             iconName: state.activeWorkspace?.iconName ?? SavedWorkspace.defaultIconName
@@ -6455,16 +6587,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     // MARK: - 工作区切换、布局记忆与变动恢复
 
     public func captureCurrentWindowLayout() -> WorkspaceWindowLayout {
-        let rawSidebarW: Double = (sidebarVisible && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
+        let rawSidebarW: Double =
+            (sidebarVisible && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
             ? Double(sidebarView.bounds.width)
             : state.settings.sidebarWidth
         let savedSidebarW = max(Double(DesignTokens.sidebarMinWidth), min(Double(DesignTokens.sidebarMaxWidth), rawSidebarW))
-        let rawPreviewW: Double = (previewVisible && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
+        let rawPreviewW: Double =
+            (previewVisible && !isCompactWindowMode && rightPanelContainer.bounds.width >= DesignTokens.previewMinWidth)
             ? Double(rightPanelContainer.bounds.width)
             : state.settings.previewWidth
         let savedPreviewW = max(Double(DesignTokens.previewMinWidth), min(Double(DesignTokens.previewMaxWidth), rawPreviewW))
         let activeTabIdx = state.activeTabIndex ?? 0
-        let frame = (window != nil && !(window!.styleMask.contains(.fullScreen)))
+        let frame =
+            (window != nil && !(window!.styleMask.contains(.fullScreen)))
             ? SavedWindowFrame(rect: window!.frame)
             : nil
         return WorkspaceWindowLayout(
@@ -6486,8 +6621,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         defer { isApplyingWorkspaceLayout = false }
 
         if let savedFrame = layout.windowFrame,
-           let window,
-           !window.styleMask.contains(.fullScreen) {
+            let window,
+            !window.styleMask.contains(.fullScreen)
+        {
             var rect = savedFrame.nsRect
             let minSz = window.minSize
             rect.size.width = max(minSz.width, rect.size.width)
@@ -6530,7 +6666,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let finalCompact = layout.sidebarCompactRail || isCompactWindowMode
         isApplyingResponsiveLayout = true
         if sidebarVisible {
-            let appliedW = finalCompact
+            let appliedW =
+                finalCompact
                 ? DesignTokens.sidebarCompactRailWidth
                 : CGFloat(targetSidebarW)
             mainSplitView.setPosition(appliedW, ofDividerAt: 0)
@@ -6842,7 +6979,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func navigateToCloudFolder(accountID: UUID, folderID: String) {
         guard let pid = state.activePane?.id,
-              let account = state.cloudAccount(id: accountID) else { return }
+            let account = state.cloudAccount(id: accountID)
+        else { return }
         let url = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: folderID)
         navigatePane(pid, to: url)
     }
@@ -7075,8 +7213,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private static func cloudQuarantineSourceURL(account: CloudDriveAccount, entry: FileEntry) -> URL? {
         if let rawBase = account.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawBase.isEmpty,
-           let customURL = URL(string: rawBase) {
+            !rawBase.isEmpty,
+            let customURL = URL(string: rawBase)
+        {
             return customURL
         }
         switch account.provider {
@@ -7178,9 +7317,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if entry.isRemote,
-           let pane = state.activePane,
-           let srvID = pane.activeServerID,
-           let cfg = resolveServerConfig(id: srvID) {
+            let pane = state.activePane,
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID)
+        {
             guard (entry.fileSize ?? 0) <= maxPreviewBytes else {
                 state.setStatus("远程文件超过 8 MB 预览限制，请下载到本地后查看", severity: .info)
                 return
@@ -7217,8 +7357,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func downloadCloudEntriesNow(_ entries: [FileEntry], paneID: UUID) {
         guard !entries.isEmpty else { return }
         if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             let files = entries.filter { !$0.isDirectory }
             guard !files.isEmpty else {
                 state.setStatus("请选择云端文件进行下载", severity: .info)
@@ -7252,8 +7393,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func evictCloudEntries(_ entries: [FileEntry], paneID: UUID) {
         guard !entries.isEmpty else { return }
         if let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
-           let cloudID = pane.activeCloudAccountID,
-           let account = state.cloudAccount(id: cloudID) {
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
             var removed = 0
             for entry in entries {
                 let remoteID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? ""
@@ -7287,8 +7429,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func uploadToCloudDirectory(paneID: UUID) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
-              let cloudID = pane.activeCloudAccountID,
-              let account = state.cloudAccount(id: cloudID) else { return }
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -7321,7 +7464,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func sanitizedLocalDownloadFilename(_ raw: String) -> String {
-        let replaced = raw
+        let replaced =
+            raw
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: "\0", with: "")
@@ -7336,8 +7480,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var count = 0
         for url in urls {
             guard let parsed = CloudLocationURL.parse(url),
-                  let account = state.cloudAccount(id: parsed.accountID) else { continue }
-            let matchedEntry = state.tabs
+                let account = state.cloudAccount(id: parsed.accountID)
+            else { continue }
+            let matchedEntry =
+                state.tabs
                 .flatMap(\.panes)
                 .flatMap(\.entries)
                 .first(where: { $0.url == url })
@@ -7367,9 +7513,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
         let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
         let entries = urls.compactMap { url in
-            allEntries.first(where: { $0.url == url }) ?? CloudLocationURL.parse(url).map { parsed in
-                FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
-            }
+            allEntries.first(where: { $0.url == url })
+                ?? CloudLocationURL.parse(url).map { parsed in
+                    FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
+                }
         }
         moveCloudEntries(entries, toAccount: account, folderID: folderID, paneID: paneID, sourcePaneID: nil)
     }
@@ -7386,14 +7533,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
         }
         guard !targets.isEmpty else { return }
-        let resolvedParentIDs: [String]? = currentParentIDs ?? sourcePaneID.flatMap { id in
-            guard let folder = state.tabs.flatMap(\.panes).first(where: { $0.id == id })?.cloudFolderID,
-                  !folder.isEmpty,
-                  folder != GoogleDriveClient.sharedDrivesVirtualID else {
-                return nil
+        let resolvedParentIDs: [String]? =
+            currentParentIDs
+            ?? sourcePaneID.flatMap { id in
+                guard let folder = state.tabs.flatMap(\.panes).first(where: { $0.id == id })?.cloudFolderID,
+                    !folder.isEmpty,
+                    folder != GoogleDriveClient.sharedDrivesVirtualID
+                else {
+                    return nil
+                }
+                return [folder]
             }
-            return [folder]
-        }
         state.setStatus("正在云端移动 \(targets.count) 项…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
@@ -7541,8 +7691,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let home = FileManager.default.homeDirectoryForCurrentUser
                 let affectedPaneIDs = self.state.tabs.flatMap(\.panes).compactMap { pane -> UUID? in
                     guard pane.activeCloudAccountID == nil,
-                          pane.activeServerID == nil,
-                          pane.currentURL.isFileURL else { return nil }
+                        pane.activeServerID == nil,
+                        pane.currentURL.isFileURL
+                    else { return nil }
                     let p = pane.currentURL.standardizedFileURL.path
                     if p == volumePath || p.hasPrefix(volumePath + "/") {
                         return pane.id
@@ -7568,9 +7719,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func ejectActiveVolume() {
         guard let pane = state.activePane,
-              pane.activeCloudAccountID == nil,
-              pane.activeServerID == nil,
-              pane.currentURL.isFileURL else {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        else {
             state.setStatus("当前窗格不在可推出的外接磁盘中", severity: .info)
             return
         }
@@ -7597,7 +7749,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let existingIDs = Set(self.state.stashEntries.map(\.id))
             let fresh = entries.filter { !existingIDs.contains($0.id) }
             guard !fresh.isEmpty else { return }
-            let shouldAutoCountdown = !self.stashVisible
+            let shouldAutoCountdown =
+                !self.stashVisible
                 || self.stashShelf.countdownState != .inactive
                 || self.stashOpenedByAutoDetect
             // 自动弹出暂存架即作为无打扰提醒，不额外覆写状态栏通知
@@ -7920,7 +8073,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func installSelectedPackages() {
-        let urls = activeSelection
+        let urls =
+            activeSelection
             .filter { !$0.isRemote && $0.url.isFileURL }
             .map(\.url)
         installPackages(at: urls, autoTriggered: false)
@@ -7937,7 +8091,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let candidates = urls.filter { url in
             guard url.isFileURL, AppInstallerService.isInstallablePackage(url) else { return false }
             if AppInstallerService.isAppBundleURL(url),
-               AppInstallerService.isURL(url, insideDirectory: AppInstallerService.defaultApplicationsDirectory) {
+                AppInstallerService.isURL(url, insideDirectory: AppInstallerService.defaultApplicationsDirectory)
+            {
                 return false
             }
             return true
@@ -7949,7 +8104,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return []
         }
 
-        let targetLabel = candidates.count == 1
+        let targetLabel =
+            candidates.count == 1
             ? candidates[0].lastPathComponent
             : "\(candidates.count) 个安装包"
         state.setStatus("正在自动安装 \(targetLabel) 到「应用程序」…", severity: .info)
@@ -7997,8 +8153,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let ejectedPaths = report.ejected.map { $0.mountPoint.standardizedFileURL.path }
             let affectedPaneIDs = state.tabs.flatMap(\.panes).compactMap { pane -> UUID? in
                 guard pane.activeCloudAccountID == nil,
-                      pane.activeServerID == nil,
-                      pane.currentURL.isFileURL else { return nil }
+                    pane.activeServerID == nil,
+                    pane.currentURL.isFileURL
+                else { return nil }
                 let p = pane.currentURL.standardizedFileURL.path
                 if ejectedPaths.contains(where: { vp in p == vp || p.hasPrefix(vp + "/") }) {
                     return pane.id
@@ -8091,8 +8248,9 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, QLPrev
     private func resolvedQuickLookURLs() -> [URL] {
         activeSelection.compactMap { entry in
             if let parsed = CloudLocationURL.parse(entry.url),
-               let acc = state.cloudAccount(id: parsed.accountID),
-               state.cloudDriveService.isMaterialized(account: acc, entry: entry) {
+                let acc = state.cloudAccount(id: parsed.accountID),
+                state.cloudDriveService.isMaterialized(account: acc, entry: entry)
+            {
                 return state.cloudDriveService.cachedFileURL(account: acc, entry: entry)
             }
             return (!entry.isRemote && entry.url.isFileURL) ? entry.url : nil

@@ -19,18 +19,19 @@ struct KeyboardFocusAndKeyViewLoopTests {
         characters: String = "",
         modifiers: NSEvent.ModifierFlags = []
     ) throws -> NSEvent {
-        try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: false,
-            keyCode: keyCode
-        ))
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
     }
 
     @MainActor
@@ -186,7 +187,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let win = makeTestWindow(contentView: root)
 
         #expect(win.makeFirstResponder(iconBtn))
-        iconBtn.keyDown(with: try makeKeyEvent(keyCode: 125)) // Down arrow opens menu
+        iconBtn.keyDown(with: try makeKeyEvent(keyCode: 125))  // Down arrow opens menu
         #expect(iconMenuOpened)
 
         #expect(win.makeFirstResponder(switcher))
@@ -363,9 +364,9 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let resizeBar = bottomPanel.resizeBarForTesting
         #expect(resizeBar.canBecomeKeyView)
         #expect(win.makeFirstResponder(resizeBar))
-        resizeBar.keyDown(with: try makeKeyEvent(keyCode: 126)) // Up -> +16
-        resizeBar.keyDown(with: try makeKeyEvent(keyCode: 125, modifiers: [.shift])) // Shift-Down -> -48
-        resizeBar.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r")) // Return -> reset
+        resizeBar.keyDown(with: try makeKeyEvent(keyCode: 126))  // Up -> +16
+        resizeBar.keyDown(with: try makeKeyEvent(keyCode: 125, modifiers: [.shift]))  // Shift-Down -> -48
+        resizeBar.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))  // Return -> reset
         #expect(proposedHeights == [216, 152])
         #expect(resetCount == 1)
     }
@@ -383,7 +384,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
 
         let shelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 480, height: 42))
         let summary = shelf.stackSummaryViewForTesting
-        #expect(!summary.isKeyboardFocusable) // empty stash is not focusable
+        #expect(!summary.isKeyboardFocusable)  // empty stash is not focusable
 
         shelf.setItems([item])
         #expect(summary.isKeyboardFocusable)
@@ -430,7 +431,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let disabledItem = HoverMenuActionItem(id: "disabled", title: "禁用", symbol: "nosign", isEnabled: false) {}
 
         let menuVC = HoverActionMenuController(sections: [
-            HoverMenuActionSection(title: nil, items: [enabledItem, disabledItem]),
+            HoverMenuActionSection(title: nil, items: [enabledItem, disabledItem])
         ])
         _ = menuVC.view
         let win = makeTestWindow(contentView: menuVC.view)
@@ -510,7 +511,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(listView.canBecomeKeyView)
         #expect(win.makeFirstResponder(listView))
 
-        listView.keyDown(with: try makeKeyEvent(keyCode: 125)) // Down -> index 1
+        listView.keyDown(with: try makeKeyEvent(keyCode: 125))  // Down -> index 1
         #expect(popup.selectedIndex == 1)
 
         listView.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))

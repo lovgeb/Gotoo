@@ -77,7 +77,8 @@ public final class FileGalleryView: NSView {
         let scale = DesignTokens.typography(for: target)
         heroTitleLabel.font = scale.heroTitleFont
         heroMetaLabel.font = scale.listMetaFont
-        heroCodeLabel.font = (target == .standard)
+        heroCodeLabel.font =
+            (target == .standard)
             ? DesignTokens.fontMonospace(11.5)
             : scale.codeFont
     }
@@ -607,7 +608,10 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         return entry.url as NSURL
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>, dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+    public func collectionView(
+        _ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
+        dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
+    ) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: draggingInfo)
         guard !urls.isEmpty else {
             clearDropHighlights()
@@ -646,7 +650,9 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         return op
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
+    public func collectionView(
+        _ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation
+    ) -> Bool {
         defer { clearDropHighlights() }
         let urls = FileDragDrop.fileURLs(from: draggingInfo)
         guard !urls.isEmpty else { return false }
@@ -666,7 +672,9 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         return true
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
+    public func collectionView(
+        _ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation
+    ) {
         clearDropHighlights()
     }
 }

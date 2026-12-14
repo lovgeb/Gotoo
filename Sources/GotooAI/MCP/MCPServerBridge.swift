@@ -29,7 +29,8 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
 
     public static var defaultSupportDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Gotoo", isDirectory: true)
     }
@@ -72,10 +73,11 @@ public final class MCPServerBridge: @unchecked Sendable {
     private static func loadPersistedAISettings() -> AISettings {
         let settingsURL = defaultSupportDirectory.appendingPathComponent("settings.json")
         guard let data = try? Data(contentsOf: settingsURL),
-              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let aiDict = raw["ai"],
-              let aiData = try? JSONSerialization.data(withJSONObject: aiDict),
-              let ai = try? JSONDecoder().decode(AISettings.self, from: aiData) else {
+            let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let aiDict = raw["ai"],
+            let aiData = try? JSONSerialization.data(withJSONObject: aiDict),
+            let ai = try? JSONDecoder().decode(AISettings.self, from: aiData)
+        else {
             return AISettings()
         }
         return ai
@@ -94,7 +96,8 @@ public final class MCPServerBridge: @unchecked Sendable {
                     let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty { continue }
                     if let response = await handleJSONLine(trimmed.framingPayload),
-                       let outData = response.data(using: .utf8) {
+                        let outData = response.data(using: .utf8)
+                    {
                         do {
                             if msg.usesContentLength {
                                 let header = "Content-Length: \(outData.count)\r\n\r\n"
@@ -113,8 +116,9 @@ public final class MCPServerBridge: @unchecked Sendable {
             } else if n == 0 {
                 let remaining = String(data: buffer, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !remaining.isEmpty,
-                   let response = await handleJSONLine(remaining),
-                   let outData = response.data(using: .utf8) {
+                    let response = await handleJSONLine(remaining),
+                    let outData = response.data(using: .utf8)
+                {
                     try? FileHandle.standardOutput.write(contentsOf: outData)
                     try? FileHandle.standardOutput.write(contentsOf: Data("\n".utf8))
                     fflush(stdout)
@@ -140,14 +144,16 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
 
     static func extractNextMessage(from buffer: inout Data) -> FramedMessage? {
-        while let first = buffer.first, first == UInt8(ascii: "\r") || first == UInt8(ascii: "\n") || first == UInt8(ascii: " ") || first == UInt8(ascii: "\t") {
+        while let first = buffer.first, first == UInt8(ascii: "\r") || first == UInt8(ascii: "\n") || first == UInt8(ascii: " ") || first == UInt8(ascii: "\t")
+        {
             buffer.removeFirst()
         }
         guard !buffer.isEmpty else { return nil }
 
         let prefixBytes = Array(buffer.prefix(16))
         if let prefixStr = String(bytes: prefixBytes, encoding: .ascii),
-           prefixStr.lowercased().hasPrefix("content-length:") {
+            prefixStr.lowercased().hasPrefix("content-length:")
+        {
             let crlfSep = Data("\r\n\r\n".utf8)
             let lfSep = Data("\n\n".utf8)
             let headerRange = buffer.range(of: crlfSep) ?? buffer.range(of: lfSep)
@@ -185,7 +191,8 @@ public final class MCPServerBridge: @unchecked Sendable {
 
     public func handleJSONLine(_ line: String) async -> String? {
         guard let data = line.data(using: .utf8),
-              let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
             return encodeError(id: nil, code: -32700, message: "Parse error: Invalid JSON")
         }
 
@@ -217,12 +224,12 @@ public final class MCPServerBridge: @unchecked Sendable {
                 "protocolVersion": negotiatedVersion,
                 "capabilities": [
                     "tools": ["listChanged": false],
-                    "resources": ["subscribe": false, "listChanged": false]
+                    "resources": ["subscribe": false, "listChanged": false],
                 ],
                 "serverInfo": [
                     "name": "gotoo-mcp",
-                    "version": "1.1.0"
-                ]
+                    "version": "1.1.0",
+                ],
             ]
             return encodeResult(id: id, result: result)
 
@@ -242,14 +249,14 @@ public final class MCPServerBridge: @unchecked Sendable {
                     "uri": "gotoo://workspace/active",
                     "name": "Active Workspace Context",
                     "description": "Gotoo 当前活动目录、选中文件与打开标签列表",
-                    "mimeType": "application/json"
+                    "mimeType": "application/json",
                 ],
                 [
                     "uri": "gotoo://workspace/stash",
                     "name": "Stash Shelf",
                     "description": "用户在 Gotoo 暂存架中手工框选的文件列表",
-                    "mimeType": "application/json"
-                ]
+                    "mimeType": "application/json",
+                ],
             ]
             return encodeResult(id: id, result: ["resources": resources])
 
@@ -291,7 +298,7 @@ public final class MCPServerBridge: @unchecked Sendable {
                     "name": $0.fileName,
                     "kind": $0.kind,
                     "reason": $0.matchReason,
-                    "snippet": $0.snippet
+                    "snippet": $0.snippet,
                 ]
             }
             let txt = stringifyJSON(["query": query, "count": payload.count, "hits": payload])
@@ -378,15 +385,16 @@ public final class MCPServerBridge: @unchecked Sendable {
             let comment = item["comment"] as? String
             let payloadList: [String] = (kind == .updateFinderComment && comment != nil) ? [comment ?? ""] : tags
             let rationale = (item["rationale"] as? String) ?? "MCP Agent 提议"
-            ops.append(AIFileOperation(
-                kind: kind,
-                sourceURL: src,
-                destinationURL: dst,
-                commentOrTags: payloadList,
-                rationale: rationale,
-                confidence: 0.9,
-                isApproved: true
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: kind,
+                    sourceURL: src,
+                    destinationURL: dst,
+                    commentOrTags: payloadList,
+                    rationale: rationale,
+                    confidence: 0.9,
+                    isApproved: true
+                ))
         }
 
         let plan = PrivacyGuard.validatePlan(
@@ -423,7 +431,7 @@ public final class MCPServerBridge: @unchecked Sendable {
                 "accepted_operations": plan.operations.count,
                 "rejected_sensitive": rejectedSensitive,
                 "rejected_out_of_scope": rejectedOutOfScope,
-                "staged_file": outURL.path
+                "staged_file": outURL.path,
             ])
             return encodeToolText(id: id, text: resp, isError: false)
         } catch {
@@ -442,11 +450,13 @@ public final class MCPServerBridge: @unchecked Sendable {
         default:
             return encodeError(id: id, code: -32002, message: "Resource not found: \(uri)")
         }
-        return encodeResult(id: id, result: [
-            "contents": [
-                ["uri": uri, "mimeType": "application/json", "text": body]
-            ]
-        ])
+        return encodeResult(
+            id: id,
+            result: [
+                "contents": [
+                    ["uri": uri, "mimeType": "application/json", "text": body]
+                ]
+            ])
     }
 
     private func loadWorkspaceSnapshot() -> WorkspaceContextSnapshot {
@@ -459,10 +469,12 @@ public final class MCPServerBridge: @unchecked Sendable {
     }
 
     private func encodeToolText(id: Any?, text: String, isError: Bool) -> String? {
-        encodeResult(id: id, result: [
-            "content": [["type": "text", "text": text]],
-            "isError": isError
-        ])
+        encodeResult(
+            id: id,
+            result: [
+                "content": [["type": "text", "text": text]],
+                "isError": isError,
+            ])
     }
 
     private func encodeResult(id: Any?, result: Any) -> String? {
@@ -474,7 +486,7 @@ public final class MCPServerBridge: @unchecked Sendable {
     private func encodeError(id: Any?, code: Int, message: String) -> String? {
         var obj: [String: Any] = [
             "jsonrpc": "2.0",
-            "error": ["code": code, "message": message]
+            "error": ["code": code, "message": message],
         ]
         obj["id"] = id ?? NSNull()
         return serializeJSON(obj)
@@ -507,22 +519,23 @@ public final class MCPServerBridge: @unchecked Sendable {
                     "properties": [
                         "query": ["type": "string", "description": "Natural language or keyword query"],
                         "directory": ["type": "string", "description": "Optional directory scope path"],
-                        "limit": ["type": "integer", "description": "Maximum results (default 20)"]
+                        "limit": ["type": "integer", "description": "Maximum results (default 20)"],
                     ],
-                    "required": ["query"]
-                ]
+                    "required": ["query"],
+                ],
             ],
             [
                 "name": "gotoo_get_workspace_context",
                 "description": "Read the user's current active directory, selected entries, open tabs, and Stash Shelf items in Gotoo.",
                 "inputSchema": [
                     "type": "object",
-                    "properties": [:]
-                ]
+                    "properties": [:],
+                ],
             ],
             [
                 "name": "gotoo_propose_file_plan",
-                "description": "Submit a structured file organization/rename plan to Gotoo's human-in-the-loop Ghost-Diff Staging Canvas for approval. Never mutates disk without user confirmation.",
+                "description":
+                    "Submit a structured file organization/rename plan to Gotoo's human-in-the-loop Ghost-Diff Staging Canvas for approval. Never mutates disk without user confirmation.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -534,20 +547,23 @@ public final class MCPServerBridge: @unchecked Sendable {
                             "items": [
                                 "type": "object",
                                 "properties": [
-                                    "kind": ["type": "string", "enum": ["createDirectory", "move", "rename", "moveToTrash", "updateFinderTags", "updateFinderComment"]],
+                                    "kind": [
+                                        "type": "string",
+                                        "enum": ["createDirectory", "move", "rename", "moveToTrash", "updateFinderTags", "updateFinderComment"],
+                                    ],
                                     "source_path": ["type": "string"],
                                     "destination_path": ["type": "string"],
                                     "tags": ["type": "array", "items": ["type": "string"]],
                                     "comment": ["type": "string"],
-                                    "rationale": ["type": "string"]
+                                    "rationale": ["type": "string"],
                                 ],
-                                "required": ["kind", "rationale"]
-                            ]
-                        ]
+                                "required": ["kind", "rationale"],
+                            ],
+                        ],
                     ],
-                    "required": ["title", "operations"]
-                ]
-            ]
+                    "required": ["title", "operations"],
+                ],
+            ],
         ]
     }
 }

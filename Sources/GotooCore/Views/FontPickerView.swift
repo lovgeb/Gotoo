@@ -67,12 +67,13 @@ public final class GotooFontPickerButton: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -382,7 +383,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
 
     public func present(from positioningView: NSView) {
         anchorView = positioningView
-        _ = view // 触发 viewDidLoad
+        _ = view  // 触发 viewDidLoad
         reloadOptions(forceRefresh: false)
         let p = ensurePanel()
         p.appearance = AppState.shared.resolvedTheme.appearance
@@ -621,15 +622,15 @@ private final class FontPickerDropdownPanel: NSPanel {
         if event.type == .keyDown {
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             switch event.keyCode {
-            case 125: // Down
+            case 125:  // Down
                 if onKeyAction?(.moveDown) == true { return }
-            case 126: // Up
+            case 126:  // Up
                 if onKeyAction?(.moveUp) == true { return }
-            case 36, 76: // Return / Keypad Enter
+            case 36, 76:  // Return / Keypad Enter
                 if onKeyAction?(.confirm) == true { return }
-            case 53: // Escape
+            case 53:  // Escape
                 if onKeyAction?(.cancel) == true { return }
-            case 51 where flags == .command: // ⌘⌫
+            case 51 where flags == .command:  // ⌘⌫
                 if onKeyAction?(.resetDefault) == true { return }
             default:
                 break
@@ -750,7 +751,8 @@ private final class FontOptionRowCell: NSView {
         checkIcon.tintColor = theme.accent
 
         titleLabel.stringValue = option.displayName
-        titleLabel.font = option.isSystemDefault
+        titleLabel.font =
+            option.isSystemDefault
             ? (isTerminal ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium) : NSFont.systemFont(ofSize: 12.5, weight: .medium))
             : SystemFontCatalog.resolveFont(
                 familyName: option.familyName,
@@ -789,12 +791,13 @@ private final class FontOptionRowCell: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -901,7 +904,8 @@ public final class GotooFontPreviewStripView: NSView {
             backingScale: scale
         )
 
-        let sampleText = mode == .terminal
+        let sampleText =
+            mode == .terminal
             ? "$ ls -la ~/Gotoo  # 0O 1lI 中文等宽对齐"
             : "Gotoo 文件管理 · AaBbCc 0123456789 清晰排版"
         let sampleFont = SystemFontCatalog.resolveFont(

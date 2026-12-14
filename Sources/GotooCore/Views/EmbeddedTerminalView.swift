@@ -703,7 +703,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         ]
         let attrStr = NSAttributedString(string: text, attributes: attrs)
         let line = CTLineCreateWithAttributedString(attrStr)
-        cgContext.textMatrix = italic
+        cgContext.textMatrix =
+            italic
             ? CGAffineTransform(a: 1.0, b: 0.0, c: 0.18, d: -1.0, tx: 0.0, ty: 0.0)
             : CGAffineTransform(a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0)
         cgContext.textPosition = CGPoint(x: x, y: baselineY)
@@ -914,8 +915,9 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
         // 2. 绘制行内幽灵自动补全（仅在无全屏交互、无选区、无 IME 组合输入且光标行与 dirtyRect 相交时展示）
         let cursorVisualRow = min(max(0, buffer.rows - 1), buffer.cursorRow)
-        if scrollOffset == 0 && !hasMarkedText() && !buffer.usingAlternateScreen && !isSessionExited && !ghostText.isEmpty &&
-            cursorVisualRow >= minVisualRow && cursorVisualRow <= maxVisualRow {
+        if scrollOffset == 0 && !hasMarkedText() && !buffer.usingAlternateScreen && !isSessionExited && !ghostText.isEmpty && cursorVisualRow >= minVisualRow
+            && cursorVisualRow <= maxVisualRow
+        {
             let ghostColor = palette.ghostForeground
             var col = buffer.cursorCol
             let rowY = insetY + CGFloat(cursorVisualRow) * cellHeight
@@ -990,7 +992,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
         // 3. 绘制输入法组合候选文本（IME markedText）
         if hasMarkedText(), scrollOffset == 0,
-           cursorVisualRow >= minVisualRow && cursorVisualRow <= maxVisualRow {
+            cursorVisualRow >= minVisualRow && cursorVisualRow <= maxVisualRow
+        {
             let cx = insetX + CGFloat(buffer.cursorCol) * cellWidth
             let cy = insetY + CGFloat(buffer.cursorRow) * cellHeight
             let text = markedTextStorage.string as NSString
@@ -1216,7 +1219,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 
     func sendPastedString(_ raw: String) {
-        let sanitized = raw
+        let sanitized =
+            raw
             .replacingOccurrences(of: "\u{1b}[200~", with: "")
             .replacingOccurrences(of: "\u{1b}[201~", with: "")
         guard !sanitized.isEmpty else { return }
@@ -1260,7 +1264,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              urls.contains(where: { !TerminalService.containsASCIIControlCharacters($0.path) }) else {
+            urls.contains(where: { !TerminalService.containsASCIIControlCharacters($0.path) })
+        else {
             return []
         }
         return .copy
@@ -1288,7 +1293,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              !urls.isEmpty else {
+            !urls.isEmpty
+        else {
             return false
         }
         return sendDroppedFileURLs(urls)
@@ -1303,7 +1309,8 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self,
-           onPerformKeyEquivalent?(event) == true {
+            onPerformKeyEquivalent?(event) == true
+        {
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -1339,7 +1346,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
                 onFontSizeDelta?(0)
                 return
             }
-            if event.keyCode == 51 { // ⌘⌫ 清行
+            if event.keyCode == 51 {  // ⌘⌫ 清行
                 scrollToBottom()
                 hasPendingUserInput = false
                 onInputControlEvent?(.clearLine)
@@ -1353,22 +1360,22 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         if !hasMarkedText() {
             // Shift + PageUp/PageDown/Home/End 翻看 scrollback
             if mods.contains(.shift) && !buffer.usingAlternateScreen {
-                if event.keyCode == 116 { // PageUp
+                if event.keyCode == 116 {  // PageUp
                     scrollOffset = min(maxScrollOffset, scrollOffset + max(1, buffer.rows - 2))
                     needsDisplay = true
                     return
                 }
-                if event.keyCode == 121 { // PageDown
+                if event.keyCode == 121 {  // PageDown
                     scrollOffset = max(0, scrollOffset - max(1, buffer.rows - 2))
                     needsDisplay = true
                     return
                 }
-                if event.keyCode == 115 { // Home
+                if event.keyCode == 115 {  // Home
                     scrollOffset = maxScrollOffset
                     needsDisplay = true
                     return
                 }
-                if event.keyCode == 119 { // End
+                if event.keyCode == 119 {  // End
                     scrollToBottom()
                     return
                 }
@@ -1409,9 +1416,10 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             }
 
             if mods.contains(.option),
-               let chars = event.charactersIgnoringModifiers,
-               !chars.isEmpty,
-               chars.unicodeScalars.allSatisfy({ $0.isASCII }) {
+                let chars = event.charactersIgnoringModifiers,
+                !chars.isEmpty,
+                chars.unicodeScalars.allSatisfy({ $0.isASCII })
+            {
                 clearSelection()
                 scrollToBottom()
                 hasPendingUserInput = true
@@ -1452,16 +1460,16 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             return nil
         }
         let v = scalar.value
-        if v >= 97 && v <= 122 { // a...z -> 1...26
+        if v >= 97 && v <= 122 {  // a...z -> 1...26
             return String(Unicode.Scalar(v - 96)!)
         }
         switch v {
-        case 32, 64: return "\u{00}" // Ctrl+Space / Ctrl+@
-        case 91: return "\u{1b}"     // Ctrl+[
-        case 92: return "\u{1c}"     // Ctrl+\
-        case 93: return "\u{1d}"     // Ctrl+]
-        case 94: return "\u{1e}"     // Ctrl+^
-        case 95: return "\u{1f}"     // Ctrl+_
+        case 32, 64: return "\u{00}"  // Ctrl+Space / Ctrl+@
+        case 91: return "\u{1b}"  // Ctrl+[
+        case 92: return "\u{1c}"  // Ctrl+\
+        case 93: return "\u{1d}"  // Ctrl+]
+        case 94: return "\u{1e}"  // Ctrl+^
+        case 95: return "\u{1f}"  // Ctrl+_
         default: return nil
         }
     }
@@ -1474,34 +1482,34 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         case 51: return mods.contains(.option) ? "\u{1b}\u{7f}" : "\u{7f}"
         case 53: return "\u{1b}"
         case 117: return "\u{1b}[3~"
-        case 126: return appCursor ? "\u{1b}OA" : "\u{1b}[A" // Up
-        case 125: return appCursor ? "\u{1b}OB" : "\u{1b}[B" // Down
+        case 126: return appCursor ? "\u{1b}OA" : "\u{1b}[A"  // Up
+        case 125: return appCursor ? "\u{1b}OB" : "\u{1b}[B"  // Down
         case 124:
             if mods == [.option] {
                 return buffer.usingAlternateScreen ? "\u{1b}[1;3C" : "\u{1b}f"
             }
-            return appCursor ? "\u{1b}OC" : "\u{1b}[C" // Right
+            return appCursor ? "\u{1b}OC" : "\u{1b}[C"  // Right
         case 123:
             if mods == [.option] {
                 return buffer.usingAlternateScreen ? "\u{1b}[1;3D" : "\u{1b}b"
             }
-            return appCursor ? "\u{1b}OD" : "\u{1b}[D" // Left
-        case 115: return appCursor ? "\u{1b}OH" : "\u{1b}[H" // Home
-        case 119: return appCursor ? "\u{1b}OF" : "\u{1b}[F" // End
-        case 116: return "\u{1b}[5~" // PageUp
-        case 121: return "\u{1b}[6~" // PageDown
+            return appCursor ? "\u{1b}OD" : "\u{1b}[D"  // Left
+        case 115: return appCursor ? "\u{1b}OH" : "\u{1b}[H"  // Home
+        case 119: return appCursor ? "\u{1b}OF" : "\u{1b}[F"  // End
+        case 116: return "\u{1b}[5~"  // PageUp
+        case 121: return "\u{1b}[6~"  // PageDown
         case 122: return "\u{1b}OP"  // F1
         case 120: return "\u{1b}OQ"  // F2
-        case 99:  return "\u{1b}OR"  // F3
+        case 99: return "\u{1b}OR"  // F3
         case 118: return "\u{1b}OS"  // F4
-        case 96:  return "\u{1b}[15~" // F5
-        case 97:  return "\u{1b}[17~" // F6
-        case 98:  return "\u{1b}[18~" // F7
-        case 100: return "\u{1b}[19~" // F8
-        case 101: return "\u{1b}[20~" // F9
-        case 109: return "\u{1b}[21~" // F10
-        case 103: return "\u{1b}[23~" // F11
-        case 111: return "\u{1b}[24~" // F12
+        case 96: return "\u{1b}[15~"  // F5
+        case 97: return "\u{1b}[17~"  // F6
+        case 98: return "\u{1b}[18~"  // F7
+        case 100: return "\u{1b}[19~"  // F8
+        case 101: return "\u{1b}[20~"  // F9
+        case 109: return "\u{1b}[21~"  // F10
+        case 103: return "\u{1b}[23~"  // F11
+        case 111: return "\u{1b}[24~"  // F12
         default: return nil
         }
     }
@@ -2274,7 +2282,9 @@ public final class EmbeddedTerminalPanelView: NSView {
                 } else if forceChangeDirectory {
                     changeDirectoryIfSafe(session: active, to: stdDir)
                 }
-            } else if let local = sessions.first(where: { if case .local = $0.kind { return true }; return false }) {
+            } else if let local = sessions.first(where: {
+                if case .local = $0.kind { return true }; return false
+            }) {
                 selectSession(id: local.id)
                 if !local.isRunning {
                     startLocalSession(session: local, in: stdDir, shell: resolvedShell)
@@ -2295,15 +2305,17 @@ public final class EmbeddedTerminalPanelView: NSView {
         let stdDir = directory.standardizedFileURL
         targetActiveDirectory = stdDir
         if autoFollow && !isHidden && window != nil,
-           let active = activeSession,
-           case .local = active.kind {
+            let active = activeSession,
+            case .local = active.kind
+        {
             changeDirectoryIfSafe(session: active, to: stdDir)
         }
         refreshHeaderState()
     }
 
     public func openNewLocalSession(in directory: URL? = nil, shell: String? = nil) {
-        let dir = (directory?.isFileURL == true ? directory?.standardizedFileURL : nil)
+        let dir =
+            (directory?.isFileURL == true ? directory?.standardizedFileURL : nil)
             ?? targetActiveDirectory
             ?? activeSession?.currentDirectory
             ?? FileManager.default.homeDirectoryForCurrentUser
@@ -2345,12 +2357,13 @@ public final class EmbeddedTerminalPanelView: NSView {
             return false
         case .success(let spec):
             if reuseExisting,
-               let existing = sessions.first(where: {
-                   if case .ssh(let s, let p) = $0.kind {
-                       return s.scopeKey == spec.scopeKey && (initialRemotePath == nil || p == initialRemotePath)
-                   }
-                   return false
-               }) {
+                let existing = sessions.first(where: {
+                    if case .ssh(let s, let p) = $0.kind {
+                        return s.scopeKey == spec.scopeKey && (initialRemotePath == nil || p == initialRemotePath)
+                    }
+                    return false
+                })
+            {
                 switchToSession(existing)
                 var ok = existing.isRunning
                 if !existing.isRunning {
@@ -2388,16 +2401,18 @@ public final class EmbeddedTerminalPanelView: NSView {
 
     public func selectNextSession() {
         guard sessions.count > 1,
-              let curID = activeSession?.id,
-              let idx = sessions.firstIndex(where: { $0.id == curID }) else { return }
+            let curID = activeSession?.id,
+            let idx = sessions.firstIndex(where: { $0.id == curID })
+        else { return }
         let next = sessions[(idx + 1) % sessions.count]
         selectSession(id: next.id)
     }
 
     public func selectPreviousSession() {
         guard sessions.count > 1,
-              let curID = activeSession?.id,
-              let idx = sessions.firstIndex(where: { $0.id == curID }) else { return }
+            let curID = activeSession?.id,
+            let idx = sessions.firstIndex(where: { $0.id == curID })
+        else { return }
         let prev = sessions[(idx - 1 + sessions.count) % sessions.count]
         selectSession(id: prev.id)
     }
@@ -2471,8 +2486,9 @@ public final class EmbeddedTerminalPanelView: NSView {
             switch tab.kind {
             case .local:
                 if let host = tab.buffer.reportedDirectoryHost,
-                   !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !Self.isLocalHostName(host) {
+                    !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    !Self.isLocalHostName(host)
+                {
                     return
                 }
                 tab.currentDirectory = url
@@ -2537,7 +2553,8 @@ public final class EmbeddedTerminalPanelView: NSView {
         canvasView.resizeGridToFit()
 
         if tab.isExited {
-            exitedLabel.stringValue = tab.exitCode == 0
+            exitedLabel.stringValue =
+                tab.exitCode == 0
                 ? "终端会话已结束 · 按回车或点击重启"
                 : "终端已退出 (code \(tab.exitCode)) · 按回车或点击重启"
             exitedBanner.isHidden = false
@@ -2678,7 +2695,8 @@ public final class EmbeddedTerminalPanelView: NSView {
                     self.canvasView.isSessionExited = true
                     self.canvasView.ghostText = ""
                     self.dismissCompletionPopup(restoreFocus: false)
-                    self.exitedLabel.stringValue = code == 0
+                    self.exitedLabel.stringValue =
+                        code == 0
                         ? "终端会话已结束 · 按回车或点击重启"
                         : "终端已退出 (code \(code)) · 按回车或点击重启"
                     self.exitedBanner.isHidden = false
@@ -2858,7 +2876,8 @@ public final class EmbeddedTerminalPanelView: NSView {
             let displayDir = targetActiveDirectory
             folderLabel.stringValue = displayDir?.lastPathComponent.isEmpty == false ? displayDir!.lastPathComponent : "内置终端"
             folderLabel.toolTip = displayDir?.path
-            shellBadge.title = URL(fileURLWithPath: TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)).lastPathComponent
+            shellBadge.title =
+                URL(fileURLWithPath: TerminalService.resolvedShellPath(configured: AppState.shared.settings.embeddedTerminalShell)).lastPathComponent
             syncDirBtn.isHidden = false
             sftpJumpBtn.isHidden = true
             sftpJumpBtn.toolTip = "在文件窗格打开 SFTP 目录"
@@ -2866,13 +2885,15 @@ public final class EmbeddedTerminalPanelView: NSView {
 
         let needsSync: Bool
         if let active, case .local = active.kind,
-           let t = targetActiveDirectory?.standardizedFileURL.path {
+            let t = targetActiveDirectory?.standardizedFileURL.path
+        {
             needsSync = (t != active.currentDirectory.standardizedFileURL.path)
         } else {
             needsSync = false
         }
         syncDirBtn.isToggledOn = needsSync
-        syncDirBtn.toolTip = needsSync
+        syncDirBtn.toolTip =
+            needsSync
             ? "同步到 \(targetActiveDirectory?.lastPathComponent ?? "")"
             : "已同步目录"
         shellBadge.needsDisplay = true
@@ -2888,7 +2909,9 @@ public final class EmbeddedTerminalPanelView: NSView {
         menuActionTargets.removeAll()
         let menu = NSMenu()
 
-        func makeItem(_ title: String, symbol: String? = nil, key: String = "", mods: NSEvent.ModifierFlags = [], handler: @escaping @MainActor () -> Void) -> NSMenuItem {
+        func makeItem(_ title: String, symbol: String? = nil, key: String = "", mods: NSEvent.ModifierFlags = [], handler: @escaping @MainActor () -> Void)
+            -> NSMenuItem
+        {
             let trampoline = MenuActionTrampoline(handler: handler)
             menuActionTargets.append(trampoline)
             let item = NSMenuItem(title: title, action: #selector(MenuActionTrampoline.fire), keyEquivalent: key)
@@ -2944,9 +2967,10 @@ public final class EmbeddedTerminalPanelView: NSView {
             }
             menu.addItem(statusItem)
         }
-        menu.addItem(makeItem("  刷新 Tailscale 状态", symbol: "arrow.clockwise") { [weak self] in
-            self?.onRefreshTailscale?()
-        })
+        menu.addItem(
+            makeItem("  刷新 Tailscale 状态", symbol: "arrow.clockwise") { [weak self] in
+                self?.onRefreshTailscale?()
+            })
 
         // 已保存 SSH/SFTP 服务器
         let sshServers = AppState.shared.settings.savedServers.filter { $0.kind == .ssh || $0.kind == .sftp }
@@ -2982,9 +3006,10 @@ public final class EmbeddedTerminalPanelView: NSView {
                 let moreItem = NSMenuItem(title: "  更多 SSH 主机 (\(cfgHosts.count - 10))", action: nil, keyEquivalent: "")
                 let subMenu = NSMenu()
                 for entry in cfgHosts.dropFirst(10) {
-                    subMenu.addItem(makeItem("\(entry.alias) (\(entry.subtitle))", symbol: "terminal.fill") { [weak self] in
-                        self?.openSSHSession(target: .sshConfigHost(entry))
-                    })
+                    subMenu.addItem(
+                        makeItem("\(entry.alias) (\(entry.subtitle))", symbol: "terminal.fill") { [weak self] in
+                            self?.openSSHSession(target: .sshConfigHost(entry))
+                        })
                 }
                 moreItem.submenu = subMenu
                 menu.addItem(moreItem)
@@ -3104,7 +3129,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         let hasGhost = !canvasView.ghostText.isEmpty
         let hasInlinePopup = !completionPopup.isHidden && !isHistoryPopupOpen
 
-        if event.keyCode == 53 && (hasGhost || hasInlinePopup) { // Esc 仅关闭建议
+        if event.keyCode == 53 && (hasGhost || hasInlinePopup) {  // Esc 仅关闭建议
             active.tracker.isDismissedByEscape = true
             clearInlineSuggestions()
             return true
@@ -3164,8 +3189,9 @@ public final class EmbeddedTerminalPanelView: NSView {
         case .newline:
             let promptLine = active.buffer.currentCursorLineText()
             if let committed = active.tracker.commitLine(currentPromptLine: promptLine),
-               AppState.shared.settings.embeddedTerminalAutocompleteEnabled,
-               isSessionPromptReadyForMemory(active) {
+                AppState.shared.settings.embeddedTerminalAutocompleteEnabled,
+                isSessionPromptReadyForMemory(active)
+            {
                 let scope = active.scopeKey
                 TerminalCommandMemoryStore.shared.record(command: committed, scopeKey: scope)
                 active.lastExecutedCommand = (command: committed, scopeKey: scope)
@@ -3185,12 +3211,13 @@ public final class EmbeddedTerminalPanelView: NSView {
 
     private func refreshInlineSuggestions() {
         guard let active = activeSession,
-              !active.isExited,
-              !isHistoryPopupOpen,
-              AppState.shared.settings.embeddedTerminalAutocompleteEnabled,
-              !active.buffer.usingAlternateScreen,
-              !active.buffer.osc133CommandRunning,
-              active.tracker.canShowSuggestions else {
+            !active.isExited,
+            !isHistoryPopupOpen,
+            AppState.shared.settings.embeddedTerminalAutocompleteEnabled,
+            !active.buffer.usingAlternateScreen,
+            !active.buffer.osc133CommandRunning,
+            active.tracker.canShowSuggestions
+        else {
             clearInlineSuggestions()
             return
         }
@@ -3236,8 +3263,9 @@ public final class EmbeddedTerminalPanelView: NSView {
 
     private func syncGhostToSelectedSuggestion() {
         guard let active = activeSession,
-              let item = currentSuggestions[safe: selectedSuggestionIndex],
-              item.command.count > active.tracker.lineBuffer.count else {
+            let item = currentSuggestions[safe: selectedSuggestionIndex],
+            item.command.count > active.tracker.lineBuffer.count
+        else {
             canvasView.ghostText = ""
             return
         }

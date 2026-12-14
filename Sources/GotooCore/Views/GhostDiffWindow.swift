@@ -34,20 +34,23 @@ public enum AIPlanExecutor {
             switch op.kind {
             case .createDirectory:
                 guard let dst = op.destinationURL else { continue }
-                guard let canonicalDst = PrivacyGuard.validatedCanonicalURL(
-                    dst,
-                    settings: settings,
-                    allowedRoots: effectiveRoots
-                ) else {
+                guard
+                    let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                        dst,
+                        settings: settings,
+                        allowedRoots: effectiveRoots
+                    )
+                else {
                     errors.append("路径安全校验失败：\(dst.lastPathComponent)")
                     continue
                 }
                 if !fm.fileExists(atPath: canonicalDst.path) {
                     do {
                         try fm.createDirectory(at: canonicalDst, withIntermediateDirectories: true)
-                        executedRecords.append(TransactionOpRecord(
-                            txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: canonicalDst.path
-                        ))
+                        executedRecords.append(
+                            TransactionOpRecord(
+                                txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: canonicalDst.path
+                            ))
                         seq += 1
                     } catch {
                         errors.append("\(dst.lastPathComponent)：\(error.localizedDescription)")
@@ -60,16 +63,18 @@ public enum AIPlanExecutor {
                     errors.append("重命名不允许跨目录：\(src.lastPathComponent)")
                     continue
                 }
-                guard let canonicalSrc = PrivacyGuard.validatedCanonicalURL(
-                    src,
-                    settings: settings,
-                    allowedRoots: effectiveRoots
-                ),
-                let canonicalDst = PrivacyGuard.validatedCanonicalURL(
-                    dst,
-                    settings: settings,
-                    allowedRoots: effectiveRoots
-                ) else {
+                guard
+                    let canonicalSrc = PrivacyGuard.validatedCanonicalURL(
+                        src,
+                        settings: settings,
+                        allowedRoots: effectiveRoots
+                    ),
+                    let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                        dst,
+                        settings: settings,
+                        allowedRoots: effectiveRoots
+                    )
+                else {
                     errors.append("路径安全校验失败：\(dst.lastPathComponent)")
                     continue
                 }
@@ -80,32 +85,37 @@ public enum AIPlanExecutor {
                 }
                 do {
                     let parentDir = canonicalDst.deletingLastPathComponent()
-                    guard PrivacyGuard.validatedCanonicalURL(
-                        parentDir,
-                        settings: settings,
-                        allowedRoots: effectiveRoots
-                    ) != nil else {
+                    guard
+                        PrivacyGuard.validatedCanonicalURL(
+                            parentDir,
+                            settings: settings,
+                            allowedRoots: effectiveRoots
+                        ) != nil
+                    else {
                         errors.append("路径安全校验失败：\(dst.lastPathComponent)")
                         continue
                     }
                     try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-                    guard let finalSrc = PrivacyGuard.validatedCanonicalURL(
-                        src,
-                        settings: settings,
-                        allowedRoots: effectiveRoots
-                    ),
-                    let finalDst = PrivacyGuard.validatedCanonicalURL(
-                        dst,
-                        settings: settings,
-                        allowedRoots: effectiveRoots
-                    ) else {
+                    guard
+                        let finalSrc = PrivacyGuard.validatedCanonicalURL(
+                            src,
+                            settings: settings,
+                            allowedRoots: effectiveRoots
+                        ),
+                        let finalDst = PrivacyGuard.validatedCanonicalURL(
+                            dst,
+                            settings: settings,
+                            allowedRoots: effectiveRoots
+                        )
+                    else {
                         errors.append("路径安全校验失败：\(dst.lastPathComponent)")
                         continue
                     }
                     try fm.moveItem(at: finalSrc, to: finalDst)
-                    executedRecords.append(TransactionOpRecord(
-                        txID: txID, seq: seq, kind: op.kind, srcPath: finalSrc.path, dstPath: finalDst.path
-                    ))
+                    executedRecords.append(
+                        TransactionOpRecord(
+                            txID: txID, seq: seq, kind: op.kind, srcPath: finalSrc.path, dstPath: finalDst.path
+                        ))
                     seq += 1
                 } catch {
                     errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
@@ -117,9 +127,10 @@ public enum AIPlanExecutor {
                     var resulting: NSURL?
                     try fm.trashItem(at: src, resultingItemURL: &resulting)
                     let trashedPath = (resulting as URL?)?.path
-                    executedRecords.append(TransactionOpRecord(
-                        txID: txID, seq: seq, kind: .moveToTrash, srcPath: src.path, dstPath: nil, trashedPath: trashedPath
-                    ))
+                    executedRecords.append(
+                        TransactionOpRecord(
+                            txID: txID, seq: seq, kind: .moveToTrash, srcPath: src.path, dstPath: nil, trashedPath: trashedPath
+                        ))
                     seq += 1
                 } catch {
                     errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
@@ -132,9 +143,10 @@ public enum AIPlanExecutor {
                 let merged = Array(Set(oldTags + op.commentOrTags)).sorted()
                 do {
                     try (src as NSURL).setResourceValue(merged, forKey: .tagNamesKey)
-                    executedRecords.append(TransactionOpRecord(
-                        txID: txID, seq: seq, kind: .updateFinderTags, srcPath: src.path, dstPath: nil, prevMetadataJSON: prevJSON
-                    ))
+                    executedRecords.append(
+                        TransactionOpRecord(
+                            txID: txID, seq: seq, kind: .updateFinderTags, srcPath: src.path, dstPath: nil, prevMetadataJSON: prevJSON
+                        ))
                     seq += 1
                 } catch {
                     errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
@@ -146,9 +158,10 @@ public enum AIPlanExecutor {
                 let newComment = op.commentOrTags.joined(separator: " ")
                 switch FileService.writeFinderComment(newComment, for: src) {
                 case .success:
-                    executedRecords.append(TransactionOpRecord(
-                        txID: txID, seq: seq, kind: .updateFinderComment, srcPath: src.path, dstPath: nil, prevMetadataJSON: oldComment
-                    ))
+                    executedRecords.append(
+                        TransactionOpRecord(
+                            txID: txID, seq: seq, kind: .updateFinderComment, srcPath: src.path, dstPath: nil, prevMetadataJSON: oldComment
+                        ))
                     seq += 1
                 case .failure(let err):
                     errors.append("\(src.lastPathComponent)：\(err.message)")
@@ -353,9 +366,11 @@ public final class GhostDiffWindowController: NSWindowController {
         applyBtn.target = self
         applyBtn.action = #selector(approvePlan)
 
-        for v: NSView in [originIconBg, titleLabel, summaryLabel,
-                          statsLabel, conflictBadge, batchStack, tableContainer,
-                          footerDivider, footerHint, cancelBtn, applyBtn] {
+        for v: NSView in [
+            originIconBg, titleLabel, summaryLabel,
+            statsLabel, conflictBadge, batchStack, tableContainer,
+            footerDivider, footerHint, cancelBtn, applyBtn,
+        ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -558,12 +573,13 @@ private final class GhostDiffRowView: NSTableRowView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {

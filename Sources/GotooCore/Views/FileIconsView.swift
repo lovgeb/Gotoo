@@ -260,12 +260,13 @@ public final class FileIconsView: NSView {
         emptyMessage: String? = nil
     ) {
         if hasLoadedOnce,
-           FileEntry.listContentEquals(newEntries, lastInputEntries),
-           lastSortKey == sortKey,
-           lastSortAscending == ascending,
-           lastGroupBy == groupBy,
-           lastFolderPlacement == folderPlacement,
-           lastEmptyMessage == emptyMessage {
+            FileEntry.listContentEquals(newEntries, lastInputEntries),
+            lastSortKey == sortKey,
+            lastSortAscending == ascending,
+            lastGroupBy == groupBy,
+            lastFolderPlacement == folderPlacement,
+            lastEmptyMessage == emptyMessage
+        {
             return
         }
         hasLoadedOnce = true
@@ -383,7 +384,8 @@ public final class FileIconsView: NSView {
     public func focusCollection(selectFirstIfEmpty: Bool = false) {
         window?.makeFirstResponder(collection)
         if selectFirstIfEmpty && collection.selectionIndexPaths.isEmpty,
-           let firstGrp = groups.firstIndex(where: { !$0.entries.isEmpty }) {
+            let firstGrp = groups.firstIndex(where: { !$0.entries.isEmpty })
+        {
             let ip = IndexPath(item: 0, section: firstGrp)
             collection.selectionIndexPaths = [ip]
             collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
@@ -400,7 +402,8 @@ public final class FileIconsView: NSView {
             return true
         }
         if let frame = collection.collectionViewLayout?.layoutAttributesForItem(at: primary)?.frame,
-           frame.width > 0 {
+            frame.width > 0
+        {
             let leadingInset = (collection.collectionViewLayout as? NSCollectionViewFlowLayout)?.sectionInset.left ?? 14
             return frame.minX <= leadingInset + 2
         }
@@ -413,8 +416,9 @@ public final class FileIconsView: NSView {
         activeRenameField = nil
 
         guard let ip = collection.selectionIndexPaths.first,
-              let entry = entry(at: ip),
-              !entry.isRemote else {
+            let entry = entry(at: ip),
+            !entry.isRemote
+        else {
             return false
         }
         collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
@@ -476,7 +480,7 @@ public final class FileIconsView: NSView {
                 onCancelOrClearSelection?()
                 return true
             }
-        case 115 where flags.isEmpty: // Home
+        case 115 where flags.isEmpty:  // Home
             if let firstGrp = groups.firstIndex(where: { !$0.entries.isEmpty }) {
                 let ip = IndexPath(item: 0, section: firstGrp)
                 collection.selectionIndexPaths = [ip]
@@ -485,7 +489,7 @@ public final class FileIconsView: NSView {
                 onSelectionChanged?(selectedEntries)
                 return true
             }
-        case 119 where flags.isEmpty: // End
+        case 119 where flags.isEmpty:  // End
             if let lastGrp = groups.lastIndex(where: { !$0.entries.isEmpty }) {
                 let ip = IndexPath(item: groups[lastGrp].entries.count - 1, section: lastGrp)
                 collection.selectionIndexPaths = [ip]
@@ -497,8 +501,7 @@ public final class FileIconsView: NSView {
         case 125 where flags.contains(.command):
             let sel = selectedEntries
             if !sel.isEmpty {
-                if let handler = onOpenSelectedEntries { handler(sel) }
-                else if let first = sel.first { onOpen?(first) }
+                if let handler = onOpenSelectedEntries { handler(sel) } else if let first = sel.first { onOpen?(first) }
                 return true
             }
         case 126 where flags.contains(.command):
@@ -516,8 +519,7 @@ public final class FileIconsView: NSView {
             if flags == .command && charsLower == "o" {
                 let sel = selectedEntries
                 if !sel.isEmpty {
-                    if let handler = onOpenSelectedEntries { handler(sel) }
-                    else if let first = sel.first { onOpen?(first) }
+                    if let handler = onOpenSelectedEntries { handler(sel) } else if let first = sel.first { onOpen?(first) }
                     return true
                 }
             }
@@ -532,7 +534,8 @@ public final class FileIconsView: NSView {
         }
         let curIdx = collection.selectionIndexPaths.first.flatMap { flatIndexPaths.firstIndex(of: $0) }
         if let matched = typeAheadMatcher.feed(event: event, entries: flatEntries, currentIndex: curIdx),
-           let ip = flatIndexPaths[safe: matched] {
+            let ip = flatIndexPaths[safe: matched]
+        {
             collection.selectionIndexPaths = [ip]
             collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
             refreshVisibleSelections()
@@ -575,12 +578,16 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         let selected = collectionView.selectionIndexPaths.contains(indexPath)
         let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
         let iconExtent = Self.metrics(forScaleLevel: iconScaleLevel).iconExtent
-        gridItem.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, iconExtent: iconExtent, typographyTier: typographyTier)
+        gridItem.configure(
+            entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, iconExtent: iconExtent,
+            typographyTier: typographyTier)
         gridItem.setDropTarget(dropHighlightIndexPath == indexPath, selected: selected, entry: entry)
         return gridItem
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind, at indexPath: IndexPath) -> NSView {
+    public func collectionView(
+        _ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind, at indexPath: IndexPath
+    ) -> NSView {
         guard kind == NSCollectionView.elementKindSectionHeader else { return NSView() }
         let view = collectionView.makeSupplementaryView(
             ofKind: kind,
@@ -593,12 +600,16 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         return view
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, referenceSizeForHeaderInSection section: Int) -> NSSize {
+    public func collectionView(
+        _ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, referenceSizeForHeaderInSection section: Int
+    ) -> NSSize {
         guard isGrouped else { return .zero }
         return NSSize(width: max(120, collectionView.bounds.width), height: 30)
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, insetForSectionAt section: Int) -> NSEdgeInsets {
+    public func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, insetForSectionAt section: Int)
+        -> NSEdgeInsets
+    {
         isGrouped
             ? NSEdgeInsets(top: 6, left: 14, bottom: 14, right: 14)
             : NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
@@ -642,7 +653,10 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         return entry.url as NSURL
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>, dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+    public func collectionView(
+        _ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
+        dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
+    ) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: draggingInfo)
         guard !urls.isEmpty else {
             clearDropHighlights()
@@ -681,7 +695,9 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         return op
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
+    public func collectionView(
+        _ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation
+    ) -> Bool {
         defer { clearDropHighlights() }
         let urls = FileDragDrop.fileURLs(from: draggingInfo)
         guard !urls.isEmpty else { return false }
@@ -701,7 +717,9 @@ extension FileIconsView: NSCollectionViewDataSource, NSCollectionViewDelegateFlo
         return true
     }
 
-    public func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
+    public func collectionView(
+        _ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation
+    ) {
         clearDropHighlights()
     }
 
@@ -1081,12 +1099,14 @@ private final class FileIconGroupHeaderView: NSView, NSCollectionViewElement {
         let left: CGFloat = 14
         let rightMargin: CGFloat = 14
 
-        let rawCountW = countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 15)).width
+        let rawCountW =
+            countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 15)).width
             ?? countLabel.intrinsicContentSize.width
         let cntW = max(22, ceil(rawCountW) + 10)
 
         let maxTitleW = max(24, bounds.width - left - cntW - rightMargin - 14)
-        let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
+        let measuredTitleSize =
+            titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
             ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 16)
         let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
         titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)

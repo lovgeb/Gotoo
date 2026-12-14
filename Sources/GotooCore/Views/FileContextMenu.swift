@@ -171,7 +171,8 @@ public final class FileContextMenu: NSObject {
                 guard !entry.isRemote, entry.url.isFileURL else { return false }
                 guard AppInstallerService.isInstallablePackage(entry.url) else { return false }
                 if AppInstallerService.isAppBundleURL(entry.url),
-                   AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory) {
+                    AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory)
+                {
                     return false
                 }
                 return true
@@ -579,7 +580,8 @@ public final class FileContextMenu: NSObject {
     @objc private func actQuickLook() { onAction?(.quickLook) }
     @objc private func actOpenWithApp(_ sender: NSMenuItem) {
         guard let urls = sender.representedObject as? [URL], urls.count >= 2,
-              let appURL = urls.last else { return }
+            let appURL = urls.last
+        else { return }
         let fileURLs = Array(urls.dropLast())
         let cfg = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.open(fileURLs, withApplicationAt: appURL, configuration: cfg)

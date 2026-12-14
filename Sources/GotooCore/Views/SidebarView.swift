@@ -268,8 +268,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             guard let self else { return }
             let row = self.outline.selectedRow
             guard row >= 0,
-                  let node = self.outline.item(atRow: row) as? SidebarNode,
-                  node.isSelectable else { return }
+                let node = self.outline.item(atRow: row) as? SidebarNode,
+                node.isSelectable
+            else { return }
             self.activateNode(node)
         }
         outline.registerForDraggedTypes([.fileURL])
@@ -554,7 +555,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
         if usesCompactFilterChrome {
             filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
-            filterTriggerBtn.toolTip = active
+            filterTriggerBtn.toolTip =
+                active
                 ? "筛选中：「\(query)」（\(matchCount) 项）· 点击编辑"
                 : "筛选侧栏"
             compactFilterClearBtn.isHidden = !active
@@ -577,9 +579,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let text = fieldW >= 132 ? "筛选位置、工作区、标签…" : "筛选侧栏…"
         let color = theme.inkTertiary
         if !force,
-           lastPlaceholderText == text,
-           lastPlaceholderFont == filterFont,
-           lastPlaceholderColor == color {
+            lastPlaceholderText == text,
+            lastPlaceholderFont == filterFont,
+            lastPlaceholderColor == color
+        {
             return
         }
         lastPlaceholderText = text
@@ -656,13 +659,16 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             var bestLen = -1
             for row in 0..<outline.numberOfRows {
                 guard let node = outline.item(atRow: row) as? SidebarNode,
-                      node.isSelectable,
-                      let p = node.path else { continue }
-                let candidate = p.hasPrefix("\(CloudLocationURL.scheme)://")
+                    node.isSelectable,
+                    let p = node.path
+                else { continue }
+                let candidate =
+                    p.hasPrefix("\(CloudLocationURL.scheme)://")
                     ? p
                     : URL(fileURLWithPath: p).standardizedFileURL.path
                 let matchesExact = (candidate == target)
-                let matchesPrefix = candidate == "/"
+                let matchesPrefix =
+                    candidate == "/"
                     ? target.hasPrefix("/")
                     : target.hasPrefix(candidate + "/")
                 if (matchesExact || matchesPrefix), candidate.count > bestLen {
@@ -972,7 +978,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     private func sectionNode(forRow row: Int) -> SidebarNode? {
         guard row >= 0, row < outline.numberOfRows,
-              let node = outline.item(atRow: row) as? SidebarNode else {
+            let node = outline.item(atRow: row) as? SidebarNode
+        else {
             return nil
         }
         if node.kind == .section {
@@ -984,8 +991,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public func handleCompactHoverRow(_ row: Int, immediate: Bool = false) {
         guard isCompactRail else { return }
         guard row >= 0,
-              row < outline.numberOfRows,
-              let node = outline.item(atRow: row) as? SidebarNode else {
+            row < outline.numberOfRows,
+            let node = outline.item(atRow: row) as? SidebarNode
+        else {
             hoverExpandTask?.cancel()
             hoverExpandTask = nil
             pendingHoverExpandSectionID = nil
@@ -996,7 +1004,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
 
         if let activeID = hoverExpandedSectionID,
-           sectionNode(forRow: row)?.id == activeID {
+            sectionNode(forRow: row)?.id == activeID
+        {
             hoverCollapseTask?.cancel()
             hoverCollapseTask = nil
             hoverExpandTask?.cancel()
@@ -1006,8 +1015,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
 
         if node.kind == .section,
-           !node.children.isEmpty,
-           !outline.isItemExpanded(node) {
+            !node.children.isEmpty,
+            !outline.isItemExpanded(node)
+        {
             if hoverExpandedSectionID != nil {
                 scheduleHoverCollapse(immediate: immediate)
             }
@@ -1176,11 +1186,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             filterField.stringValue = stateFilter
         }
         if let hoverID = hoverExpandedSectionID,
-           !newNodes.contains(where: { $0.id == hoverID && !$0.children.isEmpty }) {
+            !newNodes.contains(where: { $0.id == hoverID && !$0.children.isEmpty })
+        {
             hoverExpandedSectionID = nil
         }
         if let pendingID = pendingHoverExpandSectionID,
-           !newNodes.contains(where: { $0.id == pendingID && !$0.children.isEmpty }) {
+            !newNodes.contains(where: { $0.id == pendingID && !$0.children.isEmpty })
+        {
             hoverExpandTask?.cancel()
             hoverExpandTask = nil
             pendingHoverExpandSectionID = nil
@@ -1259,9 +1271,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         defer { isSuppressingSelectionCallback = false }
         for row in 0..<outline.numberOfRows {
             if let node = outline.item(atRow: row) as? SidebarNode,
-               node.kind != .section,
-               let p = node.path {
-                let candidate = p.hasPrefix("\(CloudLocationURL.scheme)://")
+                node.kind != .section,
+                let p = node.path
+            {
+                let candidate =
+                    p.hasPrefix("\(CloudLocationURL.scheme)://")
                     ? p
                     : URL(fileURLWithPath: p).standardizedFileURL.path
                 if candidate == normalizedTarget {
@@ -1285,7 +1299,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let filterActive = hasActiveFilter
         let visibleSections = displayedNodes
         for node in visibleSections {
-            let shouldExpand = filterActive
+            let shouldExpand =
+                filterActive
                 || !collapsedSectionIDs.contains(node.id)
                 || (isCompactRail && hoverExpandedSectionID == node.id)
             if shouldExpand {
@@ -1296,7 +1311,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         for row in 0..<outline.numberOfRows {
             if let node = outline.item(atRow: row) as? SidebarNode,
-               node.kind == .section {
+                node.kind == .section
+            {
                 let expanded = outline.isItemExpanded(node)
                 let isFirst = (visibleSections.first?.id == node.id)
                 if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView {
@@ -1325,7 +1341,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         for row in 0..<outline.numberOfRows {
             let node = outline.item(atRow: row) as? SidebarNode
             if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView,
-               let node {
+                let node
+            {
                 cell.updateSelected(outline.isRowSelected(row), node: node, isCompactRail: isCompactRail)
             }
             if let rv = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
@@ -1388,8 +1405,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             if let row = firstSelectableRow(),
-               let node = outline.item(atRow: row) as? SidebarNode,
-               node.isSelectable {
+                let node = outline.item(atRow: row) as? SidebarNode,
+                node.isSelectable
+            {
                 isSuppressingSelectionCallback = true
                 outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                 isSuppressingSelectionCallback = false
@@ -1449,8 +1467,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 return s <= 1.0 ? base : ceil(base * s)
             }
             if (node.kind == .volume || node.kind == .cloudAccount),
-               AppState.shared.settings.volumeSpaceDisplay == .usageBar,
-               node.usageFraction != nil {
+                AppState.shared.settings.volumeSpaceDisplay == .usageBar,
+                node.usageFraction != nil
+            {
                 let base = max(36, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 10)
                 return s <= 1.0 ? base : ceil(base * s)
             }
@@ -1478,7 +1497,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 }
                 if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView {
                     if isCompactRail {
-                        cell.configure(node: node, selected: outline.isRowSelected(row), isFirstSection: isFirst, isExpanded: true, isCompactRail: true, typographyTier: typographyTier)
+                        cell.configure(
+                            node: node, selected: outline.isRowSelected(row), isFirstSection: isFirst, isExpanded: true, isCompactRail: true,
+                            typographyTier: typographyTier)
                     } else {
                         cell.setExpanded(true)
                     }
@@ -1507,7 +1528,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 }
                 if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView {
                     if isCompactRail {
-                        cell.configure(node: node, selected: outline.isRowSelected(row), isFirstSection: isFirst, isExpanded: false, isCompactRail: true, typographyTier: typographyTier)
+                        cell.configure(
+                            node: node, selected: outline.isRowSelected(row), isFirstSection: isFirst, isExpanded: false, isCompactRail: true,
+                            typographyTier: typographyTier)
                     } else {
                         cell.setExpanded(false)
                     }
@@ -1594,7 +1617,8 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         }
         let row = outline.selectedRow
         guard row >= 0,
-              let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView else {
+            let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView
+        else {
             hideCompactRailFocusTooltip()
             return
         }
@@ -1609,7 +1633,9 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
 
-    public func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
+    public func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int)
+        -> NSDragOperation
+    {
         let urls = FileDragDrop.fileURLs(from: info)
         guard !urls.isEmpty, let node = item as? SidebarNode else {
             return []
@@ -1911,7 +1937,8 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(makeSidebarSectionsSubmenu())
         case .tailscaleNode:
             if let tid = node.tailscaleNodeID,
-               let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+                let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+            {
                 if node.isLocalMachine {
                     let openHome = NSMenuItem(title: "打开本地主目录", action: #selector(ctxOpenLocalForTailscaleNode(_:)), keyEquivalent: "")
                     openHome.target = self
@@ -1997,7 +2024,9 @@ extension SidebarView: NSMenuDelegate {
             let refreshTS = NSMenuItem(title: "刷新 Tailscale 状态", action: #selector(ctxRefreshTailscale), keyEquivalent: "")
             refreshTS.target = self
             menu.addItem(refreshTS)
-            if TailscaleService.discoverCLIPath(customPath: AppState.shared.settings.customTailscaleCLIPath.isEmpty ? nil : AppState.shared.settings.customTailscaleCLIPath) != nil {
+            if TailscaleService.discoverCLIPath(
+                customPath: AppState.shared.settings.customTailscaleCLIPath.isEmpty ? nil : AppState.shared.settings.customTailscaleCLIPath) != nil
+            {
                 let openTS = NSMenuItem(title: "打开系统 Tailscale 应用", action: #selector(ctxOpenTailscaleApp), keyEquivalent: "")
                 openTS.target = self
                 menu.addItem(openTS)
@@ -2240,63 +2269,72 @@ extension SidebarView: NSMenuDelegate {
 
     @objc private func ctxConnectSSHConfig(_ s: NSMenuItem) {
         if let alias = s.representedObject as? String,
-           let entry = AppState.shared.sshConfigHosts.first(where: { $0.alias == alias }) {
+            let entry = AppState.shared.sshConfigHosts.first(where: { $0.alias == alias })
+        {
             onConnectSSHConfigHost?(entry)
         }
     }
 
     @objc private func ctxOpenSFTPForSSHConfig(_ s: NSMenuItem) {
         if let alias = s.representedObject as? String,
-           let entry = AppState.shared.sshConfigHosts.first(where: { $0.alias == alias }) {
+            let entry = AppState.shared.sshConfigHosts.first(where: { $0.alias == alias })
+        {
             onOpenSFTPForSSHConfigHost?(entry)
         }
     }
 
     @objc private func ctxConnectTailscalePrimary(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onConnectTailscaleNode?(tsNode, tsNode.supportsTailscaleSSH, false)
         }
     }
 
     @objc private func ctxConnectTailscaleOpenSSH(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onConnectTailscaleNode?(tsNode, false, false)
         }
     }
 
     @objc private func ctxConnectTailscaleSFTP(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onConnectTailscaleNode?(tsNode, false, true)
         }
     }
 
     @objc private func ctxOpenLocalForTailscaleNode(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onOpenLocalForTailscaleNode?(tsNode)
         }
     }
 
     @objc private func ctxForceSSHTailscaleNode(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onForceSSHTailscaleNode?(tsNode, tsNode.supportsTailscaleSSH)
         }
     }
 
     @objc private func ctxConnectTailscaleSMB(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onConnectTailscaleSMB?(tsNode)
         }
     }
 
     @objc private func ctxSaveTailscaleAsServer(_ s: NSMenuItem) {
         if let tid = s.representedObject as? String,
-           let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid }) {
+            let tsNode = AppState.shared.tailscaleStatus.peers.first(where: { $0.id == tid })
+        {
             onSaveTailscaleAsServer?(tsNode)
         }
     }
@@ -2402,14 +2440,16 @@ extension SidebarView: NSMenuDelegate {
 
     @objc private func ctxHideSidebarSection(_ s: NSMenuItem) {
         guard let raw = s.representedObject as? String,
-              let section = SidebarToggleableSection(rawValue: raw) else { return }
+            let section = SidebarToggleableSection(rawValue: raw)
+        else { return }
         AppState.shared.setSidebarSectionVisible(section, visible: false)
         AppState.shared.setStatus("已隐藏侧栏「\(section.displayTitle)」分组（可在「显示 › 侧栏分组」或侧栏右键重新开启）", severity: .info)
     }
 
     @objc private func ctxToggleSidebarSection(_ s: NSMenuItem) {
         guard let raw = s.representedObject as? String,
-              let section = SidebarToggleableSection(rawValue: raw) else { return }
+            let section = SidebarToggleableSection(rawValue: raw)
+        else { return }
         let visible = AppState.shared.toggleSidebarSection(section)
         let actionWord = visible ? "已显示" : "已隐藏"
         AppState.shared.setStatus("\(actionWord)侧栏「\(section.displayTitle)」分组", severity: .info)
@@ -2507,7 +2547,8 @@ public final class SidebarRowView: NSTableRowView {
             }
 
             guard isHovered else { return }
-            let pill = isFirstSectionRow
+            let pill =
+                isFirstSectionRow
                 ? bounds.insetBy(dx: DesignTokens.sidebarPillInset, dy: 1)
                 : NSRect(
                     x: DesignTokens.sidebarPillInset,
@@ -2694,12 +2735,13 @@ public final class SidebarCellView: NSTableCellView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -2837,7 +2879,8 @@ public final class SidebarCellView: NSTableCellView {
         let rightEdge = w - rail
         let ejectX = rightEdge - ejectW
         if !ejectBtn.isHidden {
-            let ejectY = usesUsageBarLayout
+            let ejectY =
+                usesUsageBarLayout
                 ? max(0, min(max(0, h - ejectTarget), round((h - 19 + 7.5 - ejectTarget / 2) * 2) / 2))
                 : round(((h - ejectTarget) / 2) * 2) / 2
             ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
@@ -2856,7 +2899,8 @@ public final class SidebarCellView: NSTableCellView {
             let titleW = max(36, subAvailableRight - textX - (subW > 0 ? subW + 6 : 0))
             titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleH)
             if !subLabel.isHidden {
-                subLabel.frame = subW > 0
+                subLabel.frame =
+                    subW > 0
                     ? NSRect(x: subAvailableRight - subW, y: topY + max(1, floor((titleH - subH) / 2)), width: subW, height: subH)
                     : .zero
             }
@@ -2878,7 +2922,8 @@ public final class SidebarCellView: NSTableCellView {
             let titleW: CGFloat = max(36, subAvailableRight - textX - (subW > 0 ? subW + 6 : 0))
             titleLabel.frame = NSRect(x: textX, y: 0, width: titleW, height: h)
             if !subLabel.isHidden {
-                subLabel.frame = subW > 0
+                subLabel.frame =
+                    subW > 0
                     ? NSRect(x: subAvailableRight - subW, y: 0, width: subW, height: h)
                     : .zero
             }
@@ -2971,7 +3016,9 @@ public final class SidebarCellView: NSTableCellView {
             titleLabel.stringValue = node.title
             titleLabel.font = DesignTokens.typography(for: typographyTier).sectionFont
             titleLabel.textColor = theme.sidebarSectionTitle
-            let showAction = (node.id == "sec-ws" || node.id == "sec-cloud" || node.id == "sec-srv" || node.id == "sec-loc" || node.id == "sec-vol" || node.id == "sec-tailscale")
+            let showAction =
+                (node.id == "sec-ws" || node.id == "sec-cloud" || node.id == "sec-srv" || node.id == "sec-loc" || node.id == "sec-vol"
+                    || node.id == "sec-tailscale")
             actionBtn.isHidden = !showAction
             actionBtn.contentTintColor = theme.inkTertiary
             switch node.id {
@@ -3047,7 +3094,8 @@ public final class SidebarCellView: NSTableCellView {
             } else if let tagCol = node.tagColor {
                 iconView.contentTintColor = tagCol
             } else if node.kind == .tailscaleNode {
-                iconView.contentTintColor = (node.isOnline == true)
+                iconView.contentTintColor =
+                    (node.isOnline == true)
                     ? theme.success
                     : theme.inkSecondary.withAlphaComponent(theme.isDark ? 0.80 : 0.85)
             } else if selected {
@@ -3058,7 +3106,8 @@ public final class SidebarCellView: NSTableCellView {
 
             titleLabel.stringValue = node.title
             titleLabel.font = DesignTokens.typography(for: typographyTier).sidebarItemFont
-            titleLabel.textColor = (node.kind == .tailscaleNode && node.isOnline == false)
+            titleLabel.textColor =
+                (node.kind == .tailscaleNode && node.isOnline == false)
                 ? (theme.isDark ? theme.inkSecondary.withAlphaComponent(0.82) : theme.inkSecondary)
                 : theme.inkPrimary
 
@@ -3140,7 +3189,9 @@ public final class SidebarCellView: NSTableCellView {
     }
 
     public func updateSelected(_ selected: Bool, node: SidebarNode, isCompactRail: Bool = false) {
-        configure(node: node, selected: selected, isFirstSection: isFirstSection, isExpanded: isSectionExpanded, isCompactRail: isCompactRail, typographyTier: typographyTier)
+        configure(
+            node: node, selected: selected, isFirstSection: isFirstSection, isExpanded: isSectionExpanded, isCompactRail: isCompactRail,
+            typographyTier: typographyTier)
     }
 
     @objc private func sectionAddTapped() {
@@ -3264,7 +3315,8 @@ private final class SidebarOutlineView: NSOutlineView {
         let pt = convert(event.locationInWindow, from: nil)
         let candidate = row(at: pt)
         if candidate >= 0,
-           let rv = rowView(atRow: candidate, makeIfNecessary: false) as? SidebarRowView {
+            let rv = rowView(atRow: candidate, makeIfNecessary: false) as? SidebarRowView
+        {
             if isCompactRail && rv.isSectionRow {
                 if rv.isSectionExpanded {
                     setHoveredRow(-1)
@@ -3293,11 +3345,13 @@ private final class SidebarOutlineView: NSOutlineView {
         let oldRow = hoveredRow
         hoveredRow = newRow
         if oldRow >= 0, oldRow < numberOfRows,
-           let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? SidebarRowView {
+            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? SidebarRowView
+        {
             oldRV.isHovered = false
         }
         if newRow >= 0, newRow < numberOfRows,
-           let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? SidebarRowView {
+            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? SidebarRowView
+        {
             newRV.isHovered = true
         }
     }
@@ -3330,21 +3384,21 @@ private final class SidebarOutlineView: NSOutlineView {
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch event.keyCode {
-        case 124 where mods.isEmpty: // Right arrow -> 切入中栏
+        case 124 where mods.isEmpty:  // Right arrow -> 切入中栏
             onNavigateRight?()
             return
-        case 123 where mods.isEmpty: // Left arrow -> 消费避免误折叠分组
+        case 123 where mods.isEmpty:  // Left arrow -> 消费避免误折叠分组
             return
-        case 36 where mods.isEmpty, 76 where mods.isEmpty: // Return / Enter
+        case 36 where mods.isEmpty, 76 where mods.isEmpty:  // Return / Enter
             onActivateSelected?()
             return
-        case 125 where mods.isEmpty && selectedRow < 0: // Down arrow when no row selected
+        case 125 where mods.isEmpty && selectedRow < 0:  // Down arrow when no row selected
             if let first = (0..<numberOfRows).first(where: { (item(atRow: $0) as? SidebarNode)?.isSelectable == true }) {
                 selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false)
                 scrollRowToVisible(first)
             }
             return
-        case 126 where mods.isEmpty && selectedRow < 0: // Up arrow when no row selected
+        case 126 where mods.isEmpty && selectedRow < 0:  // Up arrow when no row selected
             if let last = (0..<numberOfRows).reversed().first(where: { (item(atRow: $0) as? SidebarNode)?.isSelectable == true }) {
                 selectRowIndexes(IndexSet(integer: last), byExtendingSelection: false)
                 scrollRowToVisible(last)
@@ -3376,8 +3430,9 @@ private final class SidebarOutlineView: NSOutlineView {
             }
         }
         if clickedRow >= 0,
-           let node = item(atRow: clickedRow) as? SidebarNode,
-           node.kind == .section {
+            let node = item(atRow: clickedRow) as? SidebarNode,
+            node.kind == .section
+        {
             if isCompactRail {
                 if !isItemExpanded(node) && !node.children.isEmpty {
                     onCompactCollapsedSectionClick?(node)
@@ -3391,17 +3446,17 @@ private final class SidebarOutlineView: NSOutlineView {
             }
             return
         }
-        let wasAlreadySelected = (
-            event.clickCount == 1
+        let wasAlreadySelected =
+            (event.clickCount == 1
                 && !event.modifierFlags.contains(.control)
                 && clickedRow >= 0
-                && clickedRow == selectedRow
-        )
+                && clickedRow == selectedRow)
         super.mouseDown(with: event)
         if wasAlreadySelected,
-           selectedRow == clickedRow,
-           let node = item(atRow: clickedRow) as? SidebarNode,
-           node.isSelectable {
+            selectedRow == clickedRow,
+            let node = item(atRow: clickedRow) as? SidebarNode,
+            node.isSelectable
+        {
             onReselectNode?(node)
         }
     }

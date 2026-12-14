@@ -27,7 +27,8 @@ private final class MockCloudTransport: CloudHTTPTransport, @unchecked Sendable 
 
     var sendHandler: (@Sendable (URLRequest, Int) async throws -> (Data, HTTPURLResponse))?
     var downloadHandler: (@Sendable (URLRequest, URL, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)?
-    var uploadHandler: (@Sendable (URLRequest, Data?, URL?, Int, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> Result<(Data, HTTPURLResponse), FileOpError>)?
+    var uploadHandler:
+        (@Sendable (URLRequest, Data?, URL?, Int, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> Result<(Data, HTTPURLResponse), FileOpError>)?
 
     var recordedRequests: [RecordedRequest] {
         lock.withLock { _recorded }
@@ -99,6 +100,19 @@ private final class MockCloudTransport: CloudHTTPTransport, @unchecked Sendable 
     ) throws -> (Data, HTTPURLResponse) {
         let data = try JSONSerialization.data(withJSONObject: object)
         return (data, httpResponse(url: url, statusCode: statusCode, headers: headers))
+    }
+
+    static func jsonResult(
+        url: URL,
+        statusCode: Int = 200,
+        headers: [String: String] = ["Content-Type": "application/json"],
+        object: Any
+    ) -> Result<(Data, HTTPURLResponse), FileOpError> {
+        do {
+            return .success(try jsonResponse(url: url, statusCode: statusCode, headers: headers, object: object))
+        } catch {
+            preconditionFailure("MockCloudTransport.jsonResponse failed: \(error)")
+        }
     }
 }
 
@@ -196,9 +210,10 @@ struct CloudAndDrivesTests {
             state: "st-xyz"
         )
         let comps = URLComponents(url: authURL, resolvingAgainstBaseURL: false)
-        let queryMap = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
-            item.value.map { (item.name, $0) }
-        })
+        let queryMap = Dictionary(
+            uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                item.value.map { (item.name, $0) }
+            })
         #expect(queryMap["client_id"] == "google-cid-1")
         #expect(queryMap["redirect_uri"] == "http://127.0.0.1:54321/oauth2callback")
         #expect(queryMap["response_type"] == "code")
@@ -421,11 +436,12 @@ struct CloudAndDrivesTests {
         #expect(quota2.usedBytes == 5000)
         #expect(quota2.totalBytes == 20000)
         #expect(client.loadToken(accountID: account.id)?.accessToken == "fresh-tok-2")
-        #expect(callLog.current == [
-            "/drive/v3/about|Bearer stale-server-tok",
-            "/token|",
-            "/drive/v3/about|Bearer fresh-tok-2",
-        ])
+        #expect(
+            callLog.current == [
+                "/drive/v3/about|Bearer stale-server-tok",
+                "/token|",
+                "/drive/v3/about|Bearer fresh-tok-2",
+            ])
     }
 
     @Test("Google Drive paginated listing, Shared Drives, and search query escaping")
@@ -449,16 +465,17 @@ struct CloudAndDrivesTests {
         transport.sendHandler = { request, _ in
             let url = request.url!
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let qItems = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
-                item.value.map { (item.name, $0) }
-            })
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
 
             if url.path == "/drive/v3/drives" {
                 if qItems["pageToken"] == "drv-p2" {
                     return try MockCloudTransport.jsonResponse(
                         url: url,
                         object: [
-                            "drives": [["id": "drive-2", "name": "Finance Drive"]],
+                            "drives": [["id": "drive-2", "name": "Finance Drive"]]
                         ]
                     )
                 }
@@ -484,8 +501,8 @@ struct CloudAndDrivesTests {
                                     "name": "O'Reilly\\2026 Notes.md",
                                     "mimeType": "text/markdown",
                                     "size": "512",
-                                ],
-                            ],
+                                ]
+                            ]
                         ]
                     )
                 }
@@ -507,7 +524,7 @@ struct CloudAndDrivesTests {
                                     "mimeType": "text/plain",
                                     "trashed": true,
                                 ],
-                            ],
+                            ]
                         ]
                     )
                 }
@@ -674,7 +691,7 @@ struct CloudAndDrivesTests {
             }
             let total = Int64(bodyData?.count ?? 0)
             onProgress(1.0, total, total)
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 object: [
                     "id": "up-empty",
@@ -683,7 +700,6 @@ struct CloudAndDrivesTests {
                     "size": "0",
                 ]
             )
-            return .success((data, resp))
         }
 
         let emptyRes = await client.uploadFile(account: account, localURL: emptyURL, parentFolderID: "root")
@@ -746,7 +762,7 @@ struct CloudAndDrivesTests {
                 )
                 return .success((Data(), resp))
             }
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 statusCode: 200,
                 object: [
@@ -756,7 +772,6 @@ struct CloudAndDrivesTests {
                     "size": "\(totalSize)",
                 ]
             )
-            return .success((data, resp))
         }
 
         let progressValues = LockedBox<[Double]>([])
@@ -775,11 +790,12 @@ struct CloudAndDrivesTests {
         #expect(bigEntry.remoteID == "up-big")
         #expect(initHeaders.current["X-Upload-Content-Length"] == "\(totalSize)")
         #expect(initHeaders.current["X-Upload-Content-Type"] != nil)
-        #expect(contentRanges.current == [
-            "bytes 0-8388607/\(totalSize)",
-            "bytes 8388608-16777215/\(totalSize)",
-            "bytes 16777216-\(totalSize - 1)/\(totalSize)",
-        ])
+        #expect(
+            contentRanges.current == [
+                "bytes 0-8388607/\(totalSize)",
+                "bytes 8388608-16777215/\(totalSize)",
+                "bytes 16777216-\(totalSize - 1)/\(totalSize)",
+            ])
         #expect(reassembled.current == payload)
         #expect(progressValues.current.last == 1.0)
         #expect(progressValues.current.contains(where: { $0 > 0 && $0 < 1.0 }))
@@ -797,11 +813,10 @@ struct CloudAndDrivesTests {
                 let resp = MockCloudTransport.httpResponse(url: request.url!, statusCode: 308)
                 return .success((Data(), resp))
             }
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 object: ["id": "should-not-finish", "name": "large.bin"]
             )
-            return .success((data, resp))
         }
 
         let (readyStream, readyCont) = AsyncStream<Void>.makeStream()
@@ -842,9 +857,10 @@ struct CloudAndDrivesTests {
             let url = request.url!
             let method = request.httpMethod ?? ""
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let qItems = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
-                item.value.map { (item.name, $0) }
-            })
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
             events.withLock { $0.append("\(method) \(url.path)") }
 
             // Simulate 429 with Retry-After on first createFolder attempt
@@ -1086,9 +1102,10 @@ struct CloudAndDrivesTests {
         transport.sendHandler = { request, _ in
             let url = request.url!
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let qItems = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
-                item.value.map { (item.name, $0) }
-            })
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
             #expect(url.path == "/api/v2/file/list")
 
             if qItems["lastFileId"] == nil {
@@ -1286,7 +1303,9 @@ struct CloudAndDrivesTests {
                     ]
                 )
             case "/upload/v1/file/upload_async_result":
-                let n = asyncPollCount.withLock { v -> Int in v += 1; return v }
+                let n = asyncPollCount.withLock { v -> Int in
+                    v += 1; return v
+                }
                 return try MockCloudTransport.jsonResponse(
                     url: url,
                     object: [
@@ -1317,11 +1336,10 @@ struct CloudAndDrivesTests {
                 uploadedSlices.withLock { $0.append(bodyData) }
                 onProgress(1.0, Int64(bodyData.count), Int64(bodyData.count))
             }
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 object: ["code": 0, "message": "ok"]
             )
-            return .success((data, resp))
         }
 
         let multiProgress = LockedBox<[Double]>([])
@@ -1525,7 +1543,7 @@ struct CloudAndDrivesTests {
                 displayName: "Personal Drive",
                 accountIdentifier: "me@example.com",
                 customClientID: "cid-1"
-            ),
+            )
         ]
         settings.locationColors = [
             "cloud:\(accID.uuidString)": "#3B82F6",
@@ -1972,11 +1990,10 @@ struct CloudAndDrivesTests {
         }
         transport.uploadHandler = { request, _, _, _, onProgress in
             onProgress(1.0, 10, 10)
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 object: ["id": "g-up-1", "name": "local.txt", "mimeType": "text/plain", "size": "10"]
             )
-            return .success((data, resp))
         }
 
         let gList = await service.listDirectory(account: gAccount)
@@ -2038,7 +2055,8 @@ struct CloudAndDrivesTests {
             if !ulTask.state.isActive { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        if case .finished = ulTask.state { } else {
+        if case .finished = ulTask.state {
+        } else {
             Issue.record("Google uploadWithTaskQueue did not finish: \(ulTask.stateText)")
         }
 
@@ -2068,7 +2086,7 @@ struct CloudAndDrivesTests {
                         "data": [
                             "lastFileId": -1,
                             "fileList": [
-                                ["fileId": 701, "filename": "PanDoc.txt", "type": 0, "size": 9, "trashed": 0],
+                                ["fileId": 701, "filename": "PanDoc.txt", "type": 0, "size": 9, "trashed": 0]
                             ],
                         ],
                     ]
@@ -2135,7 +2153,8 @@ struct CloudAndDrivesTests {
             if !pUlTask.state.isActive { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        if case .finished = pUlTask.state { } else {
+        if case .finished = pUlTask.state {
+        } else {
             Issue.record("Pan123 uploadWithTaskQueue did not finish: \(pUlTask.stateText)")
         }
 
@@ -2385,7 +2404,7 @@ struct CloudAndDrivesTests {
             cloudBreadcrumbs: subPane.cloudBreadcrumbs
         )
         pathBar.layoutSubtreeIfNeeded()
-        #expect(pathBar.subviews.first?.subviews.count == 3) // icon + 2 breadcrumb segments
+        #expect(pathBar.subviews.first?.subviews.count == 3)  // icon + 2 breadcrumb segments
         #expect(selectedCrumb == nil)
 
         let paneView = PaneView(paneID: subPane.id)
@@ -2484,7 +2503,7 @@ struct CloudAndDrivesTests {
         )
         client.saveToken(CloudOAuthToken(accessToken: "tok-308", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
 
-        let totalSize = 21_495_808 // 20.5 MiB
+        let totalSize = 21_495_808  // 20.5 MiB
         var originalData = Data(count: totalSize)
         originalData.withUnsafeMutableBytes { rawBuf in
             guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
@@ -2544,7 +2563,7 @@ struct CloudAndDrivesTests {
                 return .success((Data(), resp))
             default:
                 uploadedBuffer.withLock { $0.append(chunk) }
-                let (data, resp) = try! MockCloudTransport.jsonResponse(
+                return MockCloudTransport.jsonResult(
                     url: request.url!,
                     statusCode: 200,
                     object: [
@@ -2554,7 +2573,6 @@ struct CloudAndDrivesTests {
                         "size": "\(totalSize)",
                     ]
                 )
-                return .success((data, resp))
             }
         }
 
@@ -2564,12 +2582,13 @@ struct CloudAndDrivesTests {
             return
         }
         #expect(entry.remoteID == "up-partial-ok")
-        #expect(seenContentRanges.current == [
-            "bytes 0-8388607/21495808",
-            "bytes 4194304-12582911/21495808",
-            "bytes 12582912-20971519/21495808",
-            "bytes 20971520-21495807/21495808",
-        ])
+        #expect(
+            seenContentRanges.current == [
+                "bytes 0-8388607/21495808",
+                "bytes 4194304-12582911/21495808",
+                "bytes 12582912-20971519/21495808",
+                "bytes 20971520-21495807/21495808",
+            ])
         #expect(uploadedBuffer.current.count == totalSize)
         #expect(uploadedBuffer.current == originalData)
     }
@@ -2619,25 +2638,25 @@ struct CloudAndDrivesTests {
 
         let uploadAttempts = LockedBox<Int>(0)
         transport.uploadHandler = { request, _, _, _, onProgress in
-            let count = uploadAttempts.withLock { v -> Int in v += 1; return v }
+            let count = uploadAttempts.withLock { v -> Int in
+                v += 1; return v
+            }
             let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
             if count == 1 {
                 #expect(auth == "Bearer stale-up-tok")
-                let (data, resp) = try! MockCloudTransport.jsonResponse(
+                return MockCloudTransport.jsonResult(
                     url: request.url!,
                     statusCode: 401,
                     object: ["error": ["code": 401, "message": "Invalid Credentials"]]
                 )
-                return .success((data, resp))
             }
             #expect(auth == "Bearer fresh-up-tok")
             onProgress(1.0, 9, 9)
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 statusCode: 200,
                 object: ["id": "up-after-401", "name": "retry401.txt", "mimeType": "text/plain", "size": "9"]
             )
-            return .success((data, resp))
         }
 
         let res = await client.uploadFile(account: account, localURL: smallFile, parentFolderID: "root")
@@ -2680,7 +2699,7 @@ struct CloudAndDrivesTests {
                     object: [
                         "nextPageToken": "stuck-cursor",
                         "files": [
-                            ["id": "only-1", "name": "Single.txt", "mimeType": "text/plain", "size": "42"],
+                            ["id": "only-1", "name": "Single.txt", "mimeType": "text/plain", "size": "42"]
                         ],
                     ]
                 )
@@ -2701,21 +2720,23 @@ struct CloudAndDrivesTests {
             }
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let tokenParam = comps?.queryItems?.first(where: { $0.name == "pageToken" })?.value
-            let n = filesFetchCount.withLock { v -> Int in v += 1; return v }
+            let n = filesFetchCount.withLock { v -> Int in
+                v += 1; return v
+            }
             let nextTok = (tokenParam == nil) ? "tok-a" : ((tokenParam == "tok-a") ? "tok-b" : "tok-a")
             return try MockCloudTransport.jsonResponse(
                 url: url,
                 object: [
                     "nextPageToken": nextTok,
                     "files": [
-                        ["id": "item-\(n)", "name": "Item\(n).txt", "mimeType": "text/plain"],
+                        ["id": "item-\(n)", "name": "Item\(n).txt", "mimeType": "text/plain"]
                     ],
                 ]
             )
         }
 
         let cyclicEntries = try await client.listDirectory(account: account, folderID: "root")
-        #expect(filesFetchCount.current == 3) // initial(nil)->tok-a, tok-a->tok-b, tok-b->tok-a (seen!)
+        #expect(filesFetchCount.current == 3)  // initial(nil)->tok-a, tok-a->tok-b, tok-b->tok-a (seen!)
         #expect(cyclicEntries.count == 3)
     }
 
@@ -2938,8 +2959,7 @@ struct CloudAndDrivesTests {
             }
             transport.uploadHandler = { request, _, _, _, onProgress in
                 onProgress(1.0, 22, 22)
-                let (data, resp) = try! MockCloudTransport.jsonResponse(url: request.url!, object: ["code": 0, "message": "ok"])
-                return .success((data, resp))
+                return MockCloudTransport.jsonResult(url: request.url!, object: ["code": 0, "message": "ok"])
             }
             let res = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "0")
             if case .failure(let err) = res {
@@ -3064,12 +3084,11 @@ struct CloudAndDrivesTests {
         }
         transport.uploadHandler = { request, _, _, _, onProgress in
             onProgress(1.0, Int64(totalSize), Int64(totalSize))
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 statusCode: 200,
                 object: ["id": "up-ok", "name": "resumable-guard.bin", "mimeType": "application/octet-stream", "size": "\(totalSize)"]
             )
-            return .success((data, resp))
         }
         let okRes = await client.uploadFile(account: account, localURL: bigFile, parentFolderID: "root")
         if case .failure(let err) = okRes {
@@ -3452,9 +3471,10 @@ struct CloudAndDrivesTests {
             let url = request.url!
             let method = request.httpMethod ?? ""
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            let qItems = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
-                item.value.map { (item.name, $0) }
-            })
+            let qItems = Dictionary(
+                uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                    item.value.map { (item.name, $0) }
+                })
 
             if method == "GET" && qItems["fields"] == "parents" {
                 getParentsCount.withLock { $0 += 1 }
@@ -3543,7 +3563,9 @@ struct CloudAndDrivesTests {
             let url = request.url!
             if url.path == "/token" {
                 try? await Task.sleep(nanoseconds: 30_000_000)
-                let n = gRefreshCalls.withLock { v -> Int in v += 1; return v }
+                let n = gRefreshCalls.withLock { v -> Int in
+                    v += 1; return v
+                }
                 return try MockCloudTransport.jsonResponse(
                     url: url,
                     object: ["access_token": "fresh-g-tok-\(n)", "expires_in": 3600, "token_type": "Bearer"]
@@ -3596,7 +3618,9 @@ struct CloudAndDrivesTests {
             let url = request.url!
             if url.path == "/api/v1/access_token" {
                 try? await Task.sleep(nanoseconds: 30_000_000)
-                let n = pRefreshCalls.withLock { v -> Int in v += 1; return v }
+                let n = pRefreshCalls.withLock { v -> Int in
+                    v += 1; return v
+                }
                 return try MockCloudTransport.jsonResponse(
                     url: url,
                     object: [
@@ -3673,15 +3697,16 @@ struct CloudAndDrivesTests {
             onProgress(0.25, len / 4, len)
             onProgress(0.75, (len * 3) / 4, len)
             onProgress(1.0, len, len)
-            let idx = chunkIdx.withLock { v -> Int in v += 1; return v }
+            let idx = chunkIdx.withLock { v -> Int in
+                v += 1; return v
+            }
             if idx < 3 {
                 return .success((Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 308)))
             }
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 object: ["id": "mono-ok", "name": "monotonic.bin", "mimeType": "application/octet-stream", "size": "\(totalSize)"]
             )
-            return .success((data, resp))
         }
 
         let progressSamples = LockedBox<[Double]>([])
@@ -3750,7 +3775,7 @@ struct CloudAndDrivesTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let rttNs: UInt64 = 50_000_000 // 50 ms simulated RTT
+        let rttNs: UInt64 = 50_000_000  // 50 ms simulated RTT
         let ids20 = (1...20).map(String.init)
 
         // 1. 123Pan 20-item bulk move: serial baseline (20 requests) vs batch API (1 request)
@@ -3845,24 +3870,28 @@ struct CloudAndDrivesTests {
         )
         uTransport.sendHandler = { request, _ in
             try? await Task.sleep(nanoseconds: rttNs)
-            return (Data(), MockCloudTransport.httpResponse(
-                url: request.url!,
-                statusCode: 200,
-                headers: ["Location": "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=bench32"]
-            ))
+            return (
+                Data(),
+                MockCloudTransport.httpResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    headers: ["Location": "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=bench32"]
+                )
+            )
         }
         let chunkPuts = LockedBox<Int>(0)
         uTransport.uploadHandler = { request, _, _, _, _ in
             try? await Task.sleep(nanoseconds: rttNs)
-            let count = chunkPuts.withLock { v -> Int in v += 1; return v }
+            let count = chunkPuts.withLock { v -> Int in
+                v += 1; return v
+            }
             if count < 4 {
                 return .success((Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 308)))
             }
-            let (data, resp) = try! MockCloudTransport.jsonResponse(
+            return MockCloudTransport.jsonResult(
                 url: request.url!,
                 object: ["id": "bench-32", "name": "bench32.bin", "mimeType": "application/octet-stream", "size": "33554432"]
             )
-            return .success((data, resp))
         }
 
         let uploadRes = await uClient.uploadFile(account: gAccount, localURL: file32MiB, parentFolderID: "root")

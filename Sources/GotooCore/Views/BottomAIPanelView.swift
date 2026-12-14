@@ -428,7 +428,8 @@ public final class BottomAIPanelView: NSView {
 
     public func setExpandedState(_ expanded: Bool) {
         isExpanded = expanded
-        expandToggleBtn.symbolName = expanded
+        expandToggleBtn.symbolName =
+            expanded
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
         expandToggleBtn.toolTip = expanded ? "还原默认高度" : "展开底栏高度"

@@ -610,7 +610,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         statusLabel.textColor = theme.inkTertiary
         inlineStatusLabel.textColor = theme.inkTertiary
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-        astPreviewLbl.textColor = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
+        astPreviewLbl.textColor =
+            promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
             ? theme.inkTertiary
             : theme.accent
         if isEmbedded {
@@ -836,7 +837,8 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
         if tableView === pendingTable {
             guard let item = pendingItems[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, InboxPendingCell.self)
-            cell.configure(item: item, row: row, isLastRow: row == pendingItems.count - 1, target: self, approveAction: #selector(approveSinglePending(_:)), theme: theme)
+            cell.configure(
+                item: item, row: row, isLastRow: row == pendingItems.count - 1, target: self, approveAction: #selector(approveSinglePending(_:)), theme: theme)
             return cell
         }
         guard let rule = rules[safe: row] else { return nil }

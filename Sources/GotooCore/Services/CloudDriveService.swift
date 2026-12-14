@@ -385,7 +385,8 @@ public final class CloudDriveService {
     }
 
     private static func sanitizeDownloadFilename(_ raw: String) -> String {
-        let cleaned = raw
+        let cleaned =
+            raw
             .replacingOccurrences(of: "\0", with: "")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")

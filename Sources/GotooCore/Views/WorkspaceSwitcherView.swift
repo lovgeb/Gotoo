@@ -210,12 +210,13 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
         let activeOption: NSTrackingArea.Options = tracksHoverWhenInactive ? .activeAlways : .activeInKeyWindow
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, activeOption, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, activeOption, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -875,9 +876,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             return true
         }
         guard let hostWin = anchor.window,
-              hostWin.isVisible,
-              !hostWin.isMiniaturized,
-              hostWin.alphaValue > 0.05 else {
+            hostWin.isVisible,
+            !hostWin.isMiniaturized,
+            hostWin.alphaValue > 0.05
+        else {
             return false
         }
         let topWinNum = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
@@ -904,7 +906,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             let panelFrame = panel.frame
             let mousePt = NSEvent.mouseLocation
             if panelFrame.insetBy(dx: -2, dy: -2).contains(mousePt)
-                || anchorScreen.insetBy(dx: -2, dy: -2).contains(mousePt) {
+                || anchorScreen.insetBy(dx: -2, dy: -2).contains(mousePt)
+            {
                 scheduleHoverCloseIfNeeded()
                 return
             }
@@ -932,8 +935,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                     return event
                 }
                 if let anchor = self.anchorView,
-                   event.window === anchor.window,
-                   anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil)) {
+                    event.window === anchor.window,
+                    anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+                {
                     return event
                 }
                 if !self.isContextMenuOpen {
@@ -1073,7 +1077,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 savePrimaryBtn.toolTip = "另存为新工作区 (⌘S)"
             }
             restoreBtn.isEnabled = summary.hasChanges
-            restoreBtn.toolTip = summary.hasChanges
+            restoreBtn.toolTip =
+                summary.hasChanges
                 ? "恢复「\(activeWS.name)」布局"
                 : "与已保存布局一致"
             statusBadgeLabel.stringValue = summary.shortDescription
@@ -1087,7 +1092,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             savePrimaryBtn.style = .accent
             savePrimaryBtn.toolTip = "保存当前布局 (⌘S)"
             restoreBtn.isEnabled = summary.hasChanges
-            restoreBtn.toolTip = summary.hasChanges
+            restoreBtn.toolTip =
+                summary.hasChanges
                 ? "恢复初始布局"
                 : "暂无变动"
             statusBadgeLabel.stringValue = summary.hasChanges ? summary.shortDescription : "未保存"
@@ -1150,7 +1156,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         if filteredWorkspaces.isEmpty {
             emptyLabel.isHidden = false
-            emptyLabel.stringValue = trimmed.isEmpty
+            emptyLabel.stringValue =
+                trimmed.isEmpty
                 ? "暂无工作区"
                 : "未找到「\(trimmed)」"
             return
@@ -1283,7 +1290,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     private func updateFooterHintsText() {
-        keyboardHintsLabel.stringValue = isFormVisible
+        keyboardHintsLabel.stringValue =
+            isFormVisible
             ? "↵ 保存工作区  ·  Esc 取消编辑"
             : (showFooterRow
                 ? "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 更新  ·  ⇧⌘S 另存"
@@ -1350,14 +1358,16 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         let listHeaderH: CGFloat = 18
         let rowH: CGFloat = 42
         let rowGap: CGFloat = 2
-        let contentListH: CGFloat = filteredWorkspaces.isEmpty
+        let contentListH: CGFloat =
+            filteredWorkspaces.isEmpty
             ? 38
             : CGFloat(filteredWorkspaces.count) * rowH + CGFloat(max(0, filteredWorkspaces.count - 1)) * rowGap
         let scrollH: CGFloat = min(210, max(38, contentListH))
         let footerH: CGFloat = showFooterRow ? 62 : 28
         let footerBlockH: CGFloat = 8 + footerH
 
-        let totalH = searchH
+        let totalH =
+            searchH
             + 12 + activeCardH
             + (isFormVisible ? (10 + formCardH) : 0)
             + 12 + listHeaderH
@@ -1654,12 +1664,13 @@ private final class WorkspacePopupSurfaceView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {

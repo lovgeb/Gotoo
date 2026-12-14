@@ -101,7 +101,7 @@ struct AppInstallerTests {
             let plist: [String: Any] = [
                 "CFBundleDisplayName": displayName,
                 "CFBundleName": displayName,
-                "CFBundleIdentifier": "com.example.\(displayName.lowercased())"
+                "CFBundleIdentifier": "com.example.\(displayName.lowercased())",
             ]
             let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             try data.write(to: contentsDir.appendingPathComponent("Info.plist"))
@@ -127,62 +127,62 @@ struct AppInstallerTests {
     @Test("parseAttachMountPoints parses hdiutil attach plist with EULA preamble and deduplicates mount points")
     func parseAttachMountPointsFromPlist() {
         let rawOutput = """
-        SOFTWARE LICENSE AGREEMENT
-        By opening this image you agree to the terms.
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>system-entities</key>
-            <array>
-                <dict>
-                    <key>content-hint</key>
-                    <string>GUID_partition_scheme</string>
-                    <key>dev-entry</key>
-                    <string>/dev/disk7</string>
-                    <key>potentially-mountable</key>
-                    <false/>
-                </dict>
-                <dict>
-                    <key>content-hint</key>
-                    <string>Apple_APFS</string>
-                    <key>dev-entry</key>
-                    <string>/dev/disk7s1</string>
-                    <key>mount-point</key>
-                    <string>/Volumes/Example Installer</string>
-                    <key>potentially-mountable</key>
-                    <true/>
-                </dict>
-                <dict>
-                    <key>content-hint</key>
-                    <string>Apple_HFS</string>
-                    <key>dev-entry</key>
-                    <string>/dev/disk7s2</string>
-                    <key>mount-point</key>
-                    <string>/Volumes/Example Installer</string>
-                    <key>potentially-mountable</key>
-                    <true/>
-                </dict>
-                <dict>
-                    <key>content-hint</key>
-                    <string>Apple_HFS</string>
-                    <key>dev-entry</key>
-                    <string>/dev/disk7s3</string>
-                    <key>mount-point</key>
-                    <string>/</string>
-                </dict>
-                <dict>
-                    <key>content-hint</key>
-                    <string>Apple_HFS</string>
-                    <key>dev-entry</key>
-                    <string>/dev/disk7s4</string>
-                    <key>mount-point</key>
-                    <string>/Volumes/Example Extras</string>
-                </dict>
-            </array>
-        </dict>
-        </plist>
-        """
+            SOFTWARE LICENSE AGREEMENT
+            By opening this image you agree to the terms.
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>system-entities</key>
+                <array>
+                    <dict>
+                        <key>content-hint</key>
+                        <string>GUID_partition_scheme</string>
+                        <key>dev-entry</key>
+                        <string>/dev/disk7</string>
+                        <key>potentially-mountable</key>
+                        <false/>
+                    </dict>
+                    <dict>
+                        <key>content-hint</key>
+                        <string>Apple_APFS</string>
+                        <key>dev-entry</key>
+                        <string>/dev/disk7s1</string>
+                        <key>mount-point</key>
+                        <string>/Volumes/Example Installer</string>
+                        <key>potentially-mountable</key>
+                        <true/>
+                    </dict>
+                    <dict>
+                        <key>content-hint</key>
+                        <string>Apple_HFS</string>
+                        <key>dev-entry</key>
+                        <string>/dev/disk7s2</string>
+                        <key>mount-point</key>
+                        <string>/Volumes/Example Installer</string>
+                        <key>potentially-mountable</key>
+                        <true/>
+                    </dict>
+                    <dict>
+                        <key>content-hint</key>
+                        <string>Apple_HFS</string>
+                        <key>dev-entry</key>
+                        <string>/dev/disk7s3</string>
+                        <key>mount-point</key>
+                        <string>/</string>
+                    </dict>
+                    <dict>
+                        <key>content-hint</key>
+                        <string>Apple_HFS</string>
+                        <key>dev-entry</key>
+                        <string>/dev/disk7s4</string>
+                        <key>mount-point</key>
+                        <string>/Volumes/Example Extras</string>
+                    </dict>
+                </array>
+            </dict>
+            </plist>
+            """
 
         let mountPoints = AppInstallerService.parseAttachMountPoints(from: Data(rawOutput.utf8))
         #expect(mountPoints.map(\.path) == ["/Volumes/Example Installer", "/Volumes/Example Extras"])
@@ -280,7 +280,8 @@ struct AppInstallerTests {
         #expect(backend.attachedDMGs == [dmgURL.standardizedFileURL])
         #expect(backend.detachedMountPoints == [fakeMount])
 
-        let installedMarker = fakeAppsDest
+        let installedMarker =
+            fakeAppsDest
             .appendingPathComponent("Nova.app/Contents/Resources/version.txt")
         let markerContent = try String(contentsOf: installedMarker, encoding: .utf8)
         #expect(markerContent == "nova-2.0")
@@ -473,7 +474,7 @@ struct AppInstallerTests {
         let failedResult = await service.installPackage(at: brokenAppV3, destinationDirectory: fakeAppsDest)
         #expect(!failedResult.succeeded)
         #expect(failedResult.errorMessage?.contains("No space left on device") == true)
-        #expect(backend.trashedURLs.count == 1) // 失败时不得将旧版移入废纸篓
+        #expect(backend.trashedURLs.count == 1)  // 失败时不得将旧版移入废纸篓
 
         // 验证 v2 完好恢复，半成品已清除
         #expect(try String(contentsOf: versionFile, encoding: .utf8) == "v2-updated")

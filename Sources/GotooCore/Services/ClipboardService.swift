@@ -65,7 +65,8 @@ public final class ClipboardService {
             return items
         }
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty {
+            !urls.isEmpty
+        {
             return urls
         }
         return lastWrittenChangeCount >= 0 && pb.changeCount != lastWrittenChangeCount ? [] : items

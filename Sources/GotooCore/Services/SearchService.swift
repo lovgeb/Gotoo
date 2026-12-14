@@ -45,22 +45,22 @@ public struct SearchQuery: Sendable {
     private let compiledRegexes: [String: NSRegularExpression]
 
     private static let imageExtensions: Set<String> = [
-        "jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns"
+        "jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg", "icns",
     ]
     private static let archiveExtensions: Set<String> = [
-        "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar"
+        "zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar",
     ]
     private static let videoExtensions: Set<String> = [
-        "mov", "mp4", "m4v", "avi", "mkv", "webm"
+        "mov", "mp4", "m4v", "avi", "mkv", "webm",
     ]
     private static let audioExtensions: Set<String> = [
-        "mp3", "m4a", "aac", "wav", "flac", "ogg", "aiff"
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "aiff",
     ]
     private static let documentExtensions: Set<String> = [
-        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "txt", "md", "csv"
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "rtf", "txt", "md", "csv",
     ]
     private static let codeExtensions: Set<String> = [
-        "swift", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "xml", "html", "css", "c", "cpp", "h", "hpp", "rs", "go", "java", "kt", "sh", "zsh"
+        "swift", "py", "js", "ts", "tsx", "jsx", "json", "yaml", "yml", "xml", "html", "css", "c", "cpp", "h", "hpp", "rs", "go", "java", "kt", "sh", "zsh",
     ]
 
     /// Lightweight candidate built from a URL and minimal prefetched `URLResourceValues`.
@@ -75,7 +75,8 @@ public struct SearchQuery: Sendable {
 
         init(url: URL, resourceValues: URLResourceValues?) {
             let resolvedName = url.lastPathComponent
-            let resolvedExt = url.pathExtension.isEmpty
+            let resolvedExt =
+                url.pathExtension.isEmpty
                 ? (resolvedName as NSString).pathExtension.lowercased()
                 : url.pathExtension.lowercased()
             self.url = url
@@ -126,7 +127,8 @@ public struct SearchQuery: Sendable {
         for group in parsed {
             for term in group {
                 if case .regex(let pattern, _) = term, regexMap[pattern] == nil,
-                   let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                    let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+                {
                     regexMap[pattern] = re
                 }
             }
@@ -214,7 +216,8 @@ public struct SearchQuery: Sendable {
     private func matchesTerm(_ term: Term, entry: FileEntry, now: Date) -> Bool {
         switch term {
         case .text(let needle, let neg):
-            let hit = entry.name.localizedCaseInsensitiveContains(needle)
+            let hit =
+                entry.name.localizedCaseInsensitiveContains(needle)
                 || entry.localizedKind.localizedCaseInsensitiveContains(needle)
             return neg ? !hit : hit
 
@@ -258,7 +261,8 @@ public struct SearchQuery: Sendable {
     private func matchesTerm(_ term: Term, candidate: Candidate, now: Date) -> Bool {
         switch term {
         case .text(let needle, let neg):
-            let hit = candidate.name.localizedCaseInsensitiveContains(needle)
+            let hit =
+                candidate.name.localizedCaseInsensitiveContains(needle)
                 || candidate.localizedKind.localizedCaseInsensitiveContains(needle)
             return neg ? !hit : hit
 
@@ -275,7 +279,8 @@ public struct SearchQuery: Sendable {
             return neg ? !hit : hit
 
         case .kind(let kind, let neg):
-            let hit = matchesKind(kind, isDirectory: candidate.isDirectory, fileExtension: candidate.fileExtension, isImage: candidate.isImage, isArchive: candidate.isArchive)
+            let hit = matchesKind(
+                kind, isDirectory: candidate.isDirectory, fileExtension: candidate.fileExtension, isImage: candidate.isImage, isArchive: candidate.isArchive)
             return neg ? !hit : hit
 
         case .size(let op, let threshold, let neg):
@@ -549,11 +554,13 @@ public enum SearchService {
         func walk(_ dir: URL, depth: Int) {
             if isCancelled() || results.count >= limit { return }
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            guard let children = try? fm.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: prefetchKeys,
-                options: options
-            ) else { return }
+            guard
+                let children = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: prefetchKeys,
+                    options: options
+                )
+            else { return }
 
             var subdirs: [URL] = []
             for item in children {
@@ -681,7 +688,8 @@ public final class SpotlightSearchSession {
                 paths.reserveCapacity(count)
                 for idx in 0..<count {
                     if let item = active.result(at: idx) as? NSMetadataItem,
-                       let path = item.value(forAttribute: kMDItemPath as String) as? String {
+                        let path = item.value(forAttribute: kMDItemPath as String) as? String
+                    {
                         paths.append(path)
                     }
                 }

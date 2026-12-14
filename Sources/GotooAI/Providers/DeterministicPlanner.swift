@@ -25,12 +25,13 @@ public struct DeterministicPlanner: AIPlanningProvider {
             let path = dirURL.standardizedFileURL.path
             guard !createdDirs.contains(path), !FileManager.default.fileExists(atPath: path) else { return }
             createdDirs.insert(path)
-            ops.append(AIFileOperation(
-                kind: .createDirectory,
-                destinationURL: dirURL,
-                rationale: rationale,
-                confidence: 0.96
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: .createDirectory,
+                    destinationURL: dirURL,
+                    rationale: rationale,
+                    confidence: 0.96
+                ))
         }
 
         let isArchiveOldIntent = containsAny(lower, ["旧", "长期未用", "未修改", "草稿", "old", "archive", "stale", "过期"])
@@ -45,13 +46,14 @@ public struct DeterministicPlanner: AIPlanningProvider {
             for f in candidates where f.modifiedAt < cutoff {
                 ensureDir(archiveDir, rationale: "新建长期文件归档目录")
                 let src = URL(fileURLWithPath: f.path)
-                ops.append(AIFileOperation(
-                    kind: .move,
-                    sourceURL: src,
-                    destinationURL: archiveDir.appendingPathComponent(f.name),
-                    rationale: "超过 \(days) 天未修改，移入 _Archive",
-                    confidence: 0.89
-                ))
+                ops.append(
+                    AIFileOperation(
+                        kind: .move,
+                        sourceURL: src,
+                        destinationURL: archiveDir.appendingPathComponent(f.name),
+                        rationale: "超过 \(days) 天未修改，移入 _Archive",
+                        confidence: 0.89
+                    ))
             }
         } else if isFinanceIntent {
             let financeKeys = ["invoice", "receipt", "bill", "tax", "quote", "contract", "发票", "收据", "账单", "报销", "合同", "报价"]
@@ -62,7 +64,8 @@ public struct DeterministicPlanner: AIPlanningProvider {
             var usedNamesPerDir: [String: Set<String>] = [:]
             for f in matching {
                 let meta = extractSemanticTokens(file: f)
-                let targetDir = baseDir
+                let targetDir =
+                    baseDir
                     .appendingPathComponent("Finance", isDirectory: true)
                     .appendingPathComponent(meta.year, isDirectory: true)
                 ensureDir(targetDir, rationale: "按财务年份创建目录 \(meta.year)")
@@ -92,13 +95,14 @@ public struct DeterministicPlanner: AIPlanningProvider {
                     }
                 }
                 usedNamesPerDir[dirKey] = used
-                ops.append(AIFileOperation(
-                    kind: .move,
-                    sourceURL: src,
-                    destinationURL: targetDir.appendingPathComponent(finalName),
-                    rationale: "识别到 \(meta.year) 财务/发票特征（\(meta.vendor)）",
-                    confidence: 0.91
-                ))
+                ops.append(
+                    AIFileOperation(
+                        kind: .move,
+                        sourceURL: src,
+                        destinationURL: targetDir.appendingPathComponent(finalName),
+                        rationale: "识别到 \(meta.year) 财务/发票特征（\(meta.vendor)）",
+                        confidence: 0.91
+                    ))
             }
         } else if isDateIntent {
             var gregorian = Calendar(identifier: .gregorian)
@@ -111,25 +115,27 @@ public struct DeterministicPlanner: AIPlanningProvider {
                 let subDir = rel.split(separator: "/").reduce(baseDir) { $0.appendingPathComponent(String($1), isDirectory: true) }
                 ensureDir(subDir, rationale: "按年月目录分组 \(rel)")
                 let src = URL(fileURLWithPath: f.path)
-                ops.append(AIFileOperation(
-                    kind: .move,
-                    sourceURL: src,
-                    destinationURL: subDir.appendingPathComponent(f.name),
-                    rationale: "按修改日期归入 \(rel)",
-                    confidence: 0.93
-                ))
+                ops.append(
+                    AIFileOperation(
+                        kind: .move,
+                        sourceURL: src,
+                        destinationURL: subDir.appendingPathComponent(f.name),
+                        rationale: "按修改日期归入 \(rel)",
+                        confidence: 0.93
+                    ))
             }
         } else if isRenameIntent {
             let suggestions = try await suggestSemanticRenames(files: candidates, pattern: "{date}_{kind}_{topic}")
             for s in suggestions where s.sourceURL.lastPathComponent != s.suggestedName {
                 let dst = s.sourceURL.deletingLastPathComponent().appendingPathComponent(s.suggestedName)
-                ops.append(AIFileOperation(
-                    kind: .rename,
-                    sourceURL: s.sourceURL,
-                    destinationURL: dst,
-                    rationale: s.rationale,
-                    confidence: s.confidence
-                ))
+                ops.append(
+                    AIFileOperation(
+                        kind: .rename,
+                        sourceURL: s.sourceURL,
+                        destinationURL: dst,
+                        rationale: s.rationale,
+                        confidence: s.confidence
+                    ))
             }
         } else {
             // 默认多模态语义分类整理
@@ -138,17 +144,19 @@ public struct DeterministicPlanner: AIPlanningProvider {
                 let targetDir = baseDir.appendingPathComponent(folder, isDirectory: true)
                 ensureDir(targetDir, rationale: "创建语义分类目录 \(folder)")
                 let src = URL(fileURLWithPath: f.path)
-                ops.append(AIFileOperation(
-                    kind: .move,
-                    sourceURL: src,
-                    destinationURL: targetDir.appendingPathComponent(f.name),
-                    rationale: "归类至「\(folder)」",
-                    confidence: 0.87
-                ))
+                ops.append(
+                    AIFileOperation(
+                        kind: .move,
+                        sourceURL: src,
+                        destinationURL: targetDir.appendingPathComponent(f.name),
+                        rationale: "归类至「\(folder)」",
+                        confidence: 0.87
+                    ))
             }
         }
 
-        let title = request.intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let title =
+            request.intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "智能目录整理"
             : String(request.intent.prefix(40))
 
@@ -163,7 +171,8 @@ public struct DeterministicPlanner: AIPlanningProvider {
     }
 
     public func suggestSemanticRenames(files: [FileContextSummary], pattern: String) async throws -> [AIRenameSuggestion] {
-        let effectivePattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let effectivePattern =
+            pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "{date}_{kind}_{topic}"
             : pattern
 
@@ -172,7 +181,8 @@ public struct DeterministicPlanner: AIPlanningProvider {
             let ext = url.pathExtension
             let meta = extractSemanticTokens(file: f)
 
-            var out = effectivePattern
+            var out =
+                effectivePattern
                 .replacingOccurrences(of: "{date}", with: meta.date)
                 .replacingOccurrences(of: "{YYYY}", with: meta.year)
                 .replacingOccurrences(of: "{MM}", with: meta.month)
@@ -235,7 +245,8 @@ public struct DeterministicPlanner: AIPlanningProvider {
         }
 
         let rawStem = (f.name as NSString).deletingPathExtension
-        let cleanedTopic = rawStem
+        let cleanedTopic =
+            rawStem
             .replacingOccurrences(of: "IMG_", with: "")
             .replacingOccurrences(of: "Screenshot ", with: "")
             .replacingOccurrences(of: "截屏", with: "")
@@ -268,12 +279,13 @@ public struct DeterministicPlanner: AIPlanningProvider {
 
     private func extractDateString(from text: String) -> String? {
         if let re = Self.dateRegex,
-           let match = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
-           let rY = Range(match.range(at: 1), in: text),
-           let rM = Range(match.range(at: 2), in: text),
-           let rD = Range(match.range(at: 3), in: text),
-           let mInt = Int(text[rM]), let dInt = Int(text[rD]),
-           (1...12).contains(mInt), (1...31).contains(dInt) {
+            let match = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
+            let rY = Range(match.range(at: 1), in: text),
+            let rM = Range(match.range(at: 2), in: text),
+            let rD = Range(match.range(at: 3), in: text),
+            let mInt = Int(text[rM]), let dInt = Int(text[rD]),
+            (1...12).contains(mInt), (1...31).contains(dInt)
+        {
             return String(format: "%@-%02d-%02d", String(text[rY]), mInt, dInt)
         }
         return nil
@@ -288,8 +300,9 @@ public struct DeterministicPlanner: AIPlanningProvider {
 
     private func extractDayThreshold(from text: String) -> Int? {
         if let re = Self.dayThresholdRegex,
-           let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
-           let r = Range(m.range(at: 1), in: text) {
+            let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
+            let r = Range(m.range(at: 1), in: text)
+        {
             return Int(text[r])
         }
         if text.contains("三个月") || text.contains("3个月") { return 90 }

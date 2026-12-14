@@ -70,10 +70,11 @@ public enum ImageToolsService {
     /// 快速读取图片像素宽高与色彩模型（仅解析文件头，自动处理 EXIF 方向 5–8 宽高对调）。
     public static func metadata(for url: URL) -> ImageMetadata? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let rawW = props[kCGImagePropertyPixelWidth] as? Int,
-              let rawH = props[kCGImagePropertyPixelHeight] as? Int,
-              rawW > 0, rawH > 0 else {
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+            let rawW = props[kCGImagePropertyPixelWidth] as? Int,
+            let rawH = props[kCGImagePropertyPixelHeight] as? Int,
+            rawW > 0, rawH > 0
+        else {
             return nil
         }
         let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
@@ -143,8 +144,8 @@ public enum ImageToolsService {
             }
 
             guard dstW > 0, dstH > 0,
-                  let colorSpace = cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
-                  let ctx = CGContext(
+                let colorSpace = cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+                let ctx = CGContext(
                     data: nil,
                     width: dstW,
                     height: dstH,
@@ -152,15 +153,17 @@ public enum ImageToolsService {
                     bytesPerRow: 0,
                     space: colorSpace,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) ?? CGContext(
-                    data: nil,
-                    width: dstW,
-                    height: dstH,
-                    bitsPerComponent: 8,
-                    bytesPerRow: 0,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) else {
+                )
+                    ?? CGContext(
+                        data: nil,
+                        width: dstW,
+                        height: dstH,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    )
+            else {
                 return .failure(FileOpError(message: "无法创建图像渲染上下文"))
             }
 
@@ -228,12 +231,13 @@ public enum ImageToolsService {
         }
         let orient = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
         if orient != 1,
-           let rawW = props?[kCGImagePropertyPixelWidth] as? Int,
-           let rawH = props?[kCGImagePropertyPixelHeight] as? Int {
+            let rawW = props?[kCGImagePropertyPixelWidth] as? Int,
+            let rawH = props?[kCGImagePropertyPixelHeight] as? Int
+        {
             let thumbOpts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: max(rawW, rawH, 1)
+                kCGImageSourceThumbnailMaxPixelSize: max(rawW, rawH, 1),
             ]
             if let transformed = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
                 return transformed
@@ -261,10 +265,13 @@ public enum ImageToolsService {
         let clampedQ = max(0.05, min(1.0, quality))
         var props: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: clampedQ,
-            kCGImagePropertyOrientation: 1
+            kCGImagePropertyOrientation: 1,
         ]
         if let preservedProps {
-            for key in [kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight] {
+            for key in [
+                kCGImagePropertyExifDictionary, kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyDPIWidth,
+                kCGImagePropertyDPIHeight,
+            ] {
                 if let val = preservedProps[key] {
                     props[key] = val
                 }

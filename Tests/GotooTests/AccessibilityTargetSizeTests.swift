@@ -286,8 +286,10 @@ struct AccessibilityTargetSizeTests {
         let fileURL = dir.appendingPathComponent("sample.txt")
         try Data("hello".utf8).write(to: fileURL)
 
-        let itemA = DuplicateGroup.Item(url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 1.0, isRecommendedKeeper: true, selectedForTrash: false)
-        let itemB = DuplicateGroup.Item(url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 0.98, isRecommendedKeeper: false, selectedForTrash: true)
+        let itemA = DuplicateGroup.Item(
+            url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 1.0, isRecommendedKeeper: true, selectedForTrash: false)
+        let itemB = DuplicateGroup.Item(
+            url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 0.98, isRecommendedKeeper: false, selectedForTrash: true)
         let group = DuplicateGroup(kind: .exactByte, title: "重复文件", items: [itemA, itemB])
         let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [group])
         dedupeWC.window?.contentView?.layoutSubtreeIfNeeded()

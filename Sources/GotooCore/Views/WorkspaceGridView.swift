@@ -136,34 +136,86 @@ public final class PaneView: GotooFocusableView {
         inactiveOverlay.ignoresHitTest = true
         inactiveOverlay.setAccessibilityElement(false)
 
-        header.onBack = { [weak self] in guard let self else { return }; self.onBack?(self.paneID) }
-        header.onForward = { [weak self] in guard let self else { return }; self.onForward?(self.paneID) }
-        header.onUp = { [weak self] in guard let self else { return }; self.onUp?(self.paneID) }
-        header.onCopyOther = { [weak self] in guard let self else { return }; self.onCopyToOtherPane?(self.paneID) }
-        header.onMoveOther = { [weak self] in guard let self else { return }; self.onMoveToOtherPane?(self.paneID) }
-        header.onToggleMaximize = { [weak self] in guard let self else { return }; self.onToggleMaximize?(self.paneID) }
-        header.onRequestSplitLayoutMenu = { [weak self] in guard let self else { return nil }; return self.onRequestSplitLayoutMenu?(self.paneID) }
-        header.onNavigate = { [weak self] url in guard let self else { return }; self.onNavigate?(self.paneID, url) }
-        header.onActivatePane = { [weak self] in guard let self else { return }; self.onActivated?(self.paneID) }
+        header.onBack = { [weak self] in
+            guard let self else { return }; self.onBack?(self.paneID)
+        }
+        header.onForward = { [weak self] in
+            guard let self else { return }; self.onForward?(self.paneID)
+        }
+        header.onUp = { [weak self] in
+            guard let self else { return }; self.onUp?(self.paneID)
+        }
+        header.onCopyOther = { [weak self] in
+            guard let self else { return }; self.onCopyToOtherPane?(self.paneID)
+        }
+        header.onMoveOther = { [weak self] in
+            guard let self else { return }; self.onMoveToOtherPane?(self.paneID)
+        }
+        header.onToggleMaximize = { [weak self] in
+            guard let self else { return }; self.onToggleMaximize?(self.paneID)
+        }
+        header.onRequestSplitLayoutMenu = { [weak self] in
+            guard let self else { return nil }; return self.onRequestSplitLayoutMenu?(self.paneID)
+        }
+        header.onNavigate = { [weak self] url in
+            guard let self else { return }; self.onNavigate?(self.paneID, url)
+        }
+        header.onActivatePane = { [weak self] in
+            guard let self else { return }; self.onActivated?(self.paneID)
+        }
         header.onPathEditingEnded = { [weak self] in self?.browserView.focusContentView() }
 
-        browserView.onOpen = { [weak self] e in guard let self else { return }; self.onOpenEntry?(self.paneID, e) }
-        browserView.onOpenSelectedEntries = { [weak self] ents in guard let self else { return }; self.onOpenSelectedEntries?(self.paneID, ents) }
-        browserView.onSelectionChanged = { [weak self] sel in guard let self else { return }; self.onSelectionChanged?(self.paneID, sel) }
-        browserView.onSortChanged = { [weak self] k in guard let self else { return }; self.onSortChanged?(self.paneID, k) }
-        browserView.onInlineRename = { [weak self] e, n in guard let self else { return }; self.onInlineRename?(self.paneID, e, n) }
-        browserView.onInlineRenameInColumn = { [weak self] e, n, depth in guard let self else { return }; self.onInlineRenameInColumn?(self.paneID, e, n, depth) }
-        browserView.onRenameRequested = { [weak self] in guard let self else { return }; self.onRenameRequested?(self.paneID) }
-        browserView.onRequestBatchRename = { [weak self] in guard let self else { return }; self.onRequestBatchRename?(self.paneID) }
-        browserView.onCancelOrClearSelection = { [weak self] in guard let self else { return }; self.onCancelOrClearSelection?(self.paneID) }
-        browserView.onQuickLook = { [weak self] in guard let self else { return }; self.onQuickLook?(self.paneID) }
-        browserView.onGoUp = { [weak self] in guard let self else { return }; self.onUp?(self.paneID) }
-        browserView.onDeleteRequested = { [weak self] in guard let self else { return }; self.onDeleteRequested?(self.paneID) }
-        browserView.onDropURLs = { [weak self] u, d, c in guard let self else { return }; self.onDropURLs?(self.paneID, u, d, c) }
-        browserView.onContextMenuRequested = { [weak self] t in guard let self else { return NSMenu() }; return self.onContextMenuRequested?(self.paneID, t) ?? NSMenu() }
-        browserView.onFocused = { [weak self] in guard let self else { return }; self.onActivated?(self.paneID) }
-        browserView.onOrganizeFolder = { [weak self] in guard let self else { return }; self.onOrganizeFolder?(self.paneID) }
-        browserView.onDedupeFolder = { [weak self] in guard let self else { return }; self.onDedupeFolder?(self.paneID) }
+        browserView.onOpen = { [weak self] e in
+            guard let self else { return }; self.onOpenEntry?(self.paneID, e)
+        }
+        browserView.onOpenSelectedEntries = { [weak self] ents in
+            guard let self else { return }; self.onOpenSelectedEntries?(self.paneID, ents)
+        }
+        browserView.onSelectionChanged = { [weak self] sel in
+            guard let self else { return }; self.onSelectionChanged?(self.paneID, sel)
+        }
+        browserView.onSortChanged = { [weak self] k in
+            guard let self else { return }; self.onSortChanged?(self.paneID, k)
+        }
+        browserView.onInlineRename = { [weak self] e, n in
+            guard let self else { return }; self.onInlineRename?(self.paneID, e, n)
+        }
+        browserView.onInlineRenameInColumn = { [weak self] e, n, depth in
+            guard let self else { return }; self.onInlineRenameInColumn?(self.paneID, e, n, depth)
+        }
+        browserView.onRenameRequested = { [weak self] in
+            guard let self else { return }; self.onRenameRequested?(self.paneID)
+        }
+        browserView.onRequestBatchRename = { [weak self] in
+            guard let self else { return }; self.onRequestBatchRename?(self.paneID)
+        }
+        browserView.onCancelOrClearSelection = { [weak self] in
+            guard let self else { return }; self.onCancelOrClearSelection?(self.paneID)
+        }
+        browserView.onQuickLook = { [weak self] in
+            guard let self else { return }; self.onQuickLook?(self.paneID)
+        }
+        browserView.onGoUp = { [weak self] in
+            guard let self else { return }; self.onUp?(self.paneID)
+        }
+        browserView.onDeleteRequested = { [weak self] in
+            guard let self else { return }; self.onDeleteRequested?(self.paneID)
+        }
+        browserView.onDropURLs = { [weak self] u, d, c in
+            guard let self else { return }; self.onDropURLs?(self.paneID, u, d, c)
+        }
+        browserView.onContextMenuRequested = { [weak self] t in
+            guard let self else { return NSMenu() }; return self.onContextMenuRequested?(self.paneID, t) ?? NSMenu()
+        }
+        browserView.onFocused = { [weak self] in
+            guard let self else { return }; self.onActivated?(self.paneID)
+        }
+        browserView.onOrganizeFolder = { [weak self] in
+            guard let self else { return }; self.onOrganizeFolder?(self.paneID)
+        }
+        browserView.onDedupeFolder = { [weak self] in
+            guard let self else { return }; self.onDedupeFolder?(self.paneID)
+        }
         browserView.onStashEntries = { [weak self] ents in self?.onStashEntries?(ents) }
         browserView.onMaterializeCluster = { [weak self] cl, dir in
             guard let self else { return }
@@ -265,7 +317,8 @@ public final class PaneView: GotooFocusableView {
         } else {
             locationSymbol = "folder"
             displayPath = nil
-            editablePath = pane.currentURL.isFileURL
+            editablePath =
+                pane.currentURL.isFileURL
                 ? pane.currentURL.standardizedFileURL.path
                 : pane.currentURL.absoluteString
         }
@@ -465,7 +518,8 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     private let fwdBtn = IconToolButton(symbol: "chevron.right", tooltip: "窗格前进 (⌘])")
     private let upBtn = IconToolButton(symbol: "arrow.up", tooltip: "上一级 (⌘↑)")
     private let locationIconView = GotooCenteredSymbolView(symbol: "folder", pointSize: 11.5, weight: .medium, accessibilityLabel: "当前路径")
-    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.typography(for: .standard).controlFont, lineBreakMode: .byTruncatingMiddle)
+    private let pathLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "", font: DesignTokens.typography(for: .standard).controlFont, lineBreakMode: .byTruncatingMiddle)
     private let pathEditor = NSTextField(frame: .zero)
     private let shortcutHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.typography(for: .standard).microFont, alignment: .right)
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
@@ -538,7 +592,9 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         syncBadge.font = DesignTokens.fontMicro(10)
         syncBadge.isHidden = true
 
-        for v: NSView in [backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, syncBadge, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn] {
+        for v: NSView in [
+            backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, syncBadge, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn,
+        ] {
             addSubview(v)
         }
         refreshShortcutTooltips()
@@ -847,12 +903,13 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func resetCursorRects() {
@@ -926,8 +983,9 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         isDropHighlighted = false
         needsDisplay = true
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              urls.count == 1,
-              let dir = urls.first else {
+            urls.count == 1,
+            let dir = urls.first
+        else {
             return false
         }
         var isDir: ObjCBool = false
@@ -940,8 +998,9 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
 
     private func validateFolderDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              urls.count == 1,
-              let first = urls.first else {
+            urls.count == 1,
+            let first = urls.first
+        else {
             isDropHighlighted = false
             needsDisplay = true
             return []
@@ -1060,7 +1119,8 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         shortcutHintLabel.textColor = theme.inkTertiary
         syncBadge.textColor = theme.accent
 
-        let baseAccent = locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
+        let baseAccent =
+            locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
             ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
 
         if isExternalOrRemoteLocation {

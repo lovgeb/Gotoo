@@ -32,7 +32,7 @@ struct GotooAITests {
                 .text("/tmp/invoice_acme.pdf"), .int(1001), .text("/tmp"),
                 .text("invoice_acme.pdf"), .text("pdf"), .int(4096),
                 .double(Date().timeIntervalSince1970), .null, .text("pdf"),
-                .text("Acme Corp Total $420"), .text("Acme 发票"), .double(Date().timeIntervalSince1970)
+                .text("Acme Corp Total $420"), .text("Acme 发票"), .double(Date().timeIntervalSince1970),
             ]
         )
         try db.execute(
@@ -82,7 +82,7 @@ struct GotooAITests {
             summary: "校验敏感过滤与冲突检测",
             operations: [
                 AIFileOperation(kind: .move, sourceURL: envFile, destinationURL: dir.appendingPathComponent("Archive/.env.production"), rationale: "应被拦截"),
-                AIFileOperation(kind: .move, sourceURL: normalA, destinationURL: existingConflict, rationale: "冲突目标")
+                AIFileOperation(kind: .move, sourceURL: normalA, destinationURL: existingConflict, rationale: "冲突目标"),
             ]
         )
         let validated = PrivacyGuard.validatePlan(plan, settings: settings)
@@ -113,7 +113,7 @@ struct GotooAITests {
                 title: "归档发票",
                 ops: [
                     TransactionOpRecord(txID: UUID(), seq: 0, kind: .createDirectory, srcPath: nil, dstPath: archiveDir.path),
-                    TransactionOpRecord(txID: UUID(), seq: 1, kind: .rename, srcPath: srcFile.path, dstPath: movedFile.path)
+                    TransactionOpRecord(txID: UUID(), seq: 1, kind: .rename, srcPath: srcFile.path, dstPath: movedFile.path),
                 ]
             )
             txID = rec.id
@@ -143,11 +143,13 @@ struct GotooAITests {
     private func renderTextPNG(text: String, to url: URL, backgroundColor: CGColor) throws {
         let w = 640
         let h = 240
-        guard let ctx = CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
+        guard
+            let ctx = CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else {
             throw NSError(domain: "Test", code: 1)
         }
         ctx.setFillColor(backgroundColor)
@@ -156,7 +158,7 @@ struct GotooAITests {
         let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 44, nil)
         let attrs: [CFString: Any] = [
             kCTFontAttributeName: font,
-            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
+            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0),
         ]
         let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
         let line = CTLineCreateWithAttributedString(attrStr)
@@ -164,7 +166,8 @@ struct GotooAITests {
         CTLineDraw(line, ctx)
 
         guard let img = ctx.makeImage(),
-              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else {
             throw NSError(domain: "Test", code: 2)
         }
         CGImageDestinationAddImage(dest, img, nil)
@@ -215,8 +218,9 @@ struct GotooAITests {
         #expect(extA.visualPrintData != nil && extB.visualPrintData != nil && extC.visualPrintData != nil)
 
         if let pa = extA.visualPrintData, let pb = extB.visualPrintData, let pc = extC.visualPrintData,
-           let distSame = ContentExtractor.visualDistance(printDataA: pa, printDataB: pb),
-           let distDiff = ContentExtractor.visualDistance(printDataA: pa, printDataB: pc) {
+            let distSame = ContentExtractor.visualDistance(printDataA: pa, printDataB: pb),
+            let distDiff = ContentExtractor.visualDistance(printDataA: pa, printDataB: pc)
+        {
             #expect(distSame < distDiff)
         } else {
             Issue.record("Missing FeaturePrint distance")
@@ -227,10 +231,12 @@ struct GotooAITests {
         let pdfData = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: 400, height: 200)
         if let consumer = CGDataConsumer(data: pdfData as CFMutableData),
-           let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil) {
+            let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil)
+        {
             pdfCtx.beginPDFPage(nil)
             let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
-            let str = CFAttributedStringCreate(kCFAllocatorDefault, "Gotoo Architecture Proposal 2026" as CFString, [kCTFontAttributeName: font] as CFDictionary)!
+            let str = CFAttributedStringCreate(
+                kCFAllocatorDefault, "Gotoo Architecture Proposal 2026" as CFString, [kCTFontAttributeName: font] as CFDictionary)!
             let line = CTLineCreateWithAttributedString(str)
             pdfCtx.textPosition = CGPoint(x: 24, y: 120)
             CTLineDraw(line, pdfCtx)
@@ -304,9 +310,14 @@ struct GotooAITests {
         try Data("swift".utf8).write(to: fCode)
 
         let files = [
-            FileContextSummary(path: fInv.path, name: fInv.lastPathComponent, isDirectory: false, kind: "pdf", sizeBytes: 100, modifiedAt: Date(), ocrSnippet: "Acme 发票 2026-08-19 金额 999"),
-            FileContextSummary(path: fOld.path, name: fOld.lastPathComponent, isDirectory: false, kind: "image", sizeBytes: 200, modifiedAt: Date().addingTimeInterval(-120 * 86400), ocrSnippet: nil),
-            FileContextSummary(path: fCode.path, name: fCode.lastPathComponent, isDirectory: false, kind: "code", sizeBytes: 80, modifiedAt: Date(), ocrSnippet: nil)
+            FileContextSummary(
+                path: fInv.path, name: fInv.lastPathComponent, isDirectory: false, kind: "pdf", sizeBytes: 100, modifiedAt: Date(),
+                ocrSnippet: "Acme 发票 2026-08-19 金额 999"),
+            FileContextSummary(
+                path: fOld.path, name: fOld.lastPathComponent, isDirectory: false, kind: "image", sizeBytes: 200,
+                modifiedAt: Date().addingTimeInterval(-120 * 86400), ocrSnippet: nil),
+            FileContextSummary(
+                path: fCode.path, name: fCode.lastPathComponent, isDirectory: false, kind: "code", sizeBytes: 80, modifiedAt: Date(), ocrSnippet: nil),
         ]
 
         let router = AIProviderRouter()
@@ -350,8 +361,8 @@ struct GotooAITests {
         #expect(!PrivacyGuard.canSendToCloud(urls: [secret], settings: hybridSettings))
 
         let jsonStr = """
-        {"summary":"整理到 Invoices","operations":[{"op_kind":"move","source_path":"\(dir.path)/a.pdf","destination_path":"\(dir.path)/Invoices/a.pdf","rationale":"发票归档","confidence":0.95}]}
-        """
+            {"summary":"整理到 Invoices","operations":[{"op_kind":"move","source_path":"\(dir.path)/a.pdf","destination_path":"\(dir.path)/Invoices/a.pdf","rationale":"发票归档","confidence":0.95}]}
+            """
         let decoded = try OpenAICompatibleProvider.decodePlanJSON(
             Data(jsonStr.utf8),
             origin: .intentOmnibar,
@@ -472,25 +483,28 @@ struct GotooAITests {
         #expect(toolsResp?.contains("gotoo_search_semantic") == true)
         #expect(toolsResp?.contains("gotoo_propose_file_plan") == true)
 
-        let ctxResp = await bridge.handleJSONLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gotoo_get_workspace_context","arguments":{}}}"#)
+        let ctxResp = await bridge.handleJSONLine(
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gotoo_get_workspace_context","arguments":{}}}"#)
         #expect(ctxResp?.contains("acme_invoice_april.txt") == true)
 
-        let searchResp = await bridge.handleJSONLine(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gotoo_search_semantic","arguments":{"query":"Acme"}}}"#)
+        let searchResp = await bridge.handleJSONLine(
+            #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"gotoo_search_semantic","arguments":{"query":"Acme"}}}"#)
         #expect(searchResp?.contains("acme_invoice_april.txt") == true)
 
         let proposeJSON = """
-        {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"归档发票","client_name":"TestAgent","operations":[{"kind":"move","source_path":"\(secret.path)","destination_path":"\(docsDir.path)/Finance/.env","rationale":"应被屏蔽"},{"kind":"move","source_path":"\(doc.path)","destination_path":"\(docsDir.path)/Finance/acme_invoice_april.txt","rationale":"归档 Acme 发票"}]}}}
-        """
+            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"归档发票","client_name":"TestAgent","operations":[{"kind":"move","source_path":"\(secret.path)","destination_path":"\(docsDir.path)/Finance/.env","rationale":"应被屏蔽"},{"kind":"move","source_path":"\(doc.path)","destination_path":"\(docsDir.path)/Finance/acme_invoice_april.txt","rationale":"归档 Acme 发票"}]}}}
+            """
         let propResp = await bridge.handleJSONLine(proposeJSON)
         #expect(propResp != nil)
         if let propResp,
-           let outerData = propResp.data(using: .utf8),
-           let outerObj = try JSONSerialization.jsonObject(with: outerData) as? [String: Any],
-           let resObj = outerObj["result"] as? [String: Any],
-           let content = resObj["content"] as? [[String: Any]],
-           let textStr = content.first?["text"] as? String,
-           let innerData = textStr.data(using: .utf8),
-           let innerObj = try JSONSerialization.jsonObject(with: innerData) as? [String: Any] {
+            let outerData = propResp.data(using: .utf8),
+            let outerObj = try JSONSerialization.jsonObject(with: outerData) as? [String: Any],
+            let resObj = outerObj["result"] as? [String: Any],
+            let content = resObj["content"] as? [[String: Any]],
+            let textStr = content.first?["text"] as? String,
+            let innerData = textStr.data(using: .utf8),
+            let innerObj = try JSONSerialization.jsonObject(with: innerData) as? [String: Any]
+        {
             #expect(innerObj["status"] as? String == "pending_human_approval")
             #expect(innerObj["accepted_operations"] as? Int == 1)
             #expect(innerObj["rejected_sensitive"] as? Int == 1)
@@ -573,16 +587,19 @@ struct GotooAITests {
         #expect(PrivacyGuard.isSensitive(url: linkInside))
 
         // Multi-component non-existent destination under symlink pointing into .ssh
-        let sshNestedDst = sshDirLink
+        let sshNestedDst =
+            sshDirLink
             .appendingPathComponent("newdir", isDirectory: true)
             .appendingPathComponent("keys.txt")
         #expect(PrivacyGuard.isSensitive(url: sshNestedDst))
 
         // Broken symlink and symlink loop fail closed
-        let brokenNestedDst = brokenLink
+        let brokenNestedDst =
+            brokenLink
             .appendingPathComponent("newdir", isDirectory: true)
             .appendingPathComponent("file.txt")
-        let loopNestedDst = loopLinkA
+        let loopNestedDst =
+            loopLinkA
             .appendingPathComponent("newdir", isDirectory: true)
             .appendingPathComponent("file.txt")
         #expect(PrivacyGuard.isSensitive(url: brokenLink))
@@ -591,7 +608,8 @@ struct GotooAITests {
         #expect(PrivacyGuard.isSensitive(url: loopNestedDst))
 
         // Legitimate internal workspace symlink with multi-component non-existent destination
-        let internalNestedDst = internalDirLink
+        let internalNestedDst =
+            internalDirLink
             .appendingPathComponent("newdir", isDirectory: true)
             .appendingPathComponent("ok.txt")
         #expect(!PrivacyGuard.isSensitive(url: internalNestedDst))
@@ -600,10 +618,12 @@ struct GotooAITests {
         try Data("ok".utf8).write(to: validFile)
         let badDest = outside.appendingPathComponent("moved.txt")
         let siblingPrefixDest = siblingRoot.appendingPathComponent("prefix_bypass.txt")
-        let escapeNestedDest = escapeDirLink
+        let escapeNestedDest =
+            escapeDirLink
             .appendingPathComponent("nonexistent_sub", isDirectory: true)
             .appendingPathComponent("canary.txt")
-        let ignoredNestedDest = ignoredDirLink
+        let ignoredNestedDest =
+            ignoredDirLink
             .appendingPathComponent("newdir", isDirectory: true)
             .appendingPathComponent("file.txt")
         let validDest = root.appendingPathComponent("Docs/note.txt")
@@ -621,7 +641,7 @@ struct GotooAITests {
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: brokenNestedDst, rationale: "断裂符号链接"),
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: loopNestedDst, rationale: "循环符号链接"),
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: validDest, rationale: "合法目标"),
-                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法工作区内符号链接")
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法工作区内符号链接"),
             ]
         )
         let checked = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoot: root)
@@ -636,7 +656,7 @@ struct GotooAITests {
             operations: [
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: sshNestedDst, rationale: "写入 .ssh"),
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: ignoredNestedDest, rationale: "命中目标父目录 .gotooignore"),
-                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法内部链接")
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法内部链接"),
             ]
         )
         let checkedNoRoot = PrivacyGuard.validatePlan(noRootPlan, settings: AISettings(), allowedRoot: nil)
@@ -663,7 +683,7 @@ struct GotooAITests {
             title: "partial test",
             ops: [
                 TransactionOpRecord(txID: UUID(), seq: 0, kind: .createDirectory, srcPath: nil, dstPath: createdDir.path),
-                TransactionOpRecord(txID: UUID(), seq: 1, kind: .move, srcPath: src.path, dstPath: dst.path)
+                TransactionOpRecord(txID: UUID(), seq: 1, kind: .move, srcPath: src.path, dstPath: dst.path),
             ]
         )
 
@@ -677,8 +697,10 @@ struct GotooAITests {
         #expect(FileManager.default.fileExists(atPath: src.path))
 
         // FolderBrief 比较应包含 topCategories
-        let a = FolderBrief(directoryURL: dir, summaryText: "s", totalCount: 1, recentCount: 1, visualDuplicateHintCount: 0, topCategories: [(label: "发票", count: 1)])
-        let b = FolderBrief(directoryURL: dir, summaryText: "s", totalCount: 1, recentCount: 1, visualDuplicateHintCount: 0, topCategories: [(label: "图片", count: 1)])
+        let a = FolderBrief(
+            directoryURL: dir, summaryText: "s", totalCount: 1, recentCount: 1, visualDuplicateHintCount: 0, topCategories: [(label: "发票", count: 1)])
+        let b = FolderBrief(
+            directoryURL: dir, summaryText: "s", totalCount: 1, recentCount: 1, visualDuplicateHintCount: 0, topCategories: [(label: "图片", count: 1)])
         #expect(a != b)
     }
 
@@ -703,11 +725,11 @@ struct GotooAITests {
     @Test("OpenAICompatibleProvider strips think tags and WatchRuleCompiler parses audio/video and age")
     func thinkTagStripAndRuleExtensions() throws {
         let wrapped = """
-        <think>
-        internal chain of thought {broken json}
-        </think>
-        {"summary":"按扩展名分类","operations":[{"op_kind":"rename","source_path":"/tmp/a.txt","destination_path":"/tmp/b.txt","rationale":"更清晰","confidence":0.9}]}
-        """
+            <think>
+            internal chain of thought {broken json}
+            </think>
+            {"summary":"按扩展名分类","operations":[{"op_kind":"rename","source_path":"/tmp/a.txt","destination_path":"/tmp/b.txt","rationale":"更清晰","confidence":0.9}]}
+            """
         let extracted = OpenAICompatibleProvider.extractJSONObjectData(from: wrapped)
         #expect(extracted != nil)
         let decoded = try OpenAICompatibleProvider.decodePlanJSON(
@@ -860,37 +882,43 @@ struct GotooAITests {
         #expect(cloudThrew)
 
         // 5. Redirect guard blocks cross-host / non-loopback redirects for local providers and HTTP downgrades for cloud
-        #expect(OpenAICompatibleProvider.isAllowedRedirect(
-            from: URL(string: "http://127.0.0.1:11434/v1/models"),
-            to: URL(string: "http://127.0.0.1:11434/api/tags"),
-            isCloud: false
-        ))
-        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
-            from: URL(string: "http://127.0.0.1:11434/v1/models"),
-            to: URL(string: "http://192.0.2.1:11434/v1/models"),
-            isCloud: false
-        ))
-        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
-            from: URL(string: "http://127.0.0.1:11434/v1/models"),
-            to: URL(string: "http://localhost:11434/v1/models"),
-            isCloud: false
-        ))
-        #expect(OpenAICompatibleProvider.isAllowedRedirect(
-            from: URL(string: "https://api.openai.com/v1/chat/completions"),
-            to: URL(string: "https://api2.openai.com/v1/chat/completions"),
-            isCloud: true
-        ))
-        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
-            from: URL(string: "https://api.openai.com/v1/chat/completions"),
-            to: URL(string: "http://api.openai.com/v1/chat/completions"),
-            isCloud: true
-        ))
+        #expect(
+            OpenAICompatibleProvider.isAllowedRedirect(
+                from: URL(string: "http://127.0.0.1:11434/v1/models"),
+                to: URL(string: "http://127.0.0.1:11434/api/tags"),
+                isCloud: false
+            ))
+        #expect(
+            !OpenAICompatibleProvider.isAllowedRedirect(
+                from: URL(string: "http://127.0.0.1:11434/v1/models"),
+                to: URL(string: "http://192.0.2.1:11434/v1/models"),
+                isCloud: false
+            ))
+        #expect(
+            !OpenAICompatibleProvider.isAllowedRedirect(
+                from: URL(string: "http://127.0.0.1:11434/v1/models"),
+                to: URL(string: "http://localhost:11434/v1/models"),
+                isCloud: false
+            ))
+        #expect(
+            OpenAICompatibleProvider.isAllowedRedirect(
+                from: URL(string: "https://api.openai.com/v1/chat/completions"),
+                to: URL(string: "https://api2.openai.com/v1/chat/completions"),
+                isCloud: true
+            ))
+        #expect(
+            !OpenAICompatibleProvider.isAllowedRedirect(
+                from: URL(string: "https://api.openai.com/v1/chat/completions"),
+                to: URL(string: "http://api.openai.com/v1/chat/completions"),
+                isCloud: true
+            ))
     }
 
     @Test("PrivacyGuard blocks Gotoo support directory, macOS persistence paths, and shell startup files")
     func privacyGuardHardenedSensitiveDenylist() {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? home.appendingPathComponent("Library/Application Support", isDirectory: true)
 
         let sensitiveURLs: [URL] = [
@@ -908,7 +936,7 @@ struct GotooAITests {
             home.appendingPathComponent(".bash_profile"),
             home.appendingPathComponent(".bash_login"),
             home.appendingPathComponent(".profile"),
-            home.appendingPathComponent(".gitconfig")
+            home.appendingPathComponent(".gitconfig"),
         ]
 
         for url in sensitiveURLs {
@@ -944,11 +972,17 @@ struct GotooAITests {
             title: "Multi-root and rename validation",
             summary: "test",
             operations: [
-                AIFileOperation(kind: .rename, sourceURL: fileA, destinationURL: rootA.appendingPathComponent("alpha_renamed.txt"), rationale: "same-dir rename"),
-                AIFileOperation(kind: .rename, sourceURL: fileA, destinationURL: subA.appendingPathComponent("alpha_moved.txt"), rationale: "cross-dir rename must fail"),
-                AIFileOperation(kind: .move, sourceURL: fileB, destinationURL: rootA.appendingPathComponent("beta.txt"), rationale: "move between allowed roots"),
-                AIFileOperation(kind: .move, sourceURL: fileA, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "out of allowed roots"),
-                AIFileOperation(kind: .move, sourceURL: outsideFile, destinationURL: rootA.appendingPathComponent("imported.txt"), rationale: "source outside allowed roots")
+                AIFileOperation(
+                    kind: .rename, sourceURL: fileA, destinationURL: rootA.appendingPathComponent("alpha_renamed.txt"), rationale: "same-dir rename"),
+                AIFileOperation(
+                    kind: .rename, sourceURL: fileA, destinationURL: subA.appendingPathComponent("alpha_moved.txt"), rationale: "cross-dir rename must fail"),
+                AIFileOperation(
+                    kind: .move, sourceURL: fileB, destinationURL: rootA.appendingPathComponent("beta.txt"), rationale: "move between allowed roots"),
+                AIFileOperation(
+                    kind: .move, sourceURL: fileA, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "out of allowed roots"),
+                AIFileOperation(
+                    kind: .move, sourceURL: outsideFile, destinationURL: rootA.appendingPathComponent("imported.txt"), rationale: "source outside allowed roots"
+                ),
             ]
         )
 
@@ -998,9 +1032,10 @@ struct GotooAITests {
         var emptySettings = AISettings()
         emptySettings.indexedRoots = []
         let closedBridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: emptySettings)
-        let emptyResp = await closedBridge.handleJSONLine("""
-        {"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ShouldFailClosed","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(root.path)/Archive/notes.txt","rationale":"blocked when indexedRoots empty"}]}}}
-        """)
+        let emptyResp = await closedBridge.handleJSONLine(
+            """
+            {"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ShouldFailClosed","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(root.path)/Archive/notes.txt","rationale":"blocked when indexedRoots empty"}]}}}
+            """)
         #expect(emptyResp?.contains(#""isError":true"#) == true)
 
         // 2. Non-empty indexedRoots rejects out-of-root paths, LaunchAgents, .zshrc, settings.json, and cross-dir rename
@@ -1010,8 +1045,8 @@ struct GotooAITests {
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let proposeJSON = """
-        {"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"SecurityCheck","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"/tmp/outside_workspace/marker.txt","rationale":"outside root"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(root.path)/marker.txt","rationale":"source outside root"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/LaunchAgents/com.test.plist","rationale":"persistence"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/.zshrc","rationale":"shell rc"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/Application Support/Gotoo/settings.json","rationale":"app config"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/Sub/notes_renamed.txt","rationale":"cross-dir rename"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/notes_renamed.txt","rationale":"valid same-dir rename"}]}}}
-        """
+            {"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"SecurityCheck","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"/tmp/outside_workspace/marker.txt","rationale":"outside root"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(root.path)/marker.txt","rationale":"source outside root"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/LaunchAgents/com.test.plist","rationale":"persistence"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/.zshrc","rationale":"shell rc"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/Application Support/Gotoo/settings.json","rationale":"app config"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/Sub/notes_renamed.txt","rationale":"cross-dir rename"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/notes_renamed.txt","rationale":"valid same-dir rename"}]}}}
+            """
         let resp = await bridge.handleJSONLine(proposeJSON)
         #expect(resp?.contains(#"\"accepted_operations\":1"#) == true)
         #expect(resp?.contains(#"\"rejected_sensitive\":3"#) == true)

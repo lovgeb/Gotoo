@@ -54,8 +54,9 @@ public enum TerminalService {
         if let customPath {
             let expanded = (customPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
             if !expanded.isEmpty,
-               fm.fileExists(atPath: expanded),
-               !list.contains(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == URL(fileURLWithPath: expanded).standardizedFileURL.path }) {
+                fm.fileExists(atPath: expanded),
+                !list.contains(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == URL(fileURLWithPath: expanded).standardizedFileURL.path })
+            {
                 list.append(("\(displayNameForApp(at: expanded)) (自定义)", expanded))
             }
         }
@@ -96,8 +97,9 @@ public enum TerminalService {
             return trimmed
         }
         if let envShell = ProcessInfo.processInfo.environment["SHELL"],
-           !envShell.isEmpty,
-           fm.isExecutableFile(atPath: envShell) {
+            !envShell.isEmpty,
+            fm.isExecutableFile(atPath: envShell)
+        {
             return envShell
         }
         if fm.isExecutableFile(atPath: "/bin/zsh") {
@@ -121,12 +123,14 @@ public enum TerminalService {
         guard !containsASCIIControlCharacters(path) else { return nil }
         switch normalizedShellName(from: shellPath) {
         case "fish":
-            let escaped = path
+            let escaped =
+                path
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "'", with: "\\'")
             return "'\(escaped)'"
         case "nu":
-            let escaped = path
+            let escaped =
+                path
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "\"", with: "\\\"")
             return "\"\(escaped)\""
@@ -184,32 +188,35 @@ public enum TerminalService {
         let displayName = displayNameForApp(at: resolvedPath)
 
         if lowerName.contains("alacritty") {
-            return .success(.runProcess(
-                executable: "/usr/bin/open",
-                arguments: ["-na", resolvedPath, "--args", "--working-directory", targetDir.path],
-                workingDirectory: targetDir,
-                displayName: displayName
-            ))
+            return .success(
+                .runProcess(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", resolvedPath, "--args", "--working-directory", targetDir.path],
+                    workingDirectory: targetDir,
+                    displayName: displayName
+                ))
         }
 
         if lowerName.contains("kitty") {
-            return .success(.runProcess(
-                executable: "/usr/bin/open",
-                arguments: ["-na", resolvedPath, "--args", "--directory", targetDir.path],
-                workingDirectory: targetDir,
-                displayName: displayName
-            ))
+            return .success(
+                .runProcess(
+                    executable: "/usr/bin/open",
+                    arguments: ["-na", resolvedPath, "--args", "--directory", targetDir.path],
+                    workingDirectory: targetDir,
+                    displayName: displayName
+                ))
         }
 
         if lowerName.contains("wezterm") {
             let cliURL = appURL.appendingPathComponent("Contents/MacOS/wezterm")
             if fm.isExecutableFile(atPath: cliURL.path) {
-                return .success(.runProcess(
-                    executable: cliURL.path,
-                    arguments: ["start", "--cwd", targetDir.path],
-                    workingDirectory: targetDir,
-                    displayName: displayName
-                ))
+                return .success(
+                    .runProcess(
+                        executable: cliURL.path,
+                        arguments: ["start", "--cwd", targetDir.path],
+                        workingDirectory: targetDir,
+                        displayName: displayName
+                    ))
             }
         }
 
@@ -329,10 +336,10 @@ public enum TerminalService {
             try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
             let scriptURL = tmpDir.appendingPathComponent("ssh-\(UUID().uuidString.prefix(8)).command")
             let content = """
-            #!/bin/zsh
-            clear
-            exec \(spec.externalCommandLine)
-            """
+                #!/bin/zsh
+                clear
+                exec \(spec.externalCommandLine)
+                """
             try content.write(to: scriptURL, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
             let cfg = NSWorkspace.OpenConfiguration()

@@ -98,7 +98,8 @@ public final class TransactionTimelineWindowController: NSWindowController {
         let w = splitView.bounds.width
         guard !hasInitializedSplitPosition, w > 340 else { return }
         hasInitializedSplitPosition = true
-        let target = isEmbedded
+        let target =
+            isEmbedded
             ? min(260, max(156, round(w * 0.35)))
             : 280
         splitView.setPosition(target, ofDividerAt: 0)
@@ -499,7 +500,8 @@ public final class TransactionTimelineWindowController: NSWindowController {
             if isEmbedded {
                 opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.operations.count) 项"
             } else {
-                opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.status.displayName) · \(sel.operations.count) 项变更"
+                opsHeaderMeta.stringValue =
+                    "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.status.displayName) · \(sel.operations.count) 项变更"
                 statusLabel.stringValue = "该批次包含 \(sel.operations.count) 条文件级记录"
             }
             rollbackBtn.isEnabled = (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
@@ -588,7 +590,8 @@ extension TransactionTimelineWindowController: NSTableViewDataSource, NSTableVie
             let theme = AppState.shared.resolvedTheme
             txTable.enumerateAvailableRowViews { rowView, rowIdx in
                 if let cell = rowView.view(atColumn: 0) as? TimelineTxCell,
-                   let rec = records[safe: rowIdx] {
+                    let rec = records[safe: rowIdx]
+                {
                     cell.configure(
                         record: rec,
                         dateText: dateFormatter.string(from: rec.createdAt),

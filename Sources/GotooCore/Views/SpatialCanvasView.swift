@@ -328,8 +328,9 @@ public final class SpatialCanvasView: NSView {
 
     public func setEntries(_ newEntries: [FileEntry], directory: URL) {
         if hasLoadedOnce,
-           currentDirectory.standardizedFileURL == directory.standardizedFileURL,
-           FileEntry.listContentEquals(newEntries, entries) {
+            currentDirectory.standardizedFileURL == directory.standardizedFileURL,
+            FileEntry.listContentEquals(newEntries, entries)
+        {
             return
         }
         hasLoadedOnce = true
@@ -546,7 +547,7 @@ public final class SpatialCanvasView: NSView {
             "code": Bucket(id: "code", title: "代码与配置文件", subtitle: "源码、脚本与工程定义", symbol: "chevron.left.forwardslash.chevron.right", folder: "Source & Configs"),
             "archives": Bucket(id: "archives", title: "归档与安装包", subtitle: "ZIP / TAR / DMG 归档文件", symbol: "archivebox", folder: "Archives"),
             "folders": Bucket(id: "folders", title: "子文件夹", subtitle: "下级目录入口", symbol: "folder", folder: "Subfolders"),
-            "other": Bucket(id: "other", title: "其他文件", subtitle: "常规未分组项目", symbol: "doc", folder: "Misc")
+            "other": Bucket(id: "other", title: "其他文件", subtitle: "常规未分组项目", symbol: "doc", folder: "Misc"),
         ]
 
         let finKeys = ["invoice", "receipt", "bill", "contract", "quote", "发票", "收据", "合同", "报价"]
@@ -685,7 +686,8 @@ private final class ClusterCardView: NSView {
         titleLbl.font = DesignTokens.fontTitle(13)
         titleLbl.lineBreakMode = .byTruncatingTail
 
-        let sizeTxt = cluster.totalBytes > 0
+        let sizeTxt =
+            cluster.totalBytes > 0
             ? " · " + ByteCountFormatter.string(fromByteCount: cluster.totalBytes, countStyle: .file)
             : ""
         countLbl.stringValue = "\(cluster.urls.count) 项\(sizeTxt)"
@@ -845,7 +847,7 @@ final class RelationMapCanvasView: NSView {
 
     private var focus: FileEntry?
     private var neighbors: [(entry: FileEntry, edge: RelationEdge)] = []
-    private var selectedIndex: Int = -1 // -1 表示选中中心焦点
+    private var selectedIndex: Int = -1  // -1 表示选中中心焦点
     private var zoom: CGFloat = 1.0
     private var panOffset: NSPoint = .zero
     private var nodeRects: [(index: Int, entry: FileEntry, rect: NSRect)] = []
@@ -988,21 +990,26 @@ final class RelationMapCanvasView: NSView {
         iconSize: CGFloat,
         cornerRadius: CGFloat
     ) {
-        let scale = isFocus
+        let scale =
+            isFocus
             ? min(1.15, max(0.84, targetZoom))
             : min(1.15, max(0.78, targetZoom))
-        let titleFontSize = isFocus
+        let titleFontSize =
+            isFocus
             ? max(10.5, Self.halfPoint(12.5 * scale))
             : max(9.5, Self.halfPoint(11.5 * scale))
-        let subtitleFontSize = isFocus
+        let subtitleFontSize =
+            isFocus
             ? max(9.0, Self.halfPoint(10.0 * scale))
             : max(8.5, Self.halfPoint(9.5 * scale))
         let titleFont = isFocus ? DesignTokens.fontMedium(titleFontSize) : DesignTokens.fontSmall(titleFontSize)
         let subtitleFont = DesignTokens.fontMicro(subtitleFontSize)
-        let lineGap = isFocus
+        let lineGap =
+            isFocus
             ? max(2.5, Self.halfPoint(3.0 * scale))
             : max(2.0, Self.halfPoint(2.5 * scale))
-        let padY = isFocus
+        let padY =
+            isFocus
             ? max(6.0, Self.halfPoint(7.0 * scale))
             : max(5.0, Self.halfPoint(6.0 * scale))
         let hPad = max(8.0, (10.0 * scale).rounded())
@@ -1014,7 +1021,8 @@ final class RelationMapCanvasView: NSView {
         let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: subtitleFont]).height)
         let requiredH = ceil(titleLineH + lineGap + subLineH + padY * 2)
 
-        let baseWidth: CGFloat = isFocus
+        let baseWidth: CGFloat =
+            isFocus
             ? min(188, max(150, bounds.width * 0.25))
             : min(156, max(124, bounds.width * 0.21))
         let baseHeight: CGFloat = isFocus ? 50 : 42
@@ -1186,7 +1194,7 @@ final class RelationMapCanvasView: NSView {
             let badgeText = "\(edge.relationLabel)" as NSString
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: DesignTokens.fontMicro(10),
-                .foregroundColor: theme.inkSecondary
+                .foregroundColor: theme.inkSecondary,
             ]
             let ts = badgeText.size(withAttributes: attrs)
             let badgeW = ts.width + 12
@@ -1278,12 +1286,12 @@ final class RelationMapCanvasView: NSView {
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: layout.titleFont,
             .foregroundColor: theme.inkPrimary,
-            .paragraphStyle: para
+            .paragraphStyle: para,
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
             .font: layout.subtitleFont,
             .foregroundColor: theme.inkSecondary,
-            .paragraphStyle: para
+            .paragraphStyle: para,
         ]
         (title as NSString).draw(with: layout.titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
         (subtitle as NSString).draw(with: layout.subtitleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
@@ -1335,19 +1343,19 @@ final class RelationMapCanvasView: NSView {
         }
         guard !neighbors.isEmpty else { super.keyDown(with: event); return }
         switch event.keyCode {
-        case 124, 125: // Right / Down
+        case 124, 125:  // Right / Down
             selectedIndex = (selectedIndex + 1) >= neighbors.count ? -1 : (selectedIndex + 1)
             let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
             if let chosen { onSelectEntry?(chosen) }
             needsDisplay = true
             NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
-        case 123, 126: // Left / Up
+        case 123, 126:  // Left / Up
             selectedIndex = selectedIndex <= -1 ? (neighbors.count - 1) : (selectedIndex - 1)
             let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
             if let chosen { onSelectEntry?(chosen) }
             needsDisplay = true
             NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
-        case 36: // Return
+        case 36:  // Return
             if selectedIndex >= 0, let entry = neighbors[safe: selectedIndex]?.entry {
                 onFocusEntry?(entry)
             } else if let focus {
@@ -1452,12 +1460,13 @@ final class ClusterItemButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {

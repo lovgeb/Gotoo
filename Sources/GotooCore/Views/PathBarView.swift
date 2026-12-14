@@ -58,7 +58,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if !isEditing && mods.isEmpty && (event.keyCode == 124 || event.keyCode == 125) { // Right / Down arrow -> first visible segment
+        if !isEditing && mods.isEmpty && (event.keyCode == 124 || event.keyCode == 125) {  // Right / Down arrow -> first visible segment
             if let first = visibleSegmentButtonsForTesting.first {
                 window?.makeFirstResponder(first)
                 return
@@ -270,16 +270,17 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             prefix = url.lastPathComponent
         }
 
-        let candidates = (try? fm.contentsOfDirectory(
-            at: searchDir,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ))?.filter { url in
-            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir else { return false }
-            if prefix.isEmpty { return true }
-            return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
+        let candidates =
+            (try? fm.contentsOfDirectory(
+                at: searchDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ))?.filter { url in
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { return false }
+                if prefix.isEmpty { return true }
+                return url.lastPathComponent.lowercased().hasPrefix(prefix.lowercased())
+            }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } ?? []
 
         guard !candidates.isEmpty else { return nil }
         let matchedNames = candidates.map(\.lastPathComponent)
@@ -313,8 +314,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              urls.count == 1,
-              let first = urls.first else {
+            urls.count == 1,
+            let first = urls.first
+        else {
             return []
         }
         var isDir: ObjCBool = false
@@ -326,8 +328,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-              urls.count == 1,
-              let dir = urls.first else {
+            urls.count == 1,
+            let dir = urls.first
+        else {
             return false
         }
         var isDir: ObjCBool = false
@@ -632,10 +635,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 }
             }
             guard !Task.isCancelled,
-                  self.siblingMenuToken == token,
-                  let anchor,
-                  anchor.window != nil,
-                  !siblings.isEmpty else {
+                self.siblingMenuToken == token,
+                let anchor,
+                anchor.window != nil,
+                !siblings.isEmpty
+            else {
                 return
             }
 
@@ -697,11 +701,11 @@ internal final class SegmentButton: GotooFocusableView {
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+        if mods.isEmpty && event.keyCode == 123 {  // Left arrow
             onMoveFocus?(-1)
             return
         }
-        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+        if mods.isEmpty && event.keyCode == 124 {  // Right arrow
             onMoveFocus?(1)
             return
         }
@@ -799,7 +803,8 @@ internal final class SegmentButton: GotooFocusableView {
         )
 
         if !isLast {
-            let chevronBox = hasSiblingMenu
+            let chevronBox =
+                hasSiblingMenu
                 ? NSRect(x: chevronHitRect.minX, y: textMidY - bounds.height / 2, width: chevronHitRect.width, height: bounds.height)
                 : NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
             GotooSymbolMetrics.drawCenteredSymbol(

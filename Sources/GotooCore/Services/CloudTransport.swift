@@ -27,7 +27,8 @@ public enum CloudURLValidator: Sendable {
         if normalized == "localhost"
             || normalized.hasSuffix(".localhost")
             || normalized == "ip6-localhost"
-            || normalized == "ip6-loopback" {
+            || normalized == "ip6-loopback"
+        {
             return true
         }
         if let ipv4 = parseIPv4HostOrder(normalized) {
@@ -142,12 +143,13 @@ public enum CloudURLValidator: Sendable {
 
     public static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
         guard let lScheme = lhs.scheme?.lowercased(),
-              let rScheme = rhs.scheme?.lowercased(),
-              lScheme == rScheme,
-              let lHost = lhs.host.map(normalizedHost),
-              let rHost = rhs.host.map(normalizedHost),
-              !lHost.isEmpty,
-              lHost == rHost else {
+            let rScheme = rhs.scheme?.lowercased(),
+            lScheme == rScheme,
+            let lHost = lhs.host.map(normalizedHost),
+            let rHost = rhs.host.map(normalizedHost),
+            !lHost.isEmpty,
+            lHost == rHost
+        else {
             return false
         }
         return effectivePort(for: lhs, scheme: lScheme) == effectivePort(for: rhs, scheme: rScheme)
@@ -231,9 +233,10 @@ public enum CloudURLValidator: Sendable {
 
     private static func ipv4MappedFromIPv6(_ bytes: [UInt8]) -> UInt32? {
         guard bytes.count == 16,
-              bytes[0..<10].allSatisfy({ $0 == 0 }),
-              bytes[10] == 0xFF,
-              bytes[11] == 0xFF else {
+            bytes[0..<10].allSatisfy({ $0 == 0 }),
+            bytes[10] == 0xFF,
+            bytes[11] == 0xFF
+        else {
             return nil
         }
         return (UInt32(bytes[12]) << 24)
@@ -243,24 +246,24 @@ public enum CloudURLValidator: Sendable {
     }
 
     private static func isNonPublicIPv4(_ ip: UInt32, includeLoopback: Bool) -> Bool {
-        if includeLoopback && (ip & 0xFF00_0000) == 0x7F00_0000 { return true } // 127.0.0.0/8 loopback
-        if (ip & 0xFF00_0000) == 0x0000_0000 { return true } // 0.0.0.0/8 unspecified
-        if (ip & 0xFF00_0000) == 0x0A00_0000 { return true } // 10.0.0.0/8 RFC 1918
-        if (ip & 0xFFC0_0000) == 0x6440_0000 { return true } // 100.64.0.0/10 CGNAT
-        if (ip & 0xFFFF_0000) == 0xA9FE_0000 { return true } // 169.254.0.0/16 link-local
-        if (ip & 0xFFF0_0000) == 0xAC10_0000 { return true } // 172.16.0.0/12 RFC 1918
-        if (ip & 0xFFFF_0000) == 0xC0A8_0000 { return true } // 192.168.0.0/16 RFC 1918
-        if (ip & 0xE000_0000) == 0xE000_0000 { return true } // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+        if includeLoopback && (ip & 0xFF00_0000) == 0x7F00_0000 { return true }  // 127.0.0.0/8 loopback
+        if (ip & 0xFF00_0000) == 0x0000_0000 { return true }  // 0.0.0.0/8 unspecified
+        if (ip & 0xFF00_0000) == 0x0A00_0000 { return true }  // 10.0.0.0/8 RFC 1918
+        if (ip & 0xFFC0_0000) == 0x6440_0000 { return true }  // 100.64.0.0/10 CGNAT
+        if (ip & 0xFFFF_0000) == 0xA9FE_0000 { return true }  // 169.254.0.0/16 link-local
+        if (ip & 0xFFF0_0000) == 0xAC10_0000 { return true }  // 172.16.0.0/12 RFC 1918
+        if (ip & 0xFFFF_0000) == 0xC0A8_0000 { return true }  // 192.168.0.0/16 RFC 1918
+        if (ip & 0xE000_0000) == 0xE000_0000 { return true }  // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
         return false
     }
 
     private static func isNonPublicIPv6(_ bytes: [UInt8], includeLoopback: Bool) -> Bool {
         guard bytes.count == 16 else { return false }
-        if bytes.allSatisfy({ $0 == 0 }) { return true } // :: unspecified
-        if includeLoopback && bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true } // ::1 loopback
-        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true } // fe80::/10 link-local
-        if (bytes[0] & 0xFE) == 0xFC { return true } // fc00::/7 unique local
-        if bytes[0] == 0xFF { return true } // ff00::/8 multicast
+        if bytes.allSatisfy({ $0 == 0 }) { return true }  // :: unspecified
+        if includeLoopback && bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }  // ::1 loopback
+        if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true }  // fe80::/10 link-local
+        if (bytes[0] & 0xFE) == 0xFC { return true }  // fc00::/7 unique local
+        if bytes[0] == 0xFF { return true }  // ff00::/8 multicast
         if let mappedV4 = ipv4MappedFromIPv6(bytes) {
             return isNonPublicIPv4(mappedV4, includeLoopback: includeLoopback)
         }
@@ -452,7 +455,8 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
     }
 }
 
-private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable
+{
     private let lock = NSLock()
     private var downloadHandlers: [Int: CloudDownloadTransferDelegate] = [:]
     private var uploadHandlers: [Int: CloudUploadTransferDelegate] = [:]
@@ -586,9 +590,10 @@ internal actor CloudTokenRefreshCoordinator {
             return try await existing.value
         }
         if let failedAccessToken,
-           let stored = currentToken(),
-           stored.accessToken != failedAccessToken,
-           isStillValid(stored) {
+            let stored = currentToken(),
+            stored.accessToken != failedAccessToken,
+            isStillValid(stored)
+        {
             return stored
         }
         let task = Task<CloudOAuthToken, Error> {
@@ -697,7 +702,8 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let ratio = totalBytesExpectedToWrite > 0
+        let ratio =
+            totalBytesExpectedToWrite > 0
             ? min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
             : 0
         onProgress(ratio, totalBytesWritten, max(0, totalBytesExpectedToWrite))
@@ -833,7 +839,8 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         totalBytesSent: Int64,
         totalBytesExpectedToSend: Int64
     ) {
-        let ratio = totalBytesExpectedToSend > 0
+        let ratio =
+            totalBytesExpectedToSend > 0
             ? min(0.99, Double(totalBytesSent) / Double(totalBytesExpectedToSend))
             : 0
         onProgress(ratio, totalBytesSent, max(0, totalBytesExpectedToSend))
@@ -917,7 +924,8 @@ public struct KeychainCloudSecretStore: CloudSecretStore, Sendable {
         ]
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
+            let data = result as? Data
+        else {
             return nil
         }
         return String(data: data, encoding: .utf8)
@@ -1011,7 +1019,8 @@ public struct CloudRetryPolicy: Sendable, Equatable {
 
     public func delay(forAttempt attemptIndex: Int, response: HTTPURLResponse? = nil) -> TimeInterval {
         if let raw = response?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines),
-           let seconds = TimeInterval(raw), seconds >= 0 {
+            let seconds = TimeInterval(raw), seconds >= 0
+        {
             return min(seconds, 60)
         }
         guard baseDelay > 0 else { return 0 }
@@ -1052,16 +1061,19 @@ public struct CloudCacheManager: Sendable {
         if let rootDirectory {
             self.rootDirectory = rootDirectory
         } else {
-            let cachesBase = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            let cachesBase =
+                FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
-            self.rootDirectory = cachesBase
+            self.rootDirectory =
+                cachesBase
                 .appendingPathComponent("Gotoo", isDirectory: true)
                 .appendingPathComponent("CloudCache", isDirectory: true)
         }
     }
 
     private func sanitizeComponent(_ raw: String, fallback: String) -> String {
-        let replaced = raw
+        let replaced =
+            raw
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")
             .replacingOccurrences(of: "\0", with: "")
@@ -1103,7 +1115,8 @@ public struct CloudCacheManager: Sendable {
             return Int64(logical)
         }
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let size = attrs[.size] as? NSNumber {
+            let size = attrs[.size] as? NSNumber
+        {
             return size.int64Value
         }
         return nil
