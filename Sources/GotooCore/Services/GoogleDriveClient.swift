@@ -190,23 +190,48 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
     }
 
     private func sendHTTPResponse(on connection: NWConnection, status: String, html: String) {
-        let bodyData = Data(html.utf8)
-        let header = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
-        var payload = Data(header.utf8)
-        payload.append(bodyData)
+        let payload = Self.buildHTTPResponse(status: status, html: html)
         connection.send(content: payload, completion: .contentProcessed { _ in
             connection.cancel()
         })
     }
 
-    private static func htmlPage(title: String, body: String) -> String {
-        """
+    static func buildHTTPResponse(status: String, html: String) -> Data {
+        let bodyData = Data(html.utf8)
+        let header = [
+            "HTTP/1.1 \(status)",
+            "Content-Type: text/html; charset=utf-8",
+            "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'",
+            "X-Content-Type-Options: nosniff",
+            "Content-Length: \(bodyData.count)",
+            "Connection: close",
+            "",
+            "",
+        ].joined(separator: "\r\n")
+        var payload = Data(header.utf8)
+        payload.append(bodyData)
+        return payload
+    }
+
+    static func htmlPage(title: String, body: String) -> String {
+        let escapedTitle = escapeHTML(title)
+        let escapedBody = escapeHTML(body)
+        return """
         <!DOCTYPE html>
         <html lang="zh-CN">
-        <head><meta charset="utf-8"><title>\(title) - Gotoo</title>
+        <head><meta charset="utf-8"><title>\(escapedTitle) - Gotoo</title>
         <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;color:#1d1d1f;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}main{background:#fff;padding:28px 34px;border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.08);max-width:440px;text-align:center}h1{font-size:20px;margin:0 0 10px}p{font-size:14px;color:#555;line-height:1.5;margin:0}</style>
-        </head><body><main><h1>\(title)</h1><p>\(body)</p></main></body></html>
+        </head><body><main><h1>\(escapedTitle)</h1><p>\(escapedBody)</p></main></body></html>
         """
+    }
+
+    private static func escapeHTML(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
     }
 
     private final class ListenerStartBox: @unchecked Sendable {

@@ -266,6 +266,41 @@ struct CloudAndDrivesTests {
         #expect(client.loadClientSecret(accountID: accountWithSecret.id) == "gsec-desktop-xyz")
     }
 
+    @Test("LoopbackOAuthListener escapes HTML entities and includes CSP and nosniff headers")
+    func loopbackOAuthListenerEscapesHTMLAndSetsSecurityHeaders() throws {
+        let title = #"授权失败 <"a" & 'b'>"#
+        let body = #"Google 返回错误：<img src=x onerror="alert('1')">&amp;。您可以关闭此页面并返回 Gotoo。"#
+
+        let html = LoopbackOAuthListener.htmlPage(title: title, body: body)
+        #expect(html.contains("<title>授权失败 &lt;&quot;a&quot; &amp; &#39;b&#39;&gt; - Gotoo</title>"))
+        #expect(html.contains("<h1>授权失败 &lt;&quot;a&quot; &amp; &#39;b&#39;&gt;</h1>"))
+        #expect(html.contains("<p>Google 返回错误：&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;&amp;amp;。您可以关闭此页面并返回 Gotoo。</p>"))
+        #expect(!html.contains("<img src=x"))
+        #expect(!html.contains(#"onerror="alert"#))
+        #expect(!html.contains("&amp;lt;"))
+
+        let normalHTML = LoopbackOAuthListener.htmlPage(
+            title: "授权成功",
+            body: "Gotoo 已成功获取 Google Drive 授权，您可以关闭此页面返回应用。"
+        )
+        #expect(normalHTML.contains("<title>授权成功 - Gotoo</title>"))
+        #expect(normalHTML.contains("<p>Gotoo 已成功获取 Google Drive 授权，您可以关闭此页面返回应用。</p>"))
+
+        let responseData = LoopbackOAuthListener.buildHTTPResponse(status: "200 OK", html: html)
+        let responseText = try #require(String(data: responseData, encoding: .utf8))
+        let parts = responseText.components(separatedBy: "\r\n\r\n")
+        #expect(parts.count == 2)
+
+        let headerLines = parts[0].components(separatedBy: "\r\n")
+        #expect(headerLines.first == "HTTP/1.1 200 OK")
+        #expect(headerLines.contains("Content-Type: text/html; charset=utf-8"))
+        #expect(headerLines.contains("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'"))
+        #expect(headerLines.contains("X-Content-Type-Options: nosniff"))
+        #expect(headerLines.contains("Content-Length: \(Data(html.utf8).count)"))
+        #expect(headerLines.contains("Connection: close"))
+        #expect(parts[1] == html)
+    }
+
     @Test("Google Drive auto-refreshes expired token and retries once on HTTP 401")
     func googleDriveAutoRefreshOnExpiryAnd401() async throws {
         let transport = MockCloudTransport()
