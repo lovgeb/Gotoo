@@ -469,11 +469,21 @@ private final class FlippedPopupContainerView: NSView {
 }
 
 @MainActor
-private final class CompletionSuggestionListView: NSView {
+final class CompletionSuggestionListView: NSView {
 
     var mode: TerminalCompletionPopupView.Mode = .inlineSuggestions
-    var suggestions: [TerminalCommandSuggestion] = []
-    var selectedIndex: Int = 0
+    var suggestions: [TerminalCommandSuggestion] = [] {
+        didSet {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
+    var selectedIndex: Int = 0 {
+        didSet {
+            if selectedIndex != oldValue {
+                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+            }
+        }
+    }
     var typographyTier: TypographyTier = .standard
     var onSelectRow: ((Int) -> Void)?
     var onDeleteRow: ((Int) -> Void)?
@@ -647,6 +657,54 @@ private final class CompletionSuggestionListView: NSView {
                 )
             }
         }
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .list }
+    override func accessibilityLabel() -> String? {
+        mode == .historySearch ? "命令历史搜索建议" : "命令补全建议"
+    }
+
+    private func rowRect(forRow row: Int) -> NSRect {
+        let y = 3 + CGFloat(row) * rowHeight
+        return NSRect(x: 4, y: y, width: max(40, bounds.width - 8), height: rowHeight)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = []
+        for (idx, item) in suggestions.enumerated() {
+            let labelText = item.count > 1 ? "\(item.command)，使用 \(item.count) 次" : item.command
+            let rowProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .row,
+                localFrame: { [weak self] in self?.rowRect(forRow: idx) ?? .zero },
+                label: { labelText },
+                value: { [weak self] in (self?.selectedIndex == idx) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == idx },
+                onPress: { [weak self] in
+                    self?.onSelectRow?(idx)
+                    return true
+                }
+            )
+            children.append(rowProxy)
+
+            if mode == .historySearch {
+                let deleteProxy = GotooAccessibilityProxyElement(
+                    hostView: self,
+                    role: .button,
+                    localFrame: { [weak self] in self?.deleteRect(forRow: idx) ?? .zero },
+                    label: { "删除命令记忆：\(item.command)" },
+                    onPress: { [weak self] in
+                        self?.onDeleteRow?(idx)
+                        return true
+                    }
+                )
+                children.append(deleteProxy)
+            }
+        }
+        return children
     }
 }
 

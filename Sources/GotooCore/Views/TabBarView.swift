@@ -87,10 +87,19 @@ public final class TabBarView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func setTabs(_ newTabs: [WindowTab], activeID newActiveID: UUID?) {
+        let tabsChanged = tabs.map(\.id) != newTabs.map(\.id)
+        let activeChanged = activeID != newActiveID
         tabs = newTabs
         activeID = newActiveID
         recomputeRects()
         needsDisplay = true
+        if tabsChanged {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+        if activeChanged {
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
     }
 
     public override func layout() {
@@ -723,4 +732,111 @@ public final class TabBarView: NSView {
     @objc private func actCloseRight(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onCloseTabsToRight?(id) } }
     @objc private func actSaveGroup() { onSaveTabGroup?() }
     @objc private func actRestoreGroup(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRestoreTabGroup?(id) } }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
+    public override func accessibilityLabel() -> String? { "标签栏" }
+
+    private func closeButtonRect(for tabRect: NSRect) -> NSRect {
+        NSRect(x: tabRect.maxX - 20, y: tabRect.midY - 8, width: 16, height: 16)
+    }
+
+    private func makeTabProxyElements() -> [GotooAccessibilityProxyElement] {
+        if tabRects.count != tabs.count {
+            recomputeRects()
+        }
+        return tabRects.enumerated().compactMap { index, item in
+            guard let tab = tabs[safe: index] else { return nil }
+            let tabID = tab.id
+            let title = tab.displayTitle
+            let tabRect = item.rect
+            return GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                subrole: .tabButton,
+                localFrame: { [weak self] in
+                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
+                },
+                label: { title },
+                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
+                isSelected: { [weak self] in self?.activeID == tabID },
+                onPress: { [weak self] in
+                    self?.onSelectTab?(tabID)
+                    return true
+                }
+            )
+        }
+    }
+
+    public override func accessibilityTabs() -> [Any]? {
+        makeTabProxyElements()
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        if tabRects.count != tabs.count {
+            recomputeRects()
+        }
+        var children: [Any] = []
+        let canCloseAny = tabs.count > 1
+        for (index, item) in tabRects.enumerated() {
+            guard let tab = tabs[safe: index] else { continue }
+            let tabID = tab.id
+            let title = tab.displayTitle
+            let tabRect = item.rect
+            let tabProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                subrole: .tabButton,
+                localFrame: { [weak self] in
+                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
+                },
+                label: { title },
+                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
+                isSelected: { [weak self] in self?.activeID == tabID },
+                onPress: { [weak self] in
+                    self?.onSelectTab?(tabID)
+                    return true
+                }
+            )
+            children.append(tabProxy)
+
+            if !tab.isPinned && canCloseAny {
+                let closeRect = closeButtonRect(for: tabRect)
+                let closeProxy = GotooAccessibilityProxyElement(
+                    hostView: self,
+                    role: .button,
+                    localFrame: { [weak self] in
+                        guard let self else { return closeRect }
+                        if let currentRect = self.tabRects.first(where: { $0.id == tabID })?.rect {
+                            return self.closeButtonRect(for: currentRect)
+                        }
+                        return closeRect
+                    },
+                    label: { "关闭标签页：\(title)" },
+                    help: { GotooTooltipController.tooltipText("关闭标签页", action: .closeTab) },
+                    onPress: { [weak self] in
+                        self?.onCloseTab?(tabID)
+                        return true
+                    }
+                )
+                children.append(closeProxy)
+            }
+        }
+
+        let plusProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .button,
+            localFrame: { [weak self] in self?.plusRect ?? .zero },
+            label: { "新建标签页" },
+            help: { GotooTooltipController.tooltipText("新建标签页", action: .newTab) },
+            onPress: { [weak self] in
+                self?.onNewTab?()
+                return true
+            }
+        )
+        children.append(plusProxy)
+        return children
+    }
 }

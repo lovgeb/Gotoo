@@ -59,6 +59,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         textField.focusRingType = .none
         textField.isHidden = true
         textField.delegate = self
+        textField.setAccessibilityLabel("路径输入框")
         toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
         addSubview(textField)
     }
@@ -129,6 +130,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         needsDisplay = true
         window?.makeFirstResponder(textField)
         textField.selectText(nil)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     public func endEditing() {
@@ -137,6 +139,18 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         scrollContainer.isHidden = false
         needsDisplay = true
         rebuildSegments()
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { "路径栏" }
+    public override func accessibilityPerformPress() -> Bool {
+        guard !isEditing, cloudAccountID == nil, currentURL?.isFileURL != false else { return false }
+        beginEditing()
+        return true
     }
 
     public override func mouseDown(with event: NSEvent) {

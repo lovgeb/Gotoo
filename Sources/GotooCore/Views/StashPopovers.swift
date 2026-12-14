@@ -72,7 +72,7 @@ public final class StashHoverLoadingController: NSViewController {
 // MARK: - 暂存架文件列表行视图（支持悬停高亮、整行定位、单行拖出、快捷操作）
 
 @MainActor
-private final class StashHoverFileRowView: NSView, NSDraggingSource {
+final class StashHoverFileRowView: NSView, NSDraggingSource {
 
     let item: StashItem
     let rowIndex: Int
@@ -140,6 +140,7 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
 
         iconView.frame = NSRect(x: 12, y: floor((rowH - 24) / 2), width: 24, height: 24)
         iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
         iconView.image = ThumbnailService.shared.immediateIcon(for: item.entry, size: 24)
         ThumbnailService.shared.thumbnail(for: item.entry, size: 24, scale: 2.0) { [weak iconView] img in
             iconView?.image = img
@@ -165,6 +166,9 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
         moveBtn.action = #selector(moveClicked)
         copyBtn.action = #selector(copyClicked)
         removeBtn.action = #selector(removeClicked)
+        moveBtn.setAccessibilityLabel("将 \(item.entry.name) 移动到当前目录")
+        copyBtn.setAccessibilityLabel("将 \(item.entry.name) 复制到当前目录")
+        removeBtn.setAccessibilityLabel("将 \(item.entry.name) 从暂存架移出")
 
         let textX: CGFloat = 44
         let textW = max(90, moveBtn.frame.minX - textX - 8)
@@ -254,6 +258,16 @@ private final class StashHoverFileRowView: NSView, NSDraggingSource {
     @objc private func moveClicked() { onMove?(item.entry) }
     @objc private func copyClicked() { onCopy?(item.entry) }
     @objc private func removeClicked() { onRemove?(item.id) }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { item.entry.name }
+    override func accessibilityPerformPress() -> Bool {
+        onReveal?(item.entry)
+        return true
+    }
 }
 
 // MARK: - 暂存架堆叠明细浮层（30 分钟生命周期清单）

@@ -502,6 +502,24 @@ public final class HoverActionRowView: NSView {
             )
         }
     }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .menuItem }
+    public override func accessibilityLabel() -> String? {
+        if let subtitle = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !subtitle.isEmpty {
+            return "\(item.title)，\(subtitle)"
+        }
+        return item.title
+    }
+    public override func isAccessibilityEnabled() -> Bool { item.isEnabled }
+    public override func accessibilityValue() -> Any? { item.isToggledOn ? 1 : 0 }
+    public override func accessibilityPerformPress() -> Bool {
+        guard item.isEnabled else { return false }
+        onTrigger?(item)
+        return true
+    }
 }
 
 @MainActor

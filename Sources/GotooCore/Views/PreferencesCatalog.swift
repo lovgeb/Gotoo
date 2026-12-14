@@ -507,6 +507,9 @@ public final class PrefsServiceStatusCard: NSView {
         didSet {
             statusLabel.stringValue = statusSummaryText
             toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与插件运行总览"
+            if statusSummaryText != oldValue {
+                NSAccessibility.post(element: self, notification: .valueChanged)
+            }
         }
     }
 
@@ -567,6 +570,19 @@ public final class PrefsServiceStatusCard: NSView {
 
     public override func mouseDown(with event: NSEvent) {
         onClick?()
+    }
+
+    public override func accessibilityValue() -> Any? {
+        statusSummaryText
+    }
+
+    public override func isAccessibilitySelected() -> Bool {
+        isSelected
+    }
+
+    public override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
     }
 
     public override func layout() {

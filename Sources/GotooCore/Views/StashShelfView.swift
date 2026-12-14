@@ -1157,7 +1157,7 @@ private final class StashCountdownBadgeView: NSView {
 // MARK: - 缩略图堆叠 +「最新文件名 + 等」视图（支持悬停展开清单、整叠拖拽）
 
 @MainActor
-private final class StashStackSummaryView: NSView, NSDraggingSource {
+final class StashStackSummaryView: NSView, NSDraggingSource {
 
     var onClick: ((NSView) -> Void)?
     var onDragStarted: (() -> Void)?
@@ -1166,6 +1166,7 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
         didSet {
             if isHoverMenuOpen != oldValue {
                 needsDisplay = true
+                NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
     }
@@ -1388,5 +1389,22 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .outsideApplication ? .copy : [.copy, .move]
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
+    override func accessibilityLabel() -> String? {
+        guard !items.isEmpty else { return "暂存架" }
+        return "\(summaryTitleForTesting)，共 \(items.count) 项"
+    }
+    override func accessibilityValue() -> Any? {
+        isHoverMenuOpen ? "已展开" : "已收起"
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard !items.isEmpty else { return false }
+        onClick?(self)
+        return true
     }
 }

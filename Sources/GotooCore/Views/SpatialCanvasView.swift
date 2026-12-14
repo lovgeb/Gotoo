@@ -812,7 +812,7 @@ private final class ClusterCardView: NSView {
 // MARK: - 局部关系星图画布（支持 ⌘+滚轮缩放与贝塞尔语义关联线）
 
 @MainActor
-private final class RelationMapCanvasView: NSView {
+final class RelationMapCanvasView: NSView {
 
     var onSelectEntry: ((FileEntry) -> Void)?
     var onFocusEntry: ((FileEntry) -> Void)?
@@ -946,7 +946,37 @@ private final class RelationMapCanvasView: NSView {
         self.focus = focus
         self.neighbors = neighbors
         self.selectedIndex = -1
+        recomputeNodeRects()
         needsDisplay = true
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+    }
+
+    private func recomputeNodeRects() {
+        nodeRects.removeAll()
+        guard let focus else { return }
+
+        let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
+        let nodeScale = min(1.15, max(0.82, zoom))
+        let nodeW: CGFloat = min(156, max(124, bounds.width * 0.21)) * nodeScale
+        let nodeH: CGFloat = 42 * nodeScale
+        let centerW: CGFloat = min(188, max(150, bounds.width * 0.25))
+        let centerRect = NSRect(x: centerPt.x - centerW / 2, y: centerPt.y - 25, width: centerW, height: 50)
+
+        let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
+        let maxRadiusY = max(48, bounds.height * 0.5 - nodeH * 0.5 - 16)
+        let desiredBase = min(bounds.width * 0.36, bounds.height * 0.36) * zoom
+        let radiusX = min(maxRadiusX, max(desiredBase * 1.25, centerW * 0.5 + nodeW * 0.5 + 32))
+        let radiusY = min(maxRadiusY, desiredBase)
+
+        let count = max(1, neighbors.count)
+        for (i, pair) in neighbors.enumerated() {
+            let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2.0 - .pi / 2.0
+            let pt = NSPoint(x: centerPt.x + cos(angle) * radiusX, y: centerPt.y + sin(angle) * radiusY)
+            let rect = NSRect(x: pt.x - nodeW / 2, y: pt.y - nodeH / 2, width: nodeW, height: nodeH)
+            nodeRects.append((i, pair.entry, rect))
+        }
+        nodeRects.append((-1, focus, centerRect))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1150,6 +1180,7 @@ private final class RelationMapCanvasView: NSView {
             } else {
                 onSelectEntry?(node.entry)
             }
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
             return
         }
     }
@@ -1176,11 +1207,13 @@ private final class RelationMapCanvasView: NSView {
             let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
             if let chosen { onSelectEntry?(chosen) }
             needsDisplay = true
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         case 123, 126: // Left / Up
             selectedIndex = selectedIndex <= -1 ? (neighbors.count - 1) : (selectedIndex - 1)
             let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
             if let chosen { onSelectEntry?(chosen) }
             needsDisplay = true
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         case 36: // Return
             if selectedIndex >= 0, let entry = neighbors[safe: selectedIndex]?.entry {
                 onFocusEntry?(entry)
@@ -1191,6 +1224,66 @@ private final class RelationMapCanvasView: NSView {
             super.keyDown(with: event)
         }
     }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "文件关系星图" }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let focus else { return [] }
+        if nodeRects.count != displayedCount {
+            recomputeNodeRects()
+        }
+        var children: [Any] = []
+        let focusProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .button,
+            localFrame: { [weak self] in
+                self?.nodeRects.first(where: { $0.index == -1 })?.rect ?? .zero
+            },
+            label: { "\(focus.name)，中心焦点，\(focus.localizedKind)" },
+            value: { [weak self] in (self?.selectedIndex == -1) ? 1 : 0 },
+            isSelected: { [weak self] in self?.selectedIndex == -1 },
+            onPress: { [weak self] in
+                guard let self else { return false }
+                self.selectedIndex = -1
+                self.needsDisplay = true
+                self.onSelectEntry?(focus)
+                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+                return true
+            }
+        )
+        children.append(focusProxy)
+
+        for (i, pair) in neighbors.enumerated() {
+            let entry = pair.entry
+            let edge = pair.edge
+            let affinityPercent = Int((edge.affinity * 100).rounded())
+            let neighborProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in
+                    self?.nodeRects.first(where: { $0.index == i })?.rect ?? .zero
+                },
+                label: { "\(entry.name)，\(edge.relationLabel)，关联 \(affinityPercent)%" },
+                value: { [weak self] in (self?.selectedIndex == i) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == i },
+                onPress: { [weak self] in
+                    guard let self else { return false }
+                    self.selectedIndex = i
+                    self.needsDisplay = true
+                    self.onSelectEntry?(entry)
+                    NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+                    return true
+                }
+            )
+            children.append(neighborProxy)
+        }
+
+        return children
+    }
 }
 
 private final class FlippedSpatialDocView: NSView {
@@ -1198,11 +1291,12 @@ private final class FlippedSpatialDocView: NSView {
 }
 
 @MainActor
-private final class ClusterItemButton: NSButton {
+final class ClusterItemButton: NSButton {
     var isRowSelected = false {
         didSet {
             if isRowSelected != oldValue {
                 refreshBackgroundColor()
+                NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
     }
@@ -1254,5 +1348,25 @@ private final class ClusterItemButton: NSButton {
             bg = .clear
         }
         layer?.backgroundColor = bg.cgColor
+    }
+
+    override func accessibilityLabel() -> String? {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { return trimmedTitle }
+        if let tt = toolTip?.trimmingCharacters(in: .whitespacesAndNewlines), !tt.isEmpty {
+            return tt
+        }
+        if let superLabel = super.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines), !superLabel.isEmpty {
+            return superLabel
+        }
+        return "聚类项目"
+    }
+
+    override func accessibilityValue() -> Any? {
+        isRowSelected ? 1 : 0
+    }
+
+    override func isAccessibilitySelected() -> Bool {
+        isRowSelected
     }
 }
