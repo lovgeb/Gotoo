@@ -8395,4 +8395,245 @@ struct GotooTests {
         prefs.showPage(.terminal)
         #expect(prefs.renderedTextsInBodyForTesting.contains("内置终端光标闪烁"))
     }
+
+    @MainActor
+    @Test("GotooTooltipController supports bubble hover retention across grace period and consumes Escape only when visible")
+    func tooltipHoverRetentionAndEscapeConsumption() async throws {
+        _ = NSApplication.shared
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 120, y: 200, width: 420, height: 140),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer {
+            GotooTooltipController.shared.hide(immediately: true)
+            win.close()
+        }
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 140))
+        win.contentView = content
+        let iconBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
+        iconBtn.frame = NSRect(x: 20, y: 40, width: 26, height: 26)
+        content.addSubview(iconBtn)
+
+        let ctrl = GotooTooltipController.shared
+        #expect(ctrl.panelIgnoresMouseEvents == false)
+        #expect(ctrl.panelIsNonActivating == true)
+        #expect(GotooTooltipController.hoverHideGracePeriod >= 0.15)
+        #expect(GotooTooltipController.hoverHideGracePeriod <= 0.20)
+
+        // 1. Moving off anchor starts deferred hide; entering bubble cancels it
+        ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .hover)
+
+        ctrl.scheduleHoverHide(for: iconBtn, delay: 0.06)
+        #expect(ctrl.isVisible == true)
+
+        ctrl.handleBubbleHoverChanged(true)
+        #expect(ctrl.isPointerInsideBubble == true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(ctrl.isVisible == true)
+
+        // 2. Exiting bubble after exiting anchor hides after grace period
+        ctrl.handleBubbleHoverChanged(false)
+        #expect(ctrl.isPointerInsideBubble == false)
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(ctrl.isVisible == false)
+
+        // 3. Plain Escape consumes event only when tooltip is visible
+        let plainEsc = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        #expect(ctrl.handleMonitoredEvent(plainEsc) != nil)
+
+        ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.handleMonitoredEvent(plainEsc) == nil)
+        #expect(ctrl.isVisible == false)
+
+        // Subsequent Escape passes through untouched
+        #expect(ctrl.handleMonitoredEvent(plainEsc) != nil)
+
+        // Modifier + Escape is not consumed as plain Escape
+        let cmdEsc = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
+        #expect(ctrl.handleMonitoredEvent(cmdEsc) != nil)
+        #expect(ctrl.isVisible == false)
+    }
+
+    @MainActor
+    @Test("GotooTooltipController displays focus-triggered tooltips across custom controls and updates on arrow navigation")
+    func tooltipFocusTriggersAcrossControlsAndArrowUpdates() throws {
+        _ = NSApplication.shared
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 100, y: 200, width: 640, height: 220),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer {
+            GotooTooltipController.shared.hide(immediately: true)
+            win.close()
+        }
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 220))
+        win.contentView = content
+
+        let pillBtn = GotooPillButton(title: "隐藏: 关", symbol: "eye.slash", style: .ghost, tooltip: "切换显示隐藏文件 (⇧⌘.)")
+        pillBtn.frame = NSRect(x: 10, y: 20, width: 90, height: 24)
+        let iconBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
+        iconBtn.frame = NSRect(x: 110, y: 20, width: 26, height: 26)
+        let hoverBtn = GotooHoverButton(title: "退出", target: nil, action: nil)
+        hoverBtn.toolTip = "推出磁盘"
+        hoverBtn.frame = NSRect(x: 150, y: 20, width: 44, height: 24)
+        let wsBtn = WorkspaceSwitcherButton(frame: NSRect(x: 205, y: 20, width: 96, height: 26))
+        wsBtn.configure(title: "1/4", iconName: "square.stack.3d.up", isNamedWorkspace: true, isModified: false, changeHint: nil)
+        let seg = GotooSegmentedPill(frame: NSRect(x: 315, y: 20, width: 140, height: 26))
+        seg.configure(items: ViewMode.allCases.map { GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.toolTip) })
+        let sidebarCell = SidebarCellView(frame: NSRect(x: 10, y: 70, width: 48, height: 28))
+        let homeNode = SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house", path: "/tmp")
+        sidebarCell.configure(node: homeNode, selected: true, isCompactRail: true)
+
+        let tabBar = TabBarView(frame: NSRect(x: 10, y: 120, width: 420, height: 32))
+        let pane1 = PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
+        let pane2 = PaneState(currentURL: URL(fileURLWithPath: "/var"), viewMode: .list)
+        let tab1 = WindowTab(layout: .single, panes: [pane1])
+        let tab2 = WindowTab(layout: .single, panes: [pane2])
+        tabBar.setTabs([tab1, tab2], activeID: tab1.id)
+
+        for v: NSView in [pillBtn, iconBtn, hoverBtn, wsBtn, seg, sidebarCell, tabBar] {
+            content.addSubview(v)
+        }
+        seg.layoutSubtreeIfNeeded()
+        tabBar.layoutSubtreeIfNeeded()
+
+        let ctrl = GotooTooltipController.shared
+
+        // 1. GotooPillButton focus shows tooltip without stealing first responder and resists hover exit
+        #expect(win.makeFirstResponder(pillBtn) == true)
+        #expect(win.firstResponder === pillBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "切换显示隐藏文件 ⇧⌘.")
+        ctrl.scheduleHoverHide(for: pillBtn, delay: 0)
+        #expect(ctrl.isVisible == true)
+
+        // 2. IconToolButton focus
+        #expect(win.makeFirstResponder(iconBtn) == true)
+        #expect(win.firstResponder === iconBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "后退 ⌘[")
+
+        // 3. GotooHoverButton focus
+        #expect(win.makeFirstResponder(hoverBtn) == true)
+        #expect(win.firstResponder === hoverBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "推出磁盘")
+
+        // 4. WorkspaceSwitcherButton focus
+        #expect(win.makeFirstResponder(wsBtn) == true)
+        #expect(win.firstResponder === wsBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "1/4 · 已同步")
+
+        // 5. GotooSegmentedPill focus + Left/Right arrow updates active segment tooltip instead of dismissing
+        #expect(seg.becomeFirstResponder() == true)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[0].toolTip))
+
+        let rightArrow = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 124
+        ))
+        let leftArrow = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 123
+        ))
+
+        #expect(ctrl.handleMonitoredEvent(rightArrow) != nil)
+        #expect(ctrl.isVisible == true)
+        seg.keyDown(with: rightArrow)
+        #expect(seg.selectedIndex == 1)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[1].toolTip))
+
+        #expect(ctrl.handleMonitoredEvent(leftArrow) != nil)
+        seg.keyDown(with: leftArrow)
+        #expect(seg.selectedIndex == 0)
+        #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[0].toolTip))
+
+        #expect(seg.resignFirstResponder() == true)
+        #expect(ctrl.isVisible == false)
+
+        // 6. Compact SidebarCellView focus tooltip
+        sidebarCell.showCompactFocusTooltipIfNeeded()
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentBeakEdge == .leading)
+        #expect(ctrl.currentDisplayedText == "主目录")
+
+        // 7. TabBarView focus tooltip for close-tab and new-tab actions
+        #expect(win.makeFirstResponder(tabBar) == true)
+        #expect(win.firstResponder === tabBar)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(tabBar.focusedActionTarget == .closeTab(0))
+        #expect(ctrl.currentDisplayedText?.hasPrefix("关闭标签页") == true)
+
+        tabBar.keyDown(with: rightArrow)
+        tabBar.keyDown(with: rightArrow)
+        #expect(tabBar.focusedActionTarget == .newTab)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentDisplayedText?.hasPrefix("新建标签页") == true)
+
+        #expect(win.makeFirstResponder(nil) == true)
+        #expect(ctrl.isVisible == false)
+    }
 }

@@ -1766,7 +1766,7 @@ public final class GotooPillButton: NSButton {
         isHovered = false
         needsDisplay = true
         onHoverChanged?(false)
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -1801,14 +1801,21 @@ public final class GotooPillButton: NSButton {
     }
 
     public override func becomeFirstResponder() -> Bool {
-        showsKeyboardFocusRing = !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        let isKeyboardFocus = !isCurrentEventMouseClick()
+        showsKeyboardFocusRing = isKeyboardFocus && (NSApp?.isFullKeyboardAccessEnabled ?? false)
         needsDisplay = true
-        return super.becomeFirstResponder()
+        if isKeyboardFocus && !suppressesHoverTooltip {
+            GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
+        }
+        return true
     }
 
     public override func resignFirstResponder() -> Bool {
         showsKeyboardFocusRing = false
         needsDisplay = true
+        GotooTooltipController.shared.hideForFocus(for: self)
         return super.resignFirstResponder()
     }
 
@@ -2133,7 +2140,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             if let idx, let item = items[safe: idx] {
                 GotooTooltipController.shared.schedule(text: item.tooltip, for: self, anchorRect: segmentRect(at: idx))
             } else {
-                GotooTooltipController.shared.hide(for: self)
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
             }
         }
     }
@@ -2143,7 +2150,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             hoveredIndex = nil
             needsDisplay = true
         }
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -2168,15 +2175,34 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
         !items.isEmpty && !isCurrentEventMouseClick() && (NSApp?.isFullKeyboardAccessEnabled ?? false)
     }
 
+    private func showTooltipForFocusedSegment() {
+        guard let item = items[safe: selectedIndex] else {
+            GotooTooltipController.shared.hideForFocus(for: self)
+            return
+        }
+        GotooTooltipController.shared.showForFocus(
+            text: item.tooltip,
+            for: self,
+            anchorRect: segmentRect(at: selectedIndex)
+        )
+    }
+
     public override func becomeFirstResponder() -> Bool {
-        showsKeyboardFocusRing = !isCurrentEventMouseClick()
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        let isKeyboardFocus = !isCurrentEventMouseClick()
+        showsKeyboardFocusRing = isKeyboardFocus
         needsDisplay = true
-        return super.becomeFirstResponder()
+        if isKeyboardFocus {
+            showTooltipForFocusedSegment()
+        }
+        return true
     }
 
     public override func resignFirstResponder() -> Bool {
         showsKeyboardFocusRing = false
         needsDisplay = true
+        GotooTooltipController.shared.hideForFocus(for: self)
         return super.resignFirstResponder()
     }
 
@@ -2191,6 +2217,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                 selectedIndex = next
                 onSelect?(next)
             }
+            showTooltipForFocusedSegment()
             return
         }
         if event.keyCode == 124 { // Right arrow
@@ -2199,6 +2226,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                 selectedIndex = next
                 onSelect?(next)
             }
+            showTooltipForFocusedSegment()
             return
         }
         super.keyDown(with: event)
@@ -4290,13 +4318,26 @@ public final class GotooHoverButton: NSButton {
     }
 
     public override func mouseExited(with event: NSEvent) {
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
         super.mouseExited(with: event)
     }
 
     public override func mouseDown(with event: NSEvent) {
         GotooTooltipController.shared.hide(for: self)
         super.mouseDown(with: event)
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok && !isCurrentEventMouseClick() {
+            GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
+        }
+        return ok
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        GotooTooltipController.shared.hideForFocus(for: self)
+        return super.resignFirstResponder()
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -4316,6 +4357,11 @@ public enum TooltipBeakEdge: Equatable, Sendable {
 public enum TooltipPreferredSide: Equatable, Sendable {
     case vertical
     case trailing
+}
+
+public enum TooltipTrigger: Equatable, Sendable {
+    case hover
+    case focus
 }
 
 public struct TooltipPlacement: Equatable, Sendable {
@@ -4415,6 +4461,7 @@ public final class GotooTooltipController {
     static let beakHeight: CGFloat = 5
     static let pillHeight: CGFloat = 26
     static let pillCornerRadius: CGFloat = 8
+    public static let hoverHideGracePeriod: TimeInterval = 0.18
 
     private let panel: NSPanel
     private let bubbleView = GotooTooltipBubbleView(frame: .zero)
@@ -4423,6 +4470,8 @@ public final class GotooTooltipController {
     private weak var currentOwner: NSView?
     private var currentPreferredSide: TooltipPreferredSide = .vertical
     nonisolated(unsafe) private var pendingWork: DispatchWorkItem?
+    nonisolated(unsafe) private var pendingHideWork: DispatchWorkItem?
+    private var isPointerInsideAnchor: Bool = false
     private var lastDismissTime: CFAbsoluteTime = 0
     nonisolated(unsafe) private var eventMonitor: Any?
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
@@ -4430,7 +4479,12 @@ public final class GotooTooltipController {
     public private(set) var isVisible: Bool = false
     public private(set) var currentDisplayedText: String?
     public private(set) var currentBeakEdge: TooltipBeakEdge?
+    public private(set) var currentTrigger: TooltipTrigger?
+    public private(set) var isPointerInsideBubble: Bool = false
+    public var currentOwnerView: NSView? { currentOwner }
     public var currentPanelFrame: NSRect { panel.frame }
+    public var panelIgnoresMouseEvents: Bool { panel.ignoresMouseEvents }
+    public var panelIsNonActivating: Bool { panel.styleMask.contains(.nonactivatingPanel) }
 
     public func currentLineInkMargins() -> [TooltipRenderedInkMargins] {
         bubbleView.lineInkMargins()
@@ -4450,7 +4504,7 @@ public final class GotooTooltipController {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
-        p.ignoresMouseEvents = true
+        p.ignoresMouseEvents = false
         p.hidesOnDeactivate = true
         p.isReleasedWhenClosed = false
         p.level = .popUpMenu
@@ -4458,11 +4512,16 @@ public final class GotooTooltipController {
         p.contentView = bubbleView
         self.panel = p
 
+        bubbleView.onHoverChanged = { [weak self] inside in
+            self?.handleBubbleHoverChanged(inside)
+        }
+
         installDismissMonitors()
     }
 
     deinit {
         pendingWork?.cancel()
+        pendingHideWork?.cancel()
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
@@ -4646,6 +4705,13 @@ public final class GotooTooltipController {
             return
         }
 
+        cancelPendingHide()
+        isPointerInsideAnchor = true
+
+        if isVisible, currentOwner === owner, currentTrigger == .focus, clean == currentDisplayedText {
+            return
+        }
+
         pendingWork?.cancel()
         pendingWork = nil
         pendingOwner = owner
@@ -4662,17 +4728,39 @@ public final class GotooTooltipController {
                   !owner.isHiddenOrHasHiddenAncestor else {
                 return
             }
-            self.showImmediately(text: rawText, for: owner, anchorRect: anchorRect, preferredSide: preferredSide)
+            self.showImmediately(text: rawText, for: owner, anchorRect: anchorRect, preferredSide: preferredSide, trigger: .hover)
         }
         pendingWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    public func showForFocus(
+        text: String?,
+        for owner: NSView,
+        anchorRect: NSRect,
+        preferredSide: TooltipPreferredSide = .vertical
+    ) {
+        let rawText = text ?? ""
+        let clean = Self.displayButtonName(from: rawText)
+        guard !clean.isEmpty, owner.window != nil, !owner.isHiddenOrHasHiddenAncestor else {
+            hideForFocus(for: owner)
+            return
+        }
+        showImmediately(
+            text: rawText,
+            for: owner,
+            anchorRect: anchorRect,
+            preferredSide: preferredSide,
+            trigger: .focus
+        )
     }
 
     public func showImmediately(
         text: String,
         for owner: NSView,
         anchorRect: NSRect,
-        preferredSide: TooltipPreferredSide = .vertical
+        preferredSide: TooltipPreferredSide = .vertical,
+        trigger: TooltipTrigger = .hover
     ) {
         let clean = Self.displayButtonName(from: text)
         guard !clean.isEmpty, let window = owner.window else {
@@ -4680,6 +4768,7 @@ public final class GotooTooltipController {
             return
         }
 
+        cancelPendingHide()
         pendingWork?.cancel()
         pendingWork = nil
         pendingOwner = nil
@@ -4698,10 +4787,16 @@ public final class GotooTooltipController {
         )
 
         let wasVisible = isVisible
+        let sameOwner = (currentOwner === owner)
         currentOwner = owner
         currentPreferredSide = preferredSide
         currentDisplayedText = clean
         currentBeakEdge = placement.beakEdge
+        currentTrigger = trigger
+        isPointerInsideAnchor = (trigger == .hover)
+        if !wasVisible || !sameOwner {
+            isPointerInsideBubble = false
+        }
         isVisible = true
 
         panel.appearance = AppState.shared.resolvedTheme.appearance
@@ -4746,13 +4841,88 @@ public final class GotooTooltipController {
             return
         }
         guard clean != currentDisplayedText else { return }
-        showImmediately(text: rawText, for: owner, anchorRect: owner.bounds, preferredSide: currentPreferredSide)
+        showImmediately(
+            text: rawText,
+            for: owner,
+            anchorRect: owner.bounds,
+            preferredSide: currentPreferredSide,
+            trigger: currentTrigger ?? .hover
+        )
     }
 
     public func refreshThemeIfVisible() {
         guard isVisible else { return }
         panel.appearance = AppState.shared.resolvedTheme.appearance
         bubbleView.needsDisplay = true
+    }
+
+    public func scheduleHoverHide(for owner: NSView, delay: TimeInterval = hoverHideGracePeriod) {
+        if pendingOwner === owner {
+            pendingWork?.cancel()
+            pendingWork = nil
+            pendingOwner = nil
+        }
+        guard isVisible, currentOwner === owner else { return }
+        guard currentTrigger == .hover else { return }
+        isPointerInsideAnchor = false
+        if isPointerInsideBubble {
+            return
+        }
+        enqueueDeferredHoverHide(for: owner, delay: delay)
+    }
+
+    public func handleBubbleHoverChanged(_ inside: Bool) {
+        isPointerInsideBubble = inside
+        if inside {
+            cancelPendingHide()
+            return
+        }
+        guard isVisible, currentTrigger == .hover, !isPointerInsideAnchor else { return }
+        enqueueDeferredHoverHide(for: currentOwner, delay: Self.hoverHideGracePeriod)
+    }
+
+    public func hideForFocus(for owner: NSView) {
+        if pendingOwner === owner {
+            pendingWork?.cancel()
+            pendingWork = nil
+            pendingOwner = nil
+        }
+        if currentOwner === owner && currentTrigger == .focus {
+            hide(immediately: true)
+        }
+    }
+
+    private func cancelPendingHide() {
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+    }
+
+    private func enqueueDeferredHoverHide(for owner: NSView?, delay: TimeInterval) {
+        cancelPendingHide()
+        if delay <= 0 {
+            if isVisible && currentTrigger == .hover && !isPointerInsideAnchor && !isPointerInsideBubble {
+                if owner == nil || currentOwner === owner {
+                    hide(immediately: true)
+                }
+            }
+            return
+        }
+        let work = DispatchWorkItem { [weak self, weak owner] in
+            guard let self else { return }
+            self.pendingHideWork = nil
+            guard self.isVisible,
+                  self.currentTrigger == .hover,
+                  !self.isPointerInsideAnchor,
+                  !self.isPointerInsideBubble else {
+                return
+            }
+            if let owner, self.currentOwner !== owner {
+                return
+            }
+            self.hide(immediately: true)
+        }
+        pendingHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     public func hide(for owner: NSView) {
@@ -4770,16 +4940,49 @@ public final class GotooTooltipController {
         pendingWork?.cancel()
         pendingWork = nil
         pendingOwner = nil
+        cancelPendingHide()
         let hadVisible = isVisible
         currentOwner = nil
         currentDisplayedText = nil
         currentBeakEdge = nil
+        currentTrigger = nil
+        isPointerInsideAnchor = false
+        isPointerInsideBubble = false
         if hadVisible {
             lastDismissTime = CFAbsoluteTimeGetCurrent()
             isVisible = false
             panel.alphaValue = 0
             panel.orderOut(nil)
         }
+    }
+
+    public func handleMonitoredEvent(_ event: NSEvent) -> NSEvent? {
+        if event.type == .keyDown {
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let isPlainEscape = (event.keyCode == 53 && mods.isEmpty)
+            if isPlainEscape {
+                if isVisible {
+                    hide(immediately: true)
+                    return nil
+                }
+                if pendingWork != nil {
+                    hide(immediately: true)
+                }
+                return event
+            }
+            let isPlainArrow = (event.keyCode == 123 || event.keyCode == 124 || event.keyCode == 125 || event.keyCode == 126) && mods.isEmpty
+            if isPlainArrow && isVisible && currentTrigger == .focus {
+                return event
+            }
+            if isVisible || pendingWork != nil {
+                hide(immediately: true)
+            }
+            return event
+        }
+        if isVisible || pendingWork != nil {
+            hide(immediately: true)
+        }
+        return event
     }
 
     private func installDismissMonitors() {
@@ -4813,16 +5016,16 @@ public final class GotooTooltipController {
         observers.append(appObs)
 
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
-            if let self, self.isVisible || self.pendingWork != nil {
-                self.hide(immediately: true)
-            }
-            return event
+            guard let self else { return event }
+            return self.handleMonitoredEvent(event)
         }
     }
 }
 
 @MainActor
 private final class GotooTooltipBubbleView: NSView {
+    var onHoverChanged: ((Bool) -> Void)?
+
     private var parsedLines: [(label: String, shortcut: String?)] = []
     private var pillSize: NSSize = NSSize(width: 60, height: GotooTooltipController.pillHeight)
     private var beakEdge: TooltipBeakEdge = .top
@@ -4844,6 +5047,27 @@ private final class GotooTooltipBubbleView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+        super.mouseExited(with: event)
+    }
 
     private static func makeFittedCTLine(
         text: String,

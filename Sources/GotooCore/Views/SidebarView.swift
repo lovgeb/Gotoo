@@ -257,6 +257,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             self.isOutlineFocused = focused
             if !focused {
                 self.clearTemporaryFocusSelectionIfNeeded()
+                self.hideCompactRailFocusTooltip()
+            } else if !isCurrentEventMouseClick() {
+                self.updateCompactRailFocusTooltip()
             }
             self.refreshRowSelectionAppearance()
         }
@@ -766,6 +769,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             isFilterFocused = false
             filterContainer.isHidden = true
         } else {
+            hideCompactRailFocusTooltip()
             if wasPopoverOpen {
                 compactFilterPopover?.closePopover()
             }
@@ -1565,10 +1569,33 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     public func outlineViewSelectionDidChange(_ notification: Notification) {
         refreshRowSelectionAppearance()
+        if isCompactRail && isOutlineFocused && !isCurrentEventMouseClick() {
+            updateCompactRailFocusTooltip()
+        }
         guard !isSuppressingSelectionCallback else { return }
         let row = outline.selectedRow
         guard row >= 0, let node = outline.item(atRow: row) as? SidebarNode, node.isSelectable else { return }
         activateNode(node)
+    }
+
+    private func updateCompactRailFocusTooltip() {
+        guard isCompactRail, isOutlineFocused else {
+            hideCompactRailFocusTooltip()
+            return
+        }
+        let row = outline.selectedRow
+        guard row >= 0,
+              let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView else {
+            hideCompactRailFocusTooltip()
+            return
+        }
+        cell.showCompactFocusTooltipIfNeeded()
+    }
+
+    private func hideCompactRailFocusTooltip() {
+        if let owner = GotooTooltipController.shared.currentOwnerView, owner is SidebarCellView {
+            GotooTooltipController.shared.hideForFocus(for: owner)
+        }
     }
 
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
@@ -2650,18 +2677,39 @@ public final class SidebarCellView: NSTableCellView {
             return
         }
         let tip = compactTooltipText(for: node)
-        let side = min(36, max(26, bounds.width - 14))
-        let anchorRect: NSRect
-        if node.kind == .section {
-            anchorRect = NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: 25)
-        } else {
-            anchorRect = NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: max(20, bounds.height - 3))
+        GotooTooltipController.shared.schedule(
+            text: tip,
+            for: self,
+            anchorRect: compactTooltipAnchorRect(for: node),
+            preferredSide: .trailing
+        )
+    }
+
+    public func showCompactFocusTooltipIfNeeded() {
+        guard isCompactRail, let node = currentNode else { return }
+        if node.kind == .section && isSectionExpanded {
+            return
         }
-        GotooTooltipController.shared.schedule(text: tip, for: self, anchorRect: anchorRect, preferredSide: .trailing)
+        let tip = compactTooltipText(for: node)
+        GotooTooltipController.shared.showForFocus(
+            text: tip,
+            for: self,
+            anchorRect: compactTooltipAnchorRect(for: node),
+            preferredSide: .trailing
+        )
+    }
+
+    private func compactTooltipAnchorRect(for node: SidebarNode) -> NSRect {
+        let side = min(36, max(26, bounds.width - 14))
+        if node.kind == .section {
+            return NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: 25)
+        } else {
+            return NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: max(20, bounds.height - 3))
+        }
     }
 
     public override func mouseExited(with event: NSEvent) {
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
         super.mouseExited(with: event)
     }
 
