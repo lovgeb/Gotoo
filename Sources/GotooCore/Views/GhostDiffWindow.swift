@@ -184,6 +184,8 @@ public final class GhostDiffWindowController: NSWindowController {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public static let reviewAnnouncementDebounce: TimeInterval = 0.20
 
     private let originIconBg = BackgroundView(frame: .zero)
     private let originIconView = NSImageView()
@@ -408,22 +410,35 @@ public final class GhostDiffWindowController: NSWindowController {
         ])
     }
 
-    private func refreshUI(reloadRows: Bool = true) {
+    private func refreshUI(reloadRows: Bool = true, announce: Bool = false) {
         let theme = AppState.shared.resolvedTheme
         let approved = plan.approvedCount
         let total = plan.operations.count
         let conflicts = plan.conflictCount
         statsLabel.stringValue = "已选 \(approved) / \(total) 项"
+        let conflictText: String
         if conflicts > 0 {
-            conflictBadge.configure(text: "⚠ \(conflicts) 项冲突", tint: theme.warning)
+            conflictText = "\(conflicts) 项冲突"
+            conflictBadge.configure(text: "⚠ \(conflictText)", tint: theme.warning)
         } else {
-            conflictBadge.configure(text: "✓ 零冲突", tint: theme.success)
+            conflictText = "零冲突"
+            conflictBadge.configure(text: "✓ \(conflictText)", tint: theme.success)
         }
         safeOnlyBtn.isHidden = (conflicts == 0)
         applyBtn.title = "批准并执行 (\(approved))"
         applyBtn.isEnabled = approved > 0
         if reloadRows {
             table.reloadData()
+        }
+        if announce {
+            let message = "已选 \(approved) / \(total) 项，\(conflictText)"
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .ghostDiff,
+                debounceInterval: Self.reviewAnnouncementDebounce,
+                element: window
+            )
         }
     }
 
@@ -449,49 +464,52 @@ public final class GhostDiffWindowController: NSWindowController {
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .ghostDiff)
         close()
     }
 
-    @objc private func selectAllOps() {
+    @objc internal func selectAllOps() {
         for idx in plan.operations.indices { plan.operations[idx].isApproved = true }
-        refreshUI()
+        refreshUI(announce: true)
     }
 
-    @objc private func selectSafeOpsOnly() {
+    @objc internal func selectSafeOpsOnly() {
         for idx in plan.operations.indices {
             plan.operations[idx].isApproved = !plan.operations[idx].hasConflict
         }
-        refreshUI()
+        refreshUI(announce: true)
     }
 
-    @objc private func clearAllOps() {
+    @objc internal func clearAllOps() {
         for idx in plan.operations.indices { plan.operations[idx].isApproved = false }
-        refreshUI()
+        refreshUI(announce: true)
     }
 
     @objc private func cancelPlan() {
+        announcementService.cancelPending(for: .ghostDiff)
         close()
     }
 
     @objc private func approvePlan() {
+        announcementService.cancelPending(for: .ghostDiff)
         applyBtn.isEnabled = false
         let finalPlan = plan
         close()
         onApprove?(finalPlan)
     }
 
-    @objc private func toggleRowCheck(_ sender: GotooCheckBox) {
+    @objc internal func toggleRowCheck(_ sender: GotooCheckBox) {
         let idx = sender.tag
         guard plan.operations.indices.contains(idx) else { return }
         plan.operations[idx].isApproved = sender.isChecked
-        refreshUI(reloadRows: false)
+        refreshUI(reloadRows: false, announce: true)
         table.reloadData(forRowIndexes: IndexSet(integer: idx), columnIndexes: IndexSet(integer: 0))
     }
 
-    private func toggleOperation(at row: Int) {
+    internal func toggleOperation(at row: Int) {
         guard plan.operations.indices.contains(row) else { return }
         plan.operations[row].isApproved.toggle()
-        refreshUI(reloadRows: false)
+        refreshUI(reloadRows: false, announce: true)
         table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
     }
 }

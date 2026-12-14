@@ -268,6 +268,7 @@ public struct UserSettings: Codable, Sendable {
     public var stashAutoExpireMinutes: Int = 30
     public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
     public var hoverBarMenusEnabled: Bool = true
+    public var enableBackgroundAccessibilityAnnouncements: Bool = true
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()
 
@@ -292,7 +293,7 @@ public struct UserSettings: Codable, Sendable {
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
-        case hoverBarMenusEnabled
+        case hoverBarMenusEnabled, enableBackgroundAccessibilityAnnouncements
         case pluginSystem, notifications
     }
 
@@ -413,6 +414,7 @@ public struct UserSettings: Codable, Sendable {
         stashAutoExpireMinutes = max(0, min(1440, decodedExpireMin))
         stashSmartClassifyScope = try c.decodeIfPresent(StashClassifyScope.self, forKey: .stashSmartClassifyScope) ?? .systemFolders
         hoverBarMenusEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverBarMenusEnabled) ?? true
+        enableBackgroundAccessibilityAnnouncements = try c.decodeIfPresent(Bool.self, forKey: .enableBackgroundAccessibilityAnnouncements) ?? true
         pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
     }

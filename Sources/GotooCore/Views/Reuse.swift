@@ -1553,7 +1553,12 @@ public final class GotooCenteredLabel: NSView {
 
     public override func isAccessibilityElement() -> Bool { !stringValue.isEmpty }
     public override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
-    public override func accessibilityLabel() -> String? { stringValue }
+    public override func accessibilityLabel() -> String? {
+        if let explicit = super.accessibilityLabel(), !explicit.isEmpty {
+            return explicit
+        }
+        return stringValue
+    }
     public override func accessibilityValue() -> Any? { stringValue }
 
     public override func draw(_ dirtyRect: NSRect) {

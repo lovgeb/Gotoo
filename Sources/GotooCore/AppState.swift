@@ -138,6 +138,7 @@ public final class AppState {
     public private(set) var statusSeverity: StatusSeverity = .info
 
     public let clipboardService = ClipboardService()
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public let undoService = UndoService()
     public lazy var aiCoordinator = AIWorkspaceCoordinator()
     public var cachedPendingInboxCount: Int = 0 {
@@ -882,6 +883,20 @@ public final class AppState {
         statusMessage = message
         statusSeverity = severity
         emit(.status)
+
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let activeSummary = activePane.map {
+            PaneItemCountFormatter.format(totalCount: $0.entries.count, selectedEntries: $0.selectedEntries)
+        }
+        guard !AccessibilityAnnouncementService.isRedundantItemCountSummary(
+            trimmed,
+            severity: severity,
+            paneSummaryText: activeSummary
+        ) else {
+            return
+        }
+        announcementService.announceStatus(trimmed, severity: severity)
     }
 
     // MARK: - 标签页与多窗格管理

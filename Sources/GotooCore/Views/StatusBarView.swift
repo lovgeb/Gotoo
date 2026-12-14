@@ -10,7 +10,9 @@ public enum StatusBarHoverTrigger: Equatable, Hashable, Sendable {
 public final class StatusBarView: NSView {
 
     public static let taskHoverOpenDelay: TimeInterval = 0.18
+    public static let taskMilestoneInterval: TimeInterval = 10.0
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
 
     public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
@@ -51,6 +53,8 @@ public final class StatusBarView: NSView {
     private var lastActiveTaskTooltipSummary: String?
     private var rawStatusText: String = ""
     private var currentMessageSymbolName: String = ""
+    private var lastTaskMilestoneAnnouncementAt: Date?
+    private var lastAnnouncedTaskPercent: Int?
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -126,14 +130,17 @@ public final class StatusBarView: NSView {
             l.lineBreakMode = .byTruncatingMiddle
         }
         summaryLabel.isHidden = true
+        summaryLabel.setAccessibilityLabel("目录项目统计")
         messageIconView.imageScaling = .scaleProportionallyDown
         messageIconView.isHidden = true
         messageIconView.setAccessibilityElement(true)
         messageLabel.alignment = .center
+        messageLabel.setAccessibilityLabel("状态消息")
         aiBriefLabel.alignment = .right
         aiBriefLabel.lineBreakMode = .byTruncatingTail
         aiBriefLabel.isHidden = true
         freeSpaceLabel.alignment = .right
+        freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
 
         aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
         aiOrganizeBtn.cornerRadius = 5
@@ -150,6 +157,7 @@ public final class StatusBarView: NSView {
         taskProgress.minValue = 0
         taskProgress.maxValue = 1
         taskProgress.isHidden = true
+        taskProgress.setAccessibilityLabel("后台任务进度")
 
         taskButton.font = DesignTokens.fontMonoDigits(10.5, weight: .medium)
         taskButton.cornerRadius = 5
@@ -523,27 +531,25 @@ public final class StatusBarView: NSView {
                 }
             }
         }
-        let isRedundantSummary = AppState.shared.statusSeverity == .info && (
-            statusText == lastPaneSummaryText
-            || statusText.contains("个项目 ·")
-            || statusText.contains("项 ·")
-            || statusText == "1 个项目"
-            || statusText.hasSuffix(" 个项目")
-            || statusText.hasSuffix(" 项")
+        let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
+            statusText,
+            severity: AppState.shared.statusSeverity,
+            paneSummaryText: lastPaneSummaryText
         )
         rawStatusText = isRedundantSummary ? "" : statusText
         updateMessageAppearance()
 
+        let previousActiveTasks = lastActiveTasks
         lastActiveTasks = activeTasks
         lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
         lastTotalTasks = totalTasks
 
         let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
+        let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
         if activeTasks > 0 {
             taskButton.style = .neutral
             taskButton.isToggledOn = true
             taskButton.alphaValue = 1.0
-            let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
             taskProgress.isIndeterminate = avgProg <= 0.01
             if taskProgress.isIndeterminate {
                 taskProgress.startAnimation(nil)
@@ -561,6 +567,12 @@ public final class StatusBarView: NSView {
             taskProgress.isHidden = true
             lastActiveTaskTooltipSummary = nil
         }
+        announceTaskLifecycleTransition(
+            previousActive: previousActiveTasks,
+            currentActive: activeTasks,
+            firstActiveTitle: activeItems.first?.title,
+            averageProgress: avgProg
+        )
         refreshShortcutTooltips()
         applyCompactButtonAppearance()
         if hoverCoordinator.activeTrigger == .tasks {
@@ -736,7 +748,103 @@ public final class StatusBarView: NSView {
         )
     }
 
+    private func announceTaskLifecycleTransition(
+        previousActive: Int,
+        currentActive: Int,
+        firstActiveTitle: String?,
+        averageProgress: Double
+    ) {
+        let now = announcementService.now()
+
+        if previousActive == 0 && currentActive > 0 {
+            let message: String
+            if currentActive == 1, let title = firstActiveTitle, !title.isEmpty {
+                message = "后台任务已开始：\(title)"
+            } else {
+                message = "后台任务已开始，共 \(currentActive) 个进行中任务"
+            }
+            lastTaskMilestoneAnnouncementAt = now
+            lastAnnouncedTaskPercent = nil
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+            return
+        }
+
+        if previousActive > 0 && currentActive == 0 {
+            lastTaskMilestoneAnnouncementAt = nil
+            lastAnnouncedTaskPercent = nil
+            announcementService.announce(
+                "所有后台任务已完成",
+                priority: .medium,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+            return
+        }
+
+        guard previousActive > 0 && currentActive > 0 else { return }
+        if let lastAt = lastTaskMilestoneAnnouncementAt,
+           now.timeIntervalSince(lastAt) < Self.taskMilestoneInterval {
+            return
+        }
+
+        if averageProgress > 0.01 {
+            let percent = min(100, max(1, Int(round(averageProgress * 100))))
+            if lastAnnouncedTaskPercent == percent {
+                return
+            }
+            lastTaskMilestoneAnnouncementAt = now
+            lastAnnouncedTaskPercent = percent
+            announcementService.announce(
+                "后台任务进度 \(percent)%，共 \(currentActive) 个进行中任务",
+                priority: .low,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+        } else {
+            lastTaskMilestoneAnnouncementAt = now
+            announcementService.announce(
+                "后台任务进行中，共 \(currentActive) 个进行中任务",
+                priority: .low,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+        }
+    }
+
     // MARK: - 悬停测试钩子
+
+    public var accessibilityLabelsForTesting: (summary: String?, message: String?, freeSpace: String?, taskProgress: String?) {
+        (
+            summaryLabel.accessibilityLabel(),
+            messageLabel.accessibilityLabel(),
+            freeSpaceLabel.accessibilityLabel(),
+            taskProgress.accessibilityLabel()
+        )
+    }
+
+    internal func simulateTaskLifecycleTickForTesting(
+        activeTasks: Int,
+        firstActiveTitle: String? = nil,
+        averageProgress: Double = 0
+    ) {
+        let previous = lastActiveTasks
+        lastActiveTasks = activeTasks
+        announceTaskLifecycleTransition(
+            previousActive: previous,
+            currentActive: activeTasks,
+            firstActiveTitle: firstActiveTitle,
+            averageProgress: averageProgress
+        )
+    }
 
     public var activeHoverTriggerForTesting: StatusBarHoverTrigger? {
         hoverCoordinator.activeTrigger
