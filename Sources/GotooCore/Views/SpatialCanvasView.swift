@@ -148,14 +148,11 @@ public final class SpatialCanvasView: NSView {
         clusterScroll.hasVerticalScroller = true
         clusterScroll.drawsBackground = false
         clusterScroll.borderType = .noBorder
-        clusterScroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleClusterScrollChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clusterScroll.contentView
-        )
         clusterBottomFade.isHidden = true
+        clusterBottomFade.attach(to: clusterScroll) { [weak self] in
+            guard let self, !self.clusterScroll.isHidden, !self.clusterCardViews.isEmpty else { return nil }
+            return self.clusterDoc.frame.height
+        }
 
         relationCanvas.isHidden = true
         relationCanvas.onSelectEntry = { [weak self] entry in
@@ -223,21 +220,7 @@ public final class SpatialCanvasView: NSView {
         relationCanvas.frame = bodyFrame
         emptyView.frame = bodyFrame
         layoutClusterCards()
-        updateClusterBottomFade()
-    }
-
-    @objc private func handleClusterScrollChanged(_ notification: Notification) {
-        updateClusterBottomFade()
-    }
-
-    private func updateClusterBottomFade() {
-        guard !clusterScroll.isHidden, !clusterCardViews.isEmpty, clusterScroll.frame.height > 20 else {
-            clusterBottomFade.isHidden = true
-            return
-        }
-        let contentMaxY = clusterDoc.frame.height
-        let visibleMaxY = clusterScroll.contentView.bounds.maxY
-        clusterBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        clusterBottomFade.refreshVisibility()
     }
 
     // MARK: - 拖放接收
@@ -634,7 +617,7 @@ public final class SpatialCanvasView: NSView {
         let contentH = clusterCardViews.isEmpty ? pad * 2 : (maxColY - gap + pad)
         let totalH = max(clusterScroll.bounds.height, contentH)
         clusterDoc.frame = NSRect(x: 0, y: 0, width: w, height: totalH)
-        updateClusterBottomFade()
+        clusterBottomFade.refreshVisibility()
     }
 }
 

@@ -187,7 +187,6 @@ public final class FileIconsView: NSView {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
-        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = collection
         scrollView.hasVerticalScroller = true
@@ -196,13 +195,11 @@ public final class FileIconsView: NSView {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         addSubview(scrollView)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleScrollBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clipView
-        )
         bottomFadeScrim.isHidden = true
+        bottomFadeScrim.attach(to: scrollView) { [weak self] in
+            guard let self, self.emptyView.isHidden, !self.entries.isEmpty else { return nil }
+            return self.collection.collectionViewLayout?.collectionViewContentSize.height ?? self.collection.frame.height
+        }
         addSubview(bottomFadeScrim)
         emptyView.isHidden = true
         addSubview(emptyView)
@@ -223,21 +220,7 @@ public final class FileIconsView: NSView {
             collection.frame = NSRect(x: 0, y: 0, width: contentW, height: contentH)
             flow?.invalidateLayout()
         }
-        updateBottomFadeVisibility()
-    }
-
-    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
-        updateBottomFadeVisibility()
-    }
-
-    private func updateBottomFadeVisibility() {
-        guard emptyView.isHidden, !entries.isEmpty, scrollView.frame.height > 20 else {
-            bottomFadeScrim.isHidden = true
-            return
-        }
-        let contentMaxY = collection.collectionViewLayout?.collectionViewContentSize.height ?? collection.frame.height
-        let visibleMaxY = scrollView.contentView.bounds.maxY
-        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func applyTheme() {
@@ -248,7 +231,7 @@ public final class FileIconsView: NSView {
         needsLayout = true
         collection.reloadData()
         emptyView.applyTheme()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func setEntries(

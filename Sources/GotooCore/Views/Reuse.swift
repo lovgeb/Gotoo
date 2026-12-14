@@ -4704,6 +4704,9 @@ public class GotooScrollView: NSScrollView {
 @MainActor
 public final class BottomFadeScrimView: NSView {
     private let gradientLayer = CAGradientLayer()
+    private weak var observedScrollView: NSScrollView?
+    private weak var observedClipView: NSClipView?
+    private var contentMaxYProvider: (@MainActor () -> CGFloat?)?
 
     public var baseColor: NSColor = .clear {
         didSet {
@@ -4729,6 +4732,48 @@ public final class BottomFadeScrimView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func attach(to scrollView: NSScrollView, contentMaxY: @escaping @MainActor () -> CGFloat?) {
+        if let oldClip = observedClipView {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSView.boundsDidChangeNotification,
+                object: oldClip
+            )
+            observedClipView = nil
+        }
+        observedScrollView = scrollView
+        contentMaxYProvider = contentMaxY
+        let clipView = scrollView.contentView
+        clipView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleObservedBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
+        observedClipView = clipView
+        refreshVisibility()
+    }
+
+    func refreshVisibility() {
+        guard let scrollView = observedScrollView,
+              scrollView.frame.height > 20,
+              let contentMaxY = contentMaxYProvider?() else {
+            isHidden = true
+            return
+        }
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        isHidden = (contentMaxY - visibleMaxY) <= 1.0
+    }
+
+    @objc private func handleObservedBoundsChanged(_ notification: Notification) {
+        refreshVisibility()
+    }
 
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 

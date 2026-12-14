@@ -37,7 +37,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let targetY = max(0, min(y, maxScrollY))
         bodyScroll.contentView.scroll(to: NSPoint(x: 0, y: targetY))
         bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
-        updateBodyBottomFade()
+        bodyBottomFade.refreshVisibility()
     }
 
     public func toggleMaxYInBodyForTesting(accessibilityLabel: String) -> CGFloat? {
@@ -309,20 +309,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         detailContainer.autoresizingMask = [.width, .height]
         detailCard.contentContainer.addSubview(detailContainer)
 
-        bodyScroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleBodyScrollChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: bodyScroll.contentView
-        )
-        shortcutsScroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleShortcutsScrollChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: shortcutsScroll.contentView
-        )
+        bodyBottomFade.attach(to: bodyScroll) { [weak self] in
+            guard let self, self.selectedPage != .shortcuts else { return nil }
+            return self.bodyDoc.frame.height
+        }
+        shortcutsBottomFade.attach(to: shortcutsScroll) { [weak self] in
+            guard let self, self.selectedPage == .shortcuts, self.shortcutsTable.numberOfRows > 0 else { return nil }
+            return self.shortcutsTable.rect(ofRow: self.shortcutsTable.numberOfRows - 1).maxY
+        }
 
         rebuildSidebarRows()
         refreshServiceStatusCard()
@@ -671,7 +665,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             bodyScroll.contentView.scroll(to: .zero)
         }
         bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
-        updateBodyBottomFade()
+        bodyBottomFade.refreshVisibility()
         rebuildKeyViewLoop()
     }
 
@@ -3383,35 +3377,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         shortcutDisplayRows = rebuilt
         shortcutsTable.reloadData()
-        updateShortcutsBottomFade()
-    }
-
-    @objc private func handleBodyScrollChanged(_ notification: Notification) {
-        updateBodyBottomFade()
-    }
-
-    @objc private func handleShortcutsScrollChanged(_ notification: Notification) {
-        updateShortcutsBottomFade()
-    }
-
-    private func updateBodyBottomFade() {
-        guard selectedPage != .shortcuts, bodyScroll.frame.height > 20 else {
-            bodyBottomFade.isHidden = true
-            return
-        }
-        let contentMaxY = bodyDoc.frame.height
-        let visibleMaxY = bodyScroll.contentView.bounds.maxY
-        bodyBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
-    }
-
-    private func updateShortcutsBottomFade() {
-        guard selectedPage == .shortcuts, shortcutsTable.numberOfRows > 0, shortcutsScroll.frame.height > 20 else {
-            shortcutsBottomFade.isHidden = true
-            return
-        }
-        let contentMaxY = shortcutsTable.rect(ofRow: shortcutsTable.numberOfRows - 1).maxY
-        let visibleMaxY = shortcutsScroll.contentView.bounds.maxY
-        shortcutsBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        shortcutsBottomFade.refreshVisibility()
     }
 
     private static func providerDisplayLabel(for pref: AIProviderPreference) -> String {
@@ -3440,14 +3406,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if selectedPage != .shortcuts {
             let docW = detailContainer.bounds.width
             bodyDoc.frame = NSRect(x: 0, y: 0, width: docW, height: max(bodyScroll.bounds.height, bodyDocContentHeight))
-            updateBodyBottomFade()
+            bodyBottomFade.refreshVisibility()
         } else {
             let contentW = max(200, shortcutsScroll.contentSize.width)
             if let col = shortcutsTable.tableColumns.first {
                 col.width = contentW
             }
             shortcutsTable.frame.size.width = contentW
-            updateShortcutsBottomFade()
+            shortcutsBottomFade.refreshVisibility()
         }
     }
 
