@@ -345,18 +345,49 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏 → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
     public func rebuildKeyViewLoop() {
         guard let window else { return }
-        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [
-            sidebarZoomButton,
-            workspaceSwitcher,
-            sidebarView,
-            toolbarView,
-            tabBarView,
-            workspaceGrid,
-            rightPanelContainer,
-            stashShelf,
-            bottomAIPanel,
-            statusBar,
-        ])
+        GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: [
+                sidebarZoomButton,
+                workspaceSwitcher,
+                sidebarView,
+                toolbarView,
+                tabBarView,
+                workspaceGrid,
+                rightPanelContainer,
+                stashShelf,
+                bottomAIPanel,
+                statusBar,
+            ],
+            preferredInitialFirstResponder: preferredInitialFirstResponderView()
+        )
+    }
+
+    private func preferredInitialFirstResponderView() -> NSView? {
+        func firstContentKeyView(in root: NSView) -> NSView? {
+            guard !root.isHidden, root.alphaValue > 0.01 else { return nil }
+            if let table = root as? NSTableView, table.isEnabled {
+                return table
+            }
+            if root is NSCollectionView || root is SpatialCanvasView {
+                return root
+            }
+            for sub in root.subviews {
+                if let match = firstContentKeyView(in: sub) {
+                    return match
+                }
+            }
+            return nil
+        }
+
+        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView,
+           let content = firstContentKeyView(in: activeBrowser) {
+            return content
+        }
+        if let gridContent = firstContentKeyView(in: workspaceGrid) {
+            return gridContent
+        }
+        return firstContentKeyView(in: sidebarView)
     }
 
     public func windowDidResize(_ notification: Notification) {
@@ -1607,6 +1638,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         SystemIntegrationService.shared.startWatchingPendingMCPPlans()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(state.settings.workspaces)
         publishExternalContext()
+        if let window,
+           window.firstResponder == nil
+            || window.firstResponder === window
+            || window.firstResponder === sidebarZoomButton {
+            sidebarZoomButton.clearKeyboardFocusRing()
+            workspaceGrid.activePaneView(for: state.activeTab)?.browserView.focusContentView()
+        }
     }
 
     private func publishExternalContext() {

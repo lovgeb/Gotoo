@@ -534,6 +534,10 @@ struct KeyboardFocusAndKeyViewLoopTests {
         let initial = walkKeyViewLoop(in: win)
         #expect(initial.closed)
         #expect(initial.visited.count >= 5)
+        if !controller.sidebarView.isHidden {
+            #expect(win.initialFirstResponder !== controller.sidebarZoomButton)
+        }
+        #expect(!controller.sidebarZoomButton.showsKeyboardFocusRing)
         #expect(initial.visited.contains(where: { $0 === controller.sidebarZoomButton }))
         #expect(initial.visited.contains(where: { $0 === controller.workspaceSwitcher }))
 
@@ -561,6 +565,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
 
         let initial = walkKeyViewLoop(in: win)
         #expect(initial.closed)
+        #expect(win.initialFirstResponder === prefs.sidebarTableForTesting)
         #expect(initial.visited.contains(where: { $0 === prefs.settingsSearchFieldForTesting.textField }))
         #expect(initial.visited.contains(where: { $0 === prefs.serviceStatusCardForTesting }))
         #expect(initial.visited.contains(where: { $0 === prefs.sidebarTableForTesting }))

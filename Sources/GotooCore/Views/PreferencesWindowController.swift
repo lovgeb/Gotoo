@@ -332,12 +332,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 按确定性逻辑顺序重建设置窗口键视图循环（搜索框 → 服务状态卡 → 分类列表 → 详情内容区）。
     public func rebuildKeyViewLoop() {
         guard let window else { return }
-        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [
-            settingsSearchField.textField,
-            serviceStatusCard,
-            sidebarTable,
-            detailContainer,
-        ])
+        GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: [
+                settingsSearchField.textField,
+                serviceStatusCard,
+                sidebarTable,
+                detailContainer,
+            ],
+            preferredInitialFirstResponder: sidebarTable
+        )
     }
 
     public func applyTheme() {

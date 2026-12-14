@@ -222,7 +222,7 @@ internal final class SidebarFilterClearButton: GotooFocusableView {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         guard ok else { return false }
-        if !isCurrentEventMouseClick() {
+        if showsKeyboardFocusRing {
             GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
         }
         return true

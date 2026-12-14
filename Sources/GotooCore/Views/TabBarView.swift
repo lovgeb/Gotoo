@@ -86,7 +86,7 @@ public final class TabBarView: GotooFocusableView {
             } else {
                 focusedSlotIndex = tabs.isEmpty ? nil : 0
             }
-            syncFocusedActionTargetFromSlot(showTooltip: !isCurrentEventMouseClick())
+            syncFocusedActionTargetFromSlot(showTooltip: showsKeyboardFocusRing)
             needsDisplay = true
         }
         return accepted

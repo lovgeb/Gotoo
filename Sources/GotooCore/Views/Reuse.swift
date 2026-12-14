@@ -2024,7 +2024,14 @@ public final class GotooPillButton: NSButton {
 @MainActor
 func isCurrentEventMouseClick() -> Bool {
     guard let type = NSApp?.currentEvent?.type else { return false }
-    return type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
+    switch type {
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown,
+         .leftMouseUp, .rightMouseUp, .otherMouseUp,
+         .appKitDefined, .systemDefined, .applicationDefined:
+        return true
+    default:
+        return false
+    }
 }
 
 /// 键盘导航状态辅助工具（遵循 macOS 全键盘控制设置，支持测试环境确定性覆盖）。
@@ -2178,7 +2185,11 @@ open class GotooFocusableView: NSView {
 public enum GotooKeyViewLoop {
 
     @discardableResult
-    public static func rebuild(in window: NSWindow?, orderedRoots: [NSView]) -> [NSView] {
+    public static func rebuild(
+        in window: NSWindow?,
+        orderedRoots: [NSView],
+        preferredInitialFirstResponder: NSView? = nil
+    ) -> [NSView] {
         var collected: [NSView] = []
         var seen = Set<ObjectIdentifier>()
 
@@ -2195,8 +2206,14 @@ public enum GotooKeyViewLoop {
             let nextIdx = (idx + 1) % collected.count
             collected[idx].nextKeyView = collected[nextIdx]
         }
-        if let window, window.initialFirstResponder == nil {
-            window.initialFirstResponder = collected.first
+        if let window {
+            if let preferred = preferredInitialFirstResponder,
+               collected.contains(where: { $0 === preferred }) {
+                window.initialFirstResponder = preferred
+            } else if window.initialFirstResponder == nil
+                        || !collected.contains(where: { $0 === window.initialFirstResponder }) {
+                window.initialFirstResponder = collected.first
+            }
         }
         return collected
     }
@@ -2256,6 +2273,9 @@ public enum GotooKeyViewLoop {
         if let table = view as? NSTableView {
             return table.isEnabled
         }
+        if view is NSCollectionView {
+            return true
+        }
         if let control = view as? NSControl {
             return control.isEnabled && (control.canBecomeKeyView || control.acceptsFirstResponder)
         }
@@ -2263,7 +2283,7 @@ public enum GotooKeyViewLoop {
     }
 
     private static func isLeafFocusableControl(_ view: NSView) -> Bool {
-        if view is NSTextField || view is NSButton || view is NSSlider || view is NSTableView {
+        if view is NSTextField || view is NSButton || view is NSSlider || view is NSTableView || view is NSCollectionView {
             return true
         }
         if view is GotooToggleSwitch || view is GotooCheckBox || view is GotooSegmentedPill || view is GotooPopUpButton || view is GotooFontPickerButton {

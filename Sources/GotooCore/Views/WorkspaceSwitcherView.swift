@@ -245,7 +245,7 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
     public override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         guard ok else { return false }
-        if !isCurrentEventMouseClick() && !suppressesHoverTooltip {
+        if showsKeyboardFocusRing && !suppressesHoverTooltip {
             GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
         }
         return true

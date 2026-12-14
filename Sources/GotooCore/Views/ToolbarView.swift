@@ -1538,7 +1538,7 @@ public final class IconToolButton: GotooFocusableView {
     public override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted {
-            if !isCurrentEventMouseClick() && !suppressesHoverTooltip {
+            if showsKeyboardFocusRing && !suppressesHoverTooltip {
                 GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
             }
             onFocusChanged?(true)
