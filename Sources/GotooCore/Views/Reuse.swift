@@ -4136,6 +4136,9 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
 public final class GotooPopUpButton: NSView {
 
     public var onSelect: ((Int, String) -> Void)?
+    public var isEnabled: Bool = true {
+        didSet { needsDisplay = true }
+    }
     public private(set) var items: [String] = []
     public private(set) var selectedIndex: Int = -1
 
@@ -4212,11 +4215,11 @@ public final class GotooPopUpButton: NSView {
     }
 
     public override var acceptsFirstResponder: Bool {
-        !items.isEmpty && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        isEnabled && !items.isEmpty && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override var canBecomeKeyView: Bool {
-        !items.isEmpty && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        isEnabled && !items.isEmpty && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -4232,7 +4235,7 @@ public final class GotooPopUpButton: NSView {
     }
 
     public override func keyDown(with event: NSEvent) {
-        if !items.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 125) {
+        if isEnabled && !items.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 125) {
             openMenu()
             return
         }
@@ -4242,15 +4245,16 @@ public final class GotooPopUpButton: NSView {
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
     public override func accessibilityValue() -> Any? { titleOfSelectedItem }
+    public override func isAccessibilityEnabled() -> Bool { isEnabled }
     public override func accessibilityPerformPress() -> Bool {
-        guard !items.isEmpty else { return false }
+        guard isEnabled, !items.isEmpty else { return false }
         openMenu()
         return true
     }
 
     public override func mouseDown(with event: NSEvent) {
         showsKeyboardFocusRing = false
-        guard !items.isEmpty else { return }
+        guard isEnabled, !items.isEmpty else { return }
         openMenu()
     }
 

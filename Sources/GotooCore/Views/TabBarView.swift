@@ -197,10 +197,6 @@ public final class TabBarView: GotooFocusableView {
         return true
     }
 
-    public override func isAccessibilityElement() -> Bool { true }
-    public override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
-    public override func accessibilityLabel() -> String? { "标签栏" }
-
     public func setTabs(_ newTabs: [WindowTab], activeID newActiveID: UUID?) {
         let tabsChanged = tabs.map(\.id) != newTabs.map(\.id)
         let activeChanged = activeID != newActiveID
@@ -792,7 +788,7 @@ public final class TabBarView: GotooFocusableView {
         if tabRects.count != tabs.count {
             recomputeRects()
         }
-        return tabRects.enumerated().compactMap { index, item in
+        return tabRects.enumerated().compactMap { index, item -> GotooAccessibilityProxyElement? in
             guard let tab = tabs[safe: index] else { return nil }
             let tabID = tab.id
             let title = tab.displayTitle
@@ -800,7 +796,7 @@ public final class TabBarView: GotooFocusableView {
             return GotooAccessibilityProxyElement(
                 hostView: self,
                 role: .radioButton,
-                subrole: .tabButton,
+                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
                 localFrame: { [weak self] in
                     self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
                 },
@@ -833,7 +829,7 @@ public final class TabBarView: GotooFocusableView {
             let tabProxy = GotooAccessibilityProxyElement(
                 hostView: self,
                 role: .radioButton,
-                subrole: .tabButton,
+                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
                 localFrame: { [weak self] in
                     self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
                 },

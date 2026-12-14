@@ -276,11 +276,6 @@ internal final class TerminalTabChipView: GotooFocusableView {
 
     override var focusRingCornerRadius: CGFloat { 6 }
 
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
-    override func accessibilityLabel() -> String? { item.title }
-    override func accessibilityValue() -> Any? { isActive ? 1 : 0 }
-
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if mods.isEmpty && event.keyCode == 123 { // Left arrow
@@ -446,6 +441,7 @@ internal final class TerminalTabChipView: GotooFocusableView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? { item.title }
+    override func accessibilityValue() -> Any? { isActive ? 1 : 0 }
 
     override func accessibilityChildren() -> [Any]? {
         var children: [Any] = []

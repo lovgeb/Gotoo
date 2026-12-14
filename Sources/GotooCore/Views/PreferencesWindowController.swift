@@ -4483,11 +4483,6 @@ internal final class ThemeSwatchButton: GotooFocusableView {
         return true
     }
 
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { preset.rawValue }
-    override func accessibilityValue() -> Any? { isSelectedSwatch ? 1 : 0 }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)

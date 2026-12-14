@@ -76,7 +76,7 @@ public final class StashShelfView: NSView {
 
     public var stackSummaryTitleForTesting: String { stackSummaryView.summaryTitleForTesting }
     public var countdownBadgeViewForTesting: NSView { countdownBadge }
-    public var stackSummaryViewForTesting: NSView { stackSummaryView }
+    internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
     public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
     public var activeHoverTriggerForTesting: StashHoverTrigger? { hoverCoordinator.activeTrigger }
     public var activeHoverDirectionForTesting: StashHoverDirection? { hoverCoordinator.activeDirection }
@@ -456,8 +456,6 @@ public final class StashShelfView: NSView {
             onOpenStackPopover?(stackSummaryView)
         }
     }
-
-    internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
 
     private func isPointerCurrentlyInsideShelf() -> Bool {
         if isMouseInsideShelf { return true }
@@ -1206,15 +1204,10 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
         super.keyDown(with: event)
     }
 
-    override func handleKeyboardPrimaryAction() {
-        guard !items.isEmpty else { return }
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard !items.isEmpty else { return false }
         onClick?(self)
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? { .button }
-
-    override func accessibilityLabel() -> String? {
-        items.isEmpty ? "暂存架" : "暂存架 \(summaryTitleForTesting)，共 \(items.count) 项"
+        return true
     }
 
     func setItems(_ newItems: [StashItem]) {

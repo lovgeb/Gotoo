@@ -524,14 +524,11 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
         }
     }
 
-    override func handleKeyboardPrimaryAction() {
-        guard suggestions.indices.contains(selectedIndex) else { return }
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard suggestions.indices.contains(selectedIndex) else { return false }
         onSelectRow?(selectedIndex)
+        return true
     }
-
-    override func accessibilityRole() -> NSAccessibility.Role? { .list }
-
-    override func accessibilityLabel() -> String? { "终端命令候选列表" }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -698,7 +695,7 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
             }
 
             if isSelected && isKeyboardFocused {
-                drawFocusRing(in: rowRect, cornerRadius: 5)
+                Self.drawFocusRing(in: rowRect, cornerRadius: 5)
             }
         }
     }

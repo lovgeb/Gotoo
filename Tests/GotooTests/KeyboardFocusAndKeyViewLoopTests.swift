@@ -2,6 +2,13 @@ import AppKit
 import Foundation
 import Testing
 @testable import GotooCore
+@testable import GotooAI
+
+@MainActor
+private final class KeyableTestWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var isKeyWindow: Bool { true }
+}
 
 @Suite("Keyboard Focus & Key-View Loop Tests", .serialized)
 struct KeyboardFocusAndKeyViewLoopTests {
@@ -28,12 +35,13 @@ struct KeyboardFocusAndKeyViewLoopTests {
 
     @MainActor
     private func makeTestWindow(contentView: NSView? = nil) -> NSWindow {
-        let win = NSWindow(
+        let win = KeyableTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.isReleasedWhenClosed = false
         if let contentView {
             contentView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
             win.contentView = contentView
@@ -43,7 +51,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
 
     @MainActor
     private func walkKeyViewLoop(in window: NSWindow, limit: Int = 512) -> (visited: [NSView], closed: Bool) {
-        guard let start = window.initialFirstResponder as? NSView else {
+        guard let start = window.initialFirstResponder else {
             return ([], false)
         }
         var visited: [NSView] = [start]
@@ -284,6 +292,7 @@ struct KeyboardFocusAndKeyViewLoopTests {
         pathBar.setURL(URL(fileURLWithPath: "/usr/local/bin"))
         pathBar.layoutSubtreeIfNeeded()
         let win = makeTestWindow(contentView: pathBar)
+        pathBar.layoutSubtreeIfNeeded()
 
         var navigatedURL: URL?
         pathBar.onNavigate = { navigatedURL = $0 }

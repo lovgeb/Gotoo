@@ -243,13 +243,10 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
         }
     }
 
-    override func handleKeyboardPrimaryAction() {
+    override func handleKeyboardPrimaryAction() -> Bool {
         onReveal?(item.entry)
+        return true
     }
-
-    override func accessibilityRole() -> NSAccessibility.Role? { .button }
-
-    override func accessibilityLabel() -> String? { item.entry.name }
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme

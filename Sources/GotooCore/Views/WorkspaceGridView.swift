@@ -108,14 +108,11 @@ public final class PaneView: GotooFocusableView {
         return accepted
     }
 
-    public override func handleKeyboardPrimaryAction() {
+    public override func handleKeyboardPrimaryAction() -> Bool {
         onActivated?(paneID)
         browserView.focusContentView()
+        return true
     }
-
-    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
-
-    public override func accessibilityLabel() -> String? { "文件浏览窗格" }
 
     public override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -572,10 +569,6 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         beginPathEditing()
         return true
     }
-
-    public override func isAccessibilityElement() -> Bool { !isEditingPath }
-    public override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    public override func accessibilityLabel() -> String? { "编辑当前路径：\(pathLabel.stringValue)" }
 
     public func refreshShortcutTooltips() {
         backBtn.toolTip = GotooTooltipController.tooltipText("窗格后退", action: .goBack)

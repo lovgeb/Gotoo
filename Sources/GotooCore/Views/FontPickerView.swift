@@ -11,6 +11,9 @@ public enum FontPickerMode: Sendable {
 public final class GotooFontPickerButton: NSView {
 
     public let mode: FontPickerMode
+    public var isEnabled: Bool = true {
+        didSet { needsDisplay = true }
+    }
     public var selectedFamily: String = "" {
         didSet {
             let trimmed = selectedFamily.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -83,11 +86,11 @@ public final class GotooFontPickerButton: NSView {
     }
 
     public override var acceptsFirstResponder: Bool {
-        !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        isEnabled && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override var canBecomeKeyView: Bool {
-        !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        isEnabled && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -103,7 +106,7 @@ public final class GotooFontPickerButton: NSView {
     }
 
     public override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 125 {
+        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 125) {
             togglePopover()
             return
         }
@@ -118,13 +121,16 @@ public final class GotooFontPickerButton: NSView {
     public override func accessibilityValue() -> Any? {
         SystemFontCatalog.displayTitle(for: selectedFamily, isTerminal: mode == .terminal)
     }
+    public override func isAccessibilityEnabled() -> Bool { isEnabled }
     public override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
         togglePopover()
         return true
     }
 
     public override func mouseDown(with event: NSEvent) {
         showsKeyboardFocusRing = false
+        guard isEnabled else { return }
         togglePopover()
     }
 

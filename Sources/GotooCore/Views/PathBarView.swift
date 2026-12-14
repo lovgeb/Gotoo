@@ -16,6 +16,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private var cloudProvider: CloudProviderKind?
     private var cloudBreadcrumbs: [CloudBreadcrumb] = []
     private var isEditing = false
+    private var isStartingEdit = false
     internal var isEditingForTesting: Bool { isEditing }
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
@@ -49,10 +50,6 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public override var isKeyboardFocusable: Bool { !isEditing }
     public override var focusRingCornerRadius: CGFloat { 7.5 }
 
-    public override func isAccessibilityElement() -> Bool { !isEditing }
-    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    public override func accessibilityLabel() -> String? { "路径栏" }
-
     public override func handleKeyboardPrimaryAction() -> Bool {
         guard !isEditing, cloudAccountID == nil, currentURL?.isFileURL != false else { return false }
         beginEditing()
@@ -85,6 +82,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         addSubview(scrollContainer)
 
         textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        textField.isEditable = true
+        textField.isSelectable = true
         textField.font = DesignTokens.fontSmall(12)
         textField.isBordered = false
         textField.drawsBackground = false
@@ -153,6 +152,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func beginEditing() {
+        isStartingEdit = true
+        defer { isStartingEdit = false }
         isEditing = true
         scrollContainer.isHidden = true
         textField.isHidden = false
@@ -179,7 +180,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     // MARK: - NSAccessibility
 
-    public override func isAccessibilityElement() -> Bool { true }
+    public override func isAccessibilityElement() -> Bool { !isEditing }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
     public override func accessibilityLabel() -> String? { "路径栏" }
     public override func accessibilityPerformPress() -> Bool {
@@ -242,7 +243,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
-        if isEditing {
+        if isEditing && !isStartingEdit {
             endEditing()
         }
     }

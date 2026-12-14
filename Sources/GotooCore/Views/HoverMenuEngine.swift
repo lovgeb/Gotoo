@@ -265,16 +265,11 @@ public final class HoverActionRowView: GotooFocusableView {
         return ok
     }
 
-    public override func handleKeyboardPrimaryAction() {
-        guard item.isEnabled else { return }
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard item.isEnabled else { return false }
         onTrigger?(item)
+        return true
     }
-
-    public override func accessibilityRole() -> NSAccessibility.Role? { .menuItem }
-
-    public override func accessibilityLabel() -> String? { item.title }
-
-    public override func isAccessibilityEnabled() -> Bool { item.isEnabled }
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
