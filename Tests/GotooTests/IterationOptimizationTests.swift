@@ -888,6 +888,9 @@ struct IterationOptimizationTests {
             AppState.shared.replaceSettings(savedSettings)
             SettingsStore.save(savedSettings)
         }
+        AppState.shared.updateSettings { settings in
+            settings.ai.indexedRoots.append(dir.path)
+        }
 
         let f1 = dir.appendingPathComponent("first.txt")
         let f2 = dir.appendingPathComponent("second.txt")

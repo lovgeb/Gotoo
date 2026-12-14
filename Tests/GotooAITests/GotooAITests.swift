@@ -886,4 +886,135 @@ struct GotooAITests {
             isCloud: true
         ))
     }
+
+    @Test("PrivacyGuard blocks Gotoo support directory, macOS persistence paths, and shell startup files")
+    func privacyGuardHardenedSensitiveDenylist() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? home.appendingPathComponent("Library/Application Support", isDirectory: true)
+
+        let sensitiveURLs: [URL] = [
+            appSupport.appendingPathComponent("Gotoo/settings.json"),
+            home.appendingPathComponent("Library/Application Support/Gotoo/settings.json"),
+            home.appendingPathComponent("Library/LaunchAgents/com.test.plist"),
+            URL(fileURLWithPath: "/Library/LaunchDaemons/com.evil.daemon.plist"),
+            URL(fileURLWithPath: "/Library/StartupItems/Evil/Evil"),
+            home.appendingPathComponent("Library/Application Scripts/com.apple.mail/script.scpt"),
+            home.appendingPathComponent(".zshrc"),
+            home.appendingPathComponent(".zshenv"),
+            home.appendingPathComponent(".zprofile"),
+            home.appendingPathComponent(".zlogin"),
+            home.appendingPathComponent(".bashrc"),
+            home.appendingPathComponent(".bash_profile"),
+            home.appendingPathComponent(".bash_login"),
+            home.appendingPathComponent(".profile"),
+            home.appendingPathComponent(".gitconfig")
+        ]
+
+        for url in sensitiveURLs {
+            #expect(PrivacyGuard.isSensitive(url: url), "Expected sensitive path to be blocked: \(url.path)")
+        }
+
+        let safeDoc = home.appendingPathComponent("Documents/quarterly_report.pdf")
+        #expect(!PrivacyGuard.isSensitive(url: safeDoc))
+    }
+
+    @Test("PrivacyGuard.validatePlan enforces allowedRoots containment and same-directory rename")
+    func privacyGuardAllowedRootsAndRenameContainment() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rootA = dir.appendingPathComponent("RootA", isDirectory: true)
+        let rootB = dir.appendingPathComponent("RootB", isDirectory: true)
+        let subA = rootA.appendingPathComponent("Sub", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: subA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let fileA = rootA.appendingPathComponent("alpha.txt")
+        let fileB = rootB.appendingPathComponent("beta.txt")
+        let outsideFile = outside.appendingPathComponent("marker.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        try Data("out".utf8).write(to: outsideFile)
+
+        let plan = AIActionPlan(
+            origin: .mcpAgent(clientName: "TestMCP"),
+            title: "Multi-root and rename validation",
+            summary: "test",
+            operations: [
+                AIFileOperation(kind: .rename, sourceURL: fileA, destinationURL: rootA.appendingPathComponent("alpha_renamed.txt"), rationale: "same-dir rename"),
+                AIFileOperation(kind: .rename, sourceURL: fileA, destinationURL: subA.appendingPathComponent("alpha_moved.txt"), rationale: "cross-dir rename must fail"),
+                AIFileOperation(kind: .move, sourceURL: fileB, destinationURL: rootA.appendingPathComponent("beta.txt"), rationale: "move between allowed roots"),
+                AIFileOperation(kind: .move, sourceURL: fileA, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "out of allowed roots"),
+                AIFileOperation(kind: .move, sourceURL: outsideFile, destinationURL: rootA.appendingPathComponent("imported.txt"), rationale: "source outside allowed roots")
+            ]
+        )
+
+        let validated = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoots: [rootA, rootB])
+        #expect(validated.operations.count == 2)
+        #expect(validated.operations[0].kind == .rename)
+        #expect(validated.operations[0].destinationURL?.lastPathComponent == "alpha_renamed.txt")
+        #expect(validated.operations[1].kind == .move)
+        #expect(validated.operations[1].sourceURL?.standardizedFileURL == fileB.standardizedFileURL)
+
+        // Empty allowedRoots must fail closed
+        let failClosed = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoots: [])
+        #expect(failClosed.operations.isEmpty)
+    }
+
+    @Test("MCPServerBridge enforces indexedRoots containment, fails closed when empty, and rejects sensitive targets")
+    func mcpServerBridgeEnforcesIndexedRootsAndFailsClosed() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let root = dir.appendingPathComponent("IndexedWorkspace", isDirectory: true)
+        let outside = dir.appendingPathComponent("outside_workspace", isDirectory: true)
+        let pendingDir = dir.appendingPathComponent("PendingPlans", isDirectory: true)
+        let ctxURL = dir.appendingPathComponent("workspace-context.json")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let validFile = root.appendingPathComponent("notes.txt")
+        let outsideFile = outside.appendingPathComponent("marker.txt")
+        try Data("ok".utf8).write(to: validFile)
+        try Data("outside".utf8).write(to: outsideFile)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-hardening.sqlite"))
+        let store = SemanticIndexStore(database: db)
+
+        // 1. Empty indexedRoots must fail closed even when workspace snapshot has open directories
+        let snap = MCPServerBridge.WorkspaceContextSnapshot(
+            activeDirectory: outside.path,
+            selectedPaths: [outsideFile.path],
+            stashPaths: [],
+            openDirectories: [root.path, outside.path]
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode(snap).write(to: ctxURL)
+
+        var emptySettings = AISettings()
+        emptySettings.indexedRoots = []
+        let closedBridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: emptySettings)
+        let emptyResp = await closedBridge.handleJSONLine("""
+        {"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ShouldFailClosed","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(root.path)/Archive/notes.txt","rationale":"blocked when indexedRoots empty"}]}}}
+        """)
+        #expect(emptyResp?.contains(#""isError":true"#) == true)
+
+        // 2. Non-empty indexedRoots rejects out-of-root paths, LaunchAgents, .zshrc, settings.json, and cross-dir rename
+        var scopedSettings = AISettings()
+        scopedSettings.indexedRoots = [root.path]
+        let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: scopedSettings)
+
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let proposeJSON = """
+        {"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"SecurityCheck","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"/tmp/outside_workspace/marker.txt","rationale":"outside root"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(root.path)/marker.txt","rationale":"source outside root"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/LaunchAgents/com.test.plist","rationale":"persistence"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/.zshrc","rationale":"shell rc"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/Application Support/Gotoo/settings.json","rationale":"app config"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/Sub/notes_renamed.txt","rationale":"cross-dir rename"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/notes_renamed.txt","rationale":"valid same-dir rename"}]}}}
+        """
+        let resp = await bridge.handleJSONLine(proposeJSON)
+        #expect(resp?.contains(#"\"accepted_operations\":1"#) == true)
+        #expect(resp?.contains(#"\"rejected_sensitive\":3"#) == true)
+        #expect(resp?.contains(#"\"rejected_out_of_scope\":2"#) == true)
+    }
 }

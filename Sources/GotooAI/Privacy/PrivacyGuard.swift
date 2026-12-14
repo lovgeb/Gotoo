@@ -12,7 +12,8 @@ public enum PrivacyGuard {
     ]
 
     public static let sensitiveDirectoryNames: Set<String> = [
-        ".ssh", ".gnupg", ".aws", ".kube", ".docker", "keychains"
+        ".ssh", ".gnupg", ".aws", ".kube", ".docker", "keychains",
+        "launchagents", "launchdaemons", "startupitems", "application scripts"
     ]
 
     public static let sensitiveExtensions: Set<String> = [
@@ -22,7 +23,9 @@ public enum PrivacyGuard {
     public static let sensitiveFileNames: Set<String> = [
         ".env", ".env.local", ".env.production", ".env.development",
         ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa",
-        "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml"
+        "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml",
+        ".zshrc", ".zshenv", ".zprofile", ".zlogin",
+        ".bashrc", ".bash_profile", ".bash_login", ".profile", ".gitconfig"
     ]
 
     /// 规范化文件路径：沿父目录向上寻找最深的已存在文件系统节点（`lstat`），
@@ -72,7 +75,8 @@ public enum PrivacyGuard {
     public static func validatedCanonicalURL(
         _ url: URL,
         settings: AISettings = AISettings(),
-        allowedRoot: URL? = nil
+        allowedRoot: URL? = nil,
+        allowedRoots: [URL]? = nil
     ) -> URL? {
         guard url.isFileURL else { return nil }
         guard let canonical = canonicalFileURL(url) else { return nil }
@@ -80,14 +84,9 @@ public enum PrivacyGuard {
         if isSensitive(url: url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
             return nil
         }
-        if let allowedRoot {
-            guard allowedRoot.isFileURL,
-                  let canonicalRoot = canonicalFileURL(allowedRoot) else {
-                return nil
-            }
-            if !isPath(canonical.path.lowercased(), withinNormalizedRoot: canonicalRoot.path.lowercased()) {
-                return nil
-            }
+        let effectiveRoots = allowedRoots ?? allowedRoot.map { [$0] }
+        if let effectiveRoots, !isWithinAllowedRoots(url, allowedRoots: effectiveRoots) {
+            return nil
         }
         return canonical
     }
@@ -124,6 +123,80 @@ public enum PrivacyGuard {
         return patterns
     }
 
+    public static var protectedSupportDirectoryURLs: [URL] {
+        var urls: [URL] = []
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            urls.append(appSupport.appendingPathComponent("Gotoo", isDirectory: true))
+        }
+        urls.append(
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Gotoo", isDirectory: true)
+        )
+        return urls
+    }
+
+    private static func isProtectedSupportPath(_ url: URL) -> Bool {
+        let candidateLower = url.path.lowercased()
+        for dir in protectedSupportDirectoryURLs {
+            let stdDir = dir.standardizedFileURL.path.lowercased()
+            let resDir = (canonicalFileURL(dir) ?? dir.resolvingSymlinksInPath()).standardizedFileURL.path.lowercased()
+            if isPath(candidateLower, withinNormalizedRoot: stdDir) || isPath(candidateLower, withinNormalizedRoot: resDir) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func allowedRootURLs(from settings: AISettings) -> [URL] {
+        settings.indexedRoots
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+    }
+
+    public static func enforcedAllowedRoots(for plan: AIActionPlan, settings: AISettings) -> [URL]? {
+        if case .mcpAgent = plan.origin {
+            return allowedRootURLs(from: settings)
+        }
+        return nil
+    }
+
+    public static func isWithinAllowedRoots(_ url: URL, allowedRoots: [URL]) -> Bool {
+        guard url.isFileURL else { return false }
+        let normalizedRoots: [(std: String, res: String)] = allowedRoots.compactMap { root in
+            guard root.isFileURL, let canonicalRoot = canonicalFileURL(root) else { return nil }
+            let std = root.standardizedFileURL.path.lowercased()
+            let res = canonicalRoot.path.lowercased()
+            guard !std.isEmpty, !res.isEmpty else { return nil }
+            return (std: std, res: res)
+        }
+        guard !normalizedRoots.isEmpty else { return false }
+        guard let canonicalURL = canonicalFileURL(url) else { return false }
+
+        let stdPath = url.standardizedFileURL.path.lowercased()
+        let resPath = canonicalURL.path.lowercased()
+
+        let stdAllowed = normalizedRoots.contains { root in
+            isPath(stdPath, withinNormalizedRoot: root.std) || isPath(stdPath, withinNormalizedRoot: root.res)
+        }
+        let resAllowed = normalizedRoots.contains { root in
+            isPath(resPath, withinNormalizedRoot: root.res)
+        }
+        return stdAllowed && resAllowed
+    }
+
+    public static func hasSameParentDirectory(_ sourceURL: URL, _ destinationURL: URL) -> Bool {
+        let stdSrcParent = sourceURL.standardizedFileURL.deletingLastPathComponent()
+        let stdDstParent = destinationURL.standardizedFileURL.deletingLastPathComponent()
+        let stdSame = stdSrcParent.path.lowercased() == stdDstParent.path.lowercased()
+        guard let canSrc = canonicalFileURL(sourceURL), let canDst = canonicalFileURL(destinationURL) else {
+            return false
+        }
+        let resSame = canSrc.deletingLastPathComponent().path.lowercased()
+            == canDst.deletingLastPathComponent().path.lowercased()
+        return stdSame && resSame
+    }
+
     public static func isSensitive(url: URL, customPatterns: [String] = [], ignorePatterns: [String] = []) -> Bool {
         guard url.isFileURL else { return false }
         let std = url.standardizedFileURL
@@ -136,6 +209,7 @@ public enum PrivacyGuard {
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
 
         for candidate in urlsToCheck {
+            if isProtectedSupportPath(candidate) { return true }
             let components = candidate.pathComponents
             for comp in components {
                 let compLower = comp.lowercased()
@@ -188,6 +262,7 @@ public enum PrivacyGuard {
             return true
         }
         for candidate in (std.path == resolved.path ? [std] : [std, resolved]) {
+            if isProtectedSupportPath(candidate) { return true }
             let lower = candidate.lastPathComponent.lowercased()
             if builtinExcludedDirectories.contains(lower) || sensitiveDirectoryNames.contains(lower) {
                 return true
@@ -258,33 +333,33 @@ public enum PrivacyGuard {
 
     /// 校验与净化外部/LLM 产出的计划：
     /// - 剔除涉及敏感凭证路径的任何操作
+    /// - 强制校验允许的根目录边界与同目录重命名约束
     /// - 标记目标路径已存在的冲突项并默认取消自动勾选冲突项
     public static func validatePlan(
         _ plan: AIActionPlan,
         settings: AISettings = AISettings(),
         allowedRoot: URL? = nil
     ) -> AIActionPlan {
+        validatePlan(
+            plan,
+            settings: settings,
+            allowedRoots: allowedRoot.map { [$0] }
+        )
+    }
+
+    public static func validatePlan(
+        _ plan: AIActionPlan,
+        settings: AISettings = AISettings(),
+        allowedRoots: [URL]?
+    ) -> AIActionPlan {
         let fm = FileManager.default
         var validated = plan
         var reservedDestinations = Set<String>()
         var plannedCreatedDirs = Set<String>()
         var cleanOps: [AIFileOperation] = []
-
-        let resolvedRootLower: String?
-        if let allowedRoot {
-            guard allowedRoot.isFileURL, let canonicalRoot = canonicalFileURL(allowedRoot) else {
-                validated.operations = []
-                return validated
-            }
-            resolvedRootLower = canonicalRoot.path.lowercased()
-        } else {
-            resolvedRootLower = nil
-        }
-
         func isWithinAllowedRoot(_ url: URL) -> Bool {
-            guard let root = resolvedRootLower else { return true }
-            guard let canonical = canonicalFileURL(url) else { return false }
-            return Self.isPath(canonical.path.lowercased(), withinNormalizedRoot: root)
+            guard let roots = allowedRoots else { return true }
+            return isWithinAllowedRoots(url, allowedRoots: roots)
         }
 
         for var op in plan.operations {
@@ -299,6 +374,9 @@ public enum PrivacyGuard {
             }
 
             var canonicalSrcURL: URL?
+            if op.kind == .rename, let src = op.sourceURL, let dst = op.destinationURL {
+                guard hasSameParentDirectory(src, dst) else { continue }
+            }
             if let src = op.sourceURL {
                 guard src.isFileURL else { continue }
                 guard let resSrc = canonicalFileURL(src) else { continue }

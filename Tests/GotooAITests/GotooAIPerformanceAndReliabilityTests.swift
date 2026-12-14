@@ -611,7 +611,9 @@ struct GotooAIPerformanceAndReliabilityTests {
 
         let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-scope.sqlite"))
         let store = SemanticIndexStore(database: db)
-        let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: AISettings())
+        var settings = AISettings()
+        settings.indexedRoots = [workspace.path]
+        let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: settings)
 
         let proposeJSON = """
         {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ScopeTest","operations":[{"kind":"move","source_path":"\(ignoredFile.path)","destination_path":"\(workspace.path)/Archive/api.secret"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(workspace.path)/Archive/note.txt"},{"kind":"move","source_path":"\(allowedFile.path)","destination_path":"\(workspace.path)/Archive/report.txt"}]}}}
