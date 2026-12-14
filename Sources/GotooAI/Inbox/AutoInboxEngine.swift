@@ -250,7 +250,9 @@ public final class AutoInboxEngine: Sendable {
             }
 
             guard await matchesFile(resolved, values: vals, ast: rule.ast) else { continue }
+            if Task.isCancelled { break }
             let plan = await buildPlan(for: std, rule: rule, modDate: vals?.contentModificationDate ?? Date(), settings: settings)
+            if Task.isCancelled { break }
             guard !plan.operations.isEmpty else { continue }
 
             if rule.executionMode == .autoWithJournal {
@@ -328,7 +330,9 @@ public final class AutoInboxEngine: Sendable {
 
         // 惰性内容检查：仅当配置了 contentKeywords 且文件名尚未命中时才触发内容/OCR 抽取
         if !ast.contentKeywords.isEmpty && !nameHit {
-            let extracted = ContentExtractor.extract(url: url, includeVision: true)
+            if Task.isCancelled { return false }
+            let extracted = await ContentExtractor.extractAsync(url: url, includeVision: true)
+            if Task.isCancelled { return false }
             let hay = (extracted.text + " " + (extracted.ocrText ?? "")).lowercased()
             let contentHit = ast.contentKeywords.contains(where: { hay.contains($0.lowercased()) })
             if !contentHit { return false }

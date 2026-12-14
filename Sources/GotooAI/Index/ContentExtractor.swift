@@ -17,8 +17,238 @@ public struct ExtractedContent: Sendable {
     public let pixelHeight: Int
 }
 
+/// 共享有界池外抽取执行器：
+/// 使用独立 Foundation `OperationQueue`（`.utility` QoS，最大并发 2）执行同步 Vision / ImageIO / PDFKit 抽取，
+/// 避免阻塞 Swift 协同线程池或占用 `SemanticIndexStore` actor 锁。
+internal final class BoundedExtractionExecutor: @unchecked Sendable {
+    static let shared = BoundedExtractionExecutor(maxConcurrentOperations: ContentExtractor.maxConcurrentExtractions)
+
+    let maxConcurrentOperations: Int
+    private let queue: OperationQueue
+    private let statsLock = NSLock()
+    private var activeCount = 0
+    private var peakCount = 0
+    private var completedCount = 0
+
+    init(maxConcurrentOperations: Int) {
+        let limit = max(1, maxConcurrentOperations)
+        self.maxConcurrentOperations = limit
+        let q = OperationQueue()
+        q.name = "com.gotoo.ai.extraction"
+        q.qualityOfService = .utility
+        q.maxConcurrentOperationCount = limit
+        self.queue = q
+    }
+
+    private final class OperationState<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Never>?
+        private var started = false
+        private var cancelled = false
+        private var completed = false
+        private weak var operation: BlockOperation?
+
+        func enqueue(
+            continuation: CheckedContinuation<T, Never>,
+            operation: BlockOperation,
+            onCancel: () -> T
+        ) -> Bool {
+            lock.lock()
+            if completed || cancelled {
+                completed = true
+                lock.unlock()
+                continuation.resume(returning: onCancel())
+                return false
+            }
+            self.continuation = continuation
+            self.operation = operation
+            lock.unlock()
+            return true
+        }
+
+        func tryBeginExecution() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if completed || cancelled {
+                return false
+            }
+            started = true
+            return true
+        }
+
+        func finish(with value: T) {
+            let cont: CheckedContinuation<T, Never>?
+            lock.lock()
+            if completed {
+                cont = nil
+            } else {
+                completed = true
+                cont = continuation
+                continuation = nil
+            }
+            lock.unlock()
+            cont?.resume(returning: value)
+        }
+
+        func cancel(onCancel: () -> T) {
+            let op: BlockOperation?
+            let cont: CheckedContinuation<T, Never>?
+            lock.lock()
+            cancelled = true
+            op = operation
+            if completed || started {
+                cont = nil
+            } else {
+                completed = true
+                cont = continuation
+                continuation = nil
+            }
+            lock.unlock()
+            op?.cancel()
+            if let cont {
+                cont.resume(returning: onCancel())
+            }
+        }
+    }
+
+    func run<T: Sendable>(
+        onCancel: @escaping @Sendable () -> T,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        if Task.isCancelled {
+            return onCancel()
+        }
+
+        let state = OperationState<T>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let op = BlockOperation()
+                op.addExecutionBlock { [weak self] in
+                    guard state.tryBeginExecution() else { return }
+                    self?.recordStart()
+                    defer { self?.recordEnd() }
+                    let value = work()
+                    state.finish(with: value)
+                }
+                if state.enqueue(continuation: continuation, operation: op, onCancel: onCancel) {
+                    self.queue.addOperation(op)
+                }
+            }
+        } onCancel: {
+            state.cancel(onCancel: onCancel)
+        }
+    }
+
+    private func recordStart() {
+        statsLock.lock()
+        activeCount += 1
+        if activeCount > peakCount {
+            peakCount = activeCount
+        }
+        statsLock.unlock()
+    }
+
+    private func recordEnd() {
+        statsLock.lock()
+        activeCount = max(0, activeCount - 1)
+        completedCount += 1
+        statsLock.unlock()
+    }
+
+    func activeOperationsCount() -> Int {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return activeCount
+    }
+
+    func peakConcurrentOperationsCount() -> Int {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return peakCount
+    }
+
+    func totalCompletedOperationsCount() -> Int {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return completedCount
+    }
+
+    func resetStats() {
+        statsLock.lock()
+        peakCount = activeCount
+        completedCount = 0
+        statsLock.unlock()
+    }
+}
+
 /// 零第三方依赖多模态内容抽取器（纯 Swift + PDFKit + Vision OCR/FeaturePrint + ImageIO + xattr）。
 public enum ContentExtractor {
+
+    public static let maxConcurrentExtractions = 2
+
+    private struct VisualPrintPayload: Sendable {
+        let printData: Data
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
+    internal static func runOffPool<T: Sendable>(
+        onCancel: @escaping @Sendable () -> T,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        await BoundedExtractionExecutor.shared.run(onCancel: onCancel, work)
+    }
+
+    internal static func activeExtractionsForTesting() -> Int {
+        BoundedExtractionExecutor.shared.activeOperationsCount()
+    }
+
+    internal static func peakConcurrentExtractionsForTesting() -> Int {
+        BoundedExtractionExecutor.shared.peakConcurrentOperationsCount()
+    }
+
+    internal static func totalCompletedExtractionsForTesting() -> Int {
+        BoundedExtractionExecutor.shared.totalCompletedOperationsCount()
+    }
+
+    internal static func resetExtractionStatsForTesting() {
+        BoundedExtractionExecutor.shared.resetStats()
+    }
+
+    public static func extractAsync(url: URL, includeVision: Bool = true) async -> ExtractedContent {
+        await runOffPool(
+            onCancel: {
+                ExtractedContent(
+                    kind: classifyKind(for: url),
+                    text: "",
+                    ocrText: nil,
+                    finderComment: "",
+                    tagNames: [],
+                    visualPrintData: nil,
+                    pixelWidth: 0,
+                    pixelHeight: 0
+                )
+            },
+            {
+                extract(url: url, includeVision: includeVision)
+            }
+        )
+    }
+
+    public static func extractVisualFeaturePrintOnlyAsync(
+        url: URL
+    ) async -> (printData: Data, pixelWidth: Int, pixelHeight: Int)? {
+        let payload: VisualPrintPayload? = await runOffPool(onCancel: { nil }) {
+            guard let res = extractVisualFeaturePrintOnly(url: url) else { return nil }
+            return VisualPrintPayload(
+                printData: res.printData,
+                pixelWidth: res.pixelWidth,
+                pixelHeight: res.pixelHeight
+            )
+        }
+        guard let payload else { return nil }
+        return (payload.printData, payload.pixelWidth, payload.pixelHeight)
+    }
 
     private static let finderCommentAttr = "com.apple.metadata:kMDItemFinderComment"
     private static let codeExtensions: Set<String> = [

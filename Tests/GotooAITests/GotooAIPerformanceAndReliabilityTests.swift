@@ -48,6 +48,48 @@ struct GotooAIPerformanceAndReliabilityTests {
         CGImageDestinationFinalize(dest)
     }
 
+    private func renderScannedPDF(text: String, pages: Int = 3, to url: URL) throws {
+        let w = 640
+        let h = 240
+        guard let imgCtx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw NSError(domain: "Test", code: 10)
+        }
+        imgCtx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        imgCtx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 28, nil)
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
+        ]
+        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
+        let line = CTLineCreateWithAttributedString(attrStr)
+        imgCtx.textPosition = CGPoint(x: 24, y: 100)
+        CTLineDraw(line, imgCtx)
+
+        guard let cgImage = imgCtx.makeImage() else {
+            throw NSError(domain: "Test", code: 11)
+        }
+
+        let pdfData = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+        guard let consumer = CGDataConsumer(data: pdfData as CFMutableData),
+              let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+            throw NSError(domain: "Test", code: 12)
+        }
+        for _ in 0..<max(1, pages) {
+            pdfCtx.beginPDFPage(nil)
+            pdfCtx.draw(cgImage, in: box)
+            pdfCtx.endPDFPage()
+        }
+        pdfCtx.closePDF()
+        try (pdfData as Data).write(to: url)
+    }
+
     private func referenceMatchesGlob(_ name: String, pattern: String) -> Bool {
         guard !pattern.isEmpty else { return false }
         var regex = "^"
@@ -1607,5 +1649,235 @@ struct GotooAIPerformanceAndReliabilityTests {
             "Expected lower wall-clock latency: optimized=\(optimizedDuration) vs baseline=\(baselineDuration)"
         )
         #expect(optimizedMetrics.blobRowsRead <= 1_000)
+    }
+
+    // MARK: - 13. Bounded Off-Pool Extraction Concurrency Benchmark & Reentrancy
+
+    @Test("Bounded off-pool extraction keeps concurrent search and folder brief responsive alongside indexing, visual search, and Auto-Inbox")
+    func boundedOffPoolExtractionConcurrencyBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("Workspace", isDirectory: true)
+        let inboxWatchDir = dir.appendingPathComponent("InboxWatch", isDirectory: true)
+        let inboxDestDir = dir.appendingPathComponent("InboxSorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: inboxWatchDir, withIntermediateDirectories: true)
+
+        var corpusURLs: [URL] = []
+        for i in 0..<40 {
+            let url = docsDir.appendingPathComponent("note_\(i).txt")
+            let body = i % 4 == 0
+                ? "Acme quarterly invoice report #\(i) billing summary"
+                : "Architecture specification note #\(i) concurrency design"
+            try Data(body.utf8).write(to: url)
+            corpusURLs.append(url)
+        }
+
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let refImg = docsDir.appendingPathComponent("ref_invoice.png")
+        try renderTextPNG(text: "INVOICE ACME 2026", to: refImg, backgroundColor: white)
+        corpusURLs.append(refImg)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("concurrency-bench.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        let inboxEngine = AutoInboxEngine(database: db)
+
+        var mutableSettings = AISettings()
+        mutableSettings.indexedRoots = [docsDir.path]
+        let settings = mutableSettings
+
+        _ = await store.indexDirectory(docsDir, settings: settings, recursive: false, maxFiles: 100)
+        // Warm caches before measuring baseline
+        let baselineHits = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 15)
+        #expect(!baselineHits.isEmpty)
+
+        let clock = ContinuousClock()
+        let fileURLsSnapshot = corpusURLs
+        let baselineSearchDuration = await clock.measure {
+            _ = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 15)
+        }
+        let baselineBriefDuration = await clock.measure {
+            _ = await store.computeFolderBrief(for: docsDir, fileURLs: fileURLsSnapshot)
+        }
+        #expect(baselineSearchDuration < .milliseconds(50))
+        #expect(baselineBriefDuration < .milliseconds(100))
+
+        // Prepare unindexed heavy fixtures for concurrent off-pool extraction
+        let heavyPDF = docsDir.appendingPathComponent("scanned_quarterly.pdf")
+        try renderScannedPDF(text: "INVOICE ACME SCANNED 2026", pages: 3, to: heavyPDF)
+
+        let unindexedPNG = docsDir.appendingPathComponent("single_shot.png")
+        try renderTextPNG(text: "RECEIPT ACME 2026", to: unindexedPNG, backgroundColor: white)
+
+        let uncachedQueryPNG = dir.appendingPathComponent("uncached_visual_query.png")
+        try renderTextPNG(text: "INVOICE ACME 2026", to: uncachedQueryPNG, backgroundColor: white)
+
+        let inboxPNG = inboxWatchDir.appendingPathComponent("capture_9001.png")
+        try renderTextPNG(text: "INVOICE ACME 2026", to: inboxPNG, backgroundColor: white)
+        let inboxPDF = inboxWatchDir.appendingPathComponent("scan_9002.pdf")
+        try renderScannedPDF(text: "INVOICE ACME 2026", pages: 2, to: inboxPDF)
+
+        let inboxRule = WatchRule(
+            name: "内容关键词发票归档",
+            naturalPrompt: "invoice content rule",
+            watchDirectory: inboxWatchDir.path,
+            ast: WatchRuleAST(
+                extensions: ["png", "pdf"],
+                nameKeywords: [],
+                contentKeywords: ["invoice", "acme"],
+                actionKind: .moveToFolder,
+                destinationTemplate: inboxDestDir.path
+            ),
+            executionMode: .reviewFirst
+        )
+
+        let completedBefore = ContentExtractor.totalCompletedExtractionsForTesting()
+
+        let indexPDFTask = Task {
+            await store.indexSingleFile(url: heavyPDF, settings: settings)
+        }
+        let indexPNGTask = Task {
+            await store.indexSingleFile(url: unindexedPNG, settings: settings)
+        }
+        let visualTask = Task {
+            await store.findSimilarImages(to: uncachedQueryPNG, limit: 10, maxDistance: 0.72)
+        }
+        let inboxTask = Task {
+            await inboxEngine.evaluateRule(inboxRule, settings: settings)
+        }
+
+        // Wait briefly so extractions enter the bounded off-pool executor
+        try await Task.sleep(nanoseconds: 10_000_000)
+
+        var concurrentHits: [SearchHit] = []
+        let concurrentSearchDuration = await clock.measure {
+            concurrentHits = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 15)
+        }
+        var concurrentBrief: FolderBrief?
+        let concurrentBriefDuration = await clock.measure {
+            concurrentBrief = await store.computeFolderBrief(for: docsDir, fileURLs: fileURLsSnapshot)
+        }
+
+        let pdfIndexed = await indexPDFTask.value
+        let pngIndexed = await indexPNGTask.value
+        let visualHits = await visualTask.value
+        let inboxResult = await inboxTask.value
+
+        #expect(pdfIndexed)
+        #expect(pngIndexed)
+        #expect(!concurrentHits.isEmpty)
+        #expect(concurrentBrief?.totalCount == fileURLsSnapshot.count)
+        #expect(visualHits.contains { $0.url.standardizedFileURL == refImg.standardizedFileURL })
+        #expect(!inboxResult.queued.isEmpty)
+        #expect(
+            concurrentSearchDuration < .milliseconds(50),
+            "Concurrent search stalled behind extraction: \(concurrentSearchDuration) (baseline \(baselineSearchDuration))"
+        )
+        #expect(
+            concurrentBriefDuration < .milliseconds(100),
+            "Concurrent computeFolderBrief stalled behind extraction: \(concurrentBriefDuration) (baseline \(baselineBriefDuration))"
+        )
+        #expect(ContentExtractor.peakConcurrentExtractionsForTesting() <= ContentExtractor.maxConcurrentExtractions)
+        #expect(ContentExtractor.totalCompletedExtractionsForTesting() > completedBefore)
+    }
+
+    @Test("Concurrent search does not stall behind in-flight indexSingleFile or uncached findSimilarImages")
+    func concurrentSearchDoesNotStallBehindSingleFileOrVisualExtraction() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docsDir = dir.appendingPathComponent("Corpus", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        for i in 0..<24 {
+            let url = docsDir.appendingPathComponent("invoice_\(i).txt")
+            try Data("Acme invoice document #\(i) quarterly statement".utf8).write(to: url)
+        }
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let indexedImg = docsDir.appendingPathComponent("indexed_receipt.png")
+        try renderTextPNG(text: "RECEIPT 2026 ACME", to: indexedImg, backgroundColor: white)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("nonblocking-search.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        var mutableSettings = AISettings()
+        mutableSettings.indexedRoots = [docsDir.path]
+        let settings = mutableSettings
+
+        _ = await store.indexDirectory(docsDir, settings: settings, recursive: false, maxFiles: 100)
+        _ = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 10)
+
+        let clock = ContinuousClock()
+
+        // 1. In-flight indexSingleFile on a multi-page scanned PDF must not stall concurrent search
+        let heavyPDF = docsDir.appendingPathComponent("heavy_scan.pdf")
+        try renderScannedPDF(text: "INVOICE SCANNED PAGE", pages: 3, to: heavyPDF)
+
+        let indexTask = Task {
+            await store.indexSingleFile(url: heavyPDF, settings: settings)
+        }
+        try await Task.sleep(nanoseconds: 10_000_000)
+
+        var hitsDuringIndex: [SearchHit] = []
+        let searchDuringIndex = await clock.measure {
+            hitsDuringIndex = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 10)
+        }
+        let indexedOK = await indexTask.value
+        #expect(indexedOK)
+        #expect(!hitsDuringIndex.isEmpty)
+        #expect(searchDuringIndex < .milliseconds(50), "search stalled behind indexSingleFile: \(searchDuringIndex)")
+
+        // 2. In-flight uncached findSimilarImages on a PNG must not stall concurrent search
+        let uncachedPNG = dir.appendingPathComponent("uncached_receipt.png")
+        try renderTextPNG(text: "RECEIPT 2026 ACME", to: uncachedPNG, backgroundColor: white)
+
+        let visualTask = Task {
+            await store.findSimilarImages(to: uncachedPNG, limit: 10, maxDistance: 0.72)
+        }
+        try await Task.sleep(nanoseconds: 5_000_000)
+
+        var hitsDuringVisual: [SearchHit] = []
+        let searchDuringVisual = await clock.measure {
+            hitsDuringVisual = await store.search(query: "invoice", scopeDirectory: docsDir, limit: 10)
+        }
+        let visualMatches = await visualTask.value
+        #expect(!hitsDuringVisual.isEmpty)
+        #expect(visualMatches.contains { $0.url.standardizedFileURL == indexedImg.standardizedFileURL })
+        #expect(searchDuringVisual < .milliseconds(50), "search stalled behind uncached findSimilarImages: \(searchDuringVisual)")
+    }
+
+    @Test("SemanticIndexStore.clearAll during in-flight indexSingleFile leaves indexedDocumentCount == 0")
+    func clearAllDuringInFlightIndexSingleFilePreventsResurrection() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let heavyPDF = dir.appendingPathComponent("inflight_scan.pdf")
+        try renderScannedPDF(text: "INVOICE RESURRECTION CHECK 2026", pages: 3, to: heavyPDF)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("clear-reentrancy.sqlite"))
+        let store = SemanticIndexStore(database: db)
+        var mutableSettings = AISettings()
+        mutableSettings.indexedRoots = [dir.path]
+        let settings = mutableSettings
+
+        let indexTask = Task {
+            await store.indexSingleFile(url: heavyPDF, settings: settings)
+        }
+
+        // Wait until the off-pool extraction has started (or a short bounded wait)
+        let clock = ContinuousClock()
+        let waitStart = clock.now
+        while ContentExtractor.activeExtractionsForTesting() == 0 && waitStart.duration(to: clock.now) < .milliseconds(250) {
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        // Give indexSingleFile a brief moment to have captured clearGeneration and suspended
+        try await Task.sleep(nanoseconds: 10_000_000)
+
+        try await store.clearAll()
+
+        let didPersist = await indexTask.value
+        #expect(!didPersist)
+        #expect(await store.indexedDocumentCount() == 0)
+        #expect(await store.search(query: "INVOICE", scopeDirectory: dir, limit: 10).isEmpty)
     }
 }
