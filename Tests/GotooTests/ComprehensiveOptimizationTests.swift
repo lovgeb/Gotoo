@@ -3920,7 +3920,7 @@ struct ComprehensiveOptimizationTests {
         }
 
         let bar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 520, height: DesignTokens.paneHeaderHeight))
-        let testURL = URL(fileURLWithPath: "/Users/henri/Documents/Reports")
+        let testURL = URL(fileURLWithPath: "/Users/tester/Documents/Reports")
 
         for tier in [TypographyTier.standard, TypographyTier.compact] {
             bar.setTypographyTier(tier)

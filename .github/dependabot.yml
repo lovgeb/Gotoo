@@ -1,0 +1,7 @@
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/Tools/gotoo-tsnet"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

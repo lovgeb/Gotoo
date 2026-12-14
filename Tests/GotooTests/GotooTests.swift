@@ -4775,7 +4775,7 @@ struct GotooTests {
         #expect(dirEntry.formattedSize == "—")
 
         let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
-        pathBar.setURL(URL(fileURLWithPath: "/Users/henri/AI/Projects/Archive/Subfolder/Gotoo"))
+        pathBar.setURL(URL(fileURLWithPath: "/Users/tester/AI/Projects/Archive/Subfolder/Gotoo"))
         pathBar.layoutSubtreeIfNeeded()
         let scrollContainer = pathBar.subviews.first { $0.clipsToBounds }
         #expect(scrollContainer != nil)

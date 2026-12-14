@@ -318,9 +318,9 @@ struct TerminalEnhancedTests {
     @Test("TerminalInputLineTracker tracks editing, word chunks, and suppresses password prompt lines")
     func inputLineTrackerAndSensitivePrompts() {
         #expect(TerminalInputLineTracker.isSensitivePromptLine("ubuntu@prod's password:") == true)
-        #expect(TerminalInputLineTracker.isSensitivePromptLine("[sudo] password for henri:") == true)
+        #expect(TerminalInputLineTracker.isSensitivePromptLine("[sudo] password for tester:") == true)
         #expect(TerminalInputLineTracker.isSensitivePromptLine("Enter passphrase for key '/Users/x/.ssh/id_ed25519':") == true)
-        #expect(TerminalInputLineTracker.isSensitivePromptLine("henri@mac ~/Gotoo %") == false)
+        #expect(TerminalInputLineTracker.isSensitivePromptLine("tester@mac ~/Gotoo %") == false)
 
         #expect(TerminalInputLineTracker.nextWordChunk(from: " commit -m 'feat'") == " commit")
         #expect(TerminalInputLineTracker.nextWordChunk(from: "Sources/GotooCore/AppState.swift") == "Sources/")
