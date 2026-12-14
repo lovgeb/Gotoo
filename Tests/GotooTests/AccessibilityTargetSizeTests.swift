@@ -15,7 +15,8 @@ struct AccessibilityTargetSizeTests {
             result.append(match)
         }
         for sub in root.subviews {
-            result.append(contentsOf: findViews(in: sub))
+            let subMatches: [T] = findViews(in: sub)
+            result.append(contentsOf: subMatches)
         }
         return result
     }
@@ -203,7 +204,7 @@ struct AccessibilityTargetSizeTests {
     func toolbarTargets() {
         _ = NSApplication.shared
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 980, height: DesignTokens.titleToolbarHeight))
-        let pane = PaneState(currentURL: FileManager.default.homeDirectoryForCurrentUser)
+        var pane = PaneState(currentURL: FileManager.default.homeDirectoryForCurrentUser)
         pane.searchQuery = "report"
         toolbar.sync(pane: pane, tab: nil, sidebarVisible: true, previewVisible: false, stashVisible: false, stashCount: 0)
         toolbar.layoutSubtreeIfNeeded()

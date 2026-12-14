@@ -1446,7 +1446,7 @@ public final class IconToolButton: NSView {
     public var onHoverChanged: ((Bool) -> Void)?
     public var onFocusChanged: ((Bool) -> Void)?
     public var suppressesHoverTooltip: Bool = false
-    public var acceptsKeyboardFocus: Bool = false
+    public var acceptsKeyboardFocus: Bool = true
     public var tracksHoverWhenInactive: Bool = false {
         didSet {
             if tracksHoverWhenInactive != oldValue {
@@ -1509,14 +1509,18 @@ public final class IconToolButton: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override var acceptsFirstResponder: Bool {
-        acceptsKeyboardFocus && isEnabled && !isHidden
+        acceptsKeyboardFocus && isEnabled && !isHidden && !isCurrentEventMouseClick()
     }
 
     public override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted {
-            showsKeyboardFocusRing = true
+            let isKeyboardFocus = !isCurrentEventMouseClick()
+            showsKeyboardFocusRing = isKeyboardFocus
             needsDisplay = true
+            if isKeyboardFocus && !suppressesHoverTooltip {
+                GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
+            }
             onFocusChanged?(true)
         }
         return accepted
@@ -1527,6 +1531,7 @@ public final class IconToolButton: NSView {
         if resigned {
             showsKeyboardFocusRing = false
             needsDisplay = true
+            GotooTooltipController.shared.hideForFocus(for: self)
             onFocusChanged?(false)
         }
         return resigned
@@ -1534,6 +1539,7 @@ public final class IconToolButton: NSView {
 
     public override func keyDown(with event: NSEvent) {
         if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
             onClick?()
             return
         }
@@ -1615,38 +1621,6 @@ public final class IconToolButton: NSView {
             }
             GotooTooltipController.shared.hide(for: self)
         }
-    }
-
-    public override var acceptsFirstResponder: Bool {
-        isEnabled && !isCurrentEventMouseClick()
-    }
-
-    public override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        guard ok else { return false }
-        let isKeyboardFocus = !isCurrentEventMouseClick()
-        showsKeyboardFocusRing = isKeyboardFocus
-        needsDisplay = true
-        if isKeyboardFocus && !suppressesHoverTooltip {
-            GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
-        }
-        return true
-    }
-
-    public override func resignFirstResponder() -> Bool {
-        showsKeyboardFocusRing = false
-        needsDisplay = true
-        GotooTooltipController.shared.hideForFocus(for: self)
-        return super.resignFirstResponder()
-    }
-
-    public override func keyDown(with event: NSEvent) {
-        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
-            GotooTooltipController.shared.hide(for: self)
-            onClick?()
-            return
-        }
-        super.keyDown(with: event)
     }
 
     public override func mouseUp(with event: NSEvent) {

@@ -1436,6 +1436,13 @@ public final class AppState {
         }
     }
 
+    internal func setTabsForTesting(_ newTabs: [WindowTab], activeID: UUID? = nil) {
+        tabs = newTabs
+        if let activeID {
+            activeTabID = activeID
+        }
+    }
+
     public func revertToWorkspaceSnapshot(tabs savedTabs: [SavedWorkspaceTab], activeTabIndex: Int = 0) {
         performBatch {
             restoreTabs(from: savedTabs, activeTabIndex: activeTabIndex)

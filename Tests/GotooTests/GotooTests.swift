@@ -1528,7 +1528,7 @@ struct GotooTests {
         toggle.layoutSubtreeIfNeeded()
         toggle.isOn = true
         toggle.applyTheme()
-        #expect(toggle.intrinsicContentSize == NSSize(width: 36, height: 20))
+        #expect(toggle.intrinsicContentSize == NSSize(width: 36, height: 24))
         #expect(toggle.isOn)
         #expect(toggledVal == nil)
 
@@ -8705,7 +8705,7 @@ struct GotooTests {
         #expect(DesignTokens.scaledPaneHeaderHeight == 60)
         #expect(DesignTokens.scaledStatusBarHeight == 52)
         #expect(DesignTokens.scaledTitleToolbarHeight == 60)
-        #expect(DensityMode.compact.scaledListRowHeight(for: 2.0) == 44)
+        #expect(DensityMode.compact.scaledListRowHeight(for: 2.0) == 48)
         #expect(DensityMode.comfortable.scaledListRowHeight(for: 2.0) == 52)
         #expect(DensityMode.spacious.scaledListRowHeight(for: 2.0) == 60)
         #expect(DensityMode.comfortable.scaledSidebarRowHeight(for: 2.0) == 56)

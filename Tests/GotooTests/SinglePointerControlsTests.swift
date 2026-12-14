@@ -275,8 +275,7 @@ struct SinglePointerControlsTests {
         let p1 = WindowTab(customTitle: "P1", isPinned: true, layout: .single, panes: [PaneState(currentURL: home)])
         let u0 = WindowTab(customTitle: "U0", isPinned: false, layout: .single, panes: [PaneState(currentURL: home)])
         let u1 = WindowTab(customTitle: "U1", isPinned: false, layout: .single, panes: [PaneState(currentURL: home)])
-        state.tabs = [p0, p1, u0, u1]
-        state.activeTabID = u0.id
+        state.setTabsForTesting([p0, p1, u0, u1], activeID: u0.id)
 
         // Cross-boundary move (pinned -> unpinned) is rejected
         state.moveTab(from: 1, to: 2)
