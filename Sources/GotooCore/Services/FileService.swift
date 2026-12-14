@@ -1848,24 +1848,33 @@ public enum FileService {
         to destination: URL,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
+        if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: archive.url, to: destination) {
+            return .failure(safetyErr)
+        }
+
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
             return .failure(FileOpError(message: "无法创建解压目录：\(error.localizedDescription)"))
         }
-        if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: archive.url, to: destination) {
-            return .failure(safetyErr)
+
+        let stagingDir: URL
+        do {
+            stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destination)
+        } catch {
+            return .failure(FileOpError(message: "无法创建临时暂存目录：\(error.localizedDescription)"))
         }
+        defer { try? fm.removeItem(at: stagingDir) }
 
         let nameLower = archive.name.lowercased()
         let process = Process()
         if nameLower.hasSuffix(".tar.gz") || nameLower.hasSuffix(".tgz") || nameLower.hasSuffix(".tar") || nameLower.hasSuffix(".tar.bz2") || nameLower.hasSuffix(".tar.xz") {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            process.arguments = ["-xf", archive.url.path, "-C", destination.path]
+            process.arguments = ["-xf", archive.url.path, "-C", stagingDir.path]
         } else {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = ["-o", "-q", "-d", destination.path, archive.url.path]
+            process.arguments = ["-o", "-q", "-d", stagingDir.path, archive.url.path]
         }
 
         let errPipe = Pipe()
@@ -1894,6 +1903,12 @@ public enum FileService {
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
                 return .failure(FileOpError(message: msg.isEmpty ? "解压失败 (exit \(process.terminationStatus))" : msg))
             }
+
+            if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: stagingDir) {
+                return .failure(containmentErr)
+            }
+
+            try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destination)
             return .success(())
         } catch {
             errPipe.fileHandleForReading.readabilityHandler = nil

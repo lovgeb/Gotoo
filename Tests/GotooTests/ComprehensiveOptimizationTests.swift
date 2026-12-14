@@ -49,6 +49,216 @@ struct ComprehensiveOptimizationTests {
         }
     }
 
+    private func runArchiveTool(_ executable: String, args: [String], cwd: URL) throws -> Int32 {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.currentDirectoryURL = cwd
+        proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        proc.waitUntilExit()
+        return proc.terminationStatus
+    }
+
+    @Test("Archive extraction fails closed when tar -tvf cannot parse a malformed ZIP archive")
+    func archiveExtractionFailsClosedOnMalformedZip() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let malformedZip = dir.appendingPathComponent("malformed.zip")
+        try Data("not-a-valid-zip-archive".utf8).write(to: malformedZip)
+
+        let dest = dir.appendingPathComponent("dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: malformedZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to fail closed on malformed ZIP")
+        }
+
+        let entry = FileService.makeEntry(for: malformedZip)
+        if case .success = FileService.extract(entry, to: dest) {
+            Issue.record("Expected FileService.extract to fail closed on malformed ZIP")
+        }
+
+        if case .success = ArchiveBrowseService.extractSelected(["anything.txt"], from: malformedZip, to: dest) {
+            Issue.record("Expected ArchiveBrowseService.extractSelected to fail closed on malformed ZIP")
+        }
+    }
+
+    @Test("All extraction paths reject escaping symlinks in ZIP/TAR and hardlinks in TAR")
+    func archiveExtractionRejectsEscapingSymlinksAndHardlinks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let symlinkStage = dir.appendingPathComponent("symlink-stage", isDirectory: true)
+        try fm.createDirectory(at: symlinkStage, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            atPath: symlinkStage.appendingPathComponent("escape").path,
+            withDestinationPath: "../../etc/passwd"
+        )
+
+        let escapeZip = dir.appendingPathComponent("escape.zip")
+        #expect(try runArchiveTool("/usr/bin/zip", args: ["-y", "-q", escapeZip.path, "escape"], cwd: symlinkStage) == 0)
+
+        let escapeTar = dir.appendingPathComponent("escape.tar")
+        #expect(try runArchiveTool("/usr/bin/tar", args: ["-cf", escapeTar.path, "escape"], cwd: symlinkStage) == 0)
+
+        let hardlinkStage = dir.appendingPathComponent("hardlink-stage", isDirectory: true)
+        try fm.createDirectory(at: hardlinkStage, withIntermediateDirectories: true)
+        let targetFile = hardlinkStage.appendingPathComponent("target.txt")
+        let hardlinkFile = hardlinkStage.appendingPathComponent("alias.txt")
+        try Data("payload".utf8).write(to: targetFile)
+        try fm.linkItem(at: targetFile, to: hardlinkFile)
+
+        let hardlinkTar = dir.appendingPathComponent("hardlink.tar")
+        #expect(try runArchiveTool("/usr/bin/tar", args: ["-cf", hardlinkTar.path, "target.txt", "alias.txt"], cwd: hardlinkStage) == 0)
+
+        let backend = SystemAppInstallerBackend()
+
+        for (label, archiveURL, selectedPaths, isZip) in [
+            ("escape.zip", escapeZip, ["escape"], true),
+            ("escape.tar", escapeTar, ["escape"], false),
+            ("hardlink.tar", hardlinkTar, ["target.txt", "alias.txt"], false),
+        ] {
+            let dest = dir.appendingPathComponent("dest-\(label)", isDirectory: true)
+            try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+            if case .success = ArchiveBrowseService.validateSafeExtraction(of: archiveURL, to: dest) {
+                Issue.record("Expected validateSafeExtraction to reject \(label)")
+            }
+
+            if case .success = FileService.extract(FileService.makeEntry(for: archiveURL), to: dest) {
+                Issue.record("Expected FileService.extract to reject \(label)")
+            }
+
+            if case .success = ArchiveBrowseService.extractSelected(selectedPaths, from: archiveURL, to: dest) {
+                Issue.record("Expected extractSelected to reject \(label)")
+            }
+
+            if isZip {
+                do {
+                    try await backend.extractZipArchive(at: archiveURL, to: dest)
+                    Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject \(label)")
+                } catch is AppInstallerError {
+                    // Expected
+                }
+            }
+
+            let remaining = try fm.contentsOfDirectory(atPath: dest.path)
+            #expect(remaining.isEmpty, "Expected no files written to destination for \(label)")
+        }
+    }
+
+    @Test("All extraction paths reject chained symlinks without writing canary outside destination")
+    func archiveExtractionRejectsChainedSymlinks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let linksStage = dir.appendingPathComponent("links-stage", isDirectory: true)
+        try fm.createDirectory(at: linksStage, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: linksStage.appendingPathComponent("a").path, withDestinationPath: "sub")
+        try fm.createSymbolicLink(atPath: linksStage.appendingPathComponent("sub").path, withDestinationPath: "../..")
+
+        let chainedZip = dir.appendingPathComponent("chained.zip")
+        #expect(try runArchiveTool("/usr/bin/zip", args: ["-y", "-q", chainedZip.path, "a", "sub"], cwd: linksStage) == 0)
+
+        let payloadStage = dir.appendingPathComponent("payload-stage", isDirectory: true)
+        let payloadSub = payloadStage.appendingPathComponent("a", isDirectory: true)
+        try fm.createDirectory(at: payloadSub, withIntermediateDirectories: true)
+        try Data("canary".utf8).write(to: payloadSub.appendingPathComponent("canary.txt"))
+        #expect(try runArchiveTool("/usr/bin/zip", args: ["-q", chainedZip.path, "a/canary.txt"], cwd: payloadStage) == 0)
+
+        let nestedParent = dir.appendingPathComponent("nested", isDirectory: true)
+        let dest = nestedParent.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let outerCanary1 = nestedParent.appendingPathComponent("canary.txt")
+        let outerCanary2 = dir.appendingPathComponent("canary.txt")
+
+        if case .success = FileService.extract(FileService.makeEntry(for: chainedZip), to: dest) {
+            Issue.record("Expected FileService.extract to reject chained symlink ZIP")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        if case .success = ArchiveBrowseService.extractSelected(["a", "sub", "a/canary.txt"], from: chainedZip, to: dest) {
+            Issue.record("Expected extractSelected to reject chained symlink ZIP")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        let backend = SystemAppInstallerBackend()
+        do {
+            try await backend.extractZipArchive(at: chainedZip, to: dest)
+            Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject chained symlink ZIP")
+        } catch is AppInstallerError {
+            // Expected
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+    }
+
+    @Test("ArchiveBrowseService.extractSelected rejects symlink-based selective extraction without touching target path")
+    func archiveBrowseServiceSelectiveExtractionRejectsSymlinkTraversal() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let linkStage = dir.appendingPathComponent("sel-link", isDirectory: true)
+        try fm.createDirectory(at: linkStage, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: linkStage.appendingPathComponent("out").path, withDestinationPath: "..")
+
+        let selectiveZip = dir.appendingPathComponent("selective.zip")
+        #expect(try runArchiveTool("/usr/bin/zip", args: ["-y", "-q", selectiveZip.path, "out"], cwd: linkStage) == 0)
+
+        let fileStage = dir.appendingPathComponent("sel-file", isDirectory: true)
+        let outDir = fileStage.appendingPathComponent("out", isDirectory: true)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+        try Data("escaped".utf8).write(to: outDir.appendingPathComponent("pwned.txt"))
+        #expect(try runArchiveTool("/usr/bin/zip", args: ["-q", selectiveZip.path, "out/pwned.txt"], cwd: fileStage) == 0)
+
+        let dest = dir.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        let escapedTarget = dir.appendingPathComponent("pwned.txt")
+
+        if case .success = ArchiveBrowseService.extractSelected(["out", "out/pwned.txt"], from: selectiveZip, to: dest) {
+            Issue.record("Expected extractSelected to reject symlink traversal in ZIP")
+        }
+        #expect(!fm.fileExists(atPath: escapedTarget.path))
+    }
+
+    @Test("SystemAppInstallerBackend.extractZipArchive allows benign internal .framework symlinks inside .app bundles")
+    func appInstallerAllowsBenignInternalFrameworkSymlinks() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let stage = dir.appendingPathComponent("app-stage", isDirectory: true)
+        let versionsA = stage.appendingPathComponent("Demo.app/Contents/Frameworks/Foo.framework/Versions/A", isDirectory: true)
+        try fm.createDirectory(at: versionsA, withIntermediateDirectories: true)
+        try Data("framework-binary".utf8).write(to: versionsA.appendingPathComponent("Foo"))
+
+        let versionsDir = versionsA.deletingLastPathComponent()
+        try fm.createSymbolicLink(atPath: versionsDir.appendingPathComponent("Current").path, withDestinationPath: "A")
+        let frameworkDir = versionsDir.deletingLastPathComponent()
+        try fm.createSymbolicLink(atPath: frameworkDir.appendingPathComponent("Foo").path, withDestinationPath: "Versions/Current/Foo")
+
+        let appZip = dir.appendingPathComponent("DemoApp.zip")
+        #expect(try runArchiveTool("/usr/bin/zip", args: ["-y", "-r", "-q", appZip.path, "Demo.app"], cwd: stage) == 0)
+
+        let dest = dir.appendingPathComponent("install-dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let backend = SystemAppInstallerBackend()
+        try await backend.extractZipArchive(at: appZip, to: dest)
+
+        let extractedBinary = dest.appendingPathComponent("Demo.app/Contents/Frameworks/Foo.framework/Foo")
+        #expect(try String(contentsOf: extractedBinary, encoding: .utf8) == "framework-binary")
+    }
+
     @Test("SearchService.searchDirectory prevents symlink loops and matches ext filters")
     func searchDirectorySymlinkLoopAndExtFilter() throws {
         let dir = try makeTempDir()
