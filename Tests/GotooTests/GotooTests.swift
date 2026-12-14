@@ -6895,4 +6895,112 @@ struct GotooTests {
         #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
         #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
     }
+
+    @Test("QuickLaunchService.expandVariables performs single-pass lexical expansion with uniform shell quoting")
+    func quickLaunchExpandVariablesSinglePassAndQuoting() {
+        // 1. $name with shell metacharacters must be single-quoted when shellEscape is true
+        let baseFolder = URL(fileURLWithPath: "/tmp/gotoo-safe", isDirectory: true)
+        let metaFile = FileEntry(
+            url: baseFolder.appendingPathComponent("a;id"),
+            name: "a;id",
+            isDirectory: false
+        )
+        let expandedName = QuickLaunchService.expandVariables(
+            "echo $name",
+            folder: baseFolder,
+            selection: [metaFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedName == "echo 'a;id'")
+
+        let subshellFile = FileEntry(
+            url: baseFolder.appendingPathComponent("$(whoami)`id`|cat"),
+            name: "$(whoami)`id`|cat",
+            isDirectory: false
+        )
+        let expandedSubshell = QuickLaunchService.expandVariables(
+            "echo $name",
+            folder: baseFolder,
+            selection: [subshellFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedSubshell == "echo '$(whoami)`id`|cat'")
+
+        // 2. $folder containing $file and ';' must not re-expand $file or break out of single quotes
+        let craftedFolder = URL(fileURLWithPath: "/tmp/demo$file;marker#", isDirectory: true)
+        let expandedFolder = QuickLaunchService.expandVariables(
+            "cd $folder",
+            folder: craftedFolder,
+            selection: [metaFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedFolder == "cd '/tmp/demo$file;marker#'")
+
+        let expandedTerminal = TerminalService.buildCustomCommand(
+            template: "cd $folder && echo $name",
+            folder: craftedFolder
+        )
+        #expect(expandedTerminal == "cd '/tmp/demo$file;marker#' && echo 'demo$file;marker#'")
+
+        // 3. $stash_items containing $folder, $files containing $file/$name, and single quotes inside filenames
+        let stashEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/stash/$folder/it's$name.txt"),
+            isDirectory: false
+        )
+        let fileEntry1 = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/demo$file;marker#/o'reilly$name.sh"),
+            isDirectory: false
+        )
+        let fileEntry2 = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/demo$file;marker#/second$stash_items.txt"),
+            isDirectory: false
+        )
+        let expandedAll = QuickLaunchService.expandVariables(
+            "cmd $stash_items $files $folder $file $name",
+            folder: craftedFolder,
+            selection: [fileEntry1, fileEntry2],
+            stash: [stashEntry],
+            shellEscape: true
+        )
+        let expectedAll = [
+            "cmd",
+            "'/tmp/stash/$folder/it'\\''s$name.txt'",
+            "'/tmp/demo$file;marker#/o'\\''reilly$name.sh' '/tmp/demo$file;marker#/second$stash_items.txt'",
+            "'/tmp/demo$file;marker#'",
+            "'/tmp/demo$file;marker#/o'\\''reilly$name.sh'",
+            "'o'\\''reilly$name.sh'",
+        ].joined(separator: " ")
+        #expect(expandedAll == expectedAll)
+
+        // 4. shellEscape: false leaves values unquoted while still preventing secondary expansion
+        let expandedRaw = QuickLaunchService.expandVariables(
+            "open $folder $file $name $files $stash_items",
+            folder: craftedFolder,
+            selection: [fileEntry1],
+            stash: [stashEntry],
+            shellEscape: false
+        )
+        let expectedRaw = [
+            "open",
+            "/tmp/demo$file;marker#",
+            "/tmp/demo$file;marker#/o'reilly$name.sh",
+            "o'reilly$name.sh",
+            "/tmp/demo$file;marker#/o'reilly$name.sh",
+            "/tmp/stash/$folder/it's$name.txt",
+        ].joined(separator: " ")
+        #expect(expandedRaw == expectedRaw)
+
+        // 5. Unknown placeholders, trailing '$', and adjacent tokens preserve exact lexical boundaries
+        let expandedEdge = QuickLaunchService.expandVariables(
+            "echo $unknown $$file $file$name $",
+            folder: baseFolder,
+            selection: [metaFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedEdge == "echo $unknown $'/tmp/gotoo-safe/a;id' '/tmp/gotoo-safe/a;id''a;id' $")
+    }
 }
