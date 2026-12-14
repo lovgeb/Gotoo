@@ -348,8 +348,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     // 1. 顶部一体化搜索栏
+    let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 12, weight: .medium, accessibilityLabel: "搜索工作区")
-    private let searchField = NSTextField(frame: .zero)
+    let searchField = NSTextField(frame: .zero)
     private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除搜索")
     private let searchDivider = HairlineView(frame: .zero)
 
@@ -369,8 +370,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let formHeaderLabel = NSTextField(labelWithString: "保存当前工作区")
     private let formHintLabel = NSTextField(labelWithString: "")
     private var iconChoiceButtons: [WorkspaceIconChoiceButton] = []
-    private let nameFieldBg = BackgroundView(frame: .zero)
-    private let nameField = NSTextField(frame: .zero)
+    let nameFieldBg = BackgroundView(frame: .zero)
+    let nameField = NSTextField(frame: .zero)
     private let formConfirmBtn = GotooPillButton(title: "保存", style: .accent)
     private let formCancelBtn = GotooPillButton(title: "取消", style: .ghost)
 
@@ -398,6 +399,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private var selectedIconName: String = SavedWorkspace.defaultIconName
     private var currentSearchQuery: String = ""
     private var showFooterRow = false
+    private var isSearchFocused = false
+    private var isNameFieldFocused = false
 
     public override func loadView() {
         let root = WorkspacePopupSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 220))
@@ -428,6 +431,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         root.wantsLayer = true
 
         // 1. 顶部搜索栏
+        searchContainer.cornerRadius = DesignTokens.radiusControl
+        searchContainer.borderWidth = DesignTokens.strokeHairline
+
         searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
         searchField.isEditable = true
         searchField.isSelectable = true
@@ -447,6 +453,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             self.searchField.stringValue = ""
             self.applySearchQuery("")
         }
+
+        searchContainer.addSubview(searchIcon)
+        searchContainer.addSubview(searchField)
+        searchContainer.addSubview(searchClearBtn)
 
         // 2. 当前工作区卡片
         activeCard.cornerRadius = 8.5
@@ -576,9 +586,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         keyboardHintsLabel.stringValue = "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 保存  ·  Esc 关闭"
 
         for v: NSView in [
-            searchIcon,
-            searchField,
-            searchClearBtn,
+            searchContainer,
             searchDivider,
             activeCard,
             formCard,
@@ -759,6 +767,11 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         isAnchorHovered = false
         isPinned = false
         isHoverPreview = false
+        isSearchFocused = false
+        isNameFieldFocused = false
+        if isViewLoaded {
+            updateFieldFocusAppearances()
+        }
         removeLocalEventMonitor()
         HoverMenuPresentationRegistry.shared.didDismiss(id: ObjectIdentifier(self))
         guard let panel, panel.isVisible else { return }
@@ -884,6 +897,28 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         panel.setFrame(NSRect(x: round(x), y: round(y), width: size.width, height: size.height), display: true)
     }
 
+    private func updateFieldFocusAppearances(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        if isSearchFocused {
+            searchContainer.backgroundColor = theme.surfaceRaised
+            searchContainer.borderColor = theme.accent.withAlphaComponent(0.85)
+            searchContainer.borderWidth = 1.5
+        } else {
+            searchContainer.backgroundColor = theme.controlBg
+            searchContainer.borderColor = theme.hairline
+            searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        }
+
+        if isNameFieldFocused {
+            nameFieldBg.backgroundColor = theme.surfaceRaised
+            nameFieldBg.borderColor = theme.accent.withAlphaComponent(0.85)
+            nameFieldBg.borderWidth = 1.5
+        } else {
+            nameFieldBg.backgroundColor = theme.surfaceRaised
+            nameFieldBg.borderColor = theme.hairline
+            nameFieldBg.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        }
+    }
+
     public func applyTheme() {
         guard isViewLoaded else { return }
         let theme = AppState.shared.resolvedTheme
@@ -910,8 +945,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         formCard.borderColor = theme.accent.withAlphaComponent(0.35)
         formHeaderLabel.textColor = theme.inkPrimary
         formHintLabel.textColor = theme.inkSecondary
-        nameFieldBg.backgroundColor = theme.surfaceRaised
-        nameFieldBg.borderColor = theme.hairline
+        updateFieldFocusAppearances(theme: theme)
         nameField.textColor = theme.inkPrimary
         nameField.placeholderAttributedString = NSAttributedString(
             string: "输入工作区名称…",
@@ -1112,6 +1146,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private func closeForm() {
         isFormVisible = false
         editingWorkspaceID = nil
+        isNameFieldFocused = false
+        updateFieldFocusAppearances()
         formCard.isHidden = true
         updateFooterHintsText()
         layoutContent(resizePanel: true)
@@ -1151,6 +1187,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
         isFormVisible = false
         editingWorkspaceID = nil
+        isNameFieldFocused = false
+        updateFieldFocusAppearances()
         formCard.isHidden = true
         reloadData()
     }
@@ -1226,10 +1264,14 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         // 1. 顶部一体化搜索栏
         y -= searchH
-        searchIcon.frame = NSRect(x: 14, y: y, width: 14, height: searchH)
-        searchClearBtn.frame = NSRect(x: w - 32, y: y + floor((searchH - 20) / 2), width: 20, height: 20)
-        let fieldMaxX = searchClearBtn.isHidden ? (w - 12) : (w - 36)
-        searchField.frame = NSRect(x: 34, y: y, width: max(40, fieldMaxX - 34), height: searchH)
+        let searchBoxH: CGFloat = 28
+        let searchBoxY = y + floor((searchH - searchBoxH) / 2)
+        searchContainer.frame = NSRect(x: pad, y: searchBoxY, width: innerW, height: searchBoxH)
+        let scW = searchContainer.frame.width
+        searchIcon.frame = NSRect(x: 8, y: 0, width: 14, height: searchBoxH)
+        searchClearBtn.frame = NSRect(x: scW - 24, y: floor((searchBoxH - 20) / 2), width: 20, height: 20)
+        let fieldMaxX = searchClearBtn.isHidden ? (scW - 8) : (scW - 28)
+        searchField.frame = NSRect(x: 28, y: 0, width: max(40, fieldMaxX - 28), height: searchBoxH)
         searchDivider.frame = NSRect(x: 0, y: y, width: w, height: DesignTokens.strokeHairline)
 
         // 2. 当前工作区卡片
@@ -1313,6 +1355,28 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     // MARK: - 文本与键盘交互
+
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === searchField {
+            isSearchFocused = true
+            updateFieldFocusAppearances()
+        } else if field === nameField {
+            isNameFieldFocused = true
+            updateFieldFocusAppearances()
+        }
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === searchField {
+            isSearchFocused = false
+            updateFieldFocusAppearances()
+        } else if field === nameField {
+            isNameFieldFocused = false
+            updateFieldFocusAppearances()
+        }
+    }
 
     public func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, field === searchField else { return }

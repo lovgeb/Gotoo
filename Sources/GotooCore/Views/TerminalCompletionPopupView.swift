@@ -2,7 +2,7 @@ import AppKit
 
 /// 终端命令记忆与历史检索浮层：支持输入中轻量候选（不抢焦）和 `⌃R` 历史模糊搜索（获取焦点）。
 @MainActor
-public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
+public final class TerminalCompletionPopupView: NSView {
 
     public enum Mode: Equatable, Sendable {
         case inlineSuggestions
@@ -81,10 +81,12 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
         searchField.textField.font = DesignTokens.fontSmall(12)
         searchField.textField.maximumNumberOfLines = 1
         searchField.placeholderString = "搜索终端命令历史…"
-        searchField.textField.delegate = self
         searchField.onTextChanged = { [weak self] text in
             guard let self else { return }
             self.onQueryChanged?(text, self.limitToCurrentScope)
+        }
+        searchField.onCommandSelector = { [weak self] commandSelector in
+            self?.handleSearchCommandSelector(commandSelector) ?? false
         }
 
         scopeButton.font = DesignTokens.fontMicro(10)
@@ -311,13 +313,9 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
         footerView.frame = NSRect(x: 0, y: h - footerH, width: w, height: footerH)
     }
 
-    // MARK: - NSTextFieldDelegate (⌃R 搜索框键盘交互)
+    // MARK: - ⌃R 搜索框键盘交互
 
-    public func controlTextDidChange(_ obj: Notification) {
-        onQueryChanged?(searchField.stringValue, limitToCurrentScope)
-    }
-
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    private func handleSearchCommandSelector(_ commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.moveUp(_:)) {
             moveSelection(delta: -1)
             return true
