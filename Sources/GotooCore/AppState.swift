@@ -784,6 +784,7 @@ public final class AppState {
     public func applyMotionSpeed(_ speed: MotionSpeed) {
         settings.motionSpeed = speed
         SettingsStore.save(settings, to: settingsURL)
+        emit(.terminalSettings)
     }
 
     public func applyUIFontFamily(_ familyName: String) {

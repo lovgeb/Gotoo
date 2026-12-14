@@ -117,6 +117,18 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     private let cursorBarLayer = CALayer()
     private var colorPaletteCache: ColorPaletteCache?
 
+    internal var reduceMotionProvider: () -> Bool = {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    internal var isCursorBlinkTimerActiveForTesting: Bool {
+        blinkTimer != nil
+    }
+
+    internal var isCursorBlinkVisibleForTesting: Bool {
+        cursorBlinkOn
+    }
+
     private var markedTextStorage = NSMutableAttributedString()
     private var markedRangeValue = NSRange(location: NSNotFound, length: 0)
     private var selectedRangeValue = NSRange(location: 0, length: 0)
@@ -407,13 +419,42 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         }
     }
 
+    public var shouldBlinkCursor: Bool {
+        !reduceMotionProvider()
+            && AppState.shared.settings.motionSpeed != .off
+            && AppState.shared.settings.embeddedTerminalCursorBlink
+    }
+
+    public func syncCursorBlinkState() {
+        guard shouldBlinkCursor else {
+            stopBlinkTimer()
+            return
+        }
+        if window != nil && window?.firstResponder === self {
+            if blinkTimer == nil {
+                startBlinkTimer()
+            }
+        } else {
+            stopBlinkTimer()
+        }
+    }
+
     private func startBlinkTimer() {
+        guard shouldBlinkCursor else {
+            stopBlinkTimer()
+            return
+        }
         blinkTimer?.invalidate()
         cursorBlinkOn = true
         updateCursorLayer()
         blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.58, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isFocused else { return }
+                guard let self else { return }
+                guard self.shouldBlinkCursor else {
+                    self.stopBlinkTimer()
+                    return
+                }
+                guard self.isFocused else { return }
                 self.cursorBlinkOn.toggle()
                 self.updateCursorLayer()
             }
@@ -428,6 +469,10 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     }
 
     private func resetBlink() {
+        guard shouldBlinkCursor else {
+            stopBlinkTimer()
+            return
+        }
         cursorBlinkOn = true
         if isFocused {
             startBlinkTimer()
@@ -2088,7 +2133,12 @@ public final class EmbeddedTerminalPanelView: NSView {
         }
         refreshHeaderState()
         canvasView.invalidateThemeCache()
+        canvasView.syncCursorBlinkState()
         canvasView.needsDisplay = true
+    }
+
+    public func syncCursorBlinkState() {
+        canvasView.syncCursorBlinkState()
     }
 
     public func applyFontSize(_ size: CGFloat) {

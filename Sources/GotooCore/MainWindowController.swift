@@ -1407,6 +1407,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 familyName: self.state.settings.terminalFontFamily,
                 size: CGFloat(self.state.settings.embeddedTerminalFontSize)
             )
+            self.terminalPanel.syncCursorBlinkState()
             self.syncToolbarAndStatus()
         })
         observerIDs.append(state.observe(.shortcuts) { [weak self] in

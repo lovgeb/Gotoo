@@ -208,6 +208,7 @@ public struct UserSettings: Codable, Sendable {
     public var embeddedTerminalAutocompleteEnabled: Bool = true
     public var embeddedTerminalShowSuggestionPopup: Bool = true
     public var embeddedTerminalImportShellHistory: Bool = true
+    public var embeddedTerminalCursorBlink: Bool = true
     public var showTailscaleInSidebar: Bool = true
     public var showSSHConfigHosts: Bool = true
     public var sshDefaultUsername: String = ""
@@ -277,7 +278,7 @@ public struct UserSettings: Codable, Sendable {
         case showFileExtensions, confirmDelete, sameVolumeMove
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
-        case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory
+        case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags, tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight, bottomAIPanelMode
@@ -344,6 +345,7 @@ public struct UserSettings: Codable, Sendable {
         embeddedTerminalAutocompleteEnabled = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalAutocompleteEnabled) ?? true
         embeddedTerminalShowSuggestionPopup = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalShowSuggestionPopup) ?? true
         embeddedTerminalImportShellHistory = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalImportShellHistory) ?? true
+        embeddedTerminalCursorBlink = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalCursorBlink) ?? true
         showTailscaleInSidebar = try c.decodeIfPresent(Bool.self, forKey: .showTailscaleInSidebar) ?? true
         showSSHConfigHosts = try c.decodeIfPresent(Bool.self, forKey: .showSSHConfigHosts) ?? true
         sshDefaultUsername = (try c.decodeIfPresent(String.self, forKey: .sshDefaultUsername) ?? "")

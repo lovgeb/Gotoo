@@ -8115,4 +8115,120 @@ struct GotooTests {
         #expect((colView.lastRefreshedRowCountsForTesting.first ?? 700) < 100)
         #expect(rootSelectElapsed < .seconds(1.0), "Root selectURLs took \(rootSelectElapsed)")
     }
+
+    @Test("UserSettings embeddedTerminalCursorBlink defaults to true and persists across Codable and SettingsStore")
+    func userSettingsEmbeddedTerminalCursorBlinkPersistence() throws {
+        let legacyJSON = #"{"themePreset":"北境蓝灰"}"#
+        let legacy = try JSONDecoder().decode(UserSettings.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.embeddedTerminalCursorBlink == true)
+
+        var custom = UserSettings()
+        #expect(custom.embeddedTerminalCursorBlink == true)
+        custom.embeddedTerminalCursorBlink = false
+
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.embeddedTerminalCursorBlink == false)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("settings.json")
+        #expect(SettingsStore.save(custom, to: fileURL) == true)
+        let loaded = SettingsStore.load(from: fileURL)
+        #expect(loaded.embeddedTerminalCursorBlink == false)
+    }
+
+    @MainActor
+    @Test("TerminalCanvasView gates cursor blinking on Reduce Motion, MotionSpeed.off, and cursor blink preference")
+    func terminalCanvasViewGatesCursorBlinkOnMotionAndPreference() {
+        let originalMotion = AppState.shared.settings.motionSpeed
+        let originalCursorBlink = AppState.shared.settings.embeddedTerminalCursorBlink
+        let originalLaunchMode = AppState.shared.settings.terminalLaunchMode
+
+        let panel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
+        let win = NSWindow(contentRect: panel.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        win.contentView = panel
+
+        defer {
+            win.makeFirstResponder(nil)
+            AppState.shared.updateSettings {
+                $0.motionSpeed = originalMotion
+                $0.embeddedTerminalCursorBlink = originalCursorBlink
+                $0.terminalLaunchMode = originalLaunchMode
+            }
+            AppState.shared.notifyTerminalSettingsChanged()
+        }
+
+        AppState.shared.updateSettings {
+            $0.motionSpeed = .snappy
+            $0.embeddedTerminalCursorBlink = true
+            $0.terminalLaunchMode = .embedded
+        }
+
+        var reduceMotion = false
+        panel.canvasView.reduceMotionProvider = { reduceMotion }
+
+        // Default focused state with blinking enabled starts the blink timer.
+        #expect(win.makeFirstResponder(panel.canvasView) == true)
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        // Disabling embeddedTerminalCursorBlink stops the timer and keeps the cursor steady and visible.
+        AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = false }
+        panel.syncCursorBlinkState()
+        #expect(panel.canvasView.shouldBlinkCursor == false)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        // Re-focusing while disabled does not schedule a timer.
+        win.makeFirstResponder(nil)
+        #expect(win.makeFirstResponder(panel.canvasView) == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        // Re-enabling resumes blinking live while focused.
+        AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = true }
+        panel.syncCursorBlinkState()
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+
+        // MotionSpeed.off emits .terminalSettings and stops blinking immediately.
+        var terminalSettingsEvents = 0
+        let obsID = AppState.shared.observe(.terminalSettings) {
+            terminalSettingsEvents += 1
+            panel.syncCursorBlinkState()
+        }
+        defer { AppState.shared.removeObserver(obsID) }
+
+        AppState.shared.applyMotionSpeed(.off)
+        #expect(terminalSettingsEvents == 1)
+        #expect(panel.canvasView.shouldBlinkCursor == false)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        AppState.shared.applyMotionSpeed(.snappy)
+        #expect(terminalSettingsEvents == 2)
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+
+        // Live macOS Reduce Motion toggle flows through applyTheme() and stops/restarts blinking.
+        reduceMotion = true
+        panel.applyTheme()
+        #expect(panel.canvasView.shouldBlinkCursor == false)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        reduceMotion = false
+        panel.applyTheme()
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+
+        // Preferences renders the cursor blink toggle in embedded mode and cross-page search finds it.
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        prefs.applySettingsSearchForTesting("光标")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
+        prefs.showPage(.terminal)
+        #expect(prefs.renderedTextsInBodyForTesting.contains("内置终端光标闪烁"))
+    }
 }

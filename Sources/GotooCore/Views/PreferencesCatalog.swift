@@ -331,9 +331,9 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .terminal,
             sectionTitle: "终端集成与自定义",
-            itemTitle: "终端呈现方式、Shell、跟随目录与字体大小",
-            subtitle: "选择内置右栏终端、外部终端应用或自定义启动命令",
-            keywords: ["terminal", "shell", "zsh", "bash", "iterm", "ghostty", "终端", "字号"]
+            itemTitle: "终端呈现方式、Shell、跟随目录、字体大小与光标闪烁",
+            subtitle: "选择内置右栏终端、外部终端应用或自定义启动命令，控制光标闪烁与字体",
+            keywords: ["terminal", "shell", "zsh", "bash", "iterm", "ghostty", "cursor", "blink", "终端", "字号", "光标", "闪烁"]
         ),
         PreferenceSearchEntry(
             pageID: .terminal,
