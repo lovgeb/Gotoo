@@ -11,11 +11,6 @@ private final class TimelineRootView: NSView {
     }
 }
 
-@MainActor
-private final class TimelineEmptyOverlayView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 /// 工作区操作时间轴（Transaction Journal）：跨会话持久记录每次 AI / 手动文件变更批次，支持整批时间旅行撤回。
 @MainActor
 public final class TransactionTimelineWindowController: NSWindowController {
@@ -46,10 +41,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private let footerDivider = HairlineView(frame: .zero)
     private let txTable = NSTableView(frame: .zero)
     private let opsTable = NSTableView(frame: .zero)
-    private let emptyTxBox = TimelineEmptyOverlayView(frame: .zero)
-    private let emptyTxIcon = NSImageView()
-    private let emptyTxTitle = NSTextField(labelWithString: "暂无事务记录")
-    private let emptyTxSub = NSTextField(labelWithString: "AI 整理或批量文件操作将自动记录于此")
+    private let emptyTxBox: PanelEmptyOverlayView
     private let opsHeaderTitle = NSTextField(labelWithString: "选择一个事务批次")
     private let opsHeaderMeta = NSTextField(labelWithString: "")
     private let opsHeaderDivider = HairlineView(frame: .zero)
@@ -70,19 +62,23 @@ public final class TransactionTimelineWindowController: NSWindowController {
         self.journal = journal
         self.isEmbedded = embedded
         self.splitView = GotooCanvasSplitView(frame: .zero, dividerThickness: embedded ? 1 : 8)
+        self.emptyTxBox = PanelEmptyOverlayView(
+            symbolName: "clock.arrow.2.circlepath",
+            title: "暂无事务记录",
+            subtitle: "AI 整理或批量文件操作将自动记录于此",
+            symbolPointSize: embedded ? 18 : 20,
+            iconBoxSize: embedded ? 20 : 24,
+            titleFontSize: embedded ? 11.5 : 12
+        )
         if embedded {
             super.init(window: nil)
         } else {
-            let window = NSWindow(
+            let window = DualHostWindowChrome.makeStandaloneWindow(
+                title: "操作时间轴（时间旅行撤销）",
                 contentRect: NSRect(x: 0, y: 0, width: 780, height: 500),
-                styleMask: [.titled, .closable, .resizable],
-                backing: .buffered,
-                defer: false
+                minSize: NSSize(width: 640, height: 380),
+                contentView: timelineRoot
             )
-            window.title = "操作时间轴（时间旅行撤销）"
-            window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 640, height: 380)
-            window.contentView = timelineRoot
             super.init(window: window)
         }
         timelineRoot.onLayout = { [weak self] in
@@ -106,13 +102,12 @@ public final class TransactionTimelineWindowController: NSWindowController {
 
     private func buildUI() {
         let theme = AppState.shared.resolvedTheme
-        if let window {
-            window.appearance = theme.appearance
-            window.titlebarAppearsTransparent = true
-            window.backgroundColor = theme.windowBackground
-        }
-        timelineRoot.wantsLayer = true
-        timelineRoot.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        DualHostWindowChrome.configureInitialChrome(
+            window: window,
+            rootView: timelineRoot,
+            isEmbedded: isEmbedded,
+            theme: theme
+        )
         splitView.isVertical = true
         splitView.delegate = self
         splitView.translatesAutoresizingMaskIntoConstraints = false
@@ -130,44 +125,8 @@ public final class TransactionTimelineWindowController: NSWindowController {
         txTable.dataSource = self
         txTable.delegate = self
 
-        let leftScroll = GotooScrollView(frame: .zero)
-        leftScroll.documentView = txTable
-        leftScroll.hasVerticalScroller = true
-        leftScroll.drawsBackground = false
-        leftScroll.borderType = .noBorder
-        leftScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        if let img = NSImage(systemSymbolName: "clock.arrow.2.circlepath", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: isEmbedded ? 18 : 20, weight: .light)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            emptyTxIcon.image = styled
-        }
-        emptyTxIcon.imageScaling = .scaleProportionallyUpOrDown
-        emptyTxTitle.font = DesignTokens.fontMedium(isEmbedded ? 11.5 : 12)
-        emptyTxTitle.alignment = .center
-        emptyTxSub.font = DesignTokens.fontSmall(10.5)
-        emptyTxSub.alignment = .center
-        emptyTxSub.lineBreakMode = .byTruncatingTail
+        let leftScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: txTable)
         emptyTxBox.isHidden = true
-        emptyTxBox.translatesAutoresizingMaskIntoConstraints = false
-        for v: NSView in [emptyTxIcon, emptyTxTitle, emptyTxSub] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            emptyTxBox.addSubview(v)
-        }
-        let iconSz: CGFloat = isEmbedded ? 20 : 24
-        NSLayoutConstraint.activate([
-            emptyTxIcon.topAnchor.constraint(equalTo: emptyTxBox.topAnchor),
-            emptyTxIcon.centerXAnchor.constraint(equalTo: emptyTxBox.centerXAnchor),
-            emptyTxIcon.widthAnchor.constraint(equalToConstant: iconSz),
-            emptyTxIcon.heightAnchor.constraint(equalToConstant: iconSz),
-            emptyTxTitle.topAnchor.constraint(equalTo: emptyTxIcon.bottomAnchor, constant: 4),
-            emptyTxTitle.centerXAnchor.constraint(equalTo: emptyTxBox.centerXAnchor),
-            emptyTxSub.topAnchor.constraint(equalTo: emptyTxTitle.bottomAnchor, constant: 2),
-            emptyTxSub.leadingAnchor.constraint(equalTo: emptyTxBox.leadingAnchor),
-            emptyTxSub.trailingAnchor.constraint(equalTo: emptyTxBox.trailingAnchor),
-            emptyTxSub.bottomAnchor.constraint(equalTo: emptyTxBox.bottomAnchor),
-        ])
 
         let rightCol = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("op"))
         rightCol.width = 430
@@ -183,12 +142,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         opsTable.dataSource = self
         opsTable.delegate = self
 
-        let rightScroll = GotooScrollView(frame: .zero)
-        rightScroll.documentView = opsTable
-        rightScroll.hasVerticalScroller = true
-        rightScroll.drawsBackground = false
-        rightScroll.borderType = .noBorder
-        rightScroll.translatesAutoresizingMaskIntoConstraints = false
+        let rightScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: opsTable)
 
         opsHeaderTitle.font = DesignTokens.fontTitle(isEmbedded ? 11.5 : 13.5)
         opsHeaderTitle.textColor = theme.inkPrimary
@@ -386,7 +340,6 @@ public final class TransactionTimelineWindowController: NSWindowController {
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         footerDivider.translatesAutoresizingMaskIntoConstraints = false
 
         refreshBtn.toolTip = "重新加载持久化事务日志"
@@ -423,27 +376,25 @@ public final class TransactionTimelineWindowController: NSWindowController {
     }
 
     public func rebuildKeyViewLoop() {
-        guard !isEmbedded, let window else { return }
-        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [timelineRoot])
+        DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: timelineRoot, isEmbedded: isEmbedded)
     }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        if let window {
-            window.appearance = theme.appearance
-            window.backgroundColor = theme.windowBackground
-        }
-        timelineRoot.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        DualHostWindowChrome.applyTheme(
+            window: window,
+            rootView: timelineRoot,
+            footerDivider: footerDivider,
+            isEmbedded: isEmbedded,
+            theme: theme
+        )
         opsHeaderTitle.textColor = theme.inkPrimary
         opsHeaderMeta.textColor = theme.inkTertiary
         opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         statusLabel.textColor = theme.inkTertiary
         summaryCountLabel.textColor = theme.inkSecondary
         inlineStatusLabel.textColor = theme.inkSecondary
-        emptyTxIcon.contentTintColor = theme.inkTertiary
-        emptyTxTitle.textColor = theme.inkSecondary
-        emptyTxSub.textColor = theme.inkTertiary
+        emptyTxBox.applyTheme(theme)
         if isEmbedded {
             splitHairline.lineColor = theme.hairline
             refreshIconBtn.needsDisplay = true
@@ -464,11 +415,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
     }
 
     public override func cancelOperation(_ sender: Any?) {
-        if isEmbedded {
-            onRequestClose?()
-        } else {
-            close()
-        }
+        DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
     @objc public func reload() {
