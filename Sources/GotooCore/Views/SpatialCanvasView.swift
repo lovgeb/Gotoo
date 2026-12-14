@@ -32,6 +32,19 @@ public final class SpatialCanvasView: NSView {
 
     public var currentDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     private var isDropHighlighted = false
+    private var hasLoadedOnce = false
+
+    internal private(set) var buildInstantClustersCountForTesting: Int = 0
+    internal private(set) var rebuildClusterCardsCountForTesting: Int = 0
+    internal private(set) var refreshFallbackRelationsCountForTesting: Int = 0
+    internal var displayedRelationCountForTesting: Int { relationCanvas.displayedCount }
+    internal var clustersForTesting: [SemanticCluster] { clusters }
+
+    internal func resetPerformanceCountersForTesting() {
+        buildInstantClustersCountForTesting = 0
+        rebuildClusterCardsCountForTesting = 0
+        refreshFallbackRelationsCountForTesting = 0
+    }
 
     private var entries: [FileEntry] = []
     private var entryByPath: [String: FileEntry] = [:]
@@ -266,6 +279,12 @@ public final class SpatialCanvasView: NSView {
     }
 
     public func setEntries(_ newEntries: [FileEntry], directory: URL) {
+        if hasLoadedOnce,
+           currentDirectory.standardizedFileURL == directory.standardizedFileURL,
+           FileEntry.listContentEquals(newEntries, entries) {
+            return
+        }
+        hasLoadedOnce = true
         currentDirectory = directory
         entries = newEntries
         entryByPath = Dictionary(
@@ -291,15 +310,18 @@ public final class SpatialCanvasView: NSView {
         if !hasEntries {
             emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或切换至其他视图模式")
         }
-        if let focus = focusEntry {
-            refreshFallbackRelations(for: focus)
-        } else {
-            relationCanvas.update(focus: nil, neighbors: [])
+        if submode == .relationMap {
+            if let focus = focusEntry {
+                refreshFallbackRelations(for: focus)
+            } else {
+                relationCanvas.update(focus: nil, neighbors: [])
+            }
         }
     }
 
     public func applyAsyncClusters(_ asyncClusters: [SemanticCluster]) {
         guard !asyncClusters.isEmpty else { return }
+        guard asyncClusters != clusters else { return }
         clusters = asyncClusters
         rebuildClusterCards()
         updateInfoLabel()
@@ -404,6 +426,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func refreshFallbackRelations(for focus: FileEntry) {
+        refreshFallbackRelationsCountForTesting += 1
         let focusExt = focus.fileExtension.lowercased()
         let focusKind = ContentExtractor.classifyKind(for: focus.url, isDirectory: focus.isDirectory)
         let focusTokens = Set(focus.name.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 })
@@ -448,6 +471,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func buildInstantClusters(from items: [FileEntry]) -> [SemanticCluster] {
+        buildInstantClustersCountForTesting += 1
         struct Bucket {
             let id: String
             let title: String
@@ -501,6 +525,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func rebuildClusterCards() {
+        rebuildClusterCardsCountForTesting += 1
         clusterCardViews.forEach { $0.removeFromSuperview() }
         clusterCardViews.removeAll()
 
