@@ -1633,6 +1633,10 @@ public final class GotooPillButton: NSButton {
             needsDisplay = true
         }
     }
+    /// 可选的视觉胶囊高度（当小于 bounds.height 时垂直居中绘制，保留完整 24pt+ 点击热区）。
+    public var visualHeight: CGFloat? = nil {
+        didSet { needsDisplay = true }
+    }
 
     public func applyTheme() {
         needsDisplay = true
@@ -1731,7 +1735,7 @@ public final class GotooPillButton: NSButton {
 
     public override var intrinsicContentSize: NSSize {
         let isSmall = (controlSize == .small || controlSize == .mini)
-        let minH: CGFloat = isSmall ? 22 : 24
+        let minH: CGFloat = DesignTokens.minPointerTarget
         let iconSize: CGFloat = symbolName != nil ? ceil(symbolPointSize + 2) : 0
         if compactIconOnly || (title.isEmpty && symbolName != nil) {
             let side = max(minH, iconSize + horizontalPadding * 1.4)
@@ -1741,7 +1745,7 @@ public final class GotooPillButton: NSButton {
         let textSize = (title as NSString).size(withAttributes: [.font: textFont])
         let spacing: CGFloat = (symbolName != nil && !title.isEmpty) ? 5 : 0
         let hPad = isSmall ? max(7, horizontalPadding - 2) : horizontalPadding
-        let w = ceil(hPad * 2 + iconSize + spacing + textSize.width)
+        let w = max(minH, ceil(hPad * 2 + iconSize + spacing + textSize.width))
         let h = max(minH, ceil(max(textSize.height, iconSize) + verticalPadding * 2))
         return NSSize(width: w, height: h)
     }
@@ -1839,7 +1843,14 @@ public final class GotooPillButton: NSButton {
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let pillBounds: NSRect
+        if let vh = visualHeight, vh > 0, vh < bounds.height {
+            let py = floor((bounds.height - vh) / 2)
+            pillBounds = NSRect(x: bounds.minX, y: py, width: bounds.width, height: vh)
+        } else {
+            pillBounds = bounds
+        }
+        let rect = pillBounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
 
         let pressed = isEnabled && isHighlighted
@@ -1990,7 +2001,7 @@ public final class GotooPillButton: NSButton {
             title: showTitle ? title : "",
             attributes: textAttrs,
             tint: fg,
-            in: bounds,
+            in: pillBounds,
             horizontalInset: 4,
             spacing: 5,
             symbolTrailing: symbolPosition == .trailing,
@@ -2000,7 +2011,7 @@ public final class GotooPillButton: NSButton {
         )
 
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
+            let focusPath = NSBezierPath(roundedRect: pillBounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
             theme.accent.setStroke()
             focusPath.lineWidth = 1.75
             focusPath.stroke()
@@ -3413,7 +3424,7 @@ public final class GotooToggleSwitch: NSControl {
     private var showsKeyboardFocusRing = false
 
     public convenience init(isOn: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
-        self.init(frame: NSRect(x: 0, y: 0, width: 36, height: 20))
+        self.init(frame: NSRect(x: 0, y: 0, width: 36, height: DesignTokens.minPointerTarget))
         self.isOn = isOn
         self.onToggle = onToggle
     }
@@ -3429,7 +3440,7 @@ public final class GotooToggleSwitch: NSControl {
     }
 
     public override var acceptsFirstResponder: Bool { isEnabled && !isCurrentEventMouseClick() }
-    public override var intrinsicContentSize: NSSize { NSSize(width: 36, height: 20) }
+    public override var intrinsicContentSize: NSSize { NSSize(width: 36, height: DesignTokens.minPointerTarget) }
 
     public override func becomeFirstResponder() -> Bool {
         showsKeyboardFocusRing = !isCurrentEventMouseClick()
@@ -4055,7 +4066,8 @@ public final class GotooCheckBox: NSControl {
     private var showsKeyboardFocusRing = false
 
     public convenience init(title: String = "", isChecked: Bool = false, onToggle: ((Bool) -> Void)? = nil) {
-        self.init(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        let minTarget = DesignTokens.minPointerTarget
+        self.init(frame: NSRect(x: 0, y: 0, width: minTarget, height: minTarget))
         self.title = title
         self.isChecked = isChecked
         self.onToggle = onToggle
@@ -4099,11 +4111,12 @@ public final class GotooCheckBox: NSControl {
     }
 
     public override var intrinsicContentSize: NSSize {
+        let minTarget = DesignTokens.minPointerTarget
         if title.isEmpty {
-            return NSSize(width: 20, height: 20)
+            return NSSize(width: minTarget, height: minTarget)
         }
         let w = (title as NSString).size(withAttributes: [.font: titleFont]).width
-        return NSSize(width: ceil(w) + 26, height: 20)
+        return NSSize(width: max(minTarget, ceil(w) + 26), height: minTarget)
     }
 
     public func applyTheme() {
@@ -4665,6 +4678,34 @@ private final class CapsuleInnerSecureTextField: NSSecureTextField {
 @MainActor
 public final class GotooHoverButton: NSButton {
     private var customTooltipText: String?
+
+    /// 可选最小点击目标尺寸；为 `nil` 时对纯图标按钮默认应用 24×24pt (`DesignTokens.minPointerTarget`)。
+    public var minimumTargetSize: NSSize? = nil {
+        didSet {
+            invalidateIntrinsicContentSize()
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+
+    public override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        let isIconOnly = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && image != nil
+        let minTarget: NSSize
+        if let custom = minimumTargetSize {
+            minTarget = custom
+        } else if isIconOnly {
+            minTarget = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
+        } else {
+            minTarget = NSSize(width: 0, height: DesignTokens.minPointerTarget)
+        }
+        let baseW = base.width == NSView.noIntrinsicMetric ? 0 : base.width
+        let baseH = base.height == NSView.noIntrinsicMetric ? 0 : base.height
+        return NSSize(
+            width: max(baseW, minTarget.width),
+            height: max(baseH, minTarget.height)
+        )
+    }
 
     public override var toolTip: String? {
         get { customTooltipText }

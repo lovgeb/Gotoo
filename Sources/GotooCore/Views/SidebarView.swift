@@ -107,6 +107,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var filterFieldForTesting: NSTextField { filterField }
     internal var filterIconForTesting: NSView { filterIcon }
     internal var filterClearButtonForTesting: NSView { filterClearBtn }
+    internal var filterTriggerButtonForTesting: NSView { filterTriggerBtn }
     internal var filterCountLabelForTesting: GotooCenteredLabel { filterCountLabel }
     internal var filterEmptyStateViewForTesting: NSView { filterEmptyStateView }
     internal var compactFilterClearButtonForTesting: NSView { compactFilterClearBtn }
@@ -825,28 +826,29 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let w = bounds.width
         let headerH = headerHeight
         let footerH = DesignTokens.statusBarHeight + 2
-        let btnY = floor((footerH - 20) / 2)
+        let target = DesignTokens.minPointerTarget
+        let btnY = floor((footerH - target) / 2)
 
         if usesCompactFilterChrome {
             filterContainer.isHidden = true
             filterEmptyStateView.isHidden = true
             let active = hasActiveFilter
-            let trigW: CGFloat = 24
+            let trigW = target
             filterTriggerBtn.isHidden = false
             filterTriggerBtn.compactIconOnly = true
             filterTriggerBtn.horizontalPadding = 5
             filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
 
             if active {
-                let clearW: CGFloat = 20
+                let clearW = target
                 let gap: CGFloat = 4
                 let totalW = trigW + gap + clearW
                 let startX = floor((w - totalW) / 2)
-                filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: 20)
+                filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
                 compactFilterClearBtn.isHidden = false
-                compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: 20)
+                compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: target)
             } else {
-                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: 20)
+                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: target)
                 compactFilterClearBtn.isHidden = true
                 compactFilterClearBtn.frame = .zero
             }
@@ -862,13 +864,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
             if showFilter {
                 let pad = DesignTokens.sidebarPillInset
-                let filterH: CGFloat = 24
+                let filterH = target
                 let fy: CGFloat = floor((footerH - filterH) / 2)
                 let fw = max(80, w - pad * 2)
                 filterContainer.cornerRadius = 7
                 filterContainer.frame = NSRect(x: pad, y: fy, width: fw, height: filterH)
                 filterIcon.frame = NSRect(x: 7, y: 0, width: 13, height: filterH)
-                filterClearBtn.frame = NSRect(x: fw - 21, y: floor((filterH - 18) / 2), width: 18, height: 18)
+                filterClearBtn.frame = NSRect(x: fw - target, y: floor((filterH - target) / 2), width: target, height: target)
 
                 let showCount = hasActiveFilter && fw >= 148
                 let fieldRight: CGFloat
@@ -895,7 +897,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 filterTriggerBtn.compactIconOnly = true
                 filterTriggerBtn.horizontalPadding = 5
                 let pad = DesignTokens.sidebarPillInset
-                filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: 24, height: 20)
+                filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: target, height: target)
             }
         }
 
@@ -2538,6 +2540,8 @@ public final class SidebarCellView: NSTableCellView {
     internal var subtitleFrameForTesting: NSRect { subLabel.frame }
     internal var subtitleAlignmentForTesting: NSTextAlignment { subLabel.alignment }
     internal var usesStackedSubtitleLayoutForTesting: Bool { usesStackedSubtitleLayout }
+    internal var actionButtonFrameForTesting: NSRect { actionBtn.frame }
+    internal var ejectButtonFrameForTesting: NSRect { ejectBtn.frame }
 
     private let iconView = SidebarNonInteractiveImageView()
     private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
@@ -2779,9 +2783,10 @@ public final class SidebarCellView: NSTableCellView {
                 disclosureView.frame = NSRect(x: w - rail - 11, y: discY, width: 11, height: 11)
             }
             if hasAction {
-                let ax = hasDisclosure ? (disclosureView.frame.minX - 6 - 20) : (w - rail - 17)
-                let actY = round((titleMidY - 10) * 2) / 2
-                actionBtn.frame = NSRect(x: ax, y: actY, width: 20, height: 20)
+                let target = DesignTokens.minPointerTarget
+                let ax = hasDisclosure ? (disclosureView.frame.minX - 4 - target) : (w - rail - target)
+                let actY = max(0, min(max(0, h - target), round((titleMidY - target / 2) * 2) / 2))
+                actionBtn.frame = NSRect(x: ax, y: actY, width: target, height: target)
             }
             let trailingLimit: CGFloat
             if hasAction {
@@ -2799,12 +2804,15 @@ public final class SidebarCellView: NSTableCellView {
         iconView.frame = NSRect(x: rail + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
         let textX: CGFloat = rail + 15 + 8
 
-        let ejectW: CGFloat = ejectBtn.isHidden ? 0 : 18
+        let ejectTarget = DesignTokens.minPointerTarget
+        let ejectW: CGFloat = ejectBtn.isHidden ? 0 : ejectTarget
         let rightEdge = w - rail
         let ejectX = rightEdge - ejectW
         if !ejectBtn.isHidden {
-            let ejectY = usesUsageBarLayout ? (h - 19) : (h - 16) / 2
-            ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: 16, height: 16)
+            let ejectY = usesUsageBarLayout
+                ? max(0, min(max(0, h - ejectTarget), round((h - 19 + 7.5 - ejectTarget / 2) * 2) / 2))
+                : round(((h - ejectTarget) / 2) * 2) / 2
+            ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
         }
 
         let subAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)

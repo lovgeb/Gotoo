@@ -263,13 +263,20 @@ internal final class SidebarFilterClearButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let radius = min(bounds.width, bounds.height) / 2
+        let pillSide = min(18, min(bounds.width, bounds.height))
+        let pillRect = NSRect(
+            x: floor((bounds.width - pillSide) / 2),
+            y: floor((bounds.height - pillSide) / 2),
+            width: pillSide,
+            height: pillSide
+        )
+        let radius = pillSide / 2
         if pressed && isEnabled {
             theme.controlPressed.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius).fill()
         } else if hovered && isEnabled {
             theme.controlHover.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius).fill()
         }
 
         let tint: NSColor
@@ -767,7 +774,8 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         }
 
         filterIcon.frame = NSRect(x: 8, y: 0, width: 13, height: boxH)
-        clearBtn.frame = NSRect(x: boxW - 21, y: 4, width: 18, height: 18)
+        let clearSide = DesignTokens.minPointerTarget
+        clearBtn.frame = NSRect(x: boxW - clearSide - 1, y: floor((boxH - clearSide) / 2), width: clearSide, height: clearSide)
 
         let fieldRight: CGFloat
         if !countLabel.isHidden {

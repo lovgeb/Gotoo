@@ -309,6 +309,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         searchScopeBtn.font = DesignTokens.fontMicro(10)
         searchScopeBtn.cornerRadius = 9
+        searchScopeBtn.visualHeight = 18
         searchScopeBtn.horizontalPadding = 6
         searchScopeBtn.verticalPadding = 2
         searchScopeBtn.target = self
@@ -583,11 +584,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             let centerEndX = floor(m.centerMaxX)
 
             navGroupBg.frame = NSRect(x: centerStartX, y: midY, width: 80, height: 26)
-            backBtn.frame = NSRect(x: centerStartX + 2, y: midY + 2, width: 24, height: 22)
+            backBtn.frame = NSRect(x: centerStartX + 2, y: midY + 1, width: 24, height: 24)
             navSep1.frame = NSRect(x: centerStartX + 27, y: midY + 7, width: 0.5, height: 12)
-            forwardBtn.frame = NSRect(x: centerStartX + 28, y: midY + 2, width: 24, height: 22)
+            forwardBtn.frame = NSRect(x: centerStartX + 28, y: midY + 1, width: 24, height: 24)
             navSep2.frame = NSRect(x: centerStartX + 53, y: midY + 7, width: 0.5, height: 12)
-            upBtn.frame = NSRect(x: centerStartX + 54, y: midY + 2, width: 24, height: 22)
+            upBtn.frame = NSRect(x: centerStartX + 54, y: midY + 1, width: 24, height: 24)
             let trailingStartMinX = navGroupBg.frame.maxX + 8
 
             let centerAvail = centerEndX - trailingStartMinX
@@ -682,11 +683,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         // 1. 左侧导航胶囊：< | > | ↑
         navGroupBg.frame = NSRect(x: startX, y: midY, width: 80, height: 26)
-        backBtn.frame = NSRect(x: startX + 2, y: midY + 2, width: 24, height: 22)
+        backBtn.frame = NSRect(x: startX + 2, y: midY + 1, width: 24, height: 24)
         navSep1.frame = NSRect(x: startX + 27, y: midY + 7, width: 0.5, height: 12)
-        forwardBtn.frame = NSRect(x: startX + 28, y: midY + 2, width: 24, height: 22)
+        forwardBtn.frame = NSRect(x: startX + 28, y: midY + 1, width: 24, height: 24)
         navSep2.frame = NSRect(x: startX + 53, y: midY + 7, width: 0.5, height: 12)
-        upBtn.frame = NSRect(x: startX + 54, y: midY + 2, width: 24, height: 22)
+        upBtn.frame = NSRect(x: startX + 54, y: midY + 1, width: 24, height: 24)
         let trailingStartMinX = navGroupBg.frame.maxX + 8
 
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
@@ -789,17 +790,24 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    internal var searchClearButtonFrameForTesting: NSRect { searchClearBtn.frame }
+    internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
+    internal var searchFieldFrameForTesting: NSRect { searchField.frame }
+    internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
+
     private func layoutSearchContainerSubviews(searchW: CGFloat) {
+        let target = DesignTokens.minPointerTarget
         searchIcon.frame = NSRect(x: 9, y: 0, width: 14, height: 26)
         if searchScopeBtn.isHidden {
-            searchClearBtn.frame = NSRect(x: searchW - 22, y: 3, width: 20, height: 20)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchW - 24)
-            searchField.frame = NSRect(x: 26, y: 0, width: max(32, fieldEnd - 26), height: 26)
+            searchClearBtn.frame = NSRect(x: searchW - target - 2, y: 1, width: target, height: target)
+            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchClearBtn.frame.minX - 2)
+            searchField.frame = NSRect(x: 26, y: 0, width: max(16, fieldEnd - 26), height: 26)
         } else {
-            searchScopeBtn.frame = NSRect(x: searchW - 40, y: 3, width: 36, height: 20)
-            searchClearBtn.frame = NSRect(x: searchW - 60, y: 3, width: 20, height: 20)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 44) : (searchW - 62)
-            searchField.frame = NSRect(x: 27, y: 0, width: max(40, fieldEnd - 27), height: 26)
+            let scopeW: CGFloat = 34
+            searchScopeBtn.frame = NSRect(x: searchW - scopeW - 2, y: 1, width: scopeW, height: target)
+            searchClearBtn.frame = NSRect(x: searchScopeBtn.frame.minX - 2 - target, y: 1, width: target, height: target)
+            let fieldEnd = searchClearBtn.isHidden ? (searchScopeBtn.frame.minX - 4) : (searchClearBtn.frame.minX - 2)
+            searchField.frame = NSRect(x: 27, y: 0, width: max(16, fieldEnd - 27), height: 26)
         }
     }
 

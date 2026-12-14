@@ -91,9 +91,27 @@ public final class TabBarView: NSView {
         recomputeRects()
     }
 
+    internal var tabRectsForTesting: [NSRect] { tabRects.map(\.rect) }
+    internal var plusRectForTesting: NSRect { plusRect }
+    internal func closeHitRectForTesting(at index: Int) -> NSRect? {
+        guard let item = tabRects[safe: index] else { return nil }
+        return closeHitRect(for: item.rect)
+    }
+
+    private func closeHitRect(for tabRect: NSRect) -> NSRect {
+        let side = DesignTokens.minPointerTarget
+        return NSRect(
+            x: tabRect.maxX - side,
+            y: floor(tabRect.midY - side / 2),
+            width: side,
+            height: side
+        )
+    }
+
     private func recomputeRects() {
         tabRects.removeAll()
-        let plusWidth: CGFloat = 26
+        let target = DesignTokens.minPointerTarget
+        let plusWidth: CGFloat = target + 2
         let trackLeft: CGFloat = 8
         let trackRight: CGFloat = max(trackLeft + 80, bounds.width - DesignTokens.windowEdgeMargin)
         let available = max(60, trackRight - trackLeft - plusWidth - 8)
@@ -102,16 +120,21 @@ public final class TabBarView: NSView {
         let perTab = min(196, max(54, rawPerTab))
 
         var x = trackLeft + 3
-        let y: CGFloat = 5
-        let h: CGFloat = max(16, bounds.height - 10)
+        let y: CGFloat = 4
+        let h: CGFloat = max(target, bounds.height - 8)
         for tab in tabs {
             let idealW = tab.isPinned ? min(perTab, 120) : perTab
             let remaining = (trackRight - plusWidth - 4) - x
-            let w = max(44, min(idealW, remaining))
+            let w = max(48, min(idealW, remaining))
             tabRects.append((tab.id, NSRect(x: x, y: y, width: w, height: h)))
             x += w + 4
         }
-        plusRect = NSRect(x: min(trackRight - 25, x + 2), y: (bounds.height - 20) / 2, width: 20, height: 20)
+        plusRect = NSRect(
+            x: min(trackRight - target - 1, x + 2),
+            y: floor((bounds.height - target) / 2),
+            width: target,
+            height: target
+        )
         layoutActiveTabReorderButton()
     }
 
@@ -132,7 +155,8 @@ public final class TabBarView: NSView {
         }
         let showClose = !tab.isPinned && tabs.count > 1
         let btnSize: CGFloat = 16
-        let btnX = showClose ? (item.rect.maxX - 38) : (item.rect.maxX - 20)
+        let closeReserve: CGFloat = showClose ? DesignTokens.minPointerTarget : 4
+        let btnX = item.rect.maxX - closeReserve - btnSize - 2
         let btnY = round(item.rect.midY - btnSize / 2)
         let targetFrame = NSRect(x: btnX, y: btnY, width: btnSize, height: btnSize)
         if activeTabReorderBtn.frame != targetFrame {
@@ -172,7 +196,7 @@ public final class TabBarView: NSView {
                       let item = tabRects[safe: idx],
                       let tab = tabs[safe: idx],
                       !tab.isPinned && tabs.count > 1 {
-                let closeRect = NSRect(x: item.rect.maxX - 20, y: item.rect.midY - 8, width: 16, height: 16)
+                let closeRect = closeHitRect(for: item.rect)
                 GotooTooltipController.shared.schedule(
                     text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
                     for: self,
@@ -311,8 +335,7 @@ public final class TabBarView: NSView {
     private func hoverStateKey(at pt: NSPoint) -> String {
         if plusRect.contains(pt) { return "plus" }
         for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) {
-            let closeHitRect = NSRect(x: item.rect.maxX - 22, y: item.rect.midY - 10, width: 20, height: 20)
-            return closeHitRect.contains(pt) ? "close-\(idx)" : "tab-\(idx)"
+            return closeHitRect(for: item.rect).contains(pt) ? "close-\(idx)" : "tab-\(idx)"
         }
         return ""
     }
@@ -379,7 +402,7 @@ public final class TabBarView: NSView {
             let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
             let showInlineReorder = isActive && !activeTabReorderBtn.isHidden
             let trailingReserve: CGFloat = showClose
-                ? (showInlineReorder ? 40 : 22)
+                ? (showInlineReorder ? DesignTokens.minPointerTarget + 20 : DesignTokens.minPointerTarget)
                 : (showInlineReorder ? 22 : 8)
             let textEndX = rect.maxX - trailingReserve
             let typeScale = DesignTokens.typography(for: typographyTier)
@@ -422,18 +445,19 @@ public final class TabBarView: NSView {
             }
 
             if showClose {
-                let closeRect = NSRect(x: rect.maxX - 20, y: textMidY - 8, width: 16, height: 16)
-                let closeHover = hoverPoint.map { closeRect.contains($0) } ?? false
+                let closeHit = closeHitRect(for: rect)
+                let closeVisualRect = NSRect(x: closeHit.midX - 8, y: textMidY - 8, width: 16, height: 16)
+                let closeHover = hoverPoint.map { closeHit.contains($0) } ?? false
                 if closeHover {
                     theme.controlPressed.setFill()
-                    NSBezierPath(roundedRect: closeRect, xRadius: 4, yRadius: 4).fill()
+                    NSBezierPath(roundedRect: closeVisualRect, xRadius: 4, yRadius: 4).fill()
                 }
                 GotooSymbolMetrics.drawCenteredSymbol(
                     "xmark",
                     pointSize: 9,
                     weight: .semibold,
                     tint: theme.inkSecondary,
-                    in: closeRect,
+                    in: closeVisualRect,
                     accessibilityDescription: "关闭标签",
                     backingScale: scale,
                     isFlipped: false
@@ -489,7 +513,7 @@ public final class TabBarView: NSView {
         }
         for (index, item) in tabRects.enumerated() where item.rect.contains(pt) {
             guard let tab = tabs[safe: index] else { return }
-            let closeRect = NSRect(x: item.rect.maxX - 22, y: item.rect.midY - 10, width: 20, height: 20)
+            let closeRect = closeHitRect(for: item.rect)
             if closeRect.contains(pt) && !tab.isPinned && tabs.count > 1 {
                 onCloseTab?(tab.id)
                 return

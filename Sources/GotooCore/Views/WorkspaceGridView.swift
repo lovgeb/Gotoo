@@ -421,6 +421,9 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     public var shortcutHintText: String { shortcutHintLabel.stringValue }
     public var pathTextFieldForTesting: NSTextField { pathEditor }
     public var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
+    internal var copyOtherButtonFrameForTesting: NSRect { copyOtherBtn.frame }
+    internal var moveOtherButtonFrameForTesting: NSRect { moveOtherBtn.frame }
+    internal var maxButtonFrameForTesting: NSRect { maxBtn.frame }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -811,26 +814,28 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     public override func layout() {
         super.layout()
         let h = bounds.height
-        let btnY = round(((h - 20) / 2) * 2) / 2
+        let btnSize = DesignTokens.minPointerTarget
+        let btnGap: CGFloat = 2
+        let btnY = round(((h - btnSize) / 2) * 2) / 2
         for b in [backBtn, fwdBtn, upBtn] {
             b.frame = .zero
         }
 
         var rx = bounds.width - 10
         if isMultiPane {
-            rx -= 22
-            maxBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
+            rx -= btnSize
+            maxBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             if !splitLayoutBtn.isHidden {
-                rx -= 22
-                splitLayoutBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
+                rx -= (btnGap + btnSize)
+                splitLayoutBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             } else {
                 splitLayoutBtn.frame = .zero
             }
             if isActive {
-                rx -= 24
-                moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
-                rx -= 22
-                copyOtherBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
+                rx -= (btnGap + btnSize)
+                moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
+                rx -= (btnGap + btnSize)
+                copyOtherBtn.frame = NSRect(x: rx, y: btnY, width: btnSize, height: btnSize)
             }
             if syncOn {
                 rx -= 30
