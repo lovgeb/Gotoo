@@ -474,6 +474,51 @@ public final class FileColumnsView: NSView {
         columnViews.map { $0.selectedEntries.count }
     }
 
+    var idealWidthComputationCountsForTesting: [Int] {
+        columnViews.map(\.idealWidthComputeCount)
+    }
+
+    var highlightRefreshCountsForTesting: [Int] {
+        columnViews.map(\.highlightRefreshCount)
+    }
+
+    var lastRefreshedRowCountsForTesting: [Int] {
+        columnViews.map(\.lastRefreshedRowCount)
+    }
+
+    var columnActiveFlagsForTesting: [Bool] {
+        columnViews.map(\.isActiveColumn)
+    }
+
+    func selectURLsForTesting(_ urls: Set<URL>, inColumn depth: Int) {
+        layoutSubtreeIfNeeded()
+        guard !urls.isEmpty, let col = columnViews[safe: depth] else { return }
+        isSyncReveal = true
+        defer { isSyncReveal = false }
+        col.select(urls: urls)
+    }
+
+    func columnCellHighlightSnapshotForTesting(column depth: Int, row: Int) -> (backgroundColor: NSColor, borderWidth: CGFloat)? {
+        columnViews[safe: depth]?.cellHighlightSnapshotForTesting(at: row)
+    }
+
+    func columnDropBorderWidthForTesting(column depth: Int) -> CGFloat {
+        columnViews[safe: depth]?.layer?.borderWidth ?? 0
+    }
+
+    func validateColumnDropForTesting(
+        column depth: Int,
+        info: NSDraggingInfo,
+        row: Int,
+        operation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        columnViews[safe: depth]?.validateDropForTesting(info: info, row: row, operation: operation) ?? []
+    }
+
+    func clearColumnDropHighlightsForTesting(column depth: Int) {
+        columnViews[safe: depth]?.clearDropHighlightsForTesting()
+    }
+
     private func clearColumns(from depth: Int) {
         for (watchedDepth, watcher) in columnWatchers where watchedDepth >= depth {
             watcher.stop()
@@ -611,7 +656,6 @@ public final class FileColumnsView: NSView {
                 )
                 appendColumn(entries: children, title: targetName, depth: depth + 1, directoryURL: targetURL)
                 updateActiveColumnFlags()
-                for col in columnViews { col.refreshRowHighlights() }
                 scrollToRevealColumn(at: depth + 1)
             } else {
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -641,18 +685,15 @@ public final class FileColumnsView: NSView {
                         }
                         self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL)
                         self.updateActiveColumnFlags()
-                        for col in self.columnViews { col.refreshRowHighlights() }
                         self.scrollToRevealColumn(at: depth + 1)
                     }
                 }
                 updateActiveColumnFlags()
-                for col in columnViews { col.refreshRowHighlights() }
             }
         } else {
             loadToken &+= 1
             layoutColumns()
             updateActiveColumnFlags()
-            for col in columnViews { col.refreshRowHighlights() }
         }
     }
 
@@ -857,13 +898,17 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private let typeAheadMatcher = TypeAheadMatcher()
 
     var isActiveColumn: Bool = true {
-        didSet { refreshRowHighlights() }
+        didSet {
+            guard isActiveColumn != oldValue else { return }
+            refreshRowHighlights()
+        }
     }
     var typographyTier: TypographyTier = .standard
 
     func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        invalidateIdealWidthCache()
         table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: tier)
         table.reloadData()
         refreshRowHighlights()
@@ -889,6 +934,15 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private var dropHighlightRow: Int?
     private var dropHighlightColumn: Bool = false
     private weak var activeRenameField: InlineRenameOverlayField?
+    private var cachedIdealWidth: CGFloat?
+    private var cachedShowFileExtensions: Bool?
+    private var cachedTypographyTier: TypographyTier?
+    private var lastHighlightedSelectedRows = IndexSet()
+    private var lastHighlightedDropRow: Int?
+    private var lastBorderDropHighlightColumn: Bool = false
+    private(set) var idealWidthComputeCount: Int = 0
+    private(set) var highlightRefreshCount: Int = 0
+    private(set) var lastRefreshedRowCount: Int = 0
 
     var entryNames: [String] { entries.map(\.name) }
     var groupTitles: [String] {
@@ -911,8 +965,20 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         selectedEntries.first
     }
 
+    private func invalidateIdealWidthCache() {
+        cachedIdealWidth = nil
+        cachedShowFileExtensions = nil
+        cachedTypographyTier = nil
+    }
+
     var idealWidth: CGFloat {
         let showExt = AppState.shared.settings.showFileExtensions
+        if let cached = cachedIdealWidth,
+           cachedShowFileExtensions == showExt,
+           cachedTypographyTier == typographyTier {
+            return cached
+        }
+        idealWidthComputeCount += 1
         let rail = DesignTokens.listPillInset + DesignTokens.listInnerPadding
         let scale = DesignTokens.typography(for: typographyTier)
         let itemFont = DesignTokens.fontMedium(scale.sidebarItemSize)
@@ -941,7 +1007,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 if needed > maxW { maxW = needed }
             }
         }
-        return min(4000, max(230, maxW))
+        let width = min(4000, max(230, maxW))
+        cachedIdealWidth = width
+        cachedShowFileExtensions = showExt
+        cachedTypographyTier = typographyTier
+        return width
     }
 
     init(
@@ -972,6 +1042,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     private func rebuildDisplayRows(with newEntries: [FileEntry]) {
+        invalidateIdealWidthCache()
+        lastHighlightedSelectedRows.removeAll()
         if groupBy == .none {
             entries = newEntries
             displayRows = newEntries.map { .entry($0) }
@@ -1108,9 +1180,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
         rightHairline.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.1 : 0.75)
+        invalidateIdealWidthCache()
         table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
         table.reloadData()
         refreshRowHighlights()
+        updateColumnDropBorder(force: true)
         updateBottomFadeVisibility()
     }
 
@@ -1218,6 +1292,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         guard !idxSet.isEmpty else { return }
         let alreadyExact = (table.selectedRowIndexes == idxSet)
+        let refreshCountBefore = highlightRefreshCount
         table.selectRowIndexes(idxSet, byExtendingSelection: false)
         if let first = idxSet.first {
             if scrollToSelection {
@@ -1230,7 +1305,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         if alreadyExact {
             onSelectionChanged?(selectedEntries, depth)
         }
-        refreshRowHighlights()
+        if highlightRefreshCount == refreshCountBefore {
+            refreshRowHighlights()
+        }
     }
 
     func selectAllEntries() {
@@ -1238,15 +1315,21 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         for (row, item) in displayRows.enumerated() {
             if case .entry = item { idxSet.insert(row) }
         }
+        let refreshCountBefore = highlightRefreshCount
         table.selectRowIndexes(idxSet, byExtendingSelection: false)
-        refreshRowHighlights()
+        if highlightRefreshCount == refreshCountBefore {
+            refreshRowHighlights()
+        }
     }
 
     func deselectAllEntries() {
         let wasEmpty = table.selectedRowIndexes.isEmpty
+        let refreshCountBefore = highlightRefreshCount
         table.deselectAll(nil)
         table.marqueeController.resetAnchor()
-        refreshRowHighlights()
+        if highlightRefreshCount == refreshCountBefore {
+            refreshRowHighlights()
+        }
         if wasEmpty {
             onSelectionChanged?([], depth)
         }
@@ -1260,8 +1343,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 next.insert(row)
             }
         }
+        let refreshCountBefore = highlightRefreshCount
         table.selectRowIndexes(next, byExtendingSelection: false)
-        refreshRowHighlights()
+        if highlightRefreshCount == refreshCountBefore {
+            refreshRowHighlights()
+        }
     }
 
     func selectSameType() {
@@ -1276,8 +1362,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 next.insert(row)
             }
         }
+        let refreshCountBefore = highlightRefreshCount
         table.selectRowIndexes(next, byExtendingSelection: false)
-        refreshRowHighlights()
+        if highlightRefreshCount == refreshCountBefore {
+            refreshRowHighlights()
+        }
     }
 
     func simulateClickSelection(row: Int, modifiers: NSEvent.ModifierFlags) {
@@ -1294,10 +1383,45 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         )
     }
 
+    private func updateColumnDropBorder(force: Bool = false) {
+        guard force || dropHighlightColumn != lastBorderDropHighlightColumn else { return }
+        lastBorderDropHighlightColumn = dropHighlightColumn
+        if dropHighlightColumn {
+            layer?.borderWidth = 2
+            layer?.borderColor = AppState.shared.resolvedTheme.accent.cgColor
+        } else {
+            layer?.borderWidth = 0
+        }
+    }
+
     func refreshRowHighlights() {
-        for r in 0..<table.numberOfRows {
-            guard case .entry(let entry) = displayRows[safe: r] else { continue }
-            let selected = table.isRowSelected(r)
+        highlightRefreshCount += 1
+        let rowCount = table.numberOfRows
+        let currentSelectedRows = table.selectedRowIndexes
+        var rowsToRefresh = IndexSet()
+        if rowCount > 0 {
+            let visibleRange = table.rows(in: table.visibleRect)
+            let startRow = max(0, visibleRange.location)
+            let endRow = min(rowCount, visibleRange.location + visibleRange.length)
+            if startRow < endRow {
+                rowsToRefresh.insert(integersIn: startRow..<endRow)
+            }
+        }
+        rowsToRefresh.formUnion(lastHighlightedSelectedRows)
+        rowsToRefresh.formUnion(currentSelectedRows)
+        if let prevDrop = lastHighlightedDropRow {
+            rowsToRefresh.insert(prevDrop)
+        }
+        if let curDrop = dropHighlightRow {
+            rowsToRefresh.insert(curDrop)
+        }
+
+        let hasCutPaths = !cutPaths.isEmpty
+        var refreshedCount = 0
+        for r in rowsToRefresh {
+            guard r >= 0, r < rowCount, case .entry(let entry) = displayRows[safe: r] else { continue }
+            refreshedCount += 1
+            let selected = currentSelectedRows.contains(r)
             if let rv = table.rowView(atRow: r, makeIfNecessary: false) as? FileListRowView {
                 // 活跃列使用强高亮，祖先选中列使用次级持久胶囊高亮
                 rv.isRowFocused = isActiveColumn
@@ -1305,16 +1429,38 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 rv.needsDisplay = true
             }
             if let cell = table.view(atColumn: 0, row: r, makeIfNecessary: false) as? MillerCellView {
-                let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
-                cell.configure(entry: entry, selected: selected, isActiveColumn: isActiveColumn, isDropTarget: dropHighlightRow == r, isCut: isCut)
+                let isCut = hasCutPaths && cutPaths.contains(entry.url.standardizedFileURL.path)
+                cell.updateHighlightState(
+                    selected: selected,
+                    isActiveColumn: isActiveColumn,
+                    isDropTarget: dropHighlightRow == r,
+                    isCut: isCut
+                )
             }
         }
-        if dropHighlightColumn {
-            layer?.borderWidth = 2
-            layer?.borderColor = AppState.shared.resolvedTheme.accent.cgColor
-        } else {
-            layer?.borderWidth = 0
+        lastHighlightedSelectedRows = currentSelectedRows
+        lastHighlightedDropRow = dropHighlightRow
+        lastRefreshedRowCount = refreshedCount
+        updateColumnDropBorder()
+    }
+
+    func cellHighlightSnapshotForTesting(at row: Int) -> (backgroundColor: NSColor, borderWidth: CGFloat)? {
+        guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? MillerCellView else {
+            return nil
         }
+        return cell.highlightSnapshot
+    }
+
+    func validateDropForTesting(
+        info: NSDraggingInfo,
+        row: Int,
+        operation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        tableView(table, validateDrop: info, proposedRow: row, proposedDropOperation: operation)
+    }
+
+    func clearDropHighlightsForTesting() {
+        clearDropHighlights()
     }
 
     private func clearDropHighlights() {
@@ -1456,14 +1602,17 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         guard let entry = entryAtRow(row) else { return nil }
         let cell = Reuse.cell(tableView, MillerCellView.self)
-        let isCut = cutPaths.contains(entry.url.standardizedFileURL.path)
+        let isCut = !cutPaths.isEmpty && cutPaths.contains(entry.url.standardizedFileURL.path)
         cell.configure(entry: entry, selected: tableView.isRowSelected(row), isActiveColumn: isActiveColumn, isDropTarget: dropHighlightRow == row, isCut: isCut, typographyTier: typographyTier)
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        let refreshCountBefore = highlightRefreshCount
         onFocused?(depth)
-        refreshRowHighlights()
+        if highlightRefreshCount == refreshCountBefore {
+            refreshRowHighlights()
+        }
         guard !isSuppressingSelectCallback else { return }
         onSelectionChanged?(selectedEntries, depth)
     }
@@ -1506,9 +1655,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             return []
         }
 
-        dropHighlightRow = highlightRow
-        dropHighlightColumn = highlightCol
-        refreshRowHighlights()
+        if dropHighlightRow != highlightRow || dropHighlightColumn != highlightCol {
+            dropHighlightRow = highlightRow
+            dropHighlightColumn = highlightCol
+            refreshRowHighlights()
+        }
         return op
     }
 
@@ -1573,6 +1724,12 @@ private final class MillerCellView: NSTableCellView {
     private let tagBadge = GotooStatusBadge(frame: .zero)
     private let chevronView = NSImageView()
     private var tagBadgeWidth: CGFloat = 0
+    private var isHiddenEntry: Bool = false
+    private var currentTypographyTier: TypographyTier = .standard
+
+    var highlightSnapshot: (backgroundColor: NSColor, borderWidth: CGFloat) {
+        (pillBg.backgroundColor, pillBg.borderWidth)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1622,23 +1779,12 @@ private final class MillerCellView: NSTableCellView {
     }
 
     func configure(entry: FileEntry, selected: Bool, isActiveColumn: Bool, isDropTarget: Bool = false, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
-        let theme = AppState.shared.resolvedTheme
-        let scale = DesignTokens.typography(for: typographyTier)
-        if isDropTarget {
-            pillBg.backgroundColor = theme.accent.withAlphaComponent(0.14)
-            pillBg.borderWidth = 1.5
-            pillBg.borderColor = theme.accent
-        } else {
-            pillBg.backgroundColor = selected ? (isActiveColumn ? theme.rowSelected : theme.rowSelectedUnfocused) : .clear
-            pillBg.borderWidth = 0
-            pillBg.borderColor = .clear
-        }
+        currentTypographyTier = typographyTier
+        isHiddenEntry = entry.isHidden
         icon.image = ThumbnailService.shared.immediateIcon(for: entry, size: 15)
         let displayName = entry.displayName(showExtension: AppState.shared.settings.showFileExtensions)
         titleLabel.stringValue = displayName
         titleLabel.toolTip = displayName
-        titleLabel.font = selected ? DesignTokens.fontMedium(scale.sidebarItemSize) : scale.sidebarItemFont
-        titleLabel.textColor = theme.inkPrimary
         if let shortTag = entry.tagNames.first(where: { !FileService.isStandardColorOnlyTag($0) }) {
             let tint = FileService.finderTagColor(for: shortTag)
             tagBadge.configure(text: shortTag, tint: tint)
@@ -1651,9 +1797,26 @@ private final class MillerCellView: NSTableCellView {
             tagBadge.isHidden = true
         }
         chevronView.isHidden = !entry.isDirectory
-        chevronView.contentTintColor = selected ? theme.accent : theme.inkTertiary
-        alphaValue = isCut ? 0.42 : (entry.isHidden ? 0.54 : 1.0)
+        updateHighlightState(selected: selected, isActiveColumn: isActiveColumn, isDropTarget: isDropTarget, isCut: isCut)
         needsLayout = true
+    }
+
+    func updateHighlightState(selected: Bool, isActiveColumn: Bool, isDropTarget: Bool = false, isCut: Bool = false) {
+        let theme = AppState.shared.resolvedTheme
+        let scale = DesignTokens.typography(for: currentTypographyTier)
+        if isDropTarget {
+            pillBg.backgroundColor = theme.accent.withAlphaComponent(0.14)
+            pillBg.borderWidth = 1.5
+            pillBg.borderColor = theme.accent
+        } else {
+            pillBg.backgroundColor = selected ? (isActiveColumn ? theme.rowSelected : theme.rowSelectedUnfocused) : .clear
+            pillBg.borderWidth = 0
+            pillBg.borderColor = .clear
+        }
+        titleLabel.font = selected ? DesignTokens.fontMedium(scale.sidebarItemSize) : scale.sidebarItemFont
+        titleLabel.textColor = theme.inkPrimary
+        chevronView.contentTintColor = selected ? theme.accent : theme.inkTertiary
+        alphaValue = isCut ? 0.42 : (isHiddenEntry ? 0.54 : 1.0)
     }
 
     func isPointInBlankArea(_ pointInCell: NSPoint) -> Bool {

@@ -7819,4 +7819,281 @@ struct GotooTests {
         #expect(uncachedElapsed > .zero)
         #expect(cachedElapsed < .seconds(2), "1,000 cached rename + template evaluations took \(cachedElapsed) vs uncached \(uncachedElapsed)")
     }
+
+    @MainActor
+    private final class ColumnsMockDraggingInfo: NSObject, NSDraggingInfo {
+        private let ownedPasteboard: NSPasteboard
+        private let operationMask: NSDragOperation
+        private let location: NSPoint
+
+        init(urls: [URL], mask: NSDragOperation = [.copy, .move, .link], location: NSPoint = .zero) {
+            let pb = NSPasteboard.withUniqueName()
+            pb.writeObjects(urls as [NSURL])
+            self.ownedPasteboard = pb
+            self.operationMask = mask
+            self.location = location
+            super.init()
+        }
+
+        deinit {
+            ownedPasteboard.releaseGlobally()
+        }
+
+        var draggingPasteboard: NSPasteboard { ownedPasteboard }
+        var draggingSourceOperationMask: NSDragOperation { operationMask }
+        var draggingLocation: NSPoint { location }
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 0 }
+        var draggingFormation: NSDraggingFormation {
+            get { .default }
+            set {}
+        }
+        var animatesToDestination: Bool {
+            get { false }
+            set {}
+        }
+        var numberOfValidItemsForDrop: Int {
+            get { 1 }
+            set {}
+        }
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+        func enumerateDraggingItems(
+            options enumOpts: NSDraggingItemEnumerationOptions,
+            for view: NSView?,
+            classes classArray: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+            using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+        func resetSpringLoading() {}
+    }
+
+    @MainActor
+    @Test("FileColumnsView caches idealWidth across layout passes and invalidates on reload, showFileExtensions toggle, and applyTheme")
+    func columnsViewIdealWidthCacheAndInvalidation() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState.shared
+        let saved = state.settings
+        defer { state.updateSettings { $0 = saved } }
+        state.updateSettings { $0.showFileExtensions = true }
+
+        let fileWithLongExt = "column_width_cache_regression_document_name.superlongcustomextension"
+        try Data("x".utf8).write(to: dir.appendingPathComponent(fileWithLongExt))
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        colView.currentDirectory = dir
+        let entries = FileService.loadEntries(at: dir)
+        colView.setEntries(entries)
+        colView.layoutSubtreeIfNeeded()
+
+        let initialWidth = colView.columnWidths[0]
+        let initialComputes = colView.idealWidthComputationCountsForTesting[0]
+        #expect(initialWidth > 230)
+        #expect(initialComputes >= 1)
+
+        // Repeated resize layout passes must hit the idealWidth cache (0 recomputations)
+        for nextW in [680, 760, 840, 920] {
+            colView.frame = NSRect(x: 0, y: 0, width: CGFloat(nextW), height: 320)
+            colView.layoutSubtreeIfNeeded()
+        }
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes)
+        #expect(colView.columnWidths[0] == initialWidth)
+
+        // Toggling showFileExtensions without replacing entries invalidates cache on next idealWidth read
+        state.updateSettings { $0.showFileExtensions = false }
+        colView.needsLayout = true
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 1)
+        #expect(colView.columnWidths[0] < initialWidth)
+
+        // applyTheme() invalidates cached width and recomputes via layoutColumns()
+        colView.applyTheme()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 2)
+
+        // Entry reload invalidates cached width and reflects new longest filename
+        let longerFile = "column_width_cache_regression_document_name_extended_with_much_longer_title_for_reload_check.txt"
+        try Data("y".utf8).write(to: dir.appendingPathComponent(longerFile))
+        colView.reloadColumn(at: 0, directory: dir, selecting: nil)
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 3)
+        #expect(colView.columnWidths[0] > initialWidth)
+
+        // Typography tier change also invalidates cached width
+        colView.setTypographyTier(.compact)
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 4)
+    }
+
+    @MainActor
+    @Test("FileColumnsView preserves ancestor selection and drag-hover highlights without duplicate refreshes")
+    func columnsViewAncestorAndDragHighlightPreservation() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        let externalDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: externalDir)
+        }
+
+        let folderA = dir.appendingPathComponent("FolderA", isDirectory: true)
+        let subFolder = folderA.appendingPathComponent("SubFolder", isDirectory: true)
+        let siblingInCol1 = folderA.appendingPathComponent("note.txt")
+        let leafInCol2 = subFolder.appendingPathComponent("leaf.txt")
+        let draggedFile = externalDir.appendingPathComponent("dragged.txt")
+
+        try FileManager.default.createDirectory(at: subFolder, withIntermediateDirectories: true)
+        try Data("n".utf8).write(to: siblingInCol1)
+        try Data("l".utf8).write(to: leafInCol2)
+        try Data("d".utf8).write(to: draggedFile)
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 760, height: 320))
+        colView.currentDirectory = dir
+        let rootEntries = FileService.loadEntries(at: dir)
+        colView.setEntries(rootEntries)
+        colView.layoutSubtreeIfNeeded()
+
+        colView.selectURLs([folderA])
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnSelectionCounts == [1, 0])
+        #expect(colView.columnActiveFlagsForTesting == [true, false])
+
+        // Select SubFolder in column 1: col 0 becomes inactive ancestor, col 1 becomes active
+        colView.selectURLsForTesting([subFolder], inColumn: 1)
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnSelectionCounts == [1, 1, 0])
+        #expect(colView.columnActiveFlagsForTesting == [false, true, false])
+
+        let theme = AppState.shared.resolvedTheme
+        if let col0Snap = colView.columnCellHighlightSnapshotForTesting(column: 0, row: 0) {
+            #expect(col0Snap.backgroundColor == theme.rowSelectedUnfocused)
+            #expect(col0Snap.borderWidth == 0)
+        }
+        if let col1Snap = colView.columnCellHighlightSnapshotForTesting(column: 1, row: 0) {
+            #expect(col1Snap.backgroundColor == theme.rowSelected)
+            #expect(col1Snap.borderWidth == 0)
+        }
+
+        // Changing selection within column 1 must NOT trigger redundant refreshes on inactive ancestor column 0
+        let col0RefreshesBefore = colView.highlightRefreshCountsForTesting[0]
+        colView.selectURLsForTesting([siblingInCol1], inColumn: 1)
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0RefreshesBefore)
+        #expect(colView.columnSelectionCounts == [1, 1])
+
+        // Drag-hover validation highlights row/column and suppresses duplicate refreshes when target is unchanged
+        let dragInfo = ColumnsMockDraggingInfo(urls: [draggedFile])
+        let col0BeforeRowDrop = colView.highlightRefreshCountsForTesting[0]
+        let rowDropOp = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: 0, operation: .on)
+        #expect(!rowDropOp.isEmpty)
+        let col0AfterFirstRowDrop = colView.highlightRefreshCountsForTesting[0]
+        #expect(col0AfterFirstRowDrop == col0BeforeRowDrop + 1)
+        #expect(colView.columnDropBorderWidthForTesting(column: 0) == 0)
+        if let dropSnap = colView.columnCellHighlightSnapshotForTesting(column: 0, row: 0) {
+            #expect(dropSnap.borderWidth == 1.5)
+        }
+
+        // Repeating identical validateDrop must not re-run refreshRowHighlights()
+        let repeatRowDropOp = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: 0, operation: .on)
+        #expect(repeatRowDropOp == rowDropOp)
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0AfterFirstRowDrop)
+
+        // Switching to column-level drop target updates column border once and deduplicates repeats
+        let colDropOp = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: -1, operation: .above)
+        #expect(!colDropOp.isEmpty)
+        let col0AfterColDrop = colView.highlightRefreshCountsForTesting[0]
+        #expect(col0AfterColDrop == col0AfterFirstRowDrop + 1)
+        #expect(colView.columnDropBorderWidthForTesting(column: 0) == 2)
+
+        _ = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: -1, operation: .above)
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0AfterColDrop)
+
+        colView.clearColumnDropHighlightsForTesting(column: 0)
+        #expect(colView.columnDropBorderWidthForTesting(column: 0) == 0)
+    }
+
+    @MainActor
+    @Test("FileColumnsView resize layout and selection highlight benchmark on 3-column 2,000-entry fixture")
+    func columnsViewResizeAndSelectionBenchmark() throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let level1 = root.appendingPathComponent("00_Level1", isDirectory: true)
+        let level2 = level1.appendingPathComponent("00_Level2", isDirectory: true)
+        try FileManager.default.createDirectory(at: level2, withIntermediateDirectories: true)
+
+        // Build 2,000 entries across 3 columns (700 + 700 + 600)
+        let fm = FileManager.default
+        for i in 0..<699 {
+            let name = String(format: "root_file_%04d.txt", i)
+            fm.createFile(atPath: root.appendingPathComponent(name).path, contents: nil)
+        }
+        for i in 0..<699 {
+            let name = String(format: "lvl1_file_%04d.txt", i)
+            fm.createFile(atPath: level1.appendingPathComponent(name).path, contents: nil)
+        }
+        var leafURLs: [URL] = []
+        leafURLs.reserveCapacity(600)
+        for i in 0..<600 {
+            let url = level2.appendingPathComponent(String(format: "lvl2_file_%04d.txt", i))
+            fm.createFile(atPath: url.path, contents: nil)
+            leafURLs.append(url)
+        }
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 960, height: 360))
+        colView.currentDirectory = root
+        let rootEntries = FileService.loadEntries(at: root)
+        colView.setEntries(rootEntries)
+        colView.selectURLs([level1])
+        colView.selectURLsForTesting([level2], inColumn: 1)
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnWidths.count == 3)
+
+        // Benchmark resize layoutSubtreeIfNeeded() passes: O(C) cached width reads
+        let computesBeforeResize = colView.idealWidthComputationCountsForTesting
+        let clock = ContinuousClock()
+        let resizeElapsed = clock.measure {
+            for step in 0..<20 {
+                colView.frame = NSRect(x: 0, y: 0, width: 900 + CGFloat((step % 5) * 24), height: 360)
+                colView.layoutSubtreeIfNeeded()
+            }
+        }
+        #expect(colView.idealWidthComputationCountsForTesting == computesBeforeResize)
+        #expect(resizeElapsed < .seconds(1.0), "20 resize passes on 3-column 2,000-entry fixture took \(resizeElapsed)")
+
+        // Benchmark selection highlight updates: O(V) visible + changed rows, 0 ancestor column sweeps
+        let col0RefreshesBefore = colView.highlightRefreshCountsForTesting[0]
+        let col1RefreshesBefore = colView.highlightRefreshCountsForTesting[1]
+        colView.selectURLsForTesting([leafURLs[0]], inColumn: 2)
+        let col0AfterActivation = colView.highlightRefreshCountsForTesting[0]
+        let col1AfterActivation = colView.highlightRefreshCountsForTesting[1]
+        #expect(col0AfterActivation == col0RefreshesBefore)
+        #expect(col1AfterActivation == col1RefreshesBefore + 1)
+
+        let selectElapsed = clock.measure {
+            for step in 0..<20 {
+                let target = leafURLs[step % 2 == 0 ? 1 : 2]
+                colView.selectURLsForTesting([target], inColumn: 2)
+            }
+        }
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0AfterActivation)
+        #expect(colView.highlightRefreshCountsForTesting[1] == col1AfterActivation)
+        #expect((colView.lastRefreshedRowCountsForTesting[safe: 2] ?? 600) < 100)
+        #expect(selectElapsed < .seconds(1.0), "20 selection updates on 3-column 2,000-entry fixture took \(selectElapsed)")
+
+        // Also exercise selectURLs(_:) on root column
+        let rootSelectElapsed = clock.measure {
+            colView.selectURLs([level1])
+        }
+        #expect((colView.lastRefreshedRowCountsForTesting.first ?? 700) < 100)
+        #expect(rootSelectElapsed < .seconds(1.0), "Root selectURLs took \(rootSelectElapsed)")
+    }
 }
