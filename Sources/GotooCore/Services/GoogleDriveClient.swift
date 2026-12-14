@@ -267,6 +267,9 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
 public final class GoogleDriveClient: Sendable {
 
     public static let defaultBaseURL = "https://www.googleapis.com"
+    public static let allowedUploadDomainSuffixes: [String] = [
+        ".googleapis.com",
+    ]
     public static let defaultAuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
     public static let defaultTokenEndpoint = "https://oauth2.googleapis.com/token"
     public static let defaultScope = "https://www.googleapis.com/auth/drive"
@@ -421,6 +424,7 @@ public final class GoogleDriveClient: Sendable {
         guard let url = URL(string: tokenEndpoint) else {
             throw FileOpError(message: "无效的 Google Token 端点地址")
         }
+        try CloudURLValidator.validate(url, purpose: "Google Token 端点地址")
 
         let effectiveSecret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? loadClientSecret(accountID: account.id)
@@ -482,6 +486,7 @@ public final class GoogleDriveClient: Sendable {
         guard let url = URL(string: tokenEndpoint) else {
             throw FileOpError(message: "无效的 Google Token 端点地址")
         }
+        try CloudURLValidator.validate(url, purpose: "Google Token 端点地址")
 
         let resolvedSecret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? loadClientSecret(accountID: account.id)
@@ -996,10 +1001,18 @@ public final class GoogleDriveClient: Sendable {
         guard (200...299).contains(initHTTP.statusCode) else {
             return .failure(Self.parseAPIError(data: initData, statusCode: initHTTP.statusCode, fallbackPrefix: "初始化 Google Drive 分块上传失败"))
         }
-        guard let location = initHTTP.value(forHTTPHeaderField: "Location"),
-              let sessionURI = URL(string: location) else {
+        guard let rawLocation = initHTTP.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawLocation.isEmpty,
+              let sessionURI = URL(string: rawLocation, relativeTo: initURL)?.absoluteURL else {
             return .failure(FileOpError(message: "Google Drive 未返回可续传上传会话 URI (Location)"))
         }
+        let allowedHosts: Set<String> = initURL.host.map { Set([CloudURLValidator.normalizedHost($0)]) } ?? []
+        try CloudURLValidator.validate(
+            sessionURI,
+            allowedHosts: allowedHosts,
+            allowedDomainSuffixes: Self.allowedUploadDomainSuffixes,
+            purpose: "Google Drive 上传会话地址"
+        )
 
         let handle = try FileHandle(forReadingFrom: localURL)
         defer { try? handle.close() }
@@ -1292,8 +1305,9 @@ public final class GoogleDriveClient: Sendable {
     ) throws -> URL {
         let rawBase = account.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseString = (rawBase?.isEmpty == false) ? rawBase! : Self.defaultBaseURL
+        _ = try CloudURLValidator.validateBaseURL(baseString, purpose: "Google Drive API 地址")
         guard var comps = URLComponents(string: baseString) else {
-            throw FileOpError(message: "无效的 Google Drive API 地址：\(baseString)")
+            throw FileOpError(message: "无效的 Google Drive API 地址")
         }
         let existingPath = comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path
         let subPath = path.hasPrefix("/") ? path : "/\(path)"
@@ -1304,7 +1318,7 @@ public final class GoogleDriveClient: Sendable {
         guard let url = comps.url else {
             throw FileOpError(message: "无法构造 Google Drive 请求 URL")
         }
-        return url
+        return try CloudURLValidator.validate(url, purpose: "Google Drive API 地址")
     }
 
     private func makeFileEntry(

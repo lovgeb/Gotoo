@@ -100,9 +100,14 @@ public enum HTTPRedirectPolicy: Sendable {
 public final class HTTPRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
     private let preserveOriginalAuthorizationOnSameOrigin: Bool
+    private let additionalValidator: (@Sendable (URL?, URL?, URLRequest) -> URLRequest?)?
 
-    public init(preserveOriginalAuthorizationOnSameOrigin: Bool = false) {
+    public init(
+        preserveOriginalAuthorizationOnSameOrigin: Bool = false,
+        additionalValidator: (@Sendable (URL?, URL?, URLRequest) -> URLRequest?)? = nil
+    ) {
         self.preserveOriginalAuthorizationOnSameOrigin = preserveOriginalAuthorizationOnSameOrigin
+        self.additionalValidator = additionalValidator
         super.init()
     }
 
@@ -113,13 +118,20 @@ public final class HTTPRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate,
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        completionHandler(
-            HTTPRedirectPolicy.sanitizedRedirectRequest(
-                originalRequest: task.originalRequest,
-                responseURL: response.url,
-                newRequest: request,
-                preserveOriginalAuthorizationOnSameOrigin: preserveOriginalAuthorizationOnSameOrigin
-            )
-        )
+        guard let sanitized = HTTPRedirectPolicy.sanitizedRedirectRequest(
+            originalRequest: task.originalRequest,
+            responseURL: response.url,
+            newRequest: request,
+            preserveOriginalAuthorizationOnSameOrigin: preserveOriginalAuthorizationOnSameOrigin
+        ) else {
+            completionHandler(nil)
+            return
+        }
+        if let additionalValidator {
+            let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
+            completionHandler(additionalValidator(sourceURL, response.url, sanitized))
+        } else {
+            completionHandler(sanitized)
+        }
     }
 }
