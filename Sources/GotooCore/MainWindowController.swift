@@ -6740,21 +6740,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceSwitcher.isPopoverOpen = pop.isShown
     }
 
-    private func toggleWorkspacePopover() {
-        let pop = ensureWorkspacePopover()
-        if pop.isShown {
-            pop.closePopover()
-            workspaceSwitcher.isPopoverOpen = false
-            return
-        }
-        if pop.shouldSuppressImmediateReopen {
-            workspaceSwitcher.isPopoverOpen = false
-            return
-        }
-        workspaceSwitcher.isPopoverOpen = true
-        pop.present(from: workspaceSwitcher, stealFocus: true)
-    }
-
     public func promptSaveTabGroup() {
         guard let name = promptInput(title: "保存标签页组", message: "为当前标签页集合命名", initial: "日常浏览") else { return }
         state.saveTabGroup(name: name)
@@ -6838,13 +6823,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             remoteID: account.rootFolderID
         )
         navigate(to: rootURL)
-    }
-
-    private func navigateToCloudFolder(accountID: UUID, folderID: String) {
-        guard let pid = state.activePane?.id,
-              let account = state.cloudAccount(id: accountID) else { return }
-        let url = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: folderID)
-        navigatePane(pid, to: url)
     }
 
     private func loadCloudDirectory(

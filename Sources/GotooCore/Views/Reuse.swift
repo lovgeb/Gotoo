@@ -315,16 +315,6 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
 
 // MARK: - Gotoo 轻量复用控件
 
-private func verticallyCenteredCellRect(for bounds: NSRect, contentHeight: CGFloat) -> NSRect {
-    let dy = max(0, (bounds.height - contentHeight) / 2.0)
-    return NSRect(
-        x: bounds.origin.x,
-        y: bounds.origin.y + dy,
-        width: bounds.width,
-        height: min(bounds.height, contentHeight)
-    )
-}
-
 @MainActor
 private enum VerticallyCenteredCellGeometry {
     static func configureDefaults(on cell: NSTextFieldCell) {
