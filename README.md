@@ -10,6 +10,9 @@
 # 运行全部单元测试（macOS Command Line Tools 环境下加载 TestingMacros 插件）
 swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 
+# 运行内置 Tailscale 助手（Go 模块）的单元测试与静态检查
+(cd Tools/gotoo-tsnet && go test ./... && go vet ./...)
+
 # 构建带 ad-hoc 签名与图标的 Release 应用包 -> dist/Gotoo.app
 ./scripts/build-app.sh release
 
@@ -22,6 +25,8 @@ swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/us
 # 运行无头 GUI 视觉回归与状态检查
 GOTOO_SNAPSHOT=/tmp/gotoo-verify/s ./dist/Gotoo.app/Contents/MacOS/Gotoo
 ```
+
+完整的本地构建、测试与 Lint 检查命令（涵盖 Swift、Go 与 Shell 脚本）请参阅 [AGENTS.md](AGENTS.md)。
 
 ---
 
@@ -51,6 +56,7 @@ GOTOO_SNAPSHOT=/tmp/gotoo-verify/s ./dist/Gotoo.app/Contents/MacOS/Gotoo
 - `Sources/GotooCore/`：AppKit 桌面界面核心（设计令牌、主窗口与多窗格控制器、工作区切换器、文件/网络/云盘服务与各类视图窗口）
 - `Sources/GotooApp/`：应用入口（支持 `--mcp-stdio` 无窗口模式）
 - `Tests/`：`GotooTests` 与 `GotooAITests` 单元测试套件
+- `Tools/gotoo-tsnet/`：内置 Tailscale (`tsnet`) 辅助服务（Go 1.24 模块与单元测试）
 - `scripts/`：[build-app.sh](scripts/build-app.sh)、[generate-icon.swift](scripts/generate-icon.swift)
 - `docs/`：[AI 演进规划 (M0–M5)](docs/ai-future-roadmap.md)
 
