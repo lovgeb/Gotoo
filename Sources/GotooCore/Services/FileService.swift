@@ -1736,13 +1736,39 @@ public enum FileService {
     ) -> OpResult {
         guard !items.isEmpty else { return .failure(FileOpError(message: "没有选择要压缩的条目")) }
         let fm = FileManager.default
-        let archiveDir = archiveURL.deletingLastPathComponent()
+        let normalizedArchiveURL = archiveURL.standardizedFileURL
+        let archivePath = normalizedArchiveURL.path
+        guard normalizedArchiveURL.isFileURL, archivePath.hasPrefix("/") else {
+            return .failure(FileOpError(message: "无效的归档目标路径"))
+        }
+        let archiveDir = normalizedArchiveURL.deletingLastPathComponent()
         guard fm.fileExists(atPath: archiveDir.path) else {
             return .failure(FileOpError(message: "目标目录不存在"))
         }
 
-        let commonParent = items[0].url.deletingLastPathComponent()
-        let relativeNames = items.map(\.name)
+        let firstURL = items[0].url.standardizedFileURL
+        guard firstURL.isFileURL else {
+            return .failure(FileOpError(message: "无效的压缩条目路径"))
+        }
+        let commonParent = firstURL.deletingLastPathComponent()
+        let commonParentPath = commonParent.path
+
+        var relativeNames: [String] = []
+        relativeNames.reserveCapacity(items.count)
+        for item in items {
+            guard isValidItemName(item.name) else {
+                return .failure(FileOpError(message: "无效的压缩条目名称：\(item.name)"))
+            }
+            let itemURL = item.url.standardizedFileURL
+            guard itemURL.isFileURL, itemURL.deletingLastPathComponent().path == commonParentPath else {
+                return .failure(FileOpError(message: "所有待压缩条目必须位于同一目录"))
+            }
+            let actualName = itemURL.lastPathComponent
+            guard isValidItemName(actualName), actualName == item.name else {
+                return .failure(FileOpError(message: "无效的压缩条目名称：\(item.name)"))
+            }
+            relativeNames.append(actualName)
+        }
 
         let process = Process()
         process.currentDirectoryURL = commonParent
@@ -1754,21 +1780,31 @@ public enum FileService {
             if let password, !password.isEmpty {
                 args.append(contentsOf: ["-P", password])
             }
-            args.append(archiveURL.path)
-            args.append(contentsOf: relativeNames)
             if !excludePatterns.isEmpty {
+                for pat in excludePatterns {
+                    guard !pat.isEmpty, !pat.contains("\0"), !pat.hasPrefix("-"), !pat.hasPrefix("@") else {
+                        return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
+                    }
+                }
                 args.append("-x")
                 args.append(contentsOf: excludePatterns)
+                args.append("@")
             }
+            args.append(archivePath)
+            args.append("--")
+            args.append(contentsOf: relativeNames)
             process.arguments = args
 
         case .tarGz:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
             var args: [String] = []
             for pat in excludePatterns {
+                guard !pat.isEmpty, !pat.contains("\0") else {
+                    return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
+                }
                 args.append("--exclude=\(pat)")
             }
-            args.append(contentsOf: ["-czf", archiveURL.path])
+            args.append(contentsOf: ["-czf", archivePath, "--"])
             args.append(contentsOf: relativeNames)
             process.arguments = args
         }
@@ -1792,7 +1828,7 @@ public enum FileService {
             errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
-                try? fm.removeItem(at: archiveURL)
+                try? fm.removeItem(at: normalizedArchiveURL)
                 return .failure(FileOpError(message: "压缩已取消"))
             }
             if process.terminationStatus != 0 {

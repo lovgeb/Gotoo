@@ -191,6 +191,76 @@ struct GotooTests {
         #expect(FileManager.default.fileExists(atPath: outTgz.appendingPathComponent("sub/inner.txt").path))
     }
 
+    @Test("Compress safely handles leading-hyphen filenames and rejects invalid entry names or parents")
+    func compressHandlesLeadingHyphenFilenamesAndValidatesInputs() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        guard case .success(let flagFile) = FileService.createNewFile(at: dir, name: "-flag.txt", content: Data("flag-data".utf8)),
+              case .success(let optFile) = FileService.createNewFile(at: dir, name: "--option", content: Data("option-data".utf8)),
+              case .success(let normalFile) = FileService.createNewFile(at: dir, name: "normal.txt", content: Data("normal-data".utf8)),
+              case .success(let otherDir) = FileService.createNewFolder(at: dir, name: "other"),
+              case .success(let otherFile) = FileService.createNewFile(at: otherDir, name: "elsewhere.txt", content: Data("elsewhere".utf8)) else {
+            Issue.record("setup failed")
+            return
+        }
+
+        let entries = [
+            FileService.makeEntry(for: flagFile),
+            FileService.makeEntry(for: optFile),
+            FileService.makeEntry(for: normalFile)
+        ]
+
+        let zipURL = dir.appendingPathComponent("dash.zip")
+        if case .failure(let err) = FileService.compress(entries, to: zipURL, format: .zip) {
+            Issue.record("zip with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        let outZip = dir.appendingPathComponent("out-dash-zip")
+        if case .failure(let err) = FileService.extract(FileService.makeEntry(for: zipURL), to: outZip) {
+            Issue.record("unzip with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        #expect(try String(contentsOf: outZip.appendingPathComponent("-flag.txt"), encoding: .utf8) == "flag-data")
+        #expect(try String(contentsOf: outZip.appendingPathComponent("--option"), encoding: .utf8) == "option-data")
+        #expect(try String(contentsOf: outZip.appendingPathComponent("normal.txt"), encoding: .utf8) == "normal-data")
+
+        let tgzURL = dir.appendingPathComponent("dash.tar.gz")
+        if case .failure(let err) = FileService.compress(entries, to: tgzURL, format: .tarGz) {
+            Issue.record("tar.gz with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        let outTgz = dir.appendingPathComponent("out-dash-tgz")
+        if case .failure(let err) = FileService.extract(FileService.makeEntry(for: tgzURL), to: outTgz) {
+            Issue.record("untar with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        #expect(try String(contentsOf: outTgz.appendingPathComponent("-flag.txt"), encoding: .utf8) == "flag-data")
+        #expect(try String(contentsOf: outTgz.appendingPathComponent("--option"), encoding: .utf8) == "option-data")
+        #expect(try String(contentsOf: outTgz.appendingPathComponent("normal.txt"), encoding: .utf8) == "normal-data")
+
+        // Invalid entry names must be rejected before invoking Process
+        for badName in ["", ".", "..", "sub/file.txt"] {
+            let badEntry = FileEntry(url: dir.appendingPathComponent("normal.txt"), name: badName, isDirectory: false)
+            if case .success = FileService.compress([badEntry], to: dir.appendingPathComponent("bad.zip"), format: .zip) {
+                Issue.record("Expected compress to reject invalid entry name: \(badName)")
+            }
+        }
+
+        // Items from different parent directories must be rejected
+        let mixedEntries = [FileService.makeEntry(for: normalFile), FileService.makeEntry(for: otherFile)]
+        if case .success = FileService.compress(mixedEntries, to: dir.appendingPathComponent("mixed.zip"), format: .zip) {
+            Issue.record("Expected compress to reject items from different parent directories")
+        }
+
+        // Invalid zip exclude patterns must be rejected
+        for badPattern in ["@", "@list.txt", "-TT"] {
+            if case .success = FileService.compress([FileService.makeEntry(for: normalFile)], to: dir.appendingPathComponent("bad-exclude.zip"), format: .zip, excludePatterns: [badPattern]) {
+                Issue.record("Expected zip compress to reject invalid exclude pattern: \(badPattern)")
+            }
+        }
+    }
+
     // MARK: - 3. BatchRenameRule & RenamePresetStore
 
     @Test("BatchRenameRule templates, regex, and preset store persistence")
