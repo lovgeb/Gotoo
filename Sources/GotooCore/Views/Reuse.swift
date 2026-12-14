@@ -1905,15 +1905,15 @@ public final class GotooPillButton: NSButton {
                 )
             } else if pressed {
                 bg = theme.controlPressed
-                border = theme.controlBorderHover
+                border = theme.strokeStrong
                 fg = theme.inkPrimary
             } else if hovered {
                 bg = theme.isDark ? theme.controlHover : NSColor(white: 0, alpha: 0.075)
-                border = theme.controlBorderHover
+                border = theme.isDark ? theme.hairline : NSColor(white: 0, alpha: 0.16)
                 fg = theme.inkPrimary
             } else {
                 bg = theme.isDark ? theme.controlBg : NSColor(white: 0, alpha: 0.045)
-                border = theme.controlBorder
+                border = theme.isDark ? theme.hairline : NSColor(white: 0, alpha: 0.13)
                 fg = theme.inkPrimary
             }
         case .ghost:
@@ -1987,7 +1987,7 @@ public final class GotooPillButton: NSButton {
         }
         if let border {
             border.setStroke()
-            path.lineWidth = DesignTokens.strokeRegular
+            path.lineWidth = DesignTokens.strokeHairline
             path.stroke()
         }
 
@@ -2591,8 +2591,8 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                     : theme.surfaceRaised).setFill()
                 pill.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                theme.controlBorder.setStroke()
-                pill.lineWidth = DesignTokens.strokeRegular
+                (theme.isDark ? theme.strokeStrong.withAlphaComponent(0.75) : theme.tabActiveBorder).setStroke()
+                pill.lineWidth = DesignTokens.strokeHairline
                 pill.stroke()
             } else if isHovered {
                 theme.controlHover.setFill()
@@ -2872,7 +2872,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     private func setup() {
         wantsLayer = true
         bgView.cornerRadius = DesignTokens.radiusControl
-        bgView.borderWidth = DesignTokens.strokeRegular
+        bgView.borderWidth = DesignTokens.strokeHairline
         addSubview(bgView)
 
         bgView.addSubview(iconView)
@@ -2921,8 +2921,8 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         bgView.backgroundColor = isFocusedField ? theme.surfaceRaised : theme.controlBg
         bgView.borderColor = isFocusedField
             ? theme.accent.withAlphaComponent(0.85)
-            : theme.controlBorder
-        bgView.borderWidth = isFocusedField ? 1.5 : DesignTokens.strokeRegular
+            : theme.hairline.scalingAlpha(by: 0.75)
+        bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline)
         iconView.tintColor = theme.inkTertiary
         textField.textColor = theme.inkPrimary
         clearBtn.applyTheme()
@@ -2984,21 +2984,6 @@ public final class GotooCanvasSplitView: NSSplitView {
     public var onProgrammaticDividerDidChange: ((Int) -> Void)?
     /// 单步调节的增量（默认 40pt）。
     public var stepIncrement: CGFloat = 40
-    /// 是否在可见分栏线上显示悬停/聚焦单点操作手柄按钮。
-    public var showsDividerActionHandle: Bool = true {
-        didSet {
-            if showsDividerActionHandle != oldValue {
-                syncDividerHandles()
-            }
-        }
-    }
-
-    private var dividerHandleButtons: [IconToolButton] = []
-    private var hoveredDividerIndex: Int?
-    private var focusedDividerIndex: Int?
-    private var dividerTrackingAreas: [NSTrackingArea] = []
-
-    public var dividerHandleButtonsForTesting: [IconToolButton] { dividerHandleButtons }
 
     public init(frame frameRect: NSRect = .zero, dividerThickness: CGFloat = DesignTokens.paneGutter) {
         self.customThickness = dividerThickness
@@ -3015,129 +3000,6 @@ public final class GotooCanvasSplitView: NSSplitView {
     public override var dividerThickness: CGFloat { customThickness }
     public override var dividerColor: NSColor { .clear }
     public override func drawDivider(in rect: NSRect) {}
-
-    public override func addArrangedSubview(_ view: NSView) {
-        super.addArrangedSubview(view)
-        syncDividerHandles()
-    }
-
-    public override func removeArrangedSubview(_ view: NSView) {
-        super.removeArrangedSubview(view)
-        syncDividerHandles()
-    }
-
-    public override func layout() {
-        super.layout()
-        layoutDividerHandles()
-    }
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for area in dividerTrackingAreas {
-            removeTrackingArea(area)
-        }
-        dividerTrackingAreas.removeAll()
-
-        guard showsDividerActionHandle, arrangedSubviews.count >= 2 else { return }
-        for idx in 0..<(arrangedSubviews.count - 1) {
-            let hitBand = dividerHitBandRect(at: idx)
-            guard hitBand.width > 0 && hitBand.height > 0 else { continue }
-            let area = NSTrackingArea(
-                rect: hitBand,
-                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                owner: self,
-                userInfo: ["dividerIndex": idx]
-            )
-            addTrackingArea(area)
-            dividerTrackingAreas.append(area)
-        }
-    }
-
-    public override func mouseEntered(with event: NSEvent) {
-        if let idx = event.trackingArea?.userInfo?["dividerIndex"] as? Int {
-            hoveredDividerIndex = idx
-            updateDividerHandleAppearance()
-            return
-        }
-        super.mouseEntered(with: event)
-    }
-
-    public override func mouseExited(with event: NSEvent) {
-        if let idx = event.trackingArea?.userInfo?["dividerIndex"] as? Int, hoveredDividerIndex == idx {
-            hoveredDividerIndex = nil
-            updateDividerHandleAppearance()
-            return
-        }
-        super.mouseExited(with: event)
-    }
-
-    private func syncDividerHandles() {
-        let needed = showsDividerActionHandle ? max(0, arrangedSubviews.count - 1) : 0
-        while dividerHandleButtons.count > needed {
-            dividerHandleButtons.removeLast().removeFromSuperview()
-        }
-        while dividerHandleButtons.count < needed {
-            let idx = dividerHandleButtons.count
-            let btn = IconToolButton(
-                symbol: "ellipsis",
-                tooltip: isVertical ? "调整左右分栏宽度" : "调整上下分栏高度"
-            )
-            btn.symbolPointSize = 10
-            btn.cornerRadius = 6
-            btn.acceptsKeyboardFocus = true
-            btn.setAccessibilityLabel(isVertical ? "调整左右分栏宽度" : "调整上下分栏高度")
-            btn.onClick = { [weak self, weak btn] in
-                guard let self, let btn else { return }
-                self.presentDividerActionMenu(forDividerAt: idx, anchorView: btn)
-            }
-            btn.onHoverChanged = { [weak self] hovering in
-                guard let self else { return }
-                if hovering {
-                    self.hoveredDividerIndex = idx
-                } else if self.hoveredDividerIndex == idx {
-                    self.hoveredDividerIndex = nil
-                }
-                self.updateDividerHandleAppearance()
-            }
-            btn.onFocusChanged = { [weak self] focused in
-                guard let self else { return }
-                if focused {
-                    self.focusedDividerIndex = idx
-                } else if self.focusedDividerIndex == idx {
-                    self.focusedDividerIndex = nil
-                }
-                self.updateDividerHandleAppearance()
-            }
-            addSubview(btn)
-            dividerHandleButtons.append(btn)
-        }
-        layoutDividerHandles()
-        updateTrackingAreas()
-    }
-
-    private func layoutDividerHandles() {
-        guard !dividerHandleButtons.isEmpty else { return }
-        for (idx, btn) in dividerHandleButtons.enumerated() {
-            let frame = dividerHandleFrame(at: idx)
-            let visible = showsDividerActionHandle && frame.width > 0 && frame.height > 0
-            btn.isHidden = !visible
-            if visible {
-                btn.frame = frame
-                let label = isVertical ? "调整左右分栏宽度" : "调整上下分栏高度"
-                btn.toolTip = label
-                btn.setAccessibilityLabel(label)
-            }
-        }
-        updateDividerHandleAppearance()
-    }
-
-    private func updateDividerHandleAppearance() {
-        for (idx, btn) in dividerHandleButtons.enumerated() {
-            let emphasized = (hoveredDividerIndex == idx) || (focusedDividerIndex == idx)
-            btn.alphaValue = emphasized ? 1.0 : 0.24
-            btn.needsDisplay = true
-        }
-    }
 
     public func dividerRect(at dividerIndex: Int) -> NSRect {
         guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return .zero }
@@ -3168,24 +3030,6 @@ public final class GotooCanvasSplitView: NSSplitView {
         } else {
             let h = max(dRect.height, minBand)
             return NSRect(x: 0, y: dRect.midY - h / 2, width: dRect.width, height: h)
-        }
-    }
-
-    public func dividerHandleFrame(at dividerIndex: Int) -> NSRect {
-        let dRect = dividerRect(at: dividerIndex)
-        guard dRect.width > 0 && dRect.height > 0 else { return .zero }
-        if isVertical {
-            let w: CGFloat = 16
-            let h: CGFloat = min(24, max(16, floor(dRect.height * 0.14)))
-            let x = min(max(0, round(dRect.midX - w / 2)), max(0, bounds.width - w))
-            let y = round(dRect.midY - h / 2)
-            return NSRect(x: x, y: y, width: w, height: h)
-        } else {
-            let w: CGFloat = min(24, max(16, floor(dRect.width * 0.14)))
-            let h: CGFloat = 16
-            let x = round(dRect.midX - w / 2)
-            let y = min(max(0, round(dRect.midY - h / 2)), max(0, bounds.height - h))
-            return NSRect(x: x, y: y, width: w, height: h)
         }
     }
 
@@ -3234,7 +3078,6 @@ public final class GotooCanvasSplitView: NSSplitView {
         }
         setPosition(clamped, ofDividerAt: dividerIndex)
         layoutSubtreeIfNeeded()
-        layoutDividerHandles()
         onProgrammaticDividerDidChange?(dividerIndex)
         return clamped
     }
@@ -3261,7 +3104,6 @@ public final class GotooCanvasSplitView: NSSplitView {
         }
         setPosition(clamped, ofDividerAt: dividerIndex)
         layoutSubtreeIfNeeded()
-        layoutDividerHandles()
         onProgrammaticDividerDidChange?(dividerIndex)
         return clamped
     }
@@ -3280,7 +3122,6 @@ public final class GotooCanvasSplitView: NSSplitView {
             }
         }
         layoutSubtreeIfNeeded()
-        layoutDividerHandles()
         for idx in 0..<(count - 1) {
             onProgrammaticDividerDidChange?(idx)
         }
@@ -3333,11 +3174,6 @@ public final class GotooCanvasSplitView: NSSplitView {
         return menu
     }
 
-    private func presentDividerActionMenu(forDividerAt dividerIndex: Int, anchorView: NSView) {
-        let menu = dividerActionMenu(forDividerAt: dividerIndex)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorView.bounds.height + 2), in: anchorView)
-    }
-
     @objc private func handleDividerMenuAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? DividerMenuAction else { return }
         switch action {
@@ -3373,11 +3209,6 @@ public final class GotooCanvasSplitView: NSSplitView {
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
         let localPoint = convert(point, from: superview)
-        if showsDividerActionHandle {
-            for btn in dividerHandleButtons where !btn.isHidden && btn.frame.contains(localPoint) {
-                return btn
-            }
-        }
         let rect = collapsedLeadingEdgeDragRect
         if rect.width > 0 && rect.height > 0 {
             if rect.contains(localPoint) {
@@ -3825,30 +3656,16 @@ public final class GotooToggleSwitch: NSControl {
         } else if isOn {
             bg = isPressed ? theme.accent.withAlphaComponent(0.82) : (isHovered ? theme.accent.withAlphaComponent(0.92) : theme.accent)
         } else {
-            if isPressed {
-                bg = theme.toggleOffTrack.blended(withFraction: 0.14, of: theme.inkPrimary) ?? theme.toggleOffTrack
-            } else if isHovered {
-                bg = theme.toggleOffTrack.blended(withFraction: 0.08, of: theme.inkPrimary) ?? theme.toggleOffTrack
-            } else {
-                bg = theme.toggleOffTrack
-            }
+            let offAlpha: CGFloat = isPressed ? 0.22 : (isHovered ? 0.19 : (theme.isDark ? 0.16 : 0.14))
+            bg = theme.inkPrimary.withAlphaComponent(offAlpha)
         }
         bg.setFill()
         trackPath.fill()
 
         if !isOn {
-            let strokeColor: NSColor
-            if !isEnabled {
-                strokeColor = theme.hairline.scalingAlpha(by: 0.75)
-            } else if isHovered || isPressed {
-                strokeColor = theme.controlBorderHover
-            } else {
-                strokeColor = theme.controlBorder
-            }
-            let strokePath = NSBezierPath(roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 9.5, yRadius: 9.5)
-            strokeColor.setStroke()
-            strokePath.lineWidth = DesignTokens.strokeRegular
-            strokePath.stroke()
+            (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline.scalingAlpha(by: 0.9)).setStroke()
+            trackPath.lineWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+            trackPath.stroke()
         }
 
         let knobW: CGFloat = isPressed ? 18 : 16
@@ -3991,7 +3808,7 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
     private func setup() {
         wantsLayer = true
         bgView.cornerRadius = DesignTokens.radiusControl
-        bgView.borderWidth = DesignTokens.strokeRegular
+        bgView.borderWidth = DesignTokens.strokeHairline
         addSubview(bgView)
 
         textField.cell = (textField is NSSecureTextField)
@@ -4097,8 +3914,9 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
             bgView.borderWidth = 1.25
             textField.textColor = theme.inkPrimary
         } else {
-            bgView.borderColor = desiredEditable ? theme.controlBorder : theme.hairline
-            bgView.borderWidth = desiredEditable ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
+            let idleStroke = theme.isDark ? theme.hairline.scalingAlpha(by: 1.35) : NSColor(white: 0, alpha: 0.14)
+            bgView.borderColor = desiredEditable ? idleStroke : theme.hairline
+            bgView.borderWidth = desiredEditable ? 0.75 : DesignTokens.strokeHairline
             textField.textColor = theme.inkPrimary
         }
     }
@@ -4298,8 +4116,8 @@ public final class GotooPopUpButton: NSView {
             theme.accent.setStroke()
             path.lineWidth = 1.5
         } else {
-            (isHovered || isPressed ? theme.controlBorderHover : theme.controlBorder).setStroke()
-            path.lineWidth = DesignTokens.strokeRegular
+            theme.hairline.scalingAlpha(by: isHovered ? 1.0 : 0.8).setStroke()
+            path.lineWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
         }
         path.stroke()
 
@@ -4507,18 +4325,9 @@ public final class GotooCheckBox: NSControl {
             let fill = isPressed ? theme.controlPressed : (isHovered ? theme.controlHover : theme.controlBg)
             fill.setFill()
             boxPath.fill()
-            let borderColor: NSColor
-            if !isEnabled {
-                borderColor = theme.hairline.scalingAlpha(by: 0.75)
-            } else if isHovered || isPressed {
-                borderColor = theme.controlBorderHover
-            } else {
-                borderColor = theme.controlBorder
-            }
-            let strokePath = NSBezierPath(roundedRect: boxRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4.0, yRadius: 4.0)
-            borderColor.setStroke()
-            strokePath.lineWidth = DesignTokens.strokeRegular
-            strokePath.stroke()
+            theme.strokeStrong.withAlphaComponent(isHovered ? 0.85 : (theme.isDark ? 0.68 : 0.55)).setStroke()
+            boxPath.lineWidth = DesignTokens.strokeHairline
+            boxPath.stroke()
         }
 
         if !title.isEmpty {

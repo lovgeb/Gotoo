@@ -778,11 +778,6 @@ public struct ResolvedTheme: Sendable {
     public let controlBg: NSColor
     public let controlHover: NSColor
     public let controlPressed: NSColor
-    /// 交互控件语义边界（满足 WCAG 2.2 SC 1.4.11 ≥ 3:1 非文本对比度，独立于装饰性 hairline）
-    public let controlBorder: NSColor
-    public let controlBorderHover: NSColor
-    /// 开关关闭态轨道填充色（满足 WCAG 2.2 SC 1.4.11 ≥ 3:1 非文本对比度）
-    public let toggleOffTrack: NSColor
 
     public let rowHover: NSColor
     public let rowSelected: NSColor
@@ -832,9 +827,6 @@ public struct ResolvedTheme: Sendable {
         controlBg: NSColor,
         controlHover: NSColor,
         controlPressed: NSColor,
-        controlBorder: NSColor,
-        controlBorderHover: NSColor,
-        toggleOffTrack: NSColor,
         rowHover: NSColor,
         rowSelected: NSColor,
         rowSelectedUnfocused: NSColor,
@@ -877,9 +869,6 @@ public struct ResolvedTheme: Sendable {
         self.controlBg = controlBg
         self.controlHover = controlHover
         self.controlPressed = controlPressed
-        self.controlBorder = controlBorder
-        self.controlBorderHover = controlBorderHover
-        self.toggleOffTrack = toggleOffTrack
         self.rowHover = rowHover
         self.rowSelected = rowSelected
         self.rowSelectedUnfocused = rowSelectedUnfocused
@@ -945,9 +934,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.035),
                 controlHover: ink.withAlphaComponent(0.07),
                 controlPressed: ink.withAlphaComponent(0.11),
-                controlBorder: NSColor(hex: 0x7A8494),
-                controlBorderHover: NSColor(hex: 0x5B6678),
-                toggleOffTrack: NSColor(hex: 0x7D8796),
                 rowHover: ink.withAlphaComponent(0.038),
                 rowSelected: NSColor(hex: 0xCEE0FF),
                 rowSelectedUnfocused: NSColor(hex: 0xE7EAED),
@@ -992,9 +978,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.05),
                 controlHover: ink.withAlphaComponent(0.09),
                 controlPressed: ink.withAlphaComponent(0.14),
-                controlBorder: NSColor(hex: 0x7E8999),
-                controlBorderHover: NSColor(hex: 0x99A5B6),
-                toggleOffTrack: NSColor(hex: 0x788394),
                 rowHover: ink.withAlphaComponent(0.045),
                 rowSelected: NSColor(hex: 0x2B497E),
                 rowSelectedUnfocused: NSColor(hex: 0x3D4249),
@@ -1039,9 +1022,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.03),
                 controlHover: ink.withAlphaComponent(0.06),
                 controlPressed: ink.withAlphaComponent(0.10),
-                controlBorder: NSColor(hex: 0x78818F),
-                controlBorderHover: NSColor(hex: 0x5A6370),
-                toggleOffTrack: NSColor(hex: 0x7B8492),
                 rowHover: ink.withAlphaComponent(0.04),
                 rowSelected: accent.withAlphaComponent(0.15),
                 rowSelectedUnfocused: ink.withAlphaComponent(0.075),
@@ -1086,9 +1066,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.04),
                 controlHover: ink.withAlphaComponent(0.08),
                 controlPressed: ink.withAlphaComponent(0.13),
-                controlBorder: NSColor(hex: 0x6F7C8F),
-                controlBorderHover: NSColor(hex: 0x8B99AD),
-                toggleOffTrack: NSColor(hex: 0x6A778A),
                 rowHover: ink.withAlphaComponent(0.05),
                 rowSelected: accent.withAlphaComponent(0.28),
                 rowSelectedUnfocused: ink.withAlphaComponent(0.10),
@@ -1133,9 +1110,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: NSColor(white: 0, alpha: 0.045),
                 controlHover: NSColor(white: 0, alpha: 0.08),
                 controlPressed: NSColor(white: 0, alpha: 0.12),
-                controlBorder: NSColor(hex: 0x7E7E85),
-                controlBorderHover: NSColor(hex: 0x5F5F66),
-                toggleOffTrack: NSColor(hex: 0x808087),
                 rowHover: NSColor(white: 0, alpha: 0.04),
                 rowSelected: accent.withAlphaComponent(0.14),
                 rowSelectedUnfocused: NSColor(white: 0, alpha: 0.07),
@@ -1180,9 +1154,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: NSColor(white: 1, alpha: 0.065),
                 controlHover: NSColor(white: 1, alpha: 0.11),
                 controlPressed: NSColor(white: 1, alpha: 0.16),
-                controlBorder: NSColor(hex: 0x83838A),
-                controlBorderHover: NSColor(hex: 0x9E9EA6),
-                toggleOffTrack: NSColor(hex: 0x7E7E85),
                 rowHover: NSColor(white: 1, alpha: 0.05),
                 rowSelected: accent.withAlphaComponent(0.26),
                 rowSelectedUnfocused: NSColor(white: 1, alpha: 0.10),
@@ -1227,9 +1198,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.035),
                 controlHover: ink.withAlphaComponent(0.065),
                 controlPressed: ink.withAlphaComponent(0.105),
-                controlBorder: NSColor(hex: 0x6E838C),
-                controlBorderHover: NSColor(hex: 0x4F6670),
-                toggleOffTrack: NSColor(hex: 0x71868F),
                 rowHover: ink.withAlphaComponent(0.04),
                 rowSelected: accent.withAlphaComponent(0.16),
                 rowSelectedUnfocused: ink.withAlphaComponent(0.08),
@@ -1274,9 +1242,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.045),
                 controlHover: ink.withAlphaComponent(0.085),
                 controlPressed: ink.withAlphaComponent(0.14),
-                controlBorder: NSColor(hex: 0x687D8F),
-                controlBorderHover: NSColor(hex: 0x8399AB),
-                toggleOffTrack: NSColor(hex: 0x64798B),
                 rowHover: ink.withAlphaComponent(0.06),
                 rowSelected: NSColor(hex: 0x1A4C68),
                 rowSelectedUnfocused: NSColor(hex: 0x183144),
@@ -1321,9 +1286,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.03),
                 controlHover: ink.withAlphaComponent(0.06),
                 controlPressed: ink.withAlphaComponent(0.10),
-                controlBorder: NSColor(hex: 0x807D77),
-                controlBorderHover: NSColor(hex: 0x615E59),
-                toggleOffTrack: NSColor(hex: 0x827F79),
                 rowHover: ink.withAlphaComponent(0.04),
                 rowSelected: NSColor(hex: 0xDCEAFF),
                 rowSelectedUnfocused: NSColor(hex: 0xEAEAE8),
@@ -1368,9 +1330,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: ink.withAlphaComponent(0.05),
                 controlHover: ink.withAlphaComponent(0.09),
                 controlPressed: ink.withAlphaComponent(0.14),
-                controlBorder: NSColor(hex: 0x8A847C),
-                controlBorderHover: NSColor(hex: 0xA69F96),
-                toggleOffTrack: NSColor(hex: 0x857F77),
                 rowHover: ink.withAlphaComponent(0.05),
                 rowSelected: accent.withAlphaComponent(0.25),
                 rowSelectedUnfocused: NSColor(white: 1, alpha: 0.10),
@@ -1424,9 +1383,6 @@ public struct ResolvedTheme: Sendable {
                 controlBg: controlBg,
                 controlHover: controlHover,
                 controlPressed: controlPressed,
-                controlBorder: controlBorder,
-                controlBorderHover: controlBorderHover,
-                toggleOffTrack: toggleOffTrack,
                 rowHover: rowHover,
                 rowSelected: rowSelected,
                 rowSelectedUnfocused: rowSelectedUnfocused,
@@ -1475,9 +1431,6 @@ public struct ResolvedTheme: Sendable {
             controlBg: controlBg,
             controlHover: controlHover,
             controlPressed: controlPressed,
-            controlBorder: NSColor(white: borderWhite, alpha: isDark ? 0.60 : 0.58),
-            controlBorderHover: NSColor(white: borderWhite, alpha: isDark ? 0.72 : 0.70),
-            toggleOffTrack: NSColor(white: borderWhite, alpha: isDark ? 0.45 : 0.52),
             rowHover: rowHover,
             rowSelected: rowSelected,
             rowSelectedUnfocused: rowSelectedUnfocused,

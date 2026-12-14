@@ -70,12 +70,7 @@ struct SinglePointerControlsTests {
         let menu = split.dividerActionMenu(forDividerAt: 0)
         #expect(menu.autoenablesItems == false)
         #expect(menu.items.count >= 8)
-
-        #expect(split.dividerHandleButtonsForTesting.count == 1)
-        let handle = split.dividerHandleButtonsForTesting[0]
-        #expect(handle.acceptsKeyboardFocus == true)
-        #expect(handle.accessibilityRole() == .button)
-        #expect((handle.accessibilityLabel() ?? "").isEmpty == false)
+        #expect(split.subviews.count == 2)
     }
 
     @MainActor
@@ -219,10 +214,7 @@ struct SinglePointerControlsTests {
         let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 620, height: DesignTokens.tabBarHeight))
         tabBar.setTabs(allTabs, activeID: u0.id)
         tabBar.layoutSubtreeIfNeeded()
-
-        #expect(tabBar.activeTabReorderButtonForTesting.isHidden == false)
-        #expect(tabBar.activeTabReorderButtonForTesting.acceptsKeyboardFocus == true)
-        #expect(tabBar.activeTabReorderButtonForTesting.accessibilityLabel() == "调整当前标签页顺序")
+        #expect(tabBar.subviews.isEmpty)
 
         // Index 0 (first pinned): Left & Start disabled; Right & End enabled
         let p0Menu = tabBar.reorderMenu(forTabAt: 0)
@@ -288,5 +280,27 @@ struct SinglePointerControlsTests {
         // Move within unpinned group succeeds
         state.moveTab(from: 2, to: 3)
         #expect(state.tabs.map(\.id) == [p1.id, p0.id, u1.id, u0.id])
+    }
+
+    @MainActor
+    @Test("SpatialCanvasView RelationMapCanvasView scales node typography and spacing without overlap when zoomed out")
+    func spatialCanvasRelationNodeTypographyDoesNotOverlapWhenZoomedOut() {
+        let canvas = SpatialCanvasView(frame: NSRect(x: 0, y: 0, width: 720, height: 480))
+        canvas.setSubmode(.relationMap)
+        canvas.layoutSubtreeIfNeeded()
+
+        for zoom in [CGFloat(0.6), CGFloat(0.8), CGFloat(1.0), CGFloat(1.4), CGFloat(1.8)] {
+            for isFocus in [true, false] {
+                let layout = canvas.relationNodeTextLayoutForTesting(atZoom: zoom, isFocus: isFocus)
+                #expect(layout.titleRect.minY >= layout.subtitleRect.maxY + 2.0)
+                #expect(layout.subtitleRect.minY >= layout.cardRect.minY + 3.0)
+                #expect(layout.titleRect.maxY <= layout.cardRect.maxY - 3.0)
+                #expect(layout.titleFontSize > layout.subtitleFontSize)
+            }
+        }
+
+        let zoomedOutNeighbor = canvas.relationNodeTextLayoutForTesting(atZoom: 0.6, isFocus: false)
+        let standardNeighbor = canvas.relationNodeTextLayoutForTesting(atZoom: 1.0, isFocus: false)
+        #expect(zoomedOutNeighbor.titleFontSize < standardNeighbor.titleFontSize)
     }
 }

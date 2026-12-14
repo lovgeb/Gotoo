@@ -241,9 +241,8 @@ struct FloatingPanelAndTerminalFocusTests {
         controller.terminalPanel.focusTerminal()
         #expect(controller.window?.firstResponder === controller.terminalPanel.canvasView)
 
-        // Default hint and accessibilityHelp reflect Ctrl+Tab (⌃⇥)
+        // Default accessibilityHelp reflects Ctrl+Tab (⌃⇥)
         controller.terminalPanel.refreshShortcutTooltips()
-        #expect(controller.terminalPanel.focusExitHintText == "⌃⇥")
         #expect((controller.terminalPanel.canvasView.accessibilityHelp() ?? "").contains("⌃⇥"))
 
         // Unmodified Tab, Shift+Tab, Escape, Arrow, Ctrl+C are NOT intercepted by cyclePane
@@ -264,10 +263,9 @@ struct FloatingPanelAndTerminalFocusTests {
         #expect(controller.isRightTerminalVisibleForTesting == true)
         #expect(controller.window?.firstResponder !== controller.terminalPanel.canvasView)
 
-        // Customizing cyclePane updates both visible hint and VoiceOver accessibilityHelp, and intercepts new binding
+        // Customizing cyclePane updates VoiceOver accessibilityHelp and intercepts new binding
         let customBinding = KeyBinding(key: "j", modifiers: [.command, .option])
         AppState.shared.setShortcut(customBinding, for: .cyclePane)
-        #expect(controller.terminalPanel.focusExitHintText == customBinding.displayString)
         #expect((controller.terminalPanel.canvasView.accessibilityHelp() ?? "").contains(customBinding.displayString))
 
         controller.terminalPanel.focusTerminal()

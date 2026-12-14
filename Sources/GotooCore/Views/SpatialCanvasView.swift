@@ -72,6 +72,9 @@ public final class SpatialCanvasView: NSView {
     internal var panCenterButtonForTesting: IconToolButton { relationCanvas.panCenterBtn }
     internal var relationZoomForTesting: CGFloat { relationCanvas.currentZoom }
     internal var relationPanOffsetForTesting: NSPoint { relationCanvas.currentPanOffset }
+    internal func relationNodeTextLayoutForTesting(atZoom zoom: CGFloat, isFocus: Bool) -> RelationMapCanvasView.NodeCardTextLayout {
+        relationCanvas.nodeCardTextLayoutForTesting(atZoom: zoom, isFocus: isFocus)
+    }
 
     private let clusterScroll = GotooScrollView(frame: .zero)
     private let clusterDoc = FlippedSpatialDocView(frame: .zero)
@@ -826,6 +829,20 @@ final class RelationMapCanvasView: NSView {
     static let zoomStep: CGFloat = 0.2
     static let panStep: CGFloat = 48
 
+    struct NodeCardTextLayout {
+        let cardRect: NSRect
+        let iconRect: NSRect?
+        let titleRect: NSRect
+        let subtitleRect: NSRect
+        let titleFontSize: CGFloat
+        let subtitleFontSize: CGFloat
+        let titleFont: NSFont
+        let subtitleFont: NSFont
+        let iconSize: CGFloat
+        let lineGap: CGFloat
+        let cornerRadius: CGFloat
+    }
+
     private var focus: FileEntry?
     private var neighbors: [(entry: FileEntry, edge: RelationEdge)] = []
     private var selectedIndex: Int = -1 // -1 表示选中中心焦点
@@ -952,16 +969,144 @@ final class RelationMapCanvasView: NSView {
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
     }
 
-    private func recomputeNodeRects() {
-        nodeRects.removeAll()
-        guard let focus else { return }
+    private static func halfPoint(_ value: CGFloat) -> CGFloat {
+        (value * 2).rounded() / 2
+    }
 
+    private func cardGeometrySpec(forZoom targetZoom: CGFloat, isFocus: Bool) -> (
+        scale: CGFloat,
+        width: CGFloat,
+        minHeight: CGFloat,
+        titleFontSize: CGFloat,
+        subtitleFontSize: CGFloat,
+        titleFont: NSFont,
+        subtitleFont: NSFont,
+        lineGap: CGFloat,
+        padY: CGFloat,
+        hPad: CGFloat,
+        iconGap: CGFloat,
+        iconSize: CGFloat,
+        cornerRadius: CGFloat
+    ) {
+        let scale = isFocus
+            ? min(1.15, max(0.84, targetZoom))
+            : min(1.15, max(0.78, targetZoom))
+        let titleFontSize = isFocus
+            ? max(10.5, Self.halfPoint(12.5 * scale))
+            : max(9.5, Self.halfPoint(11.5 * scale))
+        let subtitleFontSize = isFocus
+            ? max(9.0, Self.halfPoint(10.0 * scale))
+            : max(8.5, Self.halfPoint(9.5 * scale))
+        let titleFont = isFocus ? DesignTokens.fontMedium(titleFontSize) : DesignTokens.fontSmall(titleFontSize)
+        let subtitleFont = DesignTokens.fontMicro(subtitleFontSize)
+        let lineGap = isFocus
+            ? max(2.5, Self.halfPoint(3.0 * scale))
+            : max(2.0, Self.halfPoint(2.5 * scale))
+        let padY = isFocus
+            ? max(6.0, Self.halfPoint(7.0 * scale))
+            : max(5.0, Self.halfPoint(6.0 * scale))
+        let hPad = max(8.0, (10.0 * scale).rounded())
+        let iconGap = max(5.0, (6.0 * scale).rounded())
+        let iconSize = max(13.0, min(18.0, (16.0 * scale).rounded()))
+        let cornerRadius = max(8.0, Self.halfPoint(10.0 * scale))
+
+        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: titleFont]).height)
+        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: subtitleFont]).height)
+        let requiredH = ceil(titleLineH + lineGap + subLineH + padY * 2)
+
+        let baseWidth: CGFloat = isFocus
+            ? min(188, max(150, bounds.width * 0.25))
+            : min(156, max(124, bounds.width * 0.21))
+        let baseHeight: CGFloat = isFocus ? 50 : 42
+        let width = (baseWidth * scale).rounded()
+        let height = max(ceil(baseHeight * scale), requiredH)
+
+        return (
+            scale,
+            width,
+            height,
+            titleFontSize,
+            subtitleFontSize,
+            titleFont,
+            subtitleFont,
+            lineGap,
+            padY,
+            hPad,
+            iconGap,
+            iconSize,
+            cornerRadius
+        )
+    }
+
+    private func computeCardTextLayout(
+        in rect: NSRect,
+        hasIcon: Bool,
+        isFocus: Bool,
+        zoom targetZoom: CGFloat
+    ) -> NodeCardTextLayout {
+        let spec = cardGeometrySpec(forZoom: targetZoom, isFocus: isFocus)
+        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: spec.titleFont]).height)
+        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: spec.subtitleFont]).height)
+
+        let iconRect: NSRect?
+        let textLeading: CGFloat
+        if hasIcon {
+            let iconY = floor((rect.midY - spec.iconSize / 2) * 2) / 2
+            iconRect = NSRect(x: rect.minX + spec.hPad, y: iconY, width: spec.iconSize, height: spec.iconSize)
+            textLeading = spec.hPad + spec.iconSize + spec.iconGap
+        } else {
+            iconRect = nil
+            textLeading = spec.hPad
+        }
+
+        let textW = max(20, rect.width - textLeading - spec.hPad)
+        let totalTextH = titleLineH + spec.lineGap + subLineH
+        let blockMinY = floor((rect.midY - totalTextH / 2) * 2) / 2
+        let subtitleRect = NSRect(x: rect.minX + textLeading, y: blockMinY, width: textW, height: subLineH)
+        let titleRect = NSRect(x: rect.minX + textLeading, y: subtitleRect.maxY + spec.lineGap, width: textW, height: titleLineH)
+
+        return NodeCardTextLayout(
+            cardRect: rect,
+            iconRect: iconRect,
+            titleRect: titleRect,
+            subtitleRect: subtitleRect,
+            titleFontSize: spec.titleFontSize,
+            subtitleFontSize: spec.subtitleFontSize,
+            titleFont: spec.titleFont,
+            subtitleFont: spec.subtitleFont,
+            iconSize: spec.iconSize,
+            lineGap: spec.lineGap,
+            cornerRadius: spec.cornerRadius
+        )
+    }
+
+    func nodeCardTextLayoutForTesting(atZoom targetZoom: CGFloat, isFocus: Bool) -> NodeCardTextLayout {
+        let spec = cardGeometrySpec(forZoom: targetZoom, isFocus: isFocus)
+        let cardRect = NSRect(x: 0, y: 0, width: spec.width, height: spec.minHeight)
+        return computeCardTextLayout(in: cardRect, hasIcon: true, isFocus: isFocus, zoom: targetZoom)
+    }
+
+    private func computeNodeLayoutGeometry() -> (
+        centerPt: NSPoint,
+        centerRect: NSRect,
+        centerIconSize: CGFloat,
+        neighborIconSize: CGFloat,
+        positions: [(index: Int, entry: FileEntry, edge: RelationEdge, pt: NSPoint, rect: NSRect)]
+    ) {
         let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
-        let nodeScale = min(1.15, max(0.82, zoom))
-        let nodeW: CGFloat = min(156, max(124, bounds.width * 0.21)) * nodeScale
-        let nodeH: CGFloat = 42 * nodeScale
-        let centerW: CGFloat = min(188, max(150, bounds.width * 0.25))
-        let centerRect = NSRect(x: centerPt.x - centerW / 2, y: centerPt.y - 25, width: centerW, height: 50)
+        let neighborSpec = cardGeometrySpec(forZoom: zoom, isFocus: false)
+        let focusSpec = cardGeometrySpec(forZoom: zoom, isFocus: true)
+
+        let nodeW = neighborSpec.width
+        let nodeH = neighborSpec.minHeight
+        let centerW = focusSpec.width
+        let centerH = focusSpec.minHeight
+        let centerRect = NSRect(
+            x: centerPt.x - centerW / 2,
+            y: centerPt.y - centerH / 2,
+            width: centerW,
+            height: centerH
+        )
 
         let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
         let maxRadiusY = max(48, bounds.height * 0.5 - nodeH * 0.5 - 16)
@@ -969,14 +1114,26 @@ final class RelationMapCanvasView: NSView {
         let radiusX = min(maxRadiusX, max(desiredBase * 1.25, centerW * 0.5 + nodeW * 0.5 + 32))
         let radiusY = min(maxRadiusY, desiredBase)
 
+        var positions: [(index: Int, entry: FileEntry, edge: RelationEdge, pt: NSPoint, rect: NSRect)] = []
         let count = max(1, neighbors.count)
         for (i, pair) in neighbors.enumerated() {
             let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2.0 - .pi / 2.0
             let pt = NSPoint(x: centerPt.x + cos(angle) * radiusX, y: centerPt.y + sin(angle) * radiusY)
             let rect = NSRect(x: pt.x - nodeW / 2, y: pt.y - nodeH / 2, width: nodeW, height: nodeH)
-            nodeRects.append((i, pair.entry, rect))
+            positions.append((i, pair.entry, pair.edge, pt, rect))
         }
-        nodeRects.append((-1, focus, centerRect))
+        return (centerPt, centerRect, focusSpec.iconSize, neighborSpec.iconSize, positions)
+    }
+
+    private func recomputeNodeRects() {
+        nodeRects.removeAll()
+        guard let focus else { return }
+
+        let geom = computeNodeLayoutGeometry()
+        for item in geom.positions {
+            nodeRects.append((item.index, item.entry, item.rect))
+        }
+        nodeRects.append((-1, focus, geom.centerRect))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -987,27 +1144,10 @@ final class RelationMapCanvasView: NSView {
         nodeRects.removeAll()
         guard let focus else { return }
 
-        let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
-        let nodeScale = min(1.15, max(0.82, zoom))
-        let nodeW: CGFloat = min(156, max(124, bounds.width * 0.21)) * nodeScale
-        let nodeH: CGFloat = 42 * nodeScale
-        let centerW: CGFloat = min(188, max(150, bounds.width * 0.25))
-        let centerRect = NSRect(x: centerPt.x - centerW / 2, y: centerPt.y - 25, width: centerW, height: 50)
-
-        let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
-        let maxRadiusY = max(48, bounds.height * 0.5 - nodeH * 0.5 - 16)
-        let desiredBase = min(bounds.width * 0.36, bounds.height * 0.36) * zoom
-        let radiusX = min(maxRadiusX, max(desiredBase * 1.25, centerW * 0.5 + nodeW * 0.5 + 32))
-        let radiusY = min(maxRadiusY, desiredBase)
-
-        var computedPositions: [(Int, FileEntry, RelationEdge, NSPoint, NSRect)] = []
-        let count = max(1, neighbors.count)
-        for (i, pair) in neighbors.enumerated() {
-            let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2.0 - .pi / 2.0
-            let pt = NSPoint(x: centerPt.x + cos(angle) * radiusX, y: centerPt.y + sin(angle) * radiusY)
-            let rect = NSRect(x: pt.x - nodeW / 2, y: pt.y - nodeH / 2, width: nodeW, height: nodeH)
-            computedPositions.append((i, pair.entry, pair.edge, pt, rect))
-        }
+        let geom = computeNodeLayoutGeometry()
+        let centerPt = geom.centerPt
+        let centerRect = geom.centerRect
+        let computedPositions = geom.positions
 
         // 1. 先绘制所有连接弧，并计算可见弧段中点胶囊（避免与焦点卡、外围卡及其他胶囊碰撞）
         struct RelationBadgeCandidate {
@@ -1068,7 +1208,7 @@ final class RelationMapCanvasView: NSView {
             let rightPart = entry.isDirectory ? "文件夹" : entry.formattedSize
             drawNodeCard(
                 rect: rect,
-                icon: ThumbnailService.shared.immediateIcon(for: entry, size: 16),
+                icon: ThumbnailService.shared.immediateIcon(for: entry, size: geom.neighborIconSize),
                 title: entry.name,
                 subtitle: "关联 \(Int((edge.affinity * 100).rounded()))% · \(rightPart)",
                 isFocus: false,
@@ -1099,7 +1239,7 @@ final class RelationMapCanvasView: NSView {
         // 4. 绘制中心焦点节点
         drawNodeCard(
             rect: centerRect,
-            icon: ThumbnailService.shared.immediateIcon(for: focus, size: 16),
+            icon: ThumbnailService.shared.immediateIcon(for: focus, size: geom.centerIconSize),
             title: focus.name,
             subtitle: "\(focus.localizedKind) · \(focus.formattedSize)",
             isFocus: true,
@@ -1110,7 +1250,8 @@ final class RelationMapCanvasView: NSView {
     }
 
     private func drawNodeCard(rect: NSRect, icon: NSImage?, title: String, subtitle: String, isFocus: Bool, isSelected: Bool, theme: ResolvedTheme) {
-        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        let layout = computeCardTextLayout(in: rect, hasIcon: icon != nil, isFocus: isFocus, zoom: zoom)
+        let path = NSBezierPath(roundedRect: rect, xRadius: layout.cornerRadius, yRadius: layout.cornerRadius)
         if isFocus {
             theme.surfaceRaised.setFill()
         } else if isSelected {
@@ -1128,32 +1269,24 @@ final class RelationMapCanvasView: NSView {
         }
         path.stroke()
 
-        let textLeading: CGFloat
-        if let icon {
-            let iconRect = NSRect(x: rect.minX + 10, y: rect.midY - 8, width: 16, height: 16)
+        if let icon, let iconRect = layout.iconRect {
             icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            textLeading = 32
-        } else {
-            textLeading = 10
         }
 
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: isFocus ? DesignTokens.fontMedium(12.5) : DesignTokens.fontSmall(11.5),
+            .font: layout.titleFont,
             .foregroundColor: theme.inkPrimary,
             .paragraphStyle: para
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
-            .font: DesignTokens.fontMicro(10),
+            .font: layout.subtitleFont,
             .foregroundColor: theme.inkSecondary,
             .paragraphStyle: para
         ]
-        let textW = max(20, rect.width - textLeading - 10)
-        let tRect = NSRect(x: rect.minX + textLeading, y: rect.maxY - 22, width: textW, height: 16)
-        (title as NSString).draw(with: tRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
-        let sRect = NSRect(x: rect.minX + textLeading, y: rect.minY + 7, width: textW, height: 14)
-        (subtitle as NSString).draw(with: sRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
+        (title as NSString).draw(with: layout.titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
+        (subtitle as NSString).draw(with: layout.subtitleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
     }
 
     override func magnify(with event: NSEvent) {

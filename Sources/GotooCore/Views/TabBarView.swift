@@ -35,11 +35,8 @@ public final class TabBarView: GotooFocusableView {
     private var dragStartIndex: Int?
     private var dropTargetTabID: UUID?
     public private(set) var focusedActionTarget: KeyboardFocusTarget?
-    private let activeTabReorderBtn = IconToolButton(symbol: "ellipsis", tooltip: "调整当前标签页顺序")
     public private(set) var focusedSlotIndex: Int?
     public private(set) var typographyTier: TypographyTier = .standard
-
-    public var activeTabReorderButtonForTesting: IconToolButton { activeTabReorderBtn }
 
     public static func allowedMoveRange(forIndex index: Int, in tabs: [WindowTab]) -> ClosedRange<Int>? {
         guard tabs.indices.contains(index) else { return nil }
@@ -73,16 +70,6 @@ public final class TabBarView: GotooFocusableView {
         wantsLayer = true
         clipsToBounds = true
         registerForDraggedTypes([.fileURL])
-
-        activeTabReorderBtn.symbolPointSize = 10
-        activeTabReorderBtn.cornerRadius = 4
-        activeTabReorderBtn.acceptsKeyboardFocus = true
-        activeTabReorderBtn.setAccessibilityLabel("调整当前标签页顺序")
-        activeTabReorderBtn.isHidden = true
-        activeTabReorderBtn.onClick = { [weak self] in
-            self?.presentActiveTabReorderMenu()
-        }
-        addSubview(activeTabReorderBtn)
     }
 
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -269,36 +256,6 @@ public final class TabBarView: GotooFocusableView {
             width: target,
             height: target
         )
-        layoutActiveTabReorderButton()
-    }
-
-    private func layoutActiveTabReorderButton() {
-        guard tabs.count > 1,
-              let activeID,
-              let activeIndex = tabs.firstIndex(where: { $0.id == activeID }),
-              let item = tabRects[safe: activeIndex],
-              let tab = tabs[safe: activeIndex],
-              item.rect.width >= 68 else {
-            if !activeTabReorderBtn.isHidden {
-                activeTabReorderBtn.isHidden = true
-            }
-            if activeTabReorderBtn.frame != .zero {
-                activeTabReorderBtn.frame = .zero
-            }
-            return
-        }
-        let showClose = !tab.isPinned && tabs.count > 1
-        let btnSize: CGFloat = 16
-        let closeReserve: CGFloat = showClose ? DesignTokens.minPointerTarget : 4
-        let btnX = item.rect.maxX - closeReserve - btnSize - 2
-        let btnY = round(item.rect.midY - btnSize / 2)
-        let targetFrame = NSRect(x: btnX, y: btnY, width: btnSize, height: btnSize)
-        if activeTabReorderBtn.frame != targetFrame {
-            activeTabReorderBtn.frame = targetFrame
-        }
-        if activeTabReorderBtn.isHidden {
-            activeTabReorderBtn.isHidden = false
-        }
     }
 
     public override func updateTrackingAreas() {
@@ -464,10 +421,7 @@ public final class TabBarView: GotooFocusableView {
             }
 
             let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
-            let showInlineReorder = isActive && !activeTabReorderBtn.isHidden
-            let trailingReserve: CGFloat = showClose
-                ? (showInlineReorder ? DesignTokens.minPointerTarget + 20 : DesignTokens.minPointerTarget)
-                : (showInlineReorder ? 22 : 8)
+            let trailingReserve: CGFloat = showClose ? DesignTokens.minPointerTarget : 8
             let textEndX = rect.maxX - trailingReserve
             let typeScale = DesignTokens.typography(for: typographyTier)
             let attrs: [NSAttributedString.Key: Any] = [
@@ -748,13 +702,6 @@ public final class TabBarView: GotooFocusableView {
         item.isEnabled = enabled
         item.toolTip = title
         return item
-    }
-
-    private func presentActiveTabReorderMenu() {
-        guard let activeID,
-              let index = tabs.firstIndex(where: { $0.id == activeID }) else { return }
-        let menu = reorderMenu(forTabAt: index)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: activeTabReorderBtn.bounds.height + 2), in: activeTabReorderBtn)
     }
 
     @objc private func actMoveTab(_ sender: NSMenuItem) {

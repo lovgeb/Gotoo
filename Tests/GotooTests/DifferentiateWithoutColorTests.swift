@@ -131,18 +131,11 @@ struct DifferentiateWithoutColorTests {
         #expect(statusBar.visibleMessageTextForTesting == "成功：已复制文件")
         #expect(statusBar.visibleMessageIconFrame.width > 0)
 
-        // 2. EmbeddedTerminalPanelView
+        // 2. EmbeddedTerminalPanelView (restored minimal status dot with accessibility label)
         state.setResolvedThemeForTesting(baseTheme)
         let terminal = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
         terminal.applyTheme()
-        #expect(terminal.statusSymbolNameForTesting == "stop.circle.fill")
         #expect(terminal.statusIndicatorAccessibilityLabelForTesting == "终端会话已结束")
-        #expect(terminal.isStatusStateLabelVisibleForTesting == false)
-
-        state.setResolvedThemeForTesting(a11yTheme)
-        terminal.applyTheme()
-        #expect(terminal.isStatusStateLabelVisibleForTesting == true)
-        #expect(terminal.statusStateLabelTextForTesting == "已结束")
 
         // 3. PreviewPanelView
         state.setResolvedThemeForTesting(baseTheme)
