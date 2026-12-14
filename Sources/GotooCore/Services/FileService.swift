@@ -735,6 +735,29 @@ public enum FileService {
     }
 
     private static let templateDateRegex = try? NSRegularExpression(pattern: #"\$date\(([^)]+)\)"#)
+    private static let templateDateFormatterLock = NSLock()
+    nonisolated(unsafe) private static var templateDateFormatterCache: [String: DateFormatter] = [:]
+
+    static func formatTemplateDate(_ date: Date, format: String) -> String {
+        let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveFormat = trimmed.isEmpty ? "yyyy-MM-dd" : trimmed
+        return templateDateFormatterLock.withLock {
+            let fmt: DateFormatter
+            if let cached = templateDateFormatterCache[effectiveFormat] {
+                fmt = cached
+            } else {
+                let created = DateFormatter()
+                created.locale = Locale(identifier: "en_US_POSIX")
+                created.dateFormat = effectiveFormat
+                if templateDateFormatterCache.count >= 32 {
+                    templateDateFormatterCache.removeAll()
+                }
+                templateDateFormatterCache[effectiveFormat] = created
+                fmt = created
+            }
+            return fmt.string(from: date)
+        }
+    }
 
     /// 展开新建文件模板中的日期与时间变量（`$date(yyyy-MM-dd)`、`$year`、`$month`、`$day`、`$timestamp`）。
     public static func expandTemplateVariables(_ input: String, now: Date = Date()) -> String {
@@ -746,10 +769,7 @@ public enum FileService {
                 guard let allRange = Range(m.range, in: result),
                       let fmtRange = Range(m.range(at: 1), in: result) else { continue }
                 let fmt = String(result[fmtRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let df = DateFormatter()
-                df.locale = Locale(identifier: "en_US_POSIX")
-                df.dateFormat = fmt.isEmpty ? "yyyy-MM-dd" : fmt
-                result.replaceSubrange(allRange, with: df.string(from: now))
+                result.replaceSubrange(allRange, with: formatTemplateDate(now, format: fmt))
             }
         }
         let cal = Calendar(identifier: .gregorian)

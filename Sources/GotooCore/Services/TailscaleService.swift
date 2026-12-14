@@ -669,18 +669,7 @@ public enum TailscaleService {
         let rawCurAddr = (dict["CurAddr"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let curAddr = (rawCurAddr?.isEmpty == false) ? rawCurAddr : nil
 
-        var lastSeen: Date?
-        if let seenStr = dict["LastSeen"] as? String, !seenStr.isEmpty {
-            let isoFrac = ISO8601DateFormatter()
-            isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = isoFrac.date(from: seenStr) {
-                lastSeen = d
-            } else {
-                let isoBasic = ISO8601DateFormatter()
-                isoBasic.formatOptions = [.withInternetDateTime]
-                lastSeen = isoBasic.date(from: seenStr)
-            }
-        }
+        let lastSeen = (dict["LastSeen"] as? String).flatMap { parseISO8601Date($0) }
 
         return TailscaleNode(
             id: id,
@@ -697,6 +686,25 @@ public enum TailscaleService {
             lastSeen: lastSeen,
             curAddr: curAddr
         )
+    }
+
+    private static let isoDateFormatterLock = NSLock()
+    nonisolated(unsafe) private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt
+    }()
+    nonisolated(unsafe) private static let isoBasicFormatter: ISO8601DateFormatter = {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt
+    }()
+
+    static func parseISO8601Date(_ value: String) -> Date? {
+        guard !value.isEmpty else { return nil }
+        return isoDateFormatterLock.withLock {
+            isoFractionalFormatter.date(from: value) ?? isoBasicFormatter.date(from: value)
+        }
     }
 
     @MainActor

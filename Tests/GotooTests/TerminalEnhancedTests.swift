@@ -1114,4 +1114,107 @@ struct TerminalEnhancedTests {
             target: .quickConnect(host: "-oProxyCommand=id", port: 22, username: "alice", identityFile: nil, proxyJump: nil, remotePath: nil)
         ) == false)
     }
+
+    @Test("TailscaleService.parseISO8601Date and parseStatusJSON handle fractional/basic fallback, concurrency, and batch runtime")
+    func tailscaleISO8601CacheFallbackConcurrencyAndBatchRuntime() async throws {
+        let fractionalStr = "2026-12-10T10:30:00.123456Z"
+        let basicStr = "2026-12-10T10:30:00Z"
+
+        let freshFrac = ISO8601DateFormatter()
+        freshFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let expectedFrac = try #require(freshFrac.date(from: fractionalStr))
+
+        let freshBasic = ISO8601DateFormatter()
+        freshBasic.formatOptions = [.withInternetDateTime]
+        let expectedBasic = try #require(freshBasic.date(from: basicStr))
+
+        #expect(TailscaleService.parseISO8601Date(fractionalStr) == expectedFrac)
+        #expect(TailscaleService.parseISO8601Date(basicStr) == expectedBasic)
+        #expect(TailscaleService.parseISO8601Date("") == nil)
+        #expect(TailscaleService.parseISO8601Date("not-an-iso-date") == nil)
+
+        // Build a 200-peer status payload with fractional, basic, empty, and invalid LastSeen values
+        var peerEntries: [String] = []
+        peerEntries.reserveCapacity(200)
+        for i in 0..<200 {
+            let lastSeen: String
+            switch i % 4 {
+            case 0, 1: lastSeen = fractionalStr
+            case 2: lastSeen = basicStr
+            default: lastSeen = (i % 8 == 3) ? "" : "invalid-ts"
+            }
+            peerEntries.append("""
+            "peer-\(i)": {
+              "ID": "id-\(i)",
+              "HostName": "host-\(i)",
+              "DNSName": "host-\(i).tailnet-abc.ts.net.",
+              "TailscaleIPs": ["100.64.\(i / 256).\(i % 256)"],
+              "OS": "linux",
+              "Online": true,
+              "Active": false,
+              "LastSeen": "\(lastSeen)"
+            }
+            """)
+        }
+        let payload = """
+        {
+          "BackendState": "Running",
+          "MagicDNSSuffix": "tailnet-abc.ts.net.",
+          "Peer": { \(peerEntries.joined(separator: ",")) }
+        }
+        """
+        let payloadData = Data(payload.utf8)
+
+        let snap = TailscaleService.parseStatusJSON(payloadData)
+        #expect(snap.peers.count == 200)
+        #expect(snap.peers.compactMap(\.lastSeen).count == 150)
+
+        // Concurrent parseStatusJSON calls share the locked ISO8601 formatters safely
+        let concurrentCounts = await withTaskGroup(of: (Int, Int).self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    let parsed = TailscaleService.parseStatusJSON(payloadData)
+                    return (parsed.peers.count, parsed.peers.compactMap(\.lastSeen).count)
+                }
+            }
+            var results: [(Int, Int)] = []
+            for await r in group {
+                results.append(r)
+            }
+            return results
+        }
+        #expect(concurrentCounts.count == 8)
+        #expect(concurrentCounts.allSatisfy { $0.0 == 200 && $0.1 == 150 })
+
+        // Before-and-after batch runtime comparison across 1,000 timestamps
+        let timestamps = (0..<1_000).map { $0.isMultiple(of: 2) ? fractionalStr : basicStr }
+        let clock = ContinuousClock()
+        var uncachedDates: [Date?] = []
+        uncachedDates.reserveCapacity(timestamps.count)
+        let uncachedElapsed = clock.measure {
+            for ts in timestamps {
+                let f = ISO8601DateFormatter()
+                f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let d = f.date(from: ts) {
+                    uncachedDates.append(d)
+                } else {
+                    let b = ISO8601DateFormatter()
+                    b.formatOptions = [.withInternetDateTime]
+                    uncachedDates.append(b.date(from: ts))
+                }
+            }
+        }
+
+        var cachedDates: [Date?] = []
+        cachedDates.reserveCapacity(timestamps.count)
+        let cachedElapsed = clock.measure {
+            for ts in timestamps {
+                cachedDates.append(TailscaleService.parseISO8601Date(ts))
+            }
+        }
+
+        #expect(cachedDates == uncachedDates)
+        #expect(uncachedElapsed > .zero)
+        #expect(cachedElapsed < .seconds(2), "1,000 cached ISO8601 parses took \(cachedElapsed) vs uncached \(uncachedElapsed)")
+    }
 }
