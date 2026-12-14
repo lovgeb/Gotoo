@@ -125,7 +125,7 @@ struct DragAndDropTests {
     }
 
     @Test("List, Icons, Columns, and Gallery views support file/folder drag sources and Option-copy drops")
-    func browserViewsDragAndDrop() throws {
+    func browserViewsDragAndDrop() async throws {
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -206,6 +206,7 @@ struct DragAndDropTests {
         colView.onDropURLs = { urls, dest, isCopy in colDrop = (urls, dest, isCopy) }
 
         colView.selectURLs([subFolder])
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.columnWidths.count == 2)
         #expect(colView.performDragOperation(copyInfo) == true)

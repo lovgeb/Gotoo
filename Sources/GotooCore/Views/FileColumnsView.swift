@@ -55,7 +55,8 @@ public final class FileColumnsView: NSView {
     private var columnViews: [MillerColumnView] = []
     private var columnWatchers: [Int: DirectoryWatcher] = [:]
     private var loadToken: UInt64 = 0
-    private var isSyncReveal: Bool = false
+    private var selectionLoadTask: Task<Void, Never>?
+    private var columnReloadTasks: [Int: (id: UUID, task: Task<Void, Never>)] = [:]
     private var sortKey: SortKey = .name
     private var sortAscending: Bool = true
     private var groupBy: GroupByKey = .none
@@ -200,6 +201,8 @@ public final class FileColumnsView: NSView {
 
     public func resetNavigationState() {
         loadToken &+= 1
+        selectionLoadTask?.cancel()
+        selectionLoadTask = nil
         displayedRootKey = nil
         rootEntries = []
         activeColumnDepth = 0
@@ -207,6 +210,22 @@ public final class FileColumnsView: NSView {
         clearColumns(from: 0)
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    public func waitForPendingColumnLoads() async {
+        while true {
+            let selTask = selectionLoadTask
+            let reloadTasks = columnReloadTasks.values.map(\.task)
+            if selTask == nil && reloadTasks.isEmpty {
+                break
+            }
+            if let selTask {
+                await selTask.value
+            }
+            for task in reloadTasks {
+                await task.value
+            }
+        }
     }
 
     public func setEntries(
@@ -265,6 +284,8 @@ public final class FileColumnsView: NSView {
             return
         }
         loadToken &+= 1
+        selectionLoadTask?.cancel()
+        selectionLoadTask = nil
         rootEntries = newEntries
         displayedRootKey = incomingRootKey
         activeColumnDepth = 0
@@ -283,8 +304,6 @@ public final class FileColumnsView: NSView {
     public func selectURLs(_ urls: Set<URL>) {
         layoutSubtreeIfNeeded()
         guard !urls.isEmpty, let col0 = columnViews.first else { return }
-        isSyncReveal = true
-        defer { isSyncReveal = false }
         col0.select(urls: urls)
     }
 
@@ -333,52 +352,91 @@ public final class FileColumnsView: NSView {
     }
 
     public func reloadColumn(at depth: Int, directory: URL, selecting url: URL?) {
+        guard columnViews[safe: depth] != nil else { return }
+        loadToken &+= 1
+        let token = loadToken
+        selectionLoadTask?.cancel()
+        selectionLoadTask = nil
+        columnReloadTasks[depth]?.task.cancel()
+        let taskID = UUID()
+
         let settings = AppState.shared.settings
-        let updated = FileService.loadEntries(
-            at: directory,
-            showHidden: settings.showHiddenFiles,
-            sortKey: sortKey,
-            ascending: sortAscending,
-            folderPlacement: folderPlacement,
-            customHiddenPatterns: settings.customHiddenPatterns
-        )
-        if depth == 0 {
-            rootEntries = updated
-        }
-        guard let col = columnViews[safe: depth] else { return }
-        col.replaceEntries(
-            updated,
-            selecting: url,
-            sortKey: sortKey,
-            ascending: sortAscending,
-            groupBy: groupBy,
-            folderPlacement: folderPlacement
-        )
-        layoutColumns()
-        updateActiveColumnFlags()
-        if let selected = col.selectedEntry {
-            selectedEntries = [selected]
-            onSelectionChanged?(selectedEntries)
-            if selected.isDirectory && !selected.isRemote {
-                // 若下一栏曾显示重命名前的子目录，重新按新路径刷新下一栏而不折叠前置列
-                if columnViews.count > depth + 1 {
-                    clearColumns(from: depth + 1)
-                    isSyncReveal = true
-                    defer { isSyncReveal = false }
-                    handleSelection([selected], atDepth: depth)
+        let showHidden = settings.showHiddenFiles
+        let customHidden = settings.customHiddenPatterns
+        let currentSortKey = sortKey
+        let currentAscending = sortAscending
+        let currentPlacement = folderPlacement
+        let expectedPath = directory.standardizedFileURL.path
+
+        let task = Task { @MainActor [weak self] in
+            let updated = await FileService.loadEntriesAsync(
+                at: directory,
+                showHidden: showHidden,
+                sortKey: currentSortKey,
+                ascending: currentAscending,
+                folderPlacement: currentPlacement,
+                customHiddenPatterns: customHidden
+            )
+            guard let self else { return }
+            defer {
+                if self.columnReloadTasks[depth]?.id == taskID {
+                    self.columnReloadTasks.removeValue(forKey: depth)
+                }
+            }
+            guard !Task.isCancelled, self.loadToken == token else { return }
+            guard let col = self.columnViews[safe: depth],
+                  col.directoryURL == nil || col.directoryURL?.standardizedFileURL.path == expectedPath else {
+                return
+            }
+
+            let finalUpdated: [FileEntry]
+            if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
+                finalUpdated = FileService.sortEntries(
+                    updated,
+                    by: self.sortKey,
+                    ascending: self.sortAscending,
+                    folderPlacement: self.folderPlacement
+                )
+            } else {
+                finalUpdated = updated
+            }
+
+            if depth == 0 {
+                self.rootEntries = finalUpdated
+            }
+            col.replaceEntries(
+                finalUpdated,
+                selecting: url,
+                sortKey: self.sortKey,
+                ascending: self.sortAscending,
+                groupBy: self.groupBy,
+                folderPlacement: self.folderPlacement
+            )
+            self.layoutColumns()
+            self.updateActiveColumnFlags()
+            if let selected = col.selectedEntry {
+                self.selectedEntries = [selected]
+                self.onSelectionChanged?(self.selectedEntries)
+                if selected.isDirectory && !selected.isRemote {
+                    // 若下一栏曾显示重命名前的子目录，重新按新路径刷新下一栏而不折叠前置列
+                    if self.columnViews.count > depth + 1 {
+                        self.clearColumns(from: depth + 1)
+                        self.handleSelection([selected], atDepth: depth)
+                    }
+                } else {
+                    self.clearColumns(from: depth + 1)
+                    self.layoutColumns()
                 }
             } else {
-                clearColumns(from: depth + 1)
-                layoutColumns()
-            }
-        } else {
-            selectedEntries = []
-            onSelectionChanged?([])
-            if columnViews.count > depth + 1 {
-                clearColumns(from: depth + 1)
-                layoutColumns()
+                self.selectedEntries = []
+                self.onSelectionChanged?([])
+                if self.columnViews.count > depth + 1 {
+                    self.clearColumns(from: depth + 1)
+                    self.layoutColumns()
+                }
             }
         }
+        columnReloadTasks[depth] = (id: taskID, task: task)
     }
 
     public func reloadSubcolumns(includeRoot: Bool = false) {
@@ -393,45 +451,81 @@ public final class FileColumnsView: NSView {
     }
 
     private func reloadColumnQuietly(at depth: Int, directory: URL) {
+        let expectedPath = directory.standardizedFileURL.path
         guard let col = columnViews[safe: depth],
-              col.directoryURL?.standardizedFileURL.path == directory.standardizedFileURL.path else {
+              col.directoryURL?.standardizedFileURL.path == expectedPath else {
             return
         }
+        let expectedToken = loadToken
         let settings = AppState.shared.settings
-        let updated = FileService.loadEntries(
-            at: directory,
-            showHidden: settings.showHiddenFiles,
-            sortKey: sortKey,
-            ascending: sortAscending,
-            folderPlacement: folderPlacement,
-            customHiddenPatterns: settings.customHiddenPatterns
-        )
-        guard !FileEntry.listContentEquals(updated, col.entries) else { return }
+        let showHidden = settings.showHiddenFiles
+        let customHidden = settings.customHiddenPatterns
+        let currentSortKey = sortKey
+        let currentAscending = sortAscending
+        let currentPlacement = folderPlacement
 
-        if depth == 0 {
-            rootEntries = updated
+        columnReloadTasks[depth]?.task.cancel()
+        let taskID = UUID()
+        let task = Task { @MainActor [weak self] in
+            let updated = await FileService.loadEntriesAsync(
+                at: directory,
+                showHidden: showHidden,
+                sortKey: currentSortKey,
+                ascending: currentAscending,
+                folderPlacement: currentPlacement,
+                customHiddenPatterns: customHidden
+            )
+            guard let self else { return }
+            defer {
+                if self.columnReloadTasks[depth]?.id == taskID {
+                    self.columnReloadTasks.removeValue(forKey: depth)
+                }
+            }
+            guard !Task.isCancelled, self.loadToken == expectedToken else { return }
+            guard let col = self.columnViews[safe: depth],
+                  col.directoryURL?.standardizedFileURL.path == expectedPath else {
+                return
+            }
+
+            let finalUpdated: [FileEntry]
+            if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
+                finalUpdated = FileService.sortEntries(
+                    updated,
+                    by: self.sortKey,
+                    ascending: self.sortAscending,
+                    folderPlacement: self.folderPlacement
+                )
+            } else {
+                finalUpdated = updated
+            }
+            guard !FileEntry.listContentEquals(finalUpdated, col.entries) else { return }
+
+            if depth == 0 {
+                self.rootEntries = finalUpdated
+            }
+            let prevSelected = col.selectedEntry?.url
+            let prevMulti = Set(col.selectedEntries.map(\.url))
+            col.replaceEntries(
+                finalUpdated,
+                selecting: prevSelected,
+                sortKey: self.sortKey,
+                ascending: self.sortAscending,
+                groupBy: self.groupBy,
+                folderPlacement: self.folderPlacement,
+                scrollToSelection: false
+            )
+            if prevMulti.count > 1 {
+                col.select(urls: prevMulti, scrollToSelection: false)
+            }
+            self.pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
+            if depth == self.activeColumnDepth {
+                self.selectedEntries = col.selectedEntries
+                self.onSelectionChanged?(self.selectedEntries)
+            }
+            self.layoutColumns()
+            self.updateActiveColumnFlags()
         }
-        let prevSelected = col.selectedEntry?.url
-        let prevMulti = Set(col.selectedEntries.map(\.url))
-        col.replaceEntries(
-            updated,
-            selecting: prevSelected,
-            sortKey: sortKey,
-            ascending: sortAscending,
-            groupBy: groupBy,
-            folderPlacement: folderPlacement,
-            scrollToSelection: false
-        )
-        if prevMulti.count > 1 {
-            col.select(urls: prevMulti, scrollToSelection: false)
-        }
-        pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
-        if depth == activeColumnDepth {
-            selectedEntries = col.selectedEntries
-            onSelectionChanged?(selectedEntries)
-        }
-        layoutColumns()
-        updateActiveColumnFlags()
+        columnReloadTasks[depth] = (id: taskID, task: task)
     }
 
     private func pruneInvalidSubcolumns(from parentDepth: Int, notifySelectionChange: Bool) {
@@ -520,6 +614,10 @@ public final class FileColumnsView: NSView {
     }
 
     private func clearColumns(from depth: Int) {
+        for (taskDepth, entry) in columnReloadTasks where taskDepth >= depth {
+            entry.task.cancel()
+            columnReloadTasks.removeValue(forKey: taskDepth)
+        }
         for (watchedDepth, watcher) in columnWatchers where watchedDepth >= depth {
             watcher.stop()
             columnWatchers.removeValue(forKey: watchedDepth)
@@ -638,6 +736,7 @@ public final class FileColumnsView: NSView {
         if entries.count == 1, let entry = entries.first, entry.isDirectory && !entry.isRemote {
             loadToken &+= 1
             let token = loadToken
+            selectionLoadTask?.cancel()
             let targetURL = entry.url
             let targetName = entry.name
             let showHidden = AppState.shared.settings.showHiddenFiles
@@ -645,8 +744,12 @@ public final class FileColumnsView: NSView {
             let currentAscending = sortAscending
             let currentPlacement = folderPlacement
             let customHidden = AppState.shared.settings.customHiddenPatterns
-            if isSyncReveal {
-                let children = FileService.loadEntries(
+
+            updateActiveColumnFlags()
+            for col in columnViews { col.refreshRowHighlights() }
+
+            selectionLoadTask = Task { @MainActor [weak self] in
+                let children = await FileService.loadEntriesAsync(
                     at: targetURL,
                     showHidden: showHidden,
                     sortKey: currentSortKey,
@@ -654,44 +757,36 @@ public final class FileColumnsView: NSView {
                     folderPlacement: currentPlacement,
                     customHiddenPatterns: customHidden
                 )
-                appendColumn(entries: children, title: targetName, depth: depth + 1, directoryURL: targetURL)
-                updateActiveColumnFlags()
-                scrollToRevealColumn(at: depth + 1)
-            } else {
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let children = FileService.loadEntries(
-                        at: targetURL,
-                        showHidden: showHidden,
-                        sortKey: currentSortKey,
-                        ascending: currentAscending,
-                        folderPlacement: currentPlacement,
-                        customHiddenPatterns: customHidden
-                    )
-                    DispatchQueue.main.async {
-                        guard let self, self.loadToken == token else { return }
-                        let latestSortKey = self.sortKey
-                        let latestAscending = self.sortAscending
-                        let latestPlacement = self.folderPlacement
-                        let finalChildren: [FileEntry]
-                        if latestSortKey != currentSortKey || latestAscending != currentAscending || latestPlacement != currentPlacement {
-                            finalChildren = FileService.sortEntries(
-                                children,
-                                by: latestSortKey,
-                                ascending: latestAscending,
-                                folderPlacement: latestPlacement
-                            )
-                        } else {
-                            finalChildren = children
-                        }
-                        self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL)
-                        self.updateActiveColumnFlags()
-                        self.scrollToRevealColumn(at: depth + 1)
+                guard let self else { return }
+                defer {
+                    if self.loadToken == token {
+                        self.selectionLoadTask = nil
                     }
                 }
-                updateActiveColumnFlags()
+                guard !Task.isCancelled, self.loadToken == token else { return }
+                let latestSortKey = self.sortKey
+                let latestAscending = self.sortAscending
+                let latestPlacement = self.folderPlacement
+                let finalChildren: [FileEntry]
+                if latestSortKey != currentSortKey || latestAscending != currentAscending || latestPlacement != currentPlacement {
+                    finalChildren = FileService.sortEntries(
+                        children,
+                        by: latestSortKey,
+                        ascending: latestAscending,
+                        folderPlacement: latestPlacement
+                    )
+                } else {
+                    finalChildren = children
+                }
+                self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL)
+                self.updateActiveColumnFlags()
+                for col in self.columnViews { col.refreshRowHighlights() }
+                self.scrollToRevealColumn(at: depth + 1)
             }
         } else {
             loadToken &+= 1
+            selectionLoadTask?.cancel()
+            selectionLoadTask = nil
             layoutColumns()
             updateActiveColumnFlags()
         }

@@ -1184,7 +1184,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView maintains ancestor column selection and AppState cycles/swaps panes")
-    func columnsAndMultiPaneErgonomics() throws {
+    func columnsAndMultiPaneErgonomics() async throws {
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("SubFolder")
         let inner = sub.appendingPathComponent("inside.txt")
@@ -1196,6 +1196,7 @@ struct GotooTests {
         let rootEntries = FileService.loadEntries(at: dir)
         colView.setEntries(rootEntries)
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 0])
         #expect(colView.selectedEntries.first?.name == "SubFolder")
 
@@ -1232,7 +1233,7 @@ struct GotooTests {
 
     @MainActor
     @Test("setActivePane no-op avoids redundant emit and FileColumnsView setEntries preserves identical tree")
-    func activePaneNoOpAndColumnsPreservesSelection() throws {
+    func activePaneNoOpAndColumnsPreservesSelection() async throws {
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("Alpha")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1242,6 +1243,7 @@ struct GotooTests {
         let entries = FileService.loadEntries(at: dir)
         colView.setEntries(entries)
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 0])
 
         // 传入相同条目列表不应重建或丢失 2 栏选中态
@@ -1459,7 +1461,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView reloadColumn preserves ancestor columns after depth > 0 rename")
-    func columnsReloadDepthGreaterThanZero() throws {
+    func columnsReloadDepthGreaterThanZero() async throws {
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("Parent")
         let childA = sub.appendingPathComponent("before.txt")
@@ -1471,10 +1473,12 @@ struct GotooTests {
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
         colView.setEntries(FileService.loadEntries(at: dir))
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 0])
 
         try FileManager.default.moveItem(at: childA, to: childB)
         colView.reloadColumn(at: 1, directory: sub, selecting: childB)
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 1])
         #expect(colView.selectedEntries.first?.name == "before_renamed.txt")
     }
@@ -2874,7 +2878,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileListView, FileIconsView grouping and FileColumnsView sort propagation")
-    func viewsGroupingAndColumnsSortPropagation() throws {
+    func viewsGroupingAndColumnsSortPropagation() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("SubFolder")
@@ -2913,7 +2917,9 @@ struct GotooTests {
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
         colView.setEntries(entries, sortKey: .size, ascending: false, folderPlacement: .top)
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         colView.reloadColumn(at: 1, directory: sub, selecting: fileBig)
+        await colView.waitForPendingColumnLoads()
         #expect(colView.selectedEntries.first?.name == "b.txt")
     }
 
@@ -3017,7 +3023,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView syncs sort/group to child columns and expands width for long filenames")
-    func columnsViewGlobalSyncGroupingAndFullFilenameWidth() throws {
+    func columnsViewGlobalSyncGroupingAndFullFilenameWidth() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("FolderA", isDirectory: true)
@@ -3043,6 +3049,7 @@ struct GotooTests {
         #expect((colView.columnWidths.first ?? 0) >= expectedMinRootTextW + 40)
 
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.columnWidths.count == 2)
         #expect((colView.columnWidths[safe: 1] ?? 0) > 230)
@@ -5094,7 +5101,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileListView, FileColumnsView, FileIconsView, and FileGalleryView support Shift/Command/marquee batch multi-selection")
-    func fileViewsBatchMultiSelectionShiftCommandAndMarquee() throws {
+    func fileViewsBatchMultiSelectionShiftCommandAndMarquee() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -5178,6 +5185,7 @@ struct GotooTests {
         #expect(col0Table.allowsMultipleSelection == true)
 
         colView.selectURLs([subDir])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.selectedEntries.count == 1)
         #expect(colCallbackCount == 1)
         #expect(colView.columnSelectionCounts == [1, 0])
@@ -5647,7 +5655,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileIconsView supports zoom scaling bounds and FileColumnsView tracks subcolumn target directory")
-    func iconViewZoomAndColumnsActiveTargetDir() throws {
+    func iconViewZoomAndColumnsActiveTargetDir() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -5681,6 +5689,7 @@ struct GotooTests {
         let rootEntries = FileService.loadEntries(at: dir, showHidden: false, sortKey: .name, ascending: true)
         cols.setEntries(rootEntries)
         cols.selectURLs([sub])
+        await cols.waitForPendingColumnLoads()
         #expect(cols.columnWidths.count >= 2)
         cols.simulateClickSelection(inColumn: 1, row: 0, modifiers: [])
         #expect(cols.activeColumnDepth == 1)
@@ -6415,7 +6424,7 @@ struct GotooTests {
 
     @MainActor
     @Test("Left/Right arrow keys navigate cleanly between left sidebar and active middle pane across all 5 view modes")
-    func sidebarAndCenterPaneLeftRightKeyboardNavigation() throws {
+    func sidebarAndCenterPaneLeftRightKeyboardNavigation() async throws {
         let state = AppState.shared
         let origSettings = state.settings
         let origFilter = state.sidebarFilter
@@ -6476,6 +6485,7 @@ struct GotooTests {
         let win = try #require(controller.window)
         win.setFrame(NSRect(x: 0, y: 0, width: 1240, height: 780), display: false)
         controller.navigate(to: tempRoot)
+        await controller.waitForPendingDirectoryLoads()
         controller.setViewMode(.list)
         win.layoutIfNeeded()
 
@@ -6552,6 +6562,7 @@ struct GotooTests {
 
         // 3. Subfolder temporary anchor selection when active folder is not in sidebar
         controller.navigate(to: subDir)
+        await controller.waitForPendingDirectoryLoads()
         state.updateSettings {
             $0.recentLocations.removeAll { URL(fileURLWithPath: $0).standardizedFileURL == subDir.standardizedFileURL }
         }
@@ -6571,6 +6582,7 @@ struct GotooTests {
 
         // Return to tempRoot for remaining view modes
         controller.navigate(to: tempRoot)
+        await controller.waitForPendingDirectoryLoads()
         win.layoutIfNeeded()
 
         // 4. Hidden sidebar guard
@@ -6608,6 +6620,7 @@ struct GotooTests {
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.columnsView) == true)
         #expect(activePV.browserView.columnsView.activeColumnDepth == 0)
         activePV.browserView.selectURLs([subDir])
+        await activePV.browserView.columnsView.waitForPendingColumnLoads()
         win.sendEvent(try arrowEvent(124)) // → into depth 1
         #expect(activePV.browserView.columnsView.activeColumnDepth == 1)
         win.sendEvent(try arrowEvent(123)) // ← from depth 1 -> depth 0

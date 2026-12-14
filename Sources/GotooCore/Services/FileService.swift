@@ -227,6 +227,133 @@ public enum FileService {
         )
     }
 
+    /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
+    public static func loadEntriesAsync(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) async -> [FileEntry] {
+        let workTask = Task.detached(priority: .userInitiated) { () -> [FileEntry] in
+            if Task.isCancelled { return [] }
+            let fm = FileManager()
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+            guard let items = try? fm.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: standardResourceKeys,
+                options: options
+            ) else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            let keySet = Set(standardResourceKeys)
+            let activePatterns = customHiddenPatterns
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+
+            var entries: [FileEntry] = []
+            entries.reserveCapacity(items.count)
+            for itemURL in items {
+                if Task.isCancelled { return [] }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden {
+                    if fileName.hasPrefix(".") {
+                        continue
+                    }
+                    if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
+                        continue
+                    }
+                }
+                entries.append(makeEntry(for: itemURL, keys: keySet))
+            }
+            if Task.isCancelled { return [] }
+            return sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        }
+        return await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+    }
+
+    /// 面向路径栏同级目录菜单的轻量异步加载：仅读取目录与隐藏属性，在构造 FileEntry 前跳过非目录项，按名称排序并截断上限。
+    public static func loadSiblingDirectoriesAsync(
+        in parentURL: URL,
+        showHidden: Bool = false,
+        limit: Int = 30
+    ) async -> [FileEntry] {
+        let cappedLimit = max(0, limit)
+        guard cappedLimit > 0 else { return [] }
+        let workTask = Task.detached(priority: .userInitiated) { () -> [FileEntry] in
+            if Task.isCancelled { return [] }
+            let fm = FileManager()
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: parentURL.path, isDirectory: &isDir), isDir.boolValue else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey]
+            let keySet = Set(keys)
+            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+            guard let items = try? fm.contentsOfDirectory(
+                at: parentURL,
+                includingPropertiesForKeys: keys,
+                options: options
+            ) else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            var directories: [FileEntry] = []
+            for itemURL in items {
+                if Task.isCancelled { return [] }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden && fileName.hasPrefix(".") {
+                    continue
+                }
+                let values = try? itemURL.resourceValues(forKeys: keySet)
+                guard values?.isDirectory == true else { continue }
+                let isHidden = (values?.isHidden ?? false) || fileName.hasPrefix(".")
+                if !showHidden && isHidden {
+                    continue
+                }
+                directories.append(FileEntry(
+                    url: itemURL,
+                    name: fileName,
+                    isDirectory: true,
+                    isHidden: isHidden
+                ))
+            }
+            if Task.isCancelled { return [] }
+            directories.sort { lhs, rhs in
+                let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                if cmp != .orderedSame {
+                    return cmp == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+            if directories.count > cappedLimit {
+                return Array(directories.prefix(cappedLimit))
+            }
+            return directories
+        }
+        return await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+    }
+
     public static func makeEntry(for url: URL, keys: Set<URLResourceKey> = Set(standardResourceKeys)) -> FileEntry {
         let values = try? url.resourceValues(forKeys: keys)
         let isDir = values?.isDirectory ?? false

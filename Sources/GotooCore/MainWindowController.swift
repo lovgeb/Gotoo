@@ -37,6 +37,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
     private var remoteLoadTokenByPane: [UUID: UUID] = [:]
+    private var directoryLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
+    private var syncBrowseTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var similarSearchToken = UUID()
     nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
     private let paneProxy = PaneViewActionProxy()
@@ -376,6 +378,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
+        for task in directoryLoadTaskByPane.values {
+            task.cancel()
+        }
+        directoryLoadTaskByPane.removeAll()
+        for task in syncBrowseTaskByPane.values {
+            task.cancel()
+        }
+        syncBrowseTaskByPane.removeAll()
         stashSmartClassifyRequestGeneration += 1
         toolbarView.dismissHoverMenus()
         statusBar.dismissHoverMenus()
@@ -1892,6 +1902,114 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         navigatePane(pane.id, to: url)
     }
 
+    @discardableResult
+    private func beginPaneLoad(for paneID: UUID) -> UUID {
+        directoryLoadTaskByPane[paneID]?.cancel()
+        directoryLoadTaskByPane.removeValue(forKey: paneID)
+        syncBrowseTaskByPane[paneID]?.cancel()
+        syncBrowseTaskByPane.removeValue(forKey: paneID)
+        let token = UUID()
+        remoteLoadTokenByPane[paneID] = token
+        return token
+    }
+
+    public func waitForPendingDirectoryLoads() async {
+        while true {
+            let syncTasks = Array(syncBrowseTaskByPane.values)
+            let loadTasks = Array(directoryLoadTaskByPane.values)
+            if syncTasks.isEmpty && loadTasks.isEmpty {
+                break
+            }
+            for task in syncTasks {
+                await task.value
+            }
+            for task in loadTasks {
+                await task.value
+            }
+        }
+    }
+
+    private func scheduleLocalDirectoryLoad(
+        for paneID: UUID,
+        url: URL,
+        sortKey: SortKey,
+        ascending: Bool,
+        folderPlacement: FolderPlacement,
+        showHidden: Bool,
+        customHiddenPatterns: [String],
+        onlyUpdateIfChanged: Bool = false,
+        reloadSubcolumnsIfColumnsMode: Bool = false,
+        selecting pendingSelection: Set<URL>? = nil,
+        updateStatusOnComplete: Bool = false
+    ) {
+        let token = beginPaneLoad(for: paneID)
+        let targetPath = url.standardizedFileURL.path
+        directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
+            let loaded = await FileService.loadEntriesAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: folderPlacement,
+                customHiddenPatterns: customHiddenPatterns
+            )
+            guard let self else { return }
+            defer {
+                if self.remoteLoadTokenByPane[paneID] == token {
+                    self.directoryLoadTaskByPane.removeValue(forKey: paneID)
+                }
+            }
+            guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == token else { return }
+
+            guard let currentPane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                  currentPane.activeCloudAccountID == nil,
+                  currentPane.activeServerID == nil,
+                  !currentPane.isSearching,
+                  currentPane.currentURL.isFileURL,
+                  currentPane.currentURL.standardizedFileURL.path == targetPath else {
+                return
+            }
+
+            let latestPlacement = self.state.settings.folderPlacement
+            let finalEntries: [FileEntry]
+            if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
+                finalEntries = FileService.sortEntries(
+                    loaded,
+                    by: currentPane.sortKey,
+                    ascending: currentPane.sortAscending,
+                    folderPlacement: latestPlacement
+                )
+            } else {
+                finalEntries = loaded
+            }
+
+            if onlyUpdateIfChanged && FileEntry.listContentEquals(finalEntries, currentPane.entries) {
+                if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
+                    self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                }
+                return
+            }
+
+            self.state.updatePane(id: paneID) { p in
+                p.entries = finalEntries
+                if let pendingSelection, !pendingSelection.isEmpty {
+                    p.selection = pendingSelection
+                }
+            }
+            self.syncWorkspace()
+            if let pendingSelection, !pendingSelection.isEmpty {
+                self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(pendingSelection)
+            }
+            if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
+                self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+            }
+            self.syncToolbarAndStatus()
+            if updateStatusOnComplete, paneID == self.state.activePane?.id {
+                self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
+            }
+        }
+    }
+
     public func navigatePane(
         _ paneID: UUID,
         to url: URL,
@@ -1902,7 +2020,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         spotlightSession.stop()
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
-        remoteLoadTokenByPane[paneID] = UUID()
+        syncBrowseTaskByPane[paneID]?.cancel()
+        syncBrowseTaskByPane.removeValue(forKey: paneID)
+        beginPaneLoad(for: paneID)
 
         if let parsed = CloudLocationURL.parse(url) {
             loadCloudDirectory(
@@ -1936,7 +2056,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         var oldFolderName: String?
+        var paneSortKey: SortKey = .name
+        var paneSortAscending: Bool = true
         state.updatePane(id: paneID) { pane in
+            let prevPath = pane.currentURL.isFileURL ? pane.currentURL.standardizedFileURL.path : pane.currentURL.absoluteString
+            let nextPath = std.isFileURL ? std.standardizedFileURL.path : std.absoluteString
             oldFolderName = pane.currentURL.lastPathComponent
             if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
                 pane.backStack.append(pane.currentURL)
@@ -1959,34 +2083,76 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.sortAscending = pref.sortAscending
                 pane.groupBy = pref.groupBy
             }
-            pane.entries = FileService.loadEntries(
-                at: std,
-                showHidden: state.settings.showHiddenFiles,
-                sortKey: pane.sortKey,
-                ascending: pane.sortAscending,
-                folderPlacement: state.settings.folderPlacement,
-                customHiddenPatterns: state.settings.customHiddenPatterns
-            )
+            if prevPath != nextPath {
+                pane.entries = []
+            }
+            paneSortKey = pane.sortKey
+            paneSortAscending = pane.sortAscending
         }
         if !fromSync {
             state.setActivePane(id: paneID)
         }
         state.recordRecentLocation(std)
 
-        // 双窗格同步浏览：若另一侧窗格也存在同名子目录或共同父目录，自动跟随导航（不抢占焦点）
+        let settings = state.settings
+        scheduleLocalDirectoryLoad(
+            for: paneID,
+            url: std,
+            sortKey: paneSortKey,
+            ascending: paneSortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            updateStatusOnComplete: true
+        )
+
+        // 双窗格同步浏览：在后台检查另一侧窗格同名子目录或共同父目录存在性，再异步跟随导航（不抢占焦点）
         if propagateSync, let tab = state.activeTab, tab.syncBrowsing, tab.layout.paneCount > 1,
            let folder = oldFolderName {
             let newName = std.lastPathComponent
-            for other in tab.panes.prefix(tab.layout.paneCount)
-            where other.id != paneID && other.activeCloudAccountID == nil && other.activeServerID == nil && other.currentURL.isFileURL {
-                let candidate = other.currentURL.appendingPathComponent(newName)
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
-                    navigatePane(other.id, to: candidate, recordHistory: true, propagateSync: false, fromSync: true)
-                } else if std.lastPathComponent == other.currentURL.deletingLastPathComponent().lastPathComponent || newName != folder {
+            let candidates: [(paneID: UUID, siblingURL: URL, parentURL: URL, shouldCheckParent: Bool)] =
+                tab.panes.prefix(tab.layout.paneCount).compactMap { other in
+                    guard other.id != paneID,
+                          other.activeCloudAccountID == nil,
+                          other.activeServerID == nil,
+                          other.currentURL.isFileURL else { return nil }
+                    let candidate = other.currentURL.appendingPathComponent(newName)
                     let parent = other.currentURL.deletingLastPathComponent()
-                    if parent.lastPathComponent == newName {
-                        navigatePane(other.id, to: parent, recordHistory: true, propagateSync: false, fromSync: true)
+                    let shouldCheckParent = (std.lastPathComponent == parent.lastPathComponent || newName != folder)
+                        && parent.lastPathComponent == newName
+                    return (other.id, candidate, parent, shouldCheckParent)
+                }
+            if !candidates.isEmpty {
+                let syncToken = remoteLoadTokenByPane[paneID]
+                syncBrowseTaskByPane[paneID] = Task { @MainActor [weak self] in
+                    let probeTask = Task.detached(priority: .userInitiated) { () -> [(UUID, URL)] in
+                        let fm = FileManager()
+                        var matches: [(UUID, URL)] = []
+                        for item in candidates {
+                            if Task.isCancelled { return [] }
+                            var isDir: ObjCBool = false
+                            if fm.fileExists(atPath: item.siblingURL.path, isDirectory: &isDir), isDir.boolValue {
+                                matches.append((item.paneID, item.siblingURL))
+                            } else if item.shouldCheckParent {
+                                matches.append((item.paneID, item.parentURL))
+                            }
+                        }
+                        return matches
+                    }
+                    let resolved = await withTaskCancellationHandler {
+                        await probeTask.value
+                    } onCancel: {
+                        probeTask.cancel()
+                    }
+                    guard let self else { return }
+                    defer {
+                        if self.remoteLoadTokenByPane[paneID] == syncToken {
+                            self.syncBrowseTaskByPane.removeValue(forKey: paneID)
+                        }
+                    }
+                    guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == syncToken else { return }
+                    for (otherID, targetURL) in resolved {
+                        self.navigatePane(otherID, to: targetURL, recordHistory: true, propagateSync: false, fromSync: true)
                     }
                 }
             }
@@ -2011,6 +2177,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reloadPane(_ paneID: UUID) {
+        reloadPane(paneID, selecting: nil)
+    }
+
+    private func reloadPane(_ paneID: UUID, selecting pendingSelection: Set<URL>?) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if let cloudID = pane.activeCloudAccountID {
             let folderID = pane.cloudFolderID
@@ -2036,79 +2206,66 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             performSearch(query: pane.searchQuery, scope: pane.searchScope)
             return
         }
-        state.updatePane(id: paneID) { p in
-            p.entries = FileService.loadEntries(
-                at: p.currentURL,
-                showHidden: state.settings.showHiddenFiles,
-                sortKey: p.sortKey,
-                ascending: p.sortAscending,
-                folderPlacement: state.settings.folderPlacement,
-                customHiddenPatterns: state.settings.customHiddenPatterns
-            )
-        }
-        syncWorkspace()
-        if pane.viewMode == .columns {
-            workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
-        }
-        syncToolbarAndStatus()
+        let settings = state.settings
+        scheduleLocalDirectoryLoad(
+            for: paneID,
+            url: pane.currentURL,
+            sortKey: pane.sortKey,
+            ascending: pane.sortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            reloadSubcolumnsIfColumnsMode: true,
+            selecting: pendingSelection
+        )
     }
 
     private func resyncVisibleLocalPanes() {
         guard let tab = state.activeTab else { return }
-        var changed = false
+        let settings = state.settings
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             guard pane.activeCloudAccountID == nil,
                   pane.activeServerID == nil,
                   !pane.isSearching,
                   pane.currentURL.isFileURL else { continue }
-            let fresh = FileService.loadEntries(
-                at: pane.currentURL,
-                showHidden: state.settings.showHiddenFiles,
+            scheduleLocalDirectoryLoad(
+                for: pane.id,
+                url: pane.currentURL,
                 sortKey: pane.sortKey,
                 ascending: pane.sortAscending,
-                folderPlacement: state.settings.folderPlacement,
-                customHiddenPatterns: state.settings.customHiddenPatterns
+                folderPlacement: settings.folderPlacement,
+                showHidden: settings.showHiddenFiles,
+                customHiddenPatterns: settings.customHiddenPatterns,
+                onlyUpdateIfChanged: true,
+                reloadSubcolumnsIfColumnsMode: true
             )
-            if !FileEntry.listContentEquals(fresh, pane.entries) {
-                state.updatePane(id: pane.id) { p in
-                    p.entries = fresh
-                }
-                changed = true
-            }
-            if pane.viewMode == .columns {
-                workspaceGrid.paneView(for: pane.id)?.browserView.columnsView.reloadSubcolumns()
-            }
-        }
-        if changed {
-            syncWorkspace()
-            syncToolbarAndStatus()
         }
     }
 
     public func reloadAllVisiblePanes() {
         reloadAllVisiblePanesCountForTesting += 1
         guard let tab = state.activeTab else { return }
+        let settings = state.settings
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             if pane.activeCloudAccountID != nil {
                 reloadPane(pane.id)
             } else if pane.activeServerID == nil && !pane.isSearching && pane.currentURL.isFileURL {
-                state.updatePane(id: pane.id) { p in
-                    p.entries = FileService.loadEntries(
-                        at: p.currentURL,
-                        showHidden: state.settings.showHiddenFiles,
-                        sortKey: p.sortKey,
-                        ascending: p.sortAscending,
-                        folderPlacement: state.settings.folderPlacement,
-                        customHiddenPatterns: state.settings.customHiddenPatterns
-                    )
-                }
+                scheduleLocalDirectoryLoad(
+                    for: pane.id,
+                    url: pane.currentURL,
+                    sortKey: pane.sortKey,
+                    ascending: pane.sortAscending,
+                    folderPlacement: settings.folderPlacement,
+                    showHidden: settings.showHiddenFiles,
+                    customHiddenPatterns: settings.customHiddenPatterns
+                )
             } else {
                 state.updatePane(id: pane.id) { p in
                     p.entries = FileService.sortEntries(
                         p.entries,
                         by: p.sortKey,
                         ascending: p.sortAscending,
-                        folderPlacement: state.settings.folderPlacement
+                        folderPlacement: settings.folderPlacement
                     )
                 }
             }
@@ -2528,8 +2685,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             handleSelectionChanged(paneID: paneID, entries: updatedSelection)
             return
         }
-        reloadPane(paneID)
         let selection = Set(urls)
+        reloadPane(paneID, selecting: selection.isEmpty ? nil : selection)
         if !selection.isEmpty {
             state.updatePane(id: paneID) { $0.selection = selection }
             workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(selection)
@@ -4176,8 +4333,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
-        let reqToken = UUID()
-        remoteLoadTokenByPane[paneID] = reqToken
+        let reqToken = beginPaneLoad(for: paneID)
         transientRemoteServers[config.id] = config
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
 
@@ -6537,8 +6693,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         recordHistory: Bool,
         fromSync: Bool = false
     ) {
-        let reqToken = UUID()
-        remoteLoadTokenByPane[paneID] = reqToken
+        let reqToken = beginPaneLoad(for: paneID)
 
         guard let account = state.cloudAccount(id: accountID) else {
             let fallbackURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: folderID)
