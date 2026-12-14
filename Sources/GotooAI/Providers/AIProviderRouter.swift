@@ -10,14 +10,30 @@ public final class AIProviderRouter: Sendable {
     public init() {}
 
     public func buildProviders(settings: AISettings, cloudAPIKey: String?) -> [any AIPlanningProvider] {
-        let localOpenAI = OpenAICompatibleProvider(
-            providerID: "local-openai",
-            displayName: "本地模型",
-            isCloud: false,
-            baseURL: settings.ollamaBaseURL,
-            modelName: settings.ollamaModel,
-            apiKey: nil
-        )
+        let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
+        let localOpenAI: OpenAICompatibleProvider?
+        if isLocalHost {
+            localOpenAI = OpenAICompatibleProvider(
+                providerID: "local-openai",
+                displayName: "本地模型",
+                isCloud: false,
+                baseURL: settings.ollamaBaseURL,
+                modelName: settings.ollamaModel,
+                apiKey: nil
+            )
+        } else if settings.privacyMode == .hybridOptIn {
+            localOpenAI = OpenAICompatibleProvider(
+                providerID: "local-openai",
+                displayName: "本地模型",
+                isCloud: true,
+                baseURL: settings.ollamaBaseURL,
+                modelName: settings.ollamaModel,
+                apiKey: nil
+            )
+        } else {
+            localOpenAI = nil
+        }
+
         let cloudOpenAI = OpenAICompatibleProvider(
             providerID: "cloud-byok",
             displayName: "云端模型 (BYOK)",
@@ -31,13 +47,25 @@ public final class AIProviderRouter: Sendable {
         case .appleOnDevice:
             return [appleProvider, deterministic]
         case .localOpenAICompatible:
-            return [localOpenAI, deterministic]
+            if let localOpenAI {
+                return [localOpenAI, deterministic]
+            }
+            return [deterministic]
         case .cloudBYOK:
-            return settings.privacyMode == .hybridOptIn
-                ? [cloudOpenAI, appleProvider, deterministic]
-                : [appleProvider, localOpenAI, deterministic]
+            if settings.privacyMode == .hybridOptIn {
+                return [cloudOpenAI, appleProvider, deterministic]
+            }
+            var list: [any AIPlanningProvider] = [appleProvider]
+            if let localOpenAI {
+                list.append(localOpenAI)
+            }
+            list.append(deterministic)
+            return list
         case .auto:
-            var list: [any AIPlanningProvider] = [appleProvider, localOpenAI]
+            var list: [any AIPlanningProvider] = [appleProvider]
+            if let localOpenAI {
+                list.append(localOpenAI)
+            }
             if settings.privacyMode == .hybridOptIn, let cloudAPIKey, !cloudAPIKey.isEmpty {
                 list.append(cloudOpenAI)
             }

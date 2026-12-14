@@ -107,6 +107,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var filterFieldForTesting: NSTextField { filterField }
     internal var filterIconForTesting: NSView { filterIcon }
     internal var filterClearButtonForTesting: NSView { filterClearBtn }
+    internal var filterTriggerButtonForTesting: NSView { filterTriggerBtn }
     internal var filterCountLabelForTesting: GotooCenteredLabel { filterCountLabel }
     internal var filterEmptyStateViewForTesting: NSView { filterEmptyStateView }
     internal var compactFilterClearButtonForTesting: NSView { compactFilterClearBtn }
@@ -257,6 +258,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             self.isOutlineFocused = focused
             if !focused {
                 self.clearTemporaryFocusSelectionIfNeeded()
+                self.hideCompactRailFocusTooltip()
+            } else if !isCurrentEventMouseClick() {
+                self.updateCompactRailFocusTooltip()
             }
             self.refreshRowSelectionAppearance()
         }
@@ -699,7 +703,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         refreshFilterUIState()
         scrollView.applyThemeToScrollers()
-        outline.rowHeight = AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier)
+        outline.rowHeight = AppState.shared.settings.density.scaledSidebarRowHeight(for: typographyTier)
+        if outline.numberOfRows > 0 {
+            outline.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<outline.numberOfRows))
+        }
         outline.reloadData()
         expandAllSections()
         updateBottomFadeVisibility()
@@ -766,6 +773,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             isFilterFocused = false
             filterContainer.isHidden = true
         } else {
+            hideCompactRailFocusTooltip()
             if wasPopoverOpen {
                 compactFilterPopover?.closePopover()
             }
@@ -820,29 +828,30 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         let h = bounds.height
         let w = bounds.width
         let headerH = headerHeight
-        let footerH = DesignTokens.statusBarHeight + 2
-        let btnY = floor((footerH - 20) / 2)
+        let footerH = DesignTokens.scaledStatusBarHeight + 2
+        let target = max(DesignTokens.minPointerTarget, min(footerH - 4, ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale)))
+        let btnY = floor((footerH - target) / 2)
 
         if usesCompactFilterChrome {
             filterContainer.isHidden = true
             filterEmptyStateView.isHidden = true
             let active = hasActiveFilter
-            let trigW: CGFloat = 24
+            let trigW = target
             filterTriggerBtn.isHidden = false
             filterTriggerBtn.compactIconOnly = true
             filterTriggerBtn.horizontalPadding = 5
             filterTriggerBtn.isToggledOn = active || (compactFilterPopover?.isShown == true)
 
             if active {
-                let clearW: CGFloat = 20
+                let clearW = target
                 let gap: CGFloat = 4
                 let totalW = trigW + gap + clearW
                 let startX = floor((w - totalW) / 2)
-                filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: 20)
+                filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
                 compactFilterClearBtn.isHidden = false
-                compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: 20)
+                compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: target)
             } else {
-                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: 20)
+                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: target)
                 compactFilterClearBtn.isHidden = true
                 compactFilterClearBtn.frame = .zero
             }
@@ -858,13 +867,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
             if showFilter {
                 let pad = DesignTokens.sidebarPillInset
-                let filterH: CGFloat = 24
+                let filterH = target
                 let fy: CGFloat = floor((footerH - filterH) / 2)
                 let fw = max(80, w - pad * 2)
                 filterContainer.cornerRadius = 7
                 filterContainer.frame = NSRect(x: pad, y: fy, width: fw, height: filterH)
                 filterIcon.frame = NSRect(x: 7, y: 0, width: 13, height: filterH)
-                filterClearBtn.frame = NSRect(x: fw - 21, y: floor((filterH - 18) / 2), width: 18, height: 18)
+                filterClearBtn.frame = NSRect(x: fw - target, y: floor((filterH - target) / 2), width: target, height: target)
 
                 let showCount = hasActiveFilter && fw >= 148
                 let fieldRight: CGFloat
@@ -891,7 +900,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 filterTriggerBtn.compactIconOnly = true
                 filterTriggerBtn.horizontalPadding = 5
                 let pad = DesignTokens.sidebarPillInset
-                filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: 24, height: 20)
+                filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: target, height: target)
             }
         }
 
@@ -1423,6 +1432,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
     }
 
     public func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+        let s = DesignTokens.activeTextScale
         if let node = item as? SidebarNode {
             let isFirst = (displayedNodes.first?.id == node.id)
             if isCompactRail {
@@ -1435,18 +1445,21 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 return 28
             }
             if node.kind == .section {
-                return isFirst ? 24 : 34
+                let base: CGFloat = isFirst ? 24 : 34
+                return s <= 1.0 ? base : ceil(base * s)
             }
             if (node.kind == .volume || node.kind == .cloudAccount),
                AppState.shared.settings.volumeSpaceDisplay == .usageBar,
                node.usageFraction != nil {
-                return max(36, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 10)
+                let base = max(36, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 10)
+                return s <= 1.0 ? base : ceil(base * s)
             }
             if node.usesStackedSubtitleLayout {
-                return max(38, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 12)
+                let base = max(38, AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier) + 12)
+                return s <= 1.0 ? base : ceil(base * s)
             }
         }
-        return AppState.shared.settings.density.effectiveSidebarRowHeight(for: typographyTier)
+        return AppState.shared.settings.density.scaledSidebarRowHeight(for: typographyTier)
     }
 
     public func outlineViewItemDidExpand(_ notification: Notification) {
@@ -1565,10 +1578,33 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     public func outlineViewSelectionDidChange(_ notification: Notification) {
         refreshRowSelectionAppearance()
+        if isCompactRail && isOutlineFocused && !isCurrentEventMouseClick() {
+            updateCompactRailFocusTooltip()
+        }
         guard !isSuppressingSelectionCallback else { return }
         let row = outline.selectedRow
         guard row >= 0, let node = outline.item(atRow: row) as? SidebarNode, node.isSelectable else { return }
         activateNode(node)
+    }
+
+    private func updateCompactRailFocusTooltip() {
+        guard isCompactRail, isOutlineFocused else {
+            hideCompactRailFocusTooltip()
+            return
+        }
+        let row = outline.selectedRow
+        guard row >= 0,
+              let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView else {
+            hideCompactRailFocusTooltip()
+            return
+        }
+        cell.showCompactFocusTooltipIfNeeded()
+    }
+
+    private func hideCompactRailFocusTooltip() {
+        if let owner = GotooTooltipController.shared.currentOwnerView, owner is SidebarCellView {
+            GotooTooltipController.shared.hideForFocus(for: owner)
+        }
     }
 
     // MARK: - 拖放接收（拖拽文件到目录/废纸篓/云端账号，或拖拽文件夹添加到个人收藏）
@@ -1992,11 +2028,32 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(emptyItem)
 
         case .location, .cloud, .recent:
+            if node.kind == .location {
+                let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+                openItem.target = self
+                openItem.representedObject = node
+                menu.addItem(openItem)
+
+                let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+                openTabItem.target = self
+                openTabItem.representedObject = node
+                menu.addItem(openTabItem)
+
+                menu.addItem(.separator())
+            }
             if let path = node.path {
                 let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
+            }
+            if node.kind == .location, let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(.separator())
+                menu.addItem(toggleItem)
+                menu.addItem(makeShowHiddenItemsMenuItem())
+                if let restoreAll = makeUnhideAllMenuItem() {
+                    menu.addItem(restoreAll)
+                }
             }
             if node.kind == .cloud {
                 menu.addItem(.separator())
@@ -2511,6 +2568,8 @@ public final class SidebarCellView: NSTableCellView {
     internal var subtitleFrameForTesting: NSRect { subLabel.frame }
     internal var subtitleAlignmentForTesting: NSTextAlignment { subLabel.alignment }
     internal var usesStackedSubtitleLayoutForTesting: Bool { usesStackedSubtitleLayout }
+    internal var actionButtonFrameForTesting: NSRect { actionBtn.frame }
+    internal var ejectButtonFrameForTesting: NSRect { ejectBtn.frame }
 
     private let iconView = SidebarNonInteractiveImageView()
     private let titleLabel = SidebarNonInteractiveTextField(labelWithString: "")
@@ -2650,18 +2709,39 @@ public final class SidebarCellView: NSTableCellView {
             return
         }
         let tip = compactTooltipText(for: node)
-        let side = min(36, max(26, bounds.width - 14))
-        let anchorRect: NSRect
-        if node.kind == .section {
-            anchorRect = NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: 25)
-        } else {
-            anchorRect = NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: max(20, bounds.height - 3))
+        GotooTooltipController.shared.schedule(
+            text: tip,
+            for: self,
+            anchorRect: compactTooltipAnchorRect(for: node),
+            preferredSide: .trailing
+        )
+    }
+
+    public func showCompactFocusTooltipIfNeeded() {
+        guard isCompactRail, let node = currentNode else { return }
+        if node.kind == .section && isSectionExpanded {
+            return
         }
-        GotooTooltipController.shared.schedule(text: tip, for: self, anchorRect: anchorRect, preferredSide: .trailing)
+        let tip = compactTooltipText(for: node)
+        GotooTooltipController.shared.showForFocus(
+            text: tip,
+            for: self,
+            anchorRect: compactTooltipAnchorRect(for: node),
+            preferredSide: .trailing
+        )
+    }
+
+    private func compactTooltipAnchorRect(for node: SidebarNode) -> NSRect {
+        let side = min(36, max(26, bounds.width - 14))
+        if node.kind == .section {
+            return NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: 25)
+        } else {
+            return NSRect(x: floor((bounds.width - side) / 2), y: 1.5, width: side, height: max(20, bounds.height - 3))
+        }
     }
 
     public override func mouseExited(with event: NSEvent) {
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
         super.mouseExited(with: event)
     }
 
@@ -2684,6 +2764,9 @@ public final class SidebarCellView: NSTableCellView {
     private func compactTooltipText(for node: SidebarNode) -> String {
         if node.kind == .section {
             return "\(node.title) · \(node.children.count) 项"
+        }
+        if node.kind == .tag {
+            return FileService.finderTagAccessibilityLabel(for: node.title)
         }
         if let sub = node.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
             return "\(node.title) · \(sub)"
@@ -2711,7 +2794,7 @@ public final class SidebarCellView: NSTableCellView {
                 }
                 return
             }
-            let iconSz: CGFloat = currentNode?.kind == .tag ? 10 : 16
+            let iconSz: CGFloat = currentNode?.kind == .tag ? 12 : 16
             iconView.frame = NSRect(x: floor((w - iconSz) / 2), y: floor((h - iconSz) / 2), width: iconSz, height: iconSz)
             return
         }
@@ -2719,7 +2802,7 @@ public final class SidebarCellView: NSTableCellView {
         if isSec {
             let labelY: CGFloat = isFirstSection ? 4 : 5
             let titleY = labelY - 1
-            let titleH: CGFloat = 16
+            let titleH: CGFloat = max(16, ceil(16 * DesignTokens.activeTextScale))
             let titleMidY = titleY + titleH / 2
             let hasDisclosure = !disclosureView.isHidden
             let hasAction = !actionBtn.isHidden
@@ -2728,9 +2811,10 @@ public final class SidebarCellView: NSTableCellView {
                 disclosureView.frame = NSRect(x: w - rail - 11, y: discY, width: 11, height: 11)
             }
             if hasAction {
-                let ax = hasDisclosure ? (disclosureView.frame.minX - 6 - 20) : (w - rail - 17)
-                let actY = round((titleMidY - 10) * 2) / 2
-                actionBtn.frame = NSRect(x: ax, y: actY, width: 20, height: 20)
+                let target = DesignTokens.minPointerTarget
+                let ax = hasDisclosure ? (disclosureView.frame.minX - 4 - target) : (w - rail - target)
+                let actY = max(0, min(max(0, h - target), round((titleMidY - target / 2) * 2) / 2))
+                actionBtn.frame = NSRect(x: ax, y: actY, width: target, height: target)
             }
             let trailingLimit: CGFloat
             if hasAction {
@@ -2744,16 +2828,19 @@ public final class SidebarCellView: NSTableCellView {
             return
         }
 
-        let iconSz: CGFloat = currentNode?.kind == .tag ? 10 : 15
+        let iconSz: CGFloat = currentNode?.kind == .tag ? 11 : 15
         iconView.frame = NSRect(x: rail + (15 - iconSz) / 2, y: round(((h - iconSz) / 2) * 2) / 2, width: iconSz, height: iconSz)
         let textX: CGFloat = rail + 15 + 8
 
-        let ejectW: CGFloat = ejectBtn.isHidden ? 0 : 18
+        let ejectTarget = DesignTokens.minPointerTarget
+        let ejectW: CGFloat = ejectBtn.isHidden ? 0 : ejectTarget
         let rightEdge = w - rail
         let ejectX = rightEdge - ejectW
         if !ejectBtn.isHidden {
-            let ejectY = usesUsageBarLayout ? (h - 19) : (h - 16) / 2
-            ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: 16, height: 16)
+            let ejectY = usesUsageBarLayout
+                ? max(0, min(max(0, h - ejectTarget), round((h - 19 + 7.5 - ejectTarget / 2) * 2) / 2))
+                : round(((h - ejectTarget) / 2) * 2) / 2
+            ejectBtn.frame = NSRect(x: ejectX, y: ejectY, width: ejectTarget, height: ejectTarget)
         }
 
         let subAvailableRight = ejectBtn.isHidden ? rightEdge : (ejectX - 4)
@@ -2762,12 +2849,15 @@ public final class SidebarCellView: NSTableCellView {
         let subW: CGFloat = subLabel.isHidden ? 0 : min(min(110, max(40, rawSubW)), maxSubForTitle)
 
         if usesUsageBarLayout {
-            let topY = max(14, h - 19)
+            let s = DesignTokens.activeTextScale
+            let titleH = max(15, ceil(15 * s))
+            let subH = max(13, ceil(13 * s))
+            let topY = max(14, h - titleH - 4)
             let titleW = max(36, subAvailableRight - textX - (subW > 0 ? subW + 6 : 0))
-            titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: 15)
+            titleLabel.frame = NSRect(x: textX, y: topY, width: titleW, height: titleH)
             if !subLabel.isHidden {
                 subLabel.frame = subW > 0
-                    ? NSRect(x: subAvailableRight - subW, y: topY + 1, width: subW, height: 13)
+                    ? NSRect(x: subAvailableRight - subW, y: topY + max(1, floor((titleH - subH) / 2)), width: subW, height: subH)
                     : .zero
             }
             let trackW = max(24, rightEdge - textX)
@@ -2775,9 +2865,10 @@ public final class SidebarCellView: NSTableCellView {
             let frac = min(1.0, max(0.04, currentNode?.usageFraction ?? 0))
             usageFillView.frame = NSRect(x: 0, y: 0, width: max(3, trackW * CGFloat(frac)), height: 3)
         } else if usesStackedSubtitleLayout && !subLabel.isHidden {
+            let s = DesignTokens.activeTextScale
             let fullTextW = max(36, subAvailableRight - textX)
-            let titleH: CGFloat = 16
-            let subH: CGFloat = 13
+            let titleH: CGFloat = max(16, ceil(16 * s))
+            let subH: CGFloat = max(13, ceil(13 * s))
             let lineGap: CGFloat = 1
             let blockH = titleH + lineGap + subH
             let blockBottom = round(((h - blockH) / 2) * 2) / 2
@@ -2841,12 +2932,17 @@ public final class SidebarCellView: NSTableCellView {
                 }
             } else {
                 iconView.isHidden = false
-                if let img = NSImage(systemSymbolName: node.iconName, accessibilityDescription: node.title) {
-                    let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 9.5 : 14, weight: .medium)
+                let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
+                let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+                if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
+                    let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 11 : 14, weight: .medium)
                     let configured = img.withSymbolConfiguration(cfg) ?? img
                     configured.isTemplate = true
                     iconView.image = configured
                 }
+                iconView.setAccessibilityElement(true)
+                iconView.setAccessibilityLabel(a11yLabel)
+                setAccessibilityLabel(a11yLabel)
                 let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
                 if let locationColor {
                     iconView.contentTintColor = locationColor
@@ -2934,12 +3030,16 @@ public final class SidebarCellView: NSTableCellView {
             iconView.isHidden = false
             actionBtn.isHidden = true
             disclosureView.isHidden = true
-            if let img = NSImage(systemSymbolName: node.iconName, accessibilityDescription: node.title) {
-                let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 9 : 13, weight: .medium)
+            let resolvedIconName = (node.kind == .tag) ? FileService.finderTagSymbolName(for: node.title) : node.iconName
+            let a11yLabel = (node.kind == .tag) ? FileService.finderTagAccessibilityLabel(for: node.title) : node.title
+            if let img = NSImage(systemSymbolName: resolvedIconName, accessibilityDescription: a11yLabel) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: node.kind == .tag ? 10 : 13, weight: .medium)
                 let configured = img.withSymbolConfiguration(cfg) ?? img
                 configured.isTemplate = true
                 iconView.image = configured
             }
+            iconView.setAccessibilityLabel(a11yLabel)
+            setAccessibilityLabel(a11yLabel)
 
             let locationColor = node.locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
             if let locationColor {

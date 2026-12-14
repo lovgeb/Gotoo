@@ -331,9 +331,9 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .terminal,
             sectionTitle: "终端集成与自定义",
-            itemTitle: "终端呈现方式、Shell、跟随目录与字体大小",
-            subtitle: "选择内置右栏终端、外部终端应用或自定义启动命令",
-            keywords: ["terminal", "shell", "zsh", "bash", "iterm", "ghostty", "终端", "字号"]
+            itemTitle: "终端呈现方式、Shell、跟随目录、字体大小与光标闪烁",
+            subtitle: "选择内置右栏终端、外部终端应用或自定义启动命令，控制光标闪烁与字体",
+            keywords: ["terminal", "shell", "zsh", "bash", "iterm", "ghostty", "cursor", "blink", "终端", "字号", "光标", "闪烁"]
         ),
         PreferenceSearchEntry(
             pageID: .terminal,
@@ -499,7 +499,7 @@ public enum PreferenceSearchIndex {
 // MARK: - 顶部「服务中枢」状态卡
 
 @MainActor
-public final class PrefsServiceStatusCard: NSView {
+public final class PrefsServiceStatusCard: GotooFocusableView {
     public var onClick: (() -> Void)?
     public var isSelected: Bool = false { didSet { refreshColors() } }
     public var isServiceHealthy: Bool = true { didSet { refreshColors() } }
@@ -507,6 +507,9 @@ public final class PrefsServiceStatusCard: NSView {
         didSet {
             statusLabel.stringValue = statusSummaryText
             toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与插件运行总览"
+            if statusSummaryText != oldValue {
+                NSAccessibility.post(element: self, notification: .valueChanged)
+            }
         }
     }
 
@@ -542,7 +545,14 @@ public final class PrefsServiceStatusCard: NSView {
         refreshColors()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var focusRingCornerRadius: CGFloat { 9 }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?()
+        return true
+    }
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -566,7 +576,21 @@ public final class PrefsServiceStatusCard: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         onClick?()
+    }
+
+    public override func accessibilityValue() -> Any? {
+        statusSummaryText
+    }
+
+    public override func isAccessibilitySelected() -> Bool {
+        isSelected
+    }
+
+    public override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
     }
 
     public override func layout() {
@@ -620,5 +644,6 @@ public final class PrefsServiceStatusCard: NSView {
             theme.rowHover.setFill()
             bgPath.fill()
         }
+        drawKeyboardFocusRingIfNeeded()
     }
 }

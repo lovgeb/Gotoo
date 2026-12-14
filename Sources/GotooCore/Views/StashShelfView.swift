@@ -76,7 +76,7 @@ public final class StashShelfView: NSView {
 
     public var stackSummaryTitleForTesting: String { stackSummaryView.summaryTitleForTesting }
     public var countdownBadgeViewForTesting: NSView { countdownBadge }
-    public var stackSummaryViewForTesting: NSView { stackSummaryView }
+    internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
     public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
     public var activeHoverTriggerForTesting: StashHoverTrigger? { hoverCoordinator.activeTrigger }
     public var activeHoverDirectionForTesting: StashHoverDirection? { hoverCoordinator.activeDirection }
@@ -1157,7 +1157,7 @@ private final class StashCountdownBadgeView: NSView {
 // MARK: - 缩略图堆叠 +「最新文件名 + 等」视图（支持悬停展开清单、整叠拖拽）
 
 @MainActor
-private final class StashStackSummaryView: NSView, NSDraggingSource {
+internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource {
 
     var onClick: ((NSView) -> Void)?
     var onDragStarted: (() -> Void)?
@@ -1166,6 +1166,7 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
         didSet {
             if isHoverMenuOpen != oldValue {
                 needsDisplay = true
+                NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
     }
@@ -1181,6 +1182,10 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
         return items.count > 1 ? "\(latest.entry.name) 等" : latest.entry.name
     }
 
+    override var isKeyboardFocusable: Bool { !items.isEmpty }
+    override var focusRingCornerRadius: CGFloat { 7 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 0.5, dy: 2.5) }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -1189,6 +1194,21 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 125 { // Down arrow opens stack popover
+            guard !items.isEmpty else { return }
+            onClick?(self)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard !items.isEmpty else { return false }
+        onClick?(self)
+        return true
+    }
 
     func setItems(_ newItems: [StashItem]) {
         items = newItems
@@ -1352,9 +1372,12 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
             borderPath.lineWidth = 1.2
             borderPath.stroke()
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         mouseDownPoint = convert(event.locationInWindow, from: nil)
         didStartDrag = false
     }
@@ -1388,5 +1411,22 @@ private final class StashStackSummaryView: NSView, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         context == .outsideApplication ? .copy : [.copy, .move]
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
+    override func accessibilityLabel() -> String? {
+        guard !items.isEmpty else { return "暂存架" }
+        return "\(summaryTitleForTesting)，共 \(items.count) 项"
+    }
+    override func accessibilityValue() -> Any? {
+        isHoverMenuOpen ? "已展开" : "已收起"
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard !items.isEmpty else { return false }
+        onClick?(self)
+        return true
     }
 }

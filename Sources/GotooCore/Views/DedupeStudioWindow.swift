@@ -281,7 +281,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         NSLayoutConstraint.activate([
             dirPillBtn.leadingAnchor.constraint(equalTo: accessoryBar.leadingAnchor),
             dirPillBtn.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
-            dirPillBtn.heightAnchor.constraint(equalToConstant: 22),
+            dirPillBtn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
             maxDirW,
 
             thresholdLabel.leadingAnchor.constraint(equalTo: dirPillBtn.trailingAnchor, constant: 6),
@@ -295,7 +295,7 @@ public final class DedupeStudioWindowController: NSWindowController {
 
             recursiveToggleBtn.leadingAnchor.constraint(equalTo: thresholdSlider.trailingAnchor, constant: 6),
             recursiveToggleBtn.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
-            recursiveToggleBtn.heightAnchor.constraint(equalToConstant: 22),
+            recursiveToggleBtn.heightAnchor.constraint(equalToConstant: DesignTokens.minPointerTarget),
 
             rightStack.trailingAnchor.constraint(equalTo: accessoryBar.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: accessoryBar.centerYAnchor),
@@ -410,6 +410,12 @@ public final class DedupeStudioWindowController: NSWindowController {
             cancelBtn.centerYAnchor.constraint(equalTo: sendToDiffBtn.centerYAnchor),
             cancelBtn.trailingAnchor.constraint(equalTo: sendToDiffBtn.leadingAnchor, constant: -8),
         ])
+        rebuildKeyViewLoop()
+    }
+
+    public func rebuildKeyViewLoop() {
+        guard !isEmbedded, let window else { return }
+        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [rootView])
     }
 
     public func setPendingDirectoryHint(_ directory: URL?) {
@@ -736,7 +742,8 @@ private final class DedupeItemCell: NSTableCellView {
         let w = bounds.width
         let h = bounds.height
         let thumbSz = max(30, min(40, h - 10))
-        check.frame = NSRect(x: 12, y: floor((h - 16) / 2), width: 18, height: 16)
+        let checkSize = DesignTokens.minPointerTarget
+        check.frame = NSRect(x: 9, y: floor((h - checkSize) / 2), width: checkSize, height: checkSize)
         thumbView.frame = NSRect(x: 38, y: floor((h - thumbSz) / 2), width: thumbSz, height: thumbSz)
         let badgeW = max(84, badge.intrinsicContentSize.width)
         badge.frame = NSRect(x: w - 12 - badgeW, y: floor((h - 18) / 2), width: badgeW, height: 18)

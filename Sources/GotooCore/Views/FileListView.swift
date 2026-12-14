@@ -48,7 +48,10 @@ public final class FileListView: NSView {
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: tier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: tier)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         table.reloadData()
         syncColumnsAndLayout()
         updateBottomFadeVisibility()
@@ -329,7 +332,10 @@ public final class FileListView: NSView {
         layer?.backgroundColor = theme.canvasBackground.cgColor
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
-        table.rowHeight = AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
+        if table.numberOfRows > 0 {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+        }
         syncColumnsAndLayout()
         table.reloadData()
         updateHeaderTitles()
@@ -774,8 +780,12 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .groupHeader = displayRows[safe: row] { return typographyTier == .standard ? 26 : 24 }
-        return AppState.shared.settings.density.effectiveListRowHeight(for: typographyTier)
+        if case .groupHeader = displayRows[safe: row] {
+            let base: CGFloat = typographyTier == .standard ? 26 : 24
+            let s = DesignTokens.activeTextScale
+            return s <= 1.0 ? base : ceil(base * s)
+        }
+        return AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
     }
 
     public func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -1178,10 +1188,10 @@ public final class FileListRowView: NSTableRowView {
 }
 
 @MainActor
-private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
+final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
     private let iconView = NSImageView()
     private let symlinkBadge = NSImageView()
-    private let nameField = NSTextField(frame: .zero)
+    let nameField = NSTextField(frame: .zero)
     private let cloudBadgeView = NSImageView()
     private let transferSpinner = NSProgressIndicator(frame: .zero)
     private let transferLabel = NSTextField(labelWithString: "")
@@ -1351,6 +1361,8 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = false
         nameField.isSelectable = false
         nameField.drawsBackground = false
+        nameField.layer?.borderWidth = 0
+        nameField.layer?.borderColor = nil
         nameField.font = DesignTokens.fontBody(density.effectiveListFontSize(for: typographyTier))
         nameField.stringValue = entry.displayName(showExtension: showExtension)
         nameField.textColor = resolvedNameColor(selected: selected, entry: entry, theme: theme)
@@ -1361,20 +1373,35 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         var visibleCount = 0
         for tagName in entry.tagNames.prefix(3) {
             let color = FileService.finderTagColor(for: tagName)
-            if FileService.isStandardColorOnlyTag(tagName) {
-                let dot = BackgroundView(frame: NSRect(x: 0, y: 0, width: 7, height: 7))
-                dot.backgroundColor = color
-                dot.cornerRadius = 3.5
-                dot.translatesAutoresizingMaskIntoConstraints = false
+            let a11yLabel = FileService.finderTagAccessibilityLabel(for: tagName)
+            if FileService.isStandardColorOnlyTag(tagName) && !theme.differentiateWithoutColor {
+                let symbolName = FileService.finderTagSymbolName(for: tagName)
+                let iconView = NSImageView(frame: NSRect(x: 0, y: 0, width: 9, height: 9))
+                if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: a11yLabel) {
+                    let cfg = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .medium)
+                    let configured = img.withSymbolConfiguration(cfg) ?? img
+                    configured.isTemplate = true
+                    iconView.image = configured
+                }
+                iconView.imageScaling = .scaleProportionallyDown
+                iconView.contentTintColor = color
+                iconView.toolTip = tagName
+                iconView.setAccessibilityElement(true)
+                iconView.setAccessibilityLabel(a11yLabel)
+                iconView.identifier = NSUserInterfaceItemIdentifier("tag-symbol-\(symbolName)")
+                iconView.translatesAutoresizingMaskIntoConstraints = false
                 NSLayoutConstraint.activate([
-                    dot.widthAnchor.constraint(equalToConstant: 7),
-                    dot.heightAnchor.constraint(equalToConstant: 7),
+                    iconView.widthAnchor.constraint(equalToConstant: 9),
+                    iconView.heightAnchor.constraint(equalToConstant: 9),
                 ])
-                tagStack.addArrangedSubview(dot)
-                totalTagWidth += 7
+                tagStack.addArrangedSubview(iconView)
+                totalTagWidth += 9
             } else {
                 let badge = GotooStatusBadge(frame: .zero)
                 badge.configure(text: tagName, tint: color)
+                badge.toolTip = tagName
+                badge.setAccessibilityElement(true)
+                badge.setAccessibilityLabel(a11yLabel)
                 badge.translatesAutoresizingMaskIntoConstraints = false
                 let textW = (tagName as NSString).size(withAttributes: [.font: DesignTokens.fontMicro(10)]).width
                 let badgeW = min(68, max(28, ceil(textW) + 10))
@@ -1436,7 +1463,12 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = true
         nameField.isSelectable = true
         nameField.drawsBackground = true
-        nameField.backgroundColor = AppState.shared.resolvedTheme.surfaceRaised
+        let theme = AppState.shared.resolvedTheme
+        nameField.backgroundColor = theme.surfaceRaised
+        nameField.wantsLayer = true
+        nameField.layer?.cornerRadius = 4
+        nameField.layer?.borderWidth = 1.5
+        nameField.layer?.borderColor = theme.accent.cgColor
         window?.makeFirstResponder(nameField)
         if let editor = nameField.currentEditor() {
             let ext = (entry.name as NSString).pathExtension
@@ -1472,6 +1504,8 @@ private final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         nameField.isEditable = false
         nameField.isSelectable = false
         nameField.drawsBackground = false
+        nameField.layer?.borderWidth = 0
+        nameField.layer?.borderColor = nil
         let handler = renameCommit
         renameCommit = nil
         var v: NSView? = superview

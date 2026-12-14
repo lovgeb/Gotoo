@@ -1,0 +1,351 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooCore
+@testable import GotooAI
+
+@Suite("WCAG 2.2 SC 2.5.8 Pointer Target Size Tests", .serialized)
+@MainActor
+struct AccessibilityTargetSizeTests {
+
+    private func findViews<T: NSView>(in root: NSView?) -> [T] {
+        guard let root else { return [] }
+        var result: [T] = []
+        if let match = root as? T {
+            result.append(match)
+        }
+        for sub in root.subviews {
+            let subMatches: [T] = findViews(in: sub)
+            result.append(contentsOf: subMatches)
+        }
+        return result
+    }
+
+    @Test("DesignTokens minPointerTarget, row heights, and chrome heights")
+    func designTokensAndChromeHeights() {
+        #expect(DesignTokens.minPointerTarget == 24)
+        #expect(DensityMode.compact.listRowHeight == 24)
+
+        // Chrome bar heights must remain unchanged
+        #expect(DesignTokens.titleToolbarHeight == 40)
+        #expect(DesignTokens.tabBarHeight == 32)
+        #expect(DesignTokens.paneHeaderHeight == 30)
+        #expect(DesignTokens.statusBarHeight == 26)
+
+        // Effective row heights across all density modes and typography tiers meet >= 24pt
+        for density in DensityMode.allCases {
+            for tier in TypographyTier.allCases {
+                #expect(density.effectiveListRowHeight(for: tier) >= DesignTokens.minPointerTarget)
+                #expect(density.effectiveSidebarRowHeight(for: tier) >= DesignTokens.minPointerTarget)
+            }
+        }
+    }
+
+    @Test("Shared Reuse.swift interactive controls meet 24x24pt intrinsic minimum")
+    func sharedControlIntrinsicSizes() {
+        _ = NSApplication.shared
+
+        let untitledCheck = GotooCheckBox(title: "", isChecked: false)
+        #expect(untitledCheck.intrinsicContentSize.width >= 24)
+        #expect(untitledCheck.intrinsicContentSize.height >= 24)
+
+        let titledCheck = GotooCheckBox(title: "递归扫描", isChecked: true)
+        #expect(titledCheck.intrinsicContentSize.width >= 24)
+        #expect(titledCheck.intrinsicContentSize.height >= 24)
+
+        let toggle = GotooToggleSwitch(isOn: true)
+        #expect(toggle.intrinsicContentSize.width >= 34)
+        #expect(toggle.intrinsicContentSize.height >= 24)
+
+        for size in [NSControl.ControlSize.regular, .small, .mini] {
+            let pill = GotooPillButton(title: "确定", style: .neutral)
+            pill.controlSize = size
+            #expect(pill.intrinsicContentSize.width >= 24)
+            #expect(pill.intrinsicContentSize.height >= 24)
+        }
+
+        let iconPill = GotooPillButton(title: "", symbol: "xmark", style: .neutral, compactIconOnly: true)
+        iconPill.controlSize = .mini
+        iconPill.horizontalPadding = 4
+        #expect(iconPill.intrinsicContentSize.width >= 24)
+        #expect(iconPill.intrinsicContentSize.height >= 24)
+
+        let iconHoverBtn = GotooHoverButton(title: "", target: nil, action: nil)
+        iconHoverBtn.isBordered = false
+        iconHoverBtn.image = NSImage(size: NSSize(width: 13, height: 13))
+        #expect(iconHoverBtn.intrinsicContentSize.width >= 24)
+        #expect(iconHoverBtn.intrinsicContentSize.height >= 24)
+    }
+
+    @Test("TabBarView tabs, close hit rects, and plus button meet 24x24pt inside 32pt bar")
+    func tabBarTargets() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let tab1 = WindowTab(customTitle: "主目录", isPinned: false, layout: .single, panes: [PaneState(currentURL: home)])
+        let tab2 = WindowTab(customTitle: "工作区", isPinned: false, layout: .vertical, panes: [PaneState(currentURL: home), PaneState(currentURL: home)])
+
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: DesignTokens.tabBarHeight))
+        tabBar.setTabs([tab1, tab2], activeID: tab1.id)
+        tabBar.layoutSubtreeIfNeeded()
+
+        let rects = tabBar.tabRectsForTesting
+        #expect(rects.count == 2)
+        for (idx, rect) in rects.enumerated() {
+            #expect(rect.height >= 24)
+            #expect(rect.width >= 48)
+            let closeHit = try #require(tabBar.closeHitRectForTesting(at: idx))
+            #expect(closeHit.width >= 24)
+            #expect(closeHit.height >= 24)
+        }
+        #expect(rects[0].maxX <= rects[1].minX)
+
+        let plusRect = tabBar.plusRectForTesting
+        #expect(plusRect.width >= 24)
+        #expect(plusRect.height >= 24)
+        #expect(rects[1].maxX <= plusRect.minX)
+    }
+
+    @Test("PaneHeaderBar action buttons meet 24x24pt with 2pt gaps inside 30pt header")
+    func paneHeaderBarTargets() {
+        _ = NSApplication.shared
+        let bar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 320, height: DesignTokens.paneHeaderHeight))
+        bar.configure(
+            url: FileManager.default.homeDirectoryForCurrentUser,
+            canBack: true,
+            canForward: true,
+            isActive: true,
+            isMultiPane: true,
+            isMaximized: false,
+            syncOn: false,
+            hasSelection: true
+        )
+        bar.layoutSubtreeIfNeeded()
+
+        let copyF = bar.copyOtherButtonFrameForTesting
+        let moveF = bar.moveOtherButtonFrameForTesting
+        let maxF = bar.maxButtonFrameForTesting
+
+        for frame in [copyF, moveF, maxF] {
+            #expect(frame.width >= 24)
+            #expect(frame.height >= 24)
+        }
+        #expect(moveF.minX - copyF.maxX >= 2)
+        #expect(maxF.minX - moveF.maxX >= 2)
+    }
+
+    @Test("PathBarView segments and sibling chevron hit zones meet 24x24pt without overlap")
+    func pathBarTargets() {
+        _ = NSApplication.shared
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        pathBar.setURL(URL(fileURLWithPath: "/Users/test/Projects/Gotoo"))
+        pathBar.layoutSubtreeIfNeeded()
+
+        let segFrames = pathBar.visibleSegmentFramesForTesting
+        #expect(!segFrames.isEmpty)
+        for frame in segFrames {
+            #expect(frame.width >= 24)
+            #expect(frame.height >= 24)
+        }
+        for i in 1..<segFrames.count {
+            #expect(segFrames[i - 1].maxX <= segFrames[i].minX)
+        }
+
+        let chevrons = pathBar.visibleChevronHitRectsForTesting
+        #expect(!chevrons.isEmpty)
+        for item in chevrons {
+            #expect(item.chevronRect.width >= 24)
+            #expect(item.chevronRect.height >= 24)
+            #expect(item.clickRect.width >= 24)
+            #expect(item.clickRect.height >= 24)
+            #expect(!item.clickRect.intersects(item.chevronRect))
+        }
+    }
+
+    @Test("SidebarView filter controls and SidebarCellView action/eject buttons meet 24x24pt")
+    func sidebarTargets() {
+        _ = NSApplication.shared
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarMinWidth, height: 480))
+        sidebar.layoutSubtreeIfNeeded()
+
+        let triggerFrame = sidebar.filterTriggerButtonForTesting.frame
+        #expect(triggerFrame.width >= 24)
+        #expect(triggerFrame.height >= 24)
+
+        sidebar.openFilterFromTriggerForTesting()
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(sidebar.filterContainerForTesting.frame.height >= 24)
+        let clearFrame = sidebar.filterClearButtonForTesting.frame
+        #expect(clearFrame.width >= 24)
+        #expect(clearFrame.height >= 24)
+
+        let sectionCell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarMinWidth, height: 34))
+        let sectionNode = SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: [])
+        sectionCell.configure(node: sectionNode, selected: false, isFirstSection: false, isExpanded: true)
+        sectionCell.layoutSubtreeIfNeeded()
+        #expect(sectionCell.actionButtonFrameForTesting.width >= 24)
+        #expect(sectionCell.actionButtonFrameForTesting.height >= 24)
+
+        let volCell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarMinWidth, height: 24))
+        let volNode = SidebarNode(
+            id: "vol-ext",
+            kind: .volume,
+            title: "External",
+            iconName: "externaldrive",
+            path: "/Volumes/External",
+            isEjectable: true
+        )
+        volCell.configure(node: volNode, selected: false)
+        volCell.layoutSubtreeIfNeeded()
+        #expect(volCell.ejectButtonFrameForTesting.width >= 24)
+        #expect(volCell.ejectButtonFrameForTesting.height >= 24)
+    }
+
+    @Test("ToolbarView search controls and navigation buttons meet 24x24pt without overlap")
+    func toolbarTargets() {
+        _ = NSApplication.shared
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 980, height: DesignTokens.titleToolbarHeight))
+        var pane = PaneState(currentURL: FileManager.default.homeDirectoryForCurrentUser)
+        pane.searchQuery = "report"
+        toolbar.sync(pane: pane, tab: nil, sidebarVisible: true, previewVisible: false, stashVisible: false, stashCount: 0)
+        toolbar.layoutSubtreeIfNeeded()
+
+        for navFrame in toolbar.navButtonFramesForTesting {
+            #expect(navFrame.width >= 24)
+            #expect(navFrame.height >= 24)
+        }
+
+        let clearF = toolbar.searchClearButtonFrameForTesting
+        let scopeF = toolbar.searchScopeButtonFrameForTesting
+        let fieldF = toolbar.searchFieldFrameForTesting
+
+        #expect(clearF.width >= 24)
+        #expect(clearF.height >= 24)
+        #expect(scopeF.width >= 34)
+        #expect(scopeF.height >= 24)
+        #expect(clearF.maxX <= scopeF.minX)
+        #expect(fieldF.maxX <= clearF.minX)
+    }
+
+    @Test("PreviewPanelView Finder tag dots meet 24x24pt and fit within previewMinWidth (220pt)")
+    func previewPanelTagDotTargets() {
+        _ = NSApplication.shared
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: DesignTokens.previewMinWidth, height: 520))
+        preview.disableLiveQuickLookView = true
+        let sampleEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/sample.txt"),
+            name: "sample.txt",
+            isDirectory: false,
+            fileSize: 128,
+            modificationDate: Date(),
+            creationDate: Date(),
+            localizedKind: "文本文档"
+        )
+        preview.setEntries([sampleEntry])
+        preview.layoutSubtreeIfNeeded()
+
+        let dotFrames = preview.tagDotFramesForTesting
+        #expect(dotFrames.count == FileService.standardTagPalette.count)
+        for frame in dotFrames {
+            #expect(frame.width >= 24)
+            #expect(frame.height >= 24)
+        }
+        for i in 1..<dotFrames.count {
+            #expect(dotFrames[i - 1].maxX <= dotFrames[i].minX + 0.5)
+        }
+        #expect(preview.tagBarFittingMaxX <= preview.cardContainerWidth - 8)
+    }
+
+    @Test("TerminalSessionTabBarView chips, close hit rects, and add button meet 24x24pt")
+    func terminalSessionTabBarTargets() {
+        _ = NSApplication.shared
+        let bar = TerminalSessionTabBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        let s1 = TerminalSessionTabItem(id: UUID(), title: "zsh", symbolName: "terminal", isRunning: true, isRemote: false)
+        let s2 = TerminalSessionTabItem(id: UUID(), title: "ssh prod", symbolName: "network", isRunning: true, isRemote: true)
+        bar.updateSessions([s1, s2], activeID: s1.id)
+        bar.layoutSubtreeIfNeeded()
+
+        #expect(bar.addButtonFrameForTesting.width >= 24)
+        #expect(bar.addButtonFrameForTesting.height >= 24)
+        for chipFrame in bar.chipFramesForTesting {
+            #expect(chipFrame.height >= 24)
+        }
+        for closeHit in bar.chipCloseHitRectsForTesting {
+            #expect(closeHit.width >= 24)
+            #expect(closeHit.height >= 24)
+        }
+    }
+
+    @Test("DedupeItemCell and GhostDiffRowCell checkboxes meet 24x24pt")
+    func toolWindowCheckboxTargets() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-a11y-target-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("sample.txt")
+        try Data("hello".utf8).write(to: fileURL)
+
+        let itemA = DuplicateGroup.Item(url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 1.0, isRecommendedKeeper: true, selectedForTrash: false)
+        let itemB = DuplicateGroup.Item(url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 0.98, isRecommendedKeeper: false, selectedForTrash: true)
+        let group = DuplicateGroup(kind: .exactByte, title: "重复文件", items: [itemA, itemB])
+        let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [group])
+        dedupeWC.window?.contentView?.layoutSubtreeIfNeeded()
+        let dedupeTables: [NSTableView] = findViews(in: dedupeWC.window?.contentView)
+        let dedupeTbl = try #require(dedupeTables.first)
+        let dedupeRow = try #require(dedupeTbl.view(atColumn: 0, row: 1, makeIfNecessary: true))
+        dedupeRow.layoutSubtreeIfNeeded()
+        let dedupeChecks: [GotooCheckBox] = findViews(in: dedupeRow)
+        let dedupeCheck = try #require(dedupeChecks.first)
+        #expect(dedupeCheck.frame.width >= 24)
+        #expect(dedupeCheck.frame.height >= 24)
+
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: fileURL,
+            destinationURL: dir.appendingPathComponent("Moved/sample.txt"),
+            rationale: "整理文件",
+            confidence: 0.95
+        )
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理计划",
+            summary: "移动 1 个文件",
+            providerName: "Test",
+            operations: [op]
+        )
+        let diffWC = GhostDiffWindowController(plan: plan)
+        diffWC.window?.contentView?.layoutSubtreeIfNeeded()
+        let diffTables: [NSTableView] = findViews(in: diffWC.window?.contentView)
+        let diffTbl = try #require(diffTables.first)
+        let diffRow = try #require(diffTbl.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        diffRow.layoutSubtreeIfNeeded()
+        let diffChecks: [GotooCheckBox] = findViews(in: diffRow)
+        let diffCheck = try #require(diffChecks.first)
+        #expect(diffCheck.frame.width >= 24)
+        #expect(diffCheck.frame.height >= 24)
+    }
+
+    @Test("FileListView and FileColumnsView enforce >= 24pt row height in compact density and typography tiers")
+    func compactFileRowTargets() throws {
+        _ = NSApplication.shared
+        let prevDensity = AppState.shared.settings.density
+        AppState.shared.updateSettings { $0.density = .compact }
+        defer { AppState.shared.updateSettings { $0.density = prevDensity } }
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        listView.setTypographyTier(.compact)
+        listView.layoutSubtreeIfNeeded()
+        let listTables: [NSTableView] = findViews(in: listView)
+        let listTable = try #require(listTables.first)
+        #expect(listTable.rowHeight >= DesignTokens.minPointerTarget)
+
+        let columnsView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 420, height: 320))
+        columnsView.setTypographyTier(.compact)
+        columnsView.layoutSubtreeIfNeeded()
+        let colTables: [NSTableView] = findViews(in: columnsView)
+        for tbl in colTables {
+            #expect(tbl.rowHeight >= DesignTokens.minPointerTarget)
+        }
+    }
+}

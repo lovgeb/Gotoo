@@ -21,3 +21,14 @@ docs/ui-design-spec.md
 docs/qspace-features.md
 docs/qspace-design-tokens.md
 scripts/nibscan.py
+
+# Secrets, keys & signing certificates
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.cer
+*.crt
+*.secret

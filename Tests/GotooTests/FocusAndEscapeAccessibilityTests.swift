@@ -15,6 +15,7 @@ struct FocusAndEscapeAccessibilityTests {
             defer: false
         )
         win.contentView = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        win.orderFront(nil)
         return win
     }
 
@@ -128,6 +129,7 @@ struct FocusAndEscapeAccessibilityTests {
         }
 
         let win = makeHostWindow()
+        defer { win.orderOut(nil) }
         let anchor = WorkspaceSwitcherButton(frame: NSRect(x: 90, y: 660, width: 120, height: 26))
         let priorField = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
         win.contentView?.addSubview(anchor)
@@ -191,6 +193,7 @@ struct FocusAndEscapeAccessibilityTests {
     @Test("CommandPaletteView cancels via cancelOperation from result table and restores prior host firstResponder")
     func commandPaletteCancelFromTableRestoresFocus() {
         let win = makeHostWindow()
+        defer { win.orderOut(nil) }
         let priorField = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
         win.contentView?.addSubview(priorField)
         win.makeFirstResponder(priorField)

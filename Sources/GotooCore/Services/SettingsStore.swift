@@ -175,15 +175,19 @@ public struct UserSettings: Codable, Sendable {
     public var themePreset: ThemePreset = .nordic
     public var appearanceMode: AppearanceMode = .system
     public var density: DensityMode = .comfortable
+    public var textScale: Double = 1.0
     public var motionSpeed: MotionSpeed = .snappy
     public var uiFontFamily: String = ""
     public var terminalFontFamily: String = ""
 
+    public static let currentSortDefaultsVersion: Int = 2
+
     public var showHiddenFiles: Bool = false
-    public var defaultSortKey: SortKey = .name
-    public var defaultSortAscending: Bool = true
-    public var defaultGroupBy: GroupByKey = .none
-    public var folderPlacement: FolderPlacement = .top
+    public var defaultSortKey: SortKey = .dateAdded
+    public var defaultSortAscending: Bool = false
+    public var defaultGroupBy: GroupByKey = .date
+    public var folderPlacement: FolderPlacement = .mixed
+    public var sortDefaultsVersion: Int = UserSettings.currentSortDefaultsVersion
     public var rememberFolderSort: Bool = true
     public var folderSortPreferences: [String: FolderSortPreference] = [:]
     public var showFileExtensions: Bool = true
@@ -208,6 +212,7 @@ public struct UserSettings: Codable, Sendable {
     public var embeddedTerminalAutocompleteEnabled: Bool = true
     public var embeddedTerminalShowSuggestionPopup: Bool = true
     public var embeddedTerminalImportShellHistory: Bool = true
+    public var embeddedTerminalCursorBlink: Bool = true
     public var showTailscaleInSidebar: Bool = true
     public var showSSHConfigHosts: Bool = true
     public var sshDefaultUsername: String = ""
@@ -267,17 +272,18 @@ public struct UserSettings: Codable, Sendable {
     public var stashAutoExpireMinutes: Int = 30
     public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
     public var hoverBarMenusEnabled: Bool = true
+    public var enableBackgroundAccessibilityAnnouncements: Bool = true
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()
 
     private enum CodingKeys: String, CodingKey {
-        case themePreset, appearanceMode, density, motionSpeed, uiFontFamily, terminalFontFamily
+        case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
-        case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, rememberFolderSort, folderSortPreferences
+        case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, sortDefaultsVersion, rememberFolderSort, folderSortPreferences
         case showFileExtensions, confirmDelete, sameVolumeMove
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
-        case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory
+        case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
         case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags, tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight, bottomAIPanelMode
@@ -291,12 +297,17 @@ public struct UserSettings: Codable, Sendable {
         case autoInstallAppPackages, autoEjectAfterAppInstall
         case autoStashNewItems, autoStashDirectories
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
-        case hoverBarMenusEnabled
+        case hoverBarMenusEnabled, enableBackgroundAccessibilityAnnouncements
         case pluginSystem, notifications
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
         case foldersOnTop
+    }
+
+    public static func clampTextScale(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(2.0, max(1.0, value))
     }
 
     public init() {}
@@ -307,6 +318,8 @@ public struct UserSettings: Codable, Sendable {
         themePreset = (try? c.decodeIfPresent(ThemePreset.self, forKey: .themePreset)) ?? .nordic
         appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
         density = try c.decodeIfPresent(DensityMode.self, forKey: .density) ?? .comfortable
+        let decodedTextScale = try c.decodeIfPresent(Double.self, forKey: .textScale) ?? 1.0
+        textScale = Self.clampTextScale(decodedTextScale)
         motionSpeed = try c.decodeIfPresent(MotionSpeed.self, forKey: .motionSpeed) ?? .snappy
         uiFontFamily = (try c.decodeIfPresent(String.self, forKey: .uiFontFamily) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -314,17 +327,30 @@ public struct UserSettings: Codable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         showHiddenFiles = try c.decodeIfPresent(Bool.self, forKey: .showHiddenFiles) ?? false
-        let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .name
-        defaultSortKey = decodedSortKey
-        defaultSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
-        defaultGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .none
-        if let fp = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement) {
-            folderPlacement = fp
-        } else if let legacy = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop) {
-            folderPlacement = legacy ? .top : .mixed
+        let decodedSortDefaultsVersion = try c.decodeIfPresent(Int.self, forKey: .sortDefaultsVersion) ?? 1
+        let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .dateAdded
+        let decodedSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
+        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .date
+        let explicitFolderPlacement = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement)
+        let legacyFoldersOnTop = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop)
+        let decodedFolderPlacement: FolderPlacement = explicitFolderPlacement
+            ?? (legacyFoldersOnTop.map { $0 ? .top : .mixed } ?? .mixed)
+
+        if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+            && decodedSortKey == .name
+            && decodedSortAscending == true
+            && decodedGroupBy == .none {
+            defaultSortKey = .dateAdded
+            defaultSortAscending = false
+            defaultGroupBy = .date
+            folderPlacement = (legacyFoldersOnTop == nil && decodedFolderPlacement == .top) ? .mixed : decodedFolderPlacement
         } else {
-            folderPlacement = .top
+            defaultSortKey = decodedSortKey
+            defaultSortAscending = decodedSortAscending
+            defaultGroupBy = decodedGroupBy
+            folderPlacement = decodedFolderPlacement
         }
+        sortDefaultsVersion = Self.currentSortDefaultsVersion
         rememberFolderSort = try c.decodeIfPresent(Bool.self, forKey: .rememberFolderSort) ?? true
         folderSortPreferences = try c.decodeIfPresent([String: FolderSortPreference].self, forKey: .folderSortPreferences) ?? [:]
         showFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .showFileExtensions) ?? true
@@ -344,6 +370,7 @@ public struct UserSettings: Codable, Sendable {
         embeddedTerminalAutocompleteEnabled = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalAutocompleteEnabled) ?? true
         embeddedTerminalShowSuggestionPopup = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalShowSuggestionPopup) ?? true
         embeddedTerminalImportShellHistory = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalImportShellHistory) ?? true
+        embeddedTerminalCursorBlink = try c.decodeIfPresent(Bool.self, forKey: .embeddedTerminalCursorBlink) ?? true
         showTailscaleInSidebar = try c.decodeIfPresent(Bool.self, forKey: .showTailscaleInSidebar) ?? true
         showSSHConfigHosts = try c.decodeIfPresent(Bool.self, forKey: .showSSHConfigHosts) ?? true
         sshDefaultUsername = (try c.decodeIfPresent(String.self, forKey: .sshDefaultUsername) ?? "")
@@ -411,6 +438,7 @@ public struct UserSettings: Codable, Sendable {
         stashAutoExpireMinutes = max(0, min(1440, decodedExpireMin))
         stashSmartClassifyScope = try c.decodeIfPresent(StashClassifyScope.self, forKey: .stashSmartClassifyScope) ?? .systemFolders
         hoverBarMenusEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverBarMenusEnabled) ?? true
+        enableBackgroundAccessibilityAnnouncements = try c.decodeIfPresent(Bool.self, forKey: .enableBackgroundAccessibilityAnnouncements) ?? true
         pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
     }
@@ -579,8 +607,22 @@ public enum SettingsStore {
         }
     }
 
+    private static let ioQueue = DispatchQueue(label: "com.gotoo.settings.io", qos: .utility)
+
     @discardableResult
     public static func save(_ settings: UserSettings, to url: URL = defaultFileURL) -> Bool {
+        ioQueue.sync {
+            saveLocked(settings, to: url)
+        }
+    }
+
+    public static func saveAsync(_ settings: UserSettings, to url: URL = defaultFileURL) {
+        ioQueue.async {
+            _ = saveLocked(settings, to: url)
+        }
+    }
+
+    private static func saveLocked(_ settings: UserSettings, to url: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -608,13 +650,53 @@ public enum SettingsStore {
         }
     }
 
+    public static func sanitizeImportedSettings(_ settings: UserSettings) -> UserSettings {
+        var sanitized = settings
+        sanitized.maxConcurrentTasks = max(1, min(6, sanitized.maxConcurrentTasks))
+        sanitized.textScale = UserSettings.clampTextScale(sanitized.textScale)
+        sanitized.uiFontFamily = sanitized.uiFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.terminalFontFamily = sanitized.terminalFontFamily.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.ai.ollamaBaseURL = sanitized.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.ai.cloudBaseURL = sanitized.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sanitized.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(sanitized.ai.ollamaBaseURL) {
+            sanitized.ai.ollamaBaseURL = AISettings.defaultOllamaBaseURL
+        }
+        return sanitized
+    }
+
+    public static func sensitiveImportDescriptions(for settings: UserSettings) -> [String] {
+        var warnings: [String] = []
+        let ollama = settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ollama.isEmpty && ollama != AISettings.defaultOllamaBaseURL {
+            warnings.append("AI 本地/兼容端点：\(ollama)")
+        }
+        let cloud = settings.ai.cloudBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cloud.isEmpty && cloud != AISettings.defaultCloudBaseURL {
+            warnings.append("AI 云端端点：\(cloud)")
+        }
+        let termCmd = settings.customTerminalCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !termCmd.isEmpty {
+            warnings.append("自定义终端命令：\(termCmd)")
+        }
+        let shell = settings.embeddedTerminalShell.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !shell.isEmpty {
+            warnings.append("内置终端 Shell：\(shell)")
+        }
+        if !settings.quickLaunchItems.isEmpty {
+            let names = settings.quickLaunchItems.prefix(3).map(\.name).joined(separator: "、")
+            let suffix = settings.quickLaunchItems.count > 3 ? " 等 \(settings.quickLaunchItems.count) 项" : ""
+            warnings.append("快捷启动项（\(settings.quickLaunchItems.count) 项）：\(names)\(suffix)")
+        }
+        return warnings
+    }
+
     public static func importJSON(from url: URL) -> Result<UserSettings, FileOpError> {
         do {
             let data = try Data(contentsOf: url)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let decoded = try decoder.decode(UserSettings.self, from: data)
-            return .success(decoded)
+            return .success(sanitizeImportedSettings(decoded))
         } catch {
             return .failure(FileOpError(message: "导入配置失败：\(error.localizedDescription)"))
         }

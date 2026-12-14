@@ -3,11 +3,17 @@ import AppKit
 /// 顶部交通灯右侧「工作区」切换按钮：
 /// 默认无边框幽灵态与三颗交通灯和谐共存，悬停/展开时浮现柔和胶囊底色，展示图标 + 名称 + 变动圆点 + 下拉箭头。
 @MainActor
-public final class WorkspaceSwitcherButton: NSView {
+public final class WorkspaceSwitcherButton: GotooFocusableView {
 
     public var onClick: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
-    public var suppressesHoverTooltip: Bool = false
+    public var suppressesHoverTooltip: Bool = false {
+        didSet {
+            if suppressesHoverTooltip {
+                GotooTooltipController.shared.hide(for: self)
+            }
+        }
+    }
     public var tracksHoverWhenInactive: Bool = true {
         didSet {
             if tracksHoverWhenInactive != oldValue {
@@ -70,7 +76,19 @@ public final class WorkspaceSwitcherButton: NSView {
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var focusRingCornerRadius: CGFloat { 6.5 }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        onClick?()
+        return true
+    }
 
     private func setup() {
         wantsLayer = true
@@ -214,13 +232,37 @@ public final class WorkspaceSwitcherButton: NSView {
         pressed = false
         needsDisplay = true
         onHoverChanged?(false)
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         pressed = true
         needsDisplay = true
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        if showsKeyboardFocusRing && !suppressesHoverTooltip {
+            GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
+        }
+        return true
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        GotooTooltipController.shared.hideForFocus(for: self)
+        return super.resignFirstResponder()
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 {
+            GotooTooltipController.shared.hide(for: self)
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -286,6 +328,8 @@ public final class WorkspaceSwitcherButton: NSView {
                 NSBezierPath(ovalIn: dotRect).fill()
             }
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 
@@ -304,6 +348,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var onChangeSummaryRequested: (() -> WorkspaceChangeSummary)?
     public var onPopoverOpened: (() -> Void)?
     public var onPopoverClosed: (() -> Void)?
+    public var onFallbackFocusRestore: ((NSWindow) -> Bool)?
 
     public private(set) var visibleWorkspaceIDs: [UUID] = []
     public private(set) var isPinned: Bool = false
@@ -313,13 +358,13 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var clickAfterHoverDebounce: TimeInterval = 0.30
     public var bypassAppActiveCheckForTesting: Bool = false
     public var panelForTesting: NSPanel? { panel }
-    var searchFieldForTesting: NSTextField { searchField }
-    var nameFieldForTesting: NSTextField { nameField }
-    var isFormVisibleForTesting: Bool { isFormVisible }
-    var highlightedIndexForTesting: Int? { highlightedIndex }
-    func openCreateFormForTesting() { openCreateForm() }
-    func closeFormForTesting() { closeForm() }
-    func submitFormForTesting() { submitForm() }
+    public var searchFieldForTesting: NSTextField { searchField }
+    public var nameFieldForTesting: NSTextField { nameField }
+    public var isFormVisibleForTesting: Bool { isFormVisible }
+    public var highlightedIndexForTesting: Int? { highlightedIndex }
+    public func openCreateFormForTesting() { openCreateForm() }
+    public func closeFormForTesting() { closeForm() }
+    public func submitFormForTesting() { submitForm() }
 
     public var isShown: Bool {
         panel?.isVisible == true
@@ -332,9 +377,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let panelWidth: CGFloat = 304
     private var panel: WorkspaceDropdownPanel?
     private weak var anchorView: NSView?
-    private weak var previousHostWindow: NSWindow?
-    private weak var previousFirstResponder: NSResponder?
-    private var didStealFocus = false
     private var lastDismissUptime: TimeInterval = 0
     private var hoverOpenedUptime: TimeInterval = 0
     private var isContextMenuOpen = false
@@ -358,8 +400,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     // 1. 顶部一体化搜索栏
+    let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 12, weight: .medium, accessibilityLabel: "搜索工作区")
-    private let searchField = NSTextField(frame: .zero)
+    let searchField = NSTextField(frame: .zero)
     private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除搜索")
     private let searchDivider = HairlineView(frame: .zero)
 
@@ -379,8 +422,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let formHeaderLabel = NSTextField(labelWithString: "保存当前工作区")
     private let formHintLabel = NSTextField(labelWithString: "")
     private var iconChoiceButtons: [WorkspaceIconChoiceButton] = []
-    private let nameFieldBg = BackgroundView(frame: .zero)
-    private let nameField = NSTextField(frame: .zero)
+    let nameFieldBg = BackgroundView(frame: .zero)
+    let nameField = NSTextField(frame: .zero)
     private let formConfirmBtn = GotooPillButton(title: "保存", style: .accent)
     private let formCancelBtn = GotooPillButton(title: "取消", style: .ghost)
 
@@ -408,6 +451,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private var selectedIconName: String = SavedWorkspace.defaultIconName
     private var currentSearchQuery: String = ""
     private var showFooterRow = false
+    private var isSearchFocused = false
+    private var isNameFieldFocused = false
 
     public override func loadView() {
         let root = WorkspacePopupSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 220))
@@ -438,6 +483,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         root.wantsLayer = true
 
         // 1. 顶部搜索栏
+        searchContainer.cornerRadius = DesignTokens.radiusControl
+        searchContainer.borderWidth = DesignTokens.strokeHairline
+
         searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
         searchField.isEditable = true
         searchField.isSelectable = true
@@ -457,6 +505,10 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             self.searchField.stringValue = ""
             self.applySearchQuery("")
         }
+
+        searchContainer.addSubview(searchIcon)
+        searchContainer.addSubview(searchField)
+        searchContainer.addSubview(searchClearBtn)
 
         // 2. 当前工作区卡片
         activeCard.cornerRadius = 8.5
@@ -586,9 +638,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         keyboardHintsLabel.stringValue = "↑↓ 选择  ·  ↵ 切换  ·  ⌘S 保存  ·  Esc 关闭"
 
         for v: NSView in [
-            searchIcon,
-            searchField,
-            searchClearBtn,
+            searchContainer,
             searchDivider,
             activeCard,
             formCard,
@@ -624,6 +674,21 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.delegate = self
         p.contentView = view
+        p.onCancelOperation = { [weak self] in
+            self?.handleEscapeKey()
+        }
+        p.onFallbackFocusRestore = { [weak self] hostWindow in
+            self?.onFallbackFocusRestore?(hostWindow) ?? false
+        }
+        p.onArrowMove = { [weak self] delta in
+            guard let self, !self.isFormVisible else { return false }
+            self.moveHighlight(delta: delta)
+            return true
+        }
+        p.onConfirmSelection = { [weak self] in
+            guard let self, !self.isFormVisible else { return false }
+            return self.activateHighlightedWorkspace()
+        }
         p.onCommandShortcut = { [weak self] key, mods in
             guard let self else { return false }
             if key == "s" && mods == .command {
@@ -636,26 +701,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             }
             return false
         }
-        p.onCancelOperation = { [weak self] in
-            self?.handleCancelOperation()
-        }
-        p.onMoveSelection = { [weak self] delta in
-            self?.moveHighlightedWorkspace(delta: delta) ?? false
-        }
-        p.onConfirmSelection = { [weak self] in
-            self?.confirmHighlightedWorkspace() ?? false
-        }
         panel = p
         return p
-    }
-
-    private static func restorableResponder(from responder: NSResponder?) -> NSResponder? {
-        if let textView = responder as? NSTextView,
-           textView.isFieldEditor,
-           let delegateResponder = textView.delegate as? NSResponder {
-            return delegateResponder
-        }
-        return responder
     }
 
     public func handleAnchorHoverChanged(
@@ -705,7 +752,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 pinAndFocusIfNeeded()
                 return
             }
-            closePopover()
+            closePopover(restoreFocus: isPinned)
             return
         }
         if shouldSuppressImmediateReopen {
@@ -717,18 +764,15 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     public func pinAndFocusIfNeeded() {
         guard isShown else { return }
+        let wasPinned = isPinned
         closeTask?.cancel()
         closeTask = nil
-        if !didStealFocus {
-            if let hostWin = anchorView?.window {
-                previousHostWindow = hostWin
-                previousFirstResponder = Self.restorableResponder(from: hostWin.firstResponder)
-            }
-            didStealFocus = true
-        }
         isPinned = true
         isHoverPreview = false
         if let panel {
+            if !wasPinned {
+                panel.captureHostFocus(from: anchorView?.window)
+            }
             panel.hidesOnDeactivate = true
             panel.makeKeyAndOrderFront(nil)
             if !isFormVisible {
@@ -757,9 +801,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
 
         anchorView = positioningView
-        previousHostWindow = positioningView.window
-        previousFirstResponder = Self.restorableResponder(from: positioningView.window?.firstResponder)
-        didStealFocus = stealFocus
         isFormVisible = false
         editingWorkspaceID = nil
         formCard.isHidden = true
@@ -774,11 +815,13 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         positionPanel(p, relativeTo: positioningView, size: preferredContentSize)
 
         if stealFocus {
+            p.captureHostFocus(from: positioningView.window)
             isPinned = true
             isHoverPreview = false
             p.makeKeyAndOrderFront(nil)
             p.makeFirstResponder(searchField)
         } else {
+            p.clearSavedHostFocus()
             isPinned = false
             isHoverPreview = true
             hoverOpenedUptime = ProcessInfo.processInfo.systemUptime
@@ -788,43 +831,33 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         onPopoverOpened?()
     }
 
-    public func closePopover(restoreFocus: Bool = true) {
-        let hostWindow = previousHostWindow
-        let priorResponder = previousFirstResponder
-        let shouldRestoreFocus = restoreFocus && didStealFocus
-        previousHostWindow = nil
-        previousFirstResponder = nil
-        didStealFocus = false
-
+    public func closePopover(restoreFocus: Bool = false) {
         openTask?.cancel()
         openTask = nil
         closeTask?.cancel()
         closeTask = nil
+        let wasPinned = isPinned
         isPointerInsidePanel = false
         isAnchorHovered = false
         isPinned = false
         isHoverPreview = false
+        isSearchFocused = false
+        isNameFieldFocused = false
+        if isViewLoaded {
+            updateFieldFocusAppearances()
+        }
         removeLocalEventMonitor()
         HoverMenuPresentationRegistry.shared.didDismiss(id: ObjectIdentifier(self))
-        guard let panel, panel.isVisible else { return }
+        guard let panel, panel.isVisible else {
+            panel?.clearSavedHostFocus()
+            return
+        }
         lastDismissUptime = ProcessInfo.processInfo.systemUptime
-        panel.orderOut(nil)
-        if shouldRestoreFocus,
-           (NSApp?.isActive ?? true),
-           let hostWindow,
-           !hostWindow.isMiniaturized {
-            if hostWindow.isVisible {
-                hostWindow.makeKeyAndOrderFront(nil)
-            }
-            if let priorResponder {
-                if let view = priorResponder as? NSView {
-                    if view.window === hostWindow, !view.isHiddenOrHasHiddenAncestor {
-                        hostWindow.makeFirstResponder(view)
-                    }
-                } else {
-                    hostWindow.makeFirstResponder(priorResponder)
-                }
-            }
+        if restoreFocus && wasPinned {
+            panel.dismissRestoringFocus()
+        } else {
+            panel.clearSavedHostFocus()
+            panel.orderOut(nil)
         }
         onPopoverClosed?()
     }
@@ -946,6 +979,28 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         panel.setFrame(NSRect(x: round(x), y: round(y), width: size.width, height: size.height), display: true)
     }
 
+    private func updateFieldFocusAppearances(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        if isSearchFocused {
+            searchContainer.backgroundColor = theme.surfaceRaised
+            searchContainer.borderColor = theme.accent.withAlphaComponent(0.85)
+            searchContainer.borderWidth = 1.5
+        } else {
+            searchContainer.backgroundColor = theme.controlBg
+            searchContainer.borderColor = theme.hairline
+            searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        }
+
+        if isNameFieldFocused {
+            nameFieldBg.backgroundColor = theme.surfaceRaised
+            nameFieldBg.borderColor = theme.accent.withAlphaComponent(0.85)
+            nameFieldBg.borderWidth = 1.5
+        } else {
+            nameFieldBg.backgroundColor = theme.surfaceRaised
+            nameFieldBg.borderColor = theme.hairline
+            nameFieldBg.borderWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        }
+    }
+
     public func applyTheme() {
         guard isViewLoaded else { return }
         let theme = AppState.shared.resolvedTheme
@@ -972,8 +1027,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         formCard.borderColor = theme.accent.withAlphaComponent(0.35)
         formHeaderLabel.textColor = theme.inkPrimary
         formHintLabel.textColor = theme.inkSecondary
-        nameFieldBg.backgroundColor = theme.surfaceRaised
-        nameFieldBg.borderColor = theme.hairline
+        updateFieldFocusAppearances(theme: theme)
         nameField.textColor = theme.inkPrimary
         nameField.placeholderAttributedString = NSAttributedString(
             string: "输入工作区名称…",
@@ -1174,10 +1228,58 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private func closeForm() {
         isFormVisible = false
         editingWorkspaceID = nil
+        isNameFieldFocused = false
+        updateFieldFocusAppearances()
         formCard.isHidden = true
         updateFooterHintsText()
         layoutContent(resizePanel: true)
-        view.window?.makeFirstResponder(searchField)
+        restoreFocusToSearchField()
+    }
+
+    private func restoreFocusToSearchField() {
+        guard let panel, panel.isVisible, isPinned else { return }
+        panel.makeFirstResponder(searchField)
+    }
+
+    @discardableResult
+    public func handleEscapeKey() -> Bool {
+        if isFormVisible {
+            closeForm()
+            return true
+        }
+        if !searchField.stringValue.isEmpty {
+            searchField.stringValue = ""
+            applySearchQuery("")
+            restoreFocusToSearchField()
+            return true
+        }
+        closePopover(restoreFocus: true)
+        return true
+    }
+
+    private func moveHighlight(delta: Int) {
+        guard !filteredWorkspaces.isEmpty else { return }
+        let next: Int
+        if delta >= 0 {
+            next = min(filteredWorkspaces.count - 1, (highlightedIndex ?? -1) + delta)
+        } else {
+            next = max(0, (highlightedIndex ?? 0) + delta)
+        }
+        highlightedIndex = next
+        updateRowHighlights()
+    }
+
+    @discardableResult
+    private func activateHighlightedWorkspace() -> Bool {
+        if let idx = highlightedIndex, let ws = filteredWorkspaces[safe: idx] {
+            activateAndClose(id: ws.id)
+            return true
+        }
+        if let first = filteredWorkspaces.first {
+            activateAndClose(id: first.id)
+            return true
+        }
+        return false
     }
 
     private func updateFooterHintsText() {
@@ -1214,9 +1316,11 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
         isFormVisible = false
         editingWorkspaceID = nil
+        isNameFieldFocused = false
+        updateFieldFocusAppearances()
         formCard.isHidden = true
         reloadData()
-        view.window?.makeFirstResponder(searchField)
+        restoreFocusToSearchField()
     }
 
     private func activateAndClose(id: UUID) {
@@ -1290,10 +1394,14 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         // 1. 顶部一体化搜索栏
         y -= searchH
-        searchIcon.frame = NSRect(x: 14, y: y, width: 14, height: searchH)
-        searchClearBtn.frame = NSRect(x: w - 32, y: y + floor((searchH - 20) / 2), width: 20, height: 20)
-        let fieldMaxX = searchClearBtn.isHidden ? (w - 12) : (w - 36)
-        searchField.frame = NSRect(x: 34, y: y, width: max(40, fieldMaxX - 34), height: searchH)
+        let searchBoxH: CGFloat = 28
+        let searchBoxY = y + floor((searchH - searchBoxH) / 2)
+        searchContainer.frame = NSRect(x: pad, y: searchBoxY, width: innerW, height: searchBoxH)
+        let scW = searchContainer.frame.width
+        searchIcon.frame = NSRect(x: 8, y: 0, width: 14, height: searchBoxH)
+        searchClearBtn.frame = NSRect(x: scW - 24, y: floor((searchBoxH - 20) / 2), width: 20, height: 20)
+        let fieldMaxX = searchClearBtn.isHidden ? (scW - 8) : (scW - 28)
+        searchField.frame = NSRect(x: 28, y: 0, width: max(40, fieldMaxX - 28), height: searchBoxH)
         searchDivider.frame = NSRect(x: 0, y: y, width: w, height: DesignTokens.strokeHairline)
 
         // 2. 当前工作区卡片
@@ -1378,6 +1486,28 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     // MARK: - 文本与键盘交互
 
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === searchField {
+            isSearchFocused = true
+            updateFieldFocusAppearances()
+        } else if field === nameField {
+            isNameFieldFocused = true
+            updateFieldFocusAppearances()
+        }
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === searchField {
+            isSearchFocused = false
+            updateFieldFocusAppearances()
+        } else if field === nameField {
+            isNameFieldFocused = false
+            updateFieldFocusAppearances()
+        }
+    }
+
     public func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, field === searchField else { return }
         applySearchQuery(searchField.stringValue)
@@ -1386,21 +1516,19 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if control === searchField {
             if commandSelector == #selector(NSResponder.moveDown(_:)) {
-                return moveHighlightedWorkspace(delta: 1)
+                moveHighlight(delta: 1)
+                return true
             }
             if commandSelector == #selector(NSResponder.moveUp(_:)) {
-                return moveHighlightedWorkspace(delta: -1)
+                moveHighlight(delta: -1)
+                return true
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                return confirmHighlightedWorkspace()
+                _ = activateHighlightedWorkspace()
+                return true
             }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                if !searchField.stringValue.isEmpty {
-                    searchField.stringValue = ""
-                    applySearchQuery("")
-                } else {
-                    closePopover()
-                }
+                handleEscapeKey()
                 return true
             }
         } else if control === nameField {
@@ -1414,45 +1542,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             }
         }
         return false
-    }
-
-    private func handleCancelOperation() {
-        if isFormVisible {
-            closeForm()
-        } else {
-            closePopover()
-        }
-    }
-
-    @discardableResult
-    private func moveHighlightedWorkspace(delta: Int) -> Bool {
-        guard !isFormVisible else { return false }
-        guard !filteredWorkspaces.isEmpty else { return true }
-        let next: Int
-        if delta >= 0 {
-            next = min(filteredWorkspaces.count - 1, (highlightedIndex ?? -1) + delta)
-        } else {
-            next = max(0, (highlightedIndex ?? 0) + delta)
-        }
-        highlightedIndex = next
-        updateRowHighlights()
-        return true
-    }
-
-    @discardableResult
-    private func confirmHighlightedWorkspace() -> Bool {
-        if isFormVisible {
-            submitForm()
-            return true
-        }
-        if let idx = highlightedIndex, let ws = filteredWorkspaces[safe: idx] {
-            activateAndClose(id: ws.id)
-            return true
-        } else if let first = filteredWorkspaces.first {
-            activateAndClose(id: first.id)
-            return true
-        }
-        return true
     }
 
     private func updateRowHighlights() {
@@ -1502,42 +1591,34 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 // MARK: - 辅助视图
 
 @MainActor
-private final class WorkspaceDropdownPanel: NSPanel {
+private final class WorkspaceDropdownPanel: AccessibleFloatingPanel {
     var onCommandShortcut: ((String, NSEvent.ModifierFlags) -> Bool)?
-    var onCancelOperation: (() -> Void)?
-    var onMoveSelection: ((Int) -> Bool)?
+    var onArrowMove: ((Int) -> Bool)?
     var onConfirmSelection: (() -> Bool)?
 
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    override func cancelOperation(_ sender: Any?) {
-        onCancelOperation?()
-    }
-
     override func moveDown(_ sender: Any?) {
-        _ = onMoveSelection?(1)
+        if onArrowMove?(1) != true {
+            super.moveDown(sender)
+        }
     }
 
     override func moveUp(_ sender: Any?) {
-        _ = onMoveSelection?(-1)
+        if onArrowMove?(-1) != true {
+            super.moveUp(sender)
+        }
     }
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods.isEmpty {
-            switch event.keyCode {
-            case 53: // Escape
-                cancelOperation(nil)
+            if event.keyCode == 125, onArrowMove?(1) == true {
                 return
-            case 125: // Down Arrow
-                if onMoveSelection?(1) == true { return }
-            case 126: // Up Arrow
-                if onMoveSelection?(-1) == true { return }
-            case 36, 76: // Return / Enter
-                if onConfirmSelection?() == true { return }
-            default:
-                break
+            }
+            if event.keyCode == 126, onArrowMove?(-1) == true {
+                return
+            }
+            if (event.keyCode == 36 || event.keyCode == 76), onConfirmSelection?() == true {
+                return
             }
         }
         super.keyDown(with: event)

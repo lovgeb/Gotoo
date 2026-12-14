@@ -218,7 +218,7 @@ public struct HoverMenuActionSection {
 
 /// 光学居中的悬浮动作行（图标、复选标记与文字中心严格对齐 `<= 0.5px`）。
 @MainActor
-public final class HoverActionRowView: NSView {
+public final class HoverActionRowView: GotooFocusableView {
 
     public static let rowHeight: CGFloat = 32
     public static let subtitleRowHeight: CGFloat = 42
@@ -236,6 +236,9 @@ public final class HoverActionRowView: NSView {
     private var isPressed = false
 
     public override var isFlipped: Bool { true }
+    public override var isKeyboardFocusable: Bool { item.isEnabled }
+    public override var focusRingCornerRadius: CGFloat { 6 }
+    public override var focusRingRect: NSRect { bounds.insetBy(dx: 6, dy: 1.5) }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -252,7 +255,21 @@ public final class HoverActionRowView: NSView {
         wantsLayer = true
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onHoverChanged?(true)
+        }
+        return ok
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard item.isEnabled else { return false }
+        onTrigger?(item)
+        return true
+    }
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -279,6 +296,7 @@ public final class HoverActionRowView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         guard item.isEnabled else { return }
         isPressed = true
         needsDisplay = true
@@ -501,6 +519,26 @@ public final class HoverActionRowView: NSView {
                 isFlipped: isFlipped
             )
         }
+
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .menuItem }
+    public override func accessibilityLabel() -> String? {
+        if let subtitle = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !subtitle.isEmpty {
+            return "\(item.title)，\(subtitle)"
+        }
+        return item.title
+    }
+    public override func isAccessibilityEnabled() -> Bool { item.isEnabled }
+    public override func accessibilityValue() -> Any? { item.isToggledOn ? 1 : 0 }
+    public override func accessibilityPerformPress() -> Bool {
+        guard item.isEnabled else { return false }
+        onTrigger?(item)
+        return true
     }
 }
 
@@ -718,6 +756,8 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         footerDivider.lineColor = theme.hairline
         footerLabel.stringValue = footerHintText
         footerLabel.textColor = theme.inkTertiary
+
+        GotooKeyViewLoop.chain(rowViews.filter { $0.item.isEnabled })
     }
 
     public func applyTheme() {
@@ -1196,54 +1236,73 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
     private func installLocalEventMonitorIfNeeded() {
         guard localEventMonitor == nil else { return }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self, self.isPanelVisible else { return event }
-            if self.isModalChildActive {
+            guard let self else { return event }
+            return self.handleLocalMonitorEvent(event)
+        }
+    }
+
+    internal func handleLocalMonitorEvent(_ event: NSEvent) -> NSEvent? {
+        guard isPanelVisible else { return event }
+        if isModalChildActive {
+            return event
+        }
+
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown:
+            if event.window === panel {
+                return event
+            }
+            if let win = event.window, isPointInRegisteredTrigger(windowPoint: event.locationInWindow, in: win) {
+                return event
+            }
+            dismiss()
+            return event
+
+        case .keyDown:
+            // Never swallow Tab / Shift-Tab key-view navigation
+            if event.keyCode == 48 {
+                return event
+            }
+            // Do not intercept keys while a modal sheet or other modal window is active
+            if hostWindow?.attachedSheet != nil {
+                return event
+            }
+            if let keyWin = NSApp?.keyWindow,
+               keyWin !== hostWindow,
+               keyWin !== panel {
                 return event
             }
 
-            switch event.type {
-            case .leftMouseDown, .rightMouseDown:
-                if event.window === self.panel {
-                    return event
-                }
-                if let win = event.window, self.isPointInRegisteredTrigger(windowPoint: event.locationInWindow, in: win) {
-                    return event
-                }
-                self.dismiss()
-                return event
-
-            case .keyDown:
-                if event.keyCode == 53 { // Escape
-                    self.dismiss()
+            if event.keyCode == 53 { // Escape
+                dismiss()
+                return nil
+            }
+            if event.keyCode == 125 { // Down arrow
+                if let nav = activeContentController as? HoverMenuKeyboardNavigable {
+                    nav.moveSelection(delta: 1)
                     return nil
                 }
-                if event.keyCode == 125 { // Down arrow
-                    if let nav = self.activeContentController as? HoverMenuKeyboardNavigable {
-                        nav.moveSelection(delta: 1)
-                        return nil
-                    }
-                }
-                if event.keyCode == 126 { // Up arrow
-                    if let nav = self.activeContentController as? HoverMenuKeyboardNavigable {
-                        nav.moveSelection(delta: -1)
-                        return nil
-                    }
-                }
-                if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
-                    if let nav = self.activeContentController as? HoverMenuKeyboardNavigable {
-                        if nav.activateKeyboardSelection() {
-                            return nil
-                        }
-                    } else if let vc = self.activeContentController,
-                              self.onHandleReturnKey?(vc, self.isPinned, self.isPointerInsidePanel) == true {
-                        return nil
-                    }
-                }
-                return event
-
-            default:
-                return event
             }
+            if event.keyCode == 126 { // Up arrow
+                if let nav = activeContentController as? HoverMenuKeyboardNavigable {
+                    nav.moveSelection(delta: -1)
+                    return nil
+                }
+            }
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                if let nav = activeContentController as? HoverMenuKeyboardNavigable {
+                    if nav.activateKeyboardSelection() {
+                        return nil
+                    }
+                } else if let vc = activeContentController,
+                          onHandleReturnKey?(vc, isPinned, isPointerInsidePanel) == true {
+                    return nil
+                }
+            }
+            return event
+
+        default:
+            return event
         }
     }
 

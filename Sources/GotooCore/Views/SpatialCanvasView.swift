@@ -32,6 +32,19 @@ public final class SpatialCanvasView: NSView {
 
     public var currentDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     private var isDropHighlighted = false
+    private var hasLoadedOnce = false
+
+    internal private(set) var buildInstantClustersCountForTesting: Int = 0
+    internal private(set) var rebuildClusterCardsCountForTesting: Int = 0
+    internal private(set) var refreshFallbackRelationsCountForTesting: Int = 0
+    internal var displayedRelationCountForTesting: Int { relationCanvas.displayedCount }
+    internal var clustersForTesting: [SemanticCluster] { clusters }
+
+    internal func resetPerformanceCountersForTesting() {
+        buildInstantClustersCountForTesting = 0
+        rebuildClusterCardsCountForTesting = 0
+        refreshFallbackRelationsCountForTesting = 0
+    }
 
     private var entries: [FileEntry] = []
     private var entryByPath: [String: FileEntry] = [:]
@@ -44,8 +57,24 @@ public final class SpatialCanvasView: NSView {
     private let headerBar = BackgroundView(frame: .zero)
     private let modeSeg = GotooSegmentedPill(titles: ["智能聚类", "关联星图"])
     private let infoLabel = NSTextField(labelWithString: "")
-    private let zoomBadge = NSTextField(labelWithString: "100% · ⌘+滚轮缩放")
+    private let zoomOutBtn = IconToolButton(symbol: "minus.magnifyingglass", tooltip: "缩小关联星图")
+    private let zoomResetBtn = IconToolButton(symbol: "", tooltip: "重置缩放与位置 (⌘0)")
+    private let zoomInBtn = IconToolButton(symbol: "plus.magnifyingglass", tooltip: "放大关联星图")
     private let headerHairline = HairlineView(frame: .zero)
+
+    internal var zoomOutButtonForTesting: IconToolButton { zoomOutBtn }
+    internal var zoomResetButtonForTesting: IconToolButton { zoomResetBtn }
+    internal var zoomInButtonForTesting: IconToolButton { zoomInBtn }
+    internal var panUpButtonForTesting: IconToolButton { relationCanvas.panUpBtn }
+    internal var panDownButtonForTesting: IconToolButton { relationCanvas.panDownBtn }
+    internal var panLeftButtonForTesting: IconToolButton { relationCanvas.panLeftBtn }
+    internal var panRightButtonForTesting: IconToolButton { relationCanvas.panRightBtn }
+    internal var panCenterButtonForTesting: IconToolButton { relationCanvas.panCenterBtn }
+    internal var relationZoomForTesting: CGFloat { relationCanvas.currentZoom }
+    internal var relationPanOffsetForTesting: NSPoint { relationCanvas.currentPanOffset }
+    internal func relationNodeTextLayoutForTesting(atZoom zoom: CGFloat, isFocus: Bool) -> RelationMapCanvasView.NodeCardTextLayout {
+        relationCanvas.nodeCardTextLayoutForTesting(atZoom: zoom, isFocus: isFocus)
+    }
 
     private let clusterScroll = GotooScrollView(frame: .zero)
     private let clusterDoc = FlippedSpatialDocView(frame: .zero)
@@ -81,13 +110,38 @@ public final class SpatialCanvasView: NSView {
         infoLabel.font = DesignTokens.fontSmall(11)
         infoLabel.lineBreakMode = .byTruncatingTail
 
-        zoomBadge.font = DesignTokens.fontMonoDigits(10.5)
-        zoomBadge.alignment = .right
-        zoomBadge.isHidden = true
+        zoomOutBtn.symbolPointSize = 11.5
+        zoomOutBtn.acceptsKeyboardFocus = true
+        zoomOutBtn.setAccessibilityLabel("缩小关联星图")
+        zoomOutBtn.onClick = { [weak self] in
+            self?.onFocused?()
+            self?.relationCanvas.zoomOut()
+        }
+
+        zoomResetBtn.title = "100%"
+        zoomResetBtn.titleFont = DesignTokens.fontMonoDigits(10.5)
+        zoomResetBtn.acceptsKeyboardFocus = true
+        zoomResetBtn.setAccessibilityLabel("重置缩放，当前 100%")
+        zoomResetBtn.onClick = { [weak self] in
+            self?.onFocused?()
+            self?.relationCanvas.resetViewport()
+        }
+
+        zoomInBtn.symbolPointSize = 11.5
+        zoomInBtn.acceptsKeyboardFocus = true
+        zoomInBtn.setAccessibilityLabel("放大关联星图")
+        zoomInBtn.onClick = { [weak self] in
+            self?.onFocused?()
+            self?.relationCanvas.zoomIn()
+        }
+
+        for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
+            btn.isHidden = true
+            headerBar.addSubview(btn)
+        }
 
         headerBar.addSubview(modeSeg)
         headerBar.addSubview(infoLabel)
-        headerBar.addSubview(zoomBadge)
         headerBar.addSubview(headerHairline)
 
         clusterScroll.documentView = clusterDoc
@@ -121,7 +175,7 @@ public final class SpatialCanvasView: NSView {
         relationCanvas.onOpenEntry = { [weak self] entry in self?.onOpen?(entry) }
         relationCanvas.onQuickLook = { [weak self] in self?.onQuickLook?() }
         relationCanvas.onZoomChanged = { [weak self] zoom in
-            self?.zoomBadge.stringValue = "\(Int((zoom * 100).rounded()))% · ⌘+滚轮缩放"
+            self?.syncZoomControls(zoom: zoom)
         }
         relationCanvas.onNavigateToSidebar = { [weak self] in
             self?.onNavigateToSidebar?() ?? false
@@ -145,13 +199,20 @@ public final class SpatialCanvasView: NSView {
         headerHairline.frame = NSRect(x: 0, y: 0, width: w, height: 0.5)
         let segW: CGFloat = min(192, max(136, modeSeg.intrinsicContentSize.width))
         modeSeg.frame = NSRect(x: 12, y: 5, width: segW, height: 24)
-        let badgeW: CGFloat = submode == .relationMap && w >= 360 ? 146 : 0
-        zoomBadge.isHidden = (submode != .relationMap) || badgeW == 0
-        if badgeW > 0 {
-            zoomBadge.frame = NSRect(x: max(12 + segW + 8, w - badgeW - 14), y: 8, width: badgeW, height: 16)
+        let showZoomControls = submode == .relationMap && w >= 240
+        let zoomGroupW: CGFloat = showZoomControls ? 96 : 0
+        for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
+            btn.isHidden = !showZoomControls
+        }
+        if showZoomControls {
+            let rightEdge = w - 12
+            let btnY: CGFloat = 6
+            zoomInBtn.frame = NSRect(x: rightEdge - 22, y: btnY, width: 22, height: 22)
+            zoomResetBtn.frame = NSRect(x: zoomInBtn.frame.minX - 4 - 44, y: btnY, width: 44, height: 22)
+            zoomOutBtn.frame = NSRect(x: zoomResetBtn.frame.minX - 4 - 22, y: btnY, width: 22, height: 22)
         }
         let infoX = 12 + segW + 12
-        let infoRight: CGFloat = badgeW > 0 ? (badgeW + 22) : 14
+        let infoRight: CGFloat = zoomGroupW > 0 ? (zoomGroupW + 20) : 14
         let infoW = w - infoX - infoRight
         infoLabel.isHidden = infoW < 64
         infoLabel.frame = NSRect(x: infoX, y: 8, width: max(40, infoW), height: 16)
@@ -266,6 +327,12 @@ public final class SpatialCanvasView: NSView {
     }
 
     public func setEntries(_ newEntries: [FileEntry], directory: URL) {
+        if hasLoadedOnce,
+           currentDirectory.standardizedFileURL == directory.standardizedFileURL,
+           FileEntry.listContentEquals(newEntries, entries) {
+            return
+        }
+        hasLoadedOnce = true
         currentDirectory = directory
         entries = newEntries
         entryByPath = Dictionary(
@@ -291,15 +358,18 @@ public final class SpatialCanvasView: NSView {
         if !hasEntries {
             emptyView.setTitle("此文件夹为空", subtitle: "按 ⇧⌘N 新建文件夹，或切换至其他视图模式")
         }
-        if let focus = focusEntry {
-            refreshFallbackRelations(for: focus)
-        } else {
-            relationCanvas.update(focus: nil, neighbors: [])
+        if submode == .relationMap {
+            if let focus = focusEntry {
+                refreshFallbackRelations(for: focus)
+            } else {
+                relationCanvas.update(focus: nil, neighbors: [])
+            }
         }
     }
 
     public func applyAsyncClusters(_ asyncClusters: [SemanticCluster]) {
         guard !asyncClusters.isEmpty else { return }
+        guard asyncClusters != clusters else { return }
         clusters = asyncClusters
         rebuildClusterCards()
         updateInfoLabel()
@@ -385,13 +455,23 @@ public final class SpatialCanvasView: NSView {
         headerHairline.lineColor = theme.hairline
         modeSeg.applyTheme()
         infoLabel.textColor = theme.inkSecondary
-        zoomBadge.textColor = theme.inkTertiary
+        for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
+            btn.needsDisplay = true
+        }
         clusterScroll.applyThemeToScrollers()
         clusterBottomFade.baseColor = theme.canvasBackground
         for card in clusterCardViews { card.applyTheme() }
         emptyView.applyTheme()
-        relationCanvas.needsDisplay = true
+        relationCanvas.applyTheme()
         needsDisplay = true
+    }
+
+    private func syncZoomControls(zoom: CGFloat) {
+        let pct = Int((zoom * 100).rounded())
+        zoomResetBtn.title = "\(pct)%"
+        zoomResetBtn.setAccessibilityLabel("重置缩放，当前 \(pct)%")
+        zoomOutBtn.isEnabled = zoom > RelationMapCanvasView.minZoom + 0.001
+        zoomInBtn.isEnabled = zoom < RelationMapCanvasView.maxZoom - 0.001
     }
 
     private func updateInfoLabel() {
@@ -404,6 +484,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func refreshFallbackRelations(for focus: FileEntry) {
+        refreshFallbackRelationsCountForTesting += 1
         let focusExt = focus.fileExtension.lowercased()
         let focusKind = ContentExtractor.classifyKind(for: focus.url, isDirectory: focus.isDirectory)
         let focusTokens = Set(focus.name.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 })
@@ -448,6 +529,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func buildInstantClusters(from items: [FileEntry]) -> [SemanticCluster] {
+        buildInstantClustersCountForTesting += 1
         struct Bucket {
             let id: String
             let title: String
@@ -501,6 +583,7 @@ public final class SpatialCanvasView: NSView {
     }
 
     private func rebuildClusterCards() {
+        rebuildClusterCardsCountForTesting += 1
         clusterCardViews.forEach { $0.removeFromSuperview() }
         clusterCardViews.removeAll()
 
@@ -732,7 +815,7 @@ private final class ClusterCardView: NSView {
 // MARK: - 局部关系星图画布（支持 ⌘+滚轮缩放与贝塞尔语义关联线）
 
 @MainActor
-private final class RelationMapCanvasView: NSView {
+final class RelationMapCanvasView: NSView {
 
     var onSelectEntry: ((FileEntry) -> Void)?
     var onFocusEntry: ((FileEntry) -> Void)?
@@ -741,6 +824,25 @@ private final class RelationMapCanvasView: NSView {
     var onZoomChanged: ((CGFloat) -> Void)?
     var onNavigateToSidebar: (() -> Bool)?
 
+    static let minZoom: CGFloat = 0.6
+    static let maxZoom: CGFloat = 1.8
+    static let zoomStep: CGFloat = 0.2
+    static let panStep: CGFloat = 48
+
+    struct NodeCardTextLayout {
+        let cardRect: NSRect
+        let iconRect: NSRect?
+        let titleRect: NSRect
+        let subtitleRect: NSRect
+        let titleFontSize: CGFloat
+        let subtitleFontSize: CGFloat
+        let titleFont: NSFont
+        let subtitleFont: NSFont
+        let iconSize: CGFloat
+        let lineGap: CGFloat
+        let cornerRadius: CGFloat
+    }
+
     private var focus: FileEntry?
     private var neighbors: [(entry: FileEntry, edge: RelationEdge)] = []
     private var selectedIndex: Int = -1 // -1 表示选中中心焦点
@@ -748,17 +850,290 @@ private final class RelationMapCanvasView: NSView {
     private var panOffset: NSPoint = .zero
     private var nodeRects: [(index: Int, entry: FileEntry, rect: NSRect)] = []
 
+    private let panPadContainer = BackgroundView(frame: .zero)
+    let panUpBtn = IconToolButton(symbol: "chevron.up", tooltip: "向上平移画布")
+    let panDownBtn = IconToolButton(symbol: "chevron.down", tooltip: "向下平移画布")
+    let panLeftBtn = IconToolButton(symbol: "chevron.left", tooltip: "向左平移画布")
+    let panRightBtn = IconToolButton(symbol: "chevron.right", tooltip: "向右平移画布")
+    let panCenterBtn = IconToolButton(symbol: "scope", tooltip: "居中并重置画布 (⌘0)")
+
+    var currentZoom: CGFloat { zoom }
+    var currentPanOffset: NSPoint { panOffset }
+
     var displayedCount: Int {
         (focus != nil ? 1 : 0) + neighbors.count
     }
 
     override var acceptsFirstResponder: Bool { true }
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupPanPad()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupPanPad() {
+        panPadContainer.cornerRadius = 8
+        panPadContainer.borderWidth = DesignTokens.strokeHairline
+
+        let padButtons: [(IconToolButton, String, () -> Void)] = [
+            (panUpBtn, "向上平移", { [weak self] in self?.panBy(dx: 0, dy: -Self.panStep) }),
+            (panDownBtn, "向下平移", { [weak self] in self?.panBy(dx: 0, dy: Self.panStep) }),
+            (panLeftBtn, "向左平移", { [weak self] in self?.panBy(dx: Self.panStep, dy: 0) }),
+            (panRightBtn, "向右平移", { [weak self] in self?.panBy(dx: -Self.panStep, dy: 0) }),
+            (panCenterBtn, "居中并重置画布", { [weak self] in self?.resetViewport() }),
+        ]
+        for (btn, label, action) in padButtons {
+            btn.symbolPointSize = 10.5
+            btn.cornerRadius = 5
+            btn.acceptsKeyboardFocus = true
+            btn.setAccessibilityLabel(label)
+            btn.onClick = action
+            panPadContainer.addSubview(btn)
+        }
+        addSubview(panPadContainer)
+        applyTheme()
+    }
+
+    override func layout() {
+        super.layout()
+        let padSize: CGFloat = 74
+        let margin: CGFloat = 12
+        let showPad = bounds.width >= 160 && bounds.height >= 120
+        panPadContainer.isHidden = !showPad
+        if showPad {
+            panPadContainer.frame = NSRect(
+                x: bounds.width - padSize - margin,
+                y: margin,
+                width: padSize,
+                height: padSize
+            )
+            let cell: CGFloat = 22
+            let gap: CGFloat = 1
+            let inset: CGFloat = 3
+            panUpBtn.frame = NSRect(x: inset + cell + gap, y: inset + (cell + gap) * 2, width: cell, height: cell)
+            panLeftBtn.frame = NSRect(x: inset, y: inset + cell + gap, width: cell, height: cell)
+            panCenterBtn.frame = NSRect(x: inset + cell + gap, y: inset + cell + gap, width: cell, height: cell)
+            panRightBtn.frame = NSRect(x: inset + (cell + gap) * 2, y: inset + cell + gap, width: cell, height: cell)
+            panDownBtn.frame = NSRect(x: inset + cell + gap, y: inset, width: cell, height: cell)
+        }
+    }
+
+    func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        panPadContainer.backgroundColor = theme.surfaceRaised.withAlphaComponent(0.92)
+        panPadContainer.borderColor = theme.hairline
+        for btn in [panUpBtn, panDownBtn, panLeftBtn, panRightBtn, panCenterBtn] {
+            btn.needsDisplay = true
+        }
+        needsDisplay = true
+    }
+
+    func setZoom(_ newZoom: CGFloat) {
+        let clamped = max(Self.minZoom, min(Self.maxZoom, newZoom))
+        zoom = (clamped * 1000).rounded() / 1000
+        onZoomChanged?(zoom)
+        needsDisplay = true
+    }
+
+    func zoomIn() {
+        setZoom(zoom + Self.zoomStep)
+    }
+
+    func zoomOut() {
+        setZoom(zoom - Self.zoomStep)
+    }
+
+    func panBy(dx: CGFloat, dy: CGFloat) {
+        let maxPan = max(480, max(bounds.width, bounds.height) * 1.5)
+        panOffset.x = max(-maxPan, min(maxPan, panOffset.x + dx))
+        panOffset.y = max(-maxPan, min(maxPan, panOffset.y + dy))
+        needsDisplay = true
+    }
+
+    func resetViewport() {
+        zoom = 1.0
+        panOffset = .zero
+        onZoomChanged?(zoom)
+        needsDisplay = true
+    }
+
     func update(focus: FileEntry?, neighbors: [(FileEntry, RelationEdge)]) {
         self.focus = focus
         self.neighbors = neighbors
         self.selectedIndex = -1
+        recomputeNodeRects()
         needsDisplay = true
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+        NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+    }
+
+    private static func halfPoint(_ value: CGFloat) -> CGFloat {
+        (value * 2).rounded() / 2
+    }
+
+    private func cardGeometrySpec(forZoom targetZoom: CGFloat, isFocus: Bool) -> (
+        scale: CGFloat,
+        width: CGFloat,
+        minHeight: CGFloat,
+        titleFontSize: CGFloat,
+        subtitleFontSize: CGFloat,
+        titleFont: NSFont,
+        subtitleFont: NSFont,
+        lineGap: CGFloat,
+        padY: CGFloat,
+        hPad: CGFloat,
+        iconGap: CGFloat,
+        iconSize: CGFloat,
+        cornerRadius: CGFloat
+    ) {
+        let scale = isFocus
+            ? min(1.15, max(0.84, targetZoom))
+            : min(1.15, max(0.78, targetZoom))
+        let titleFontSize = isFocus
+            ? max(10.5, Self.halfPoint(12.5 * scale))
+            : max(9.5, Self.halfPoint(11.5 * scale))
+        let subtitleFontSize = isFocus
+            ? max(9.0, Self.halfPoint(10.0 * scale))
+            : max(8.5, Self.halfPoint(9.5 * scale))
+        let titleFont = isFocus ? DesignTokens.fontMedium(titleFontSize) : DesignTokens.fontSmall(titleFontSize)
+        let subtitleFont = DesignTokens.fontMicro(subtitleFontSize)
+        let lineGap = isFocus
+            ? max(2.5, Self.halfPoint(3.0 * scale))
+            : max(2.0, Self.halfPoint(2.5 * scale))
+        let padY = isFocus
+            ? max(6.0, Self.halfPoint(7.0 * scale))
+            : max(5.0, Self.halfPoint(6.0 * scale))
+        let hPad = max(8.0, (10.0 * scale).rounded())
+        let iconGap = max(5.0, (6.0 * scale).rounded())
+        let iconSize = max(13.0, min(18.0, (16.0 * scale).rounded()))
+        let cornerRadius = max(8.0, Self.halfPoint(10.0 * scale))
+
+        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: titleFont]).height)
+        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: subtitleFont]).height)
+        let requiredH = ceil(titleLineH + lineGap + subLineH + padY * 2)
+
+        let baseWidth: CGFloat = isFocus
+            ? min(188, max(150, bounds.width * 0.25))
+            : min(156, max(124, bounds.width * 0.21))
+        let baseHeight: CGFloat = isFocus ? 50 : 42
+        let width = (baseWidth * scale).rounded()
+        let height = max(ceil(baseHeight * scale), requiredH)
+
+        return (
+            scale,
+            width,
+            height,
+            titleFontSize,
+            subtitleFontSize,
+            titleFont,
+            subtitleFont,
+            lineGap,
+            padY,
+            hPad,
+            iconGap,
+            iconSize,
+            cornerRadius
+        )
+    }
+
+    private func computeCardTextLayout(
+        in rect: NSRect,
+        hasIcon: Bool,
+        isFocus: Bool,
+        zoom targetZoom: CGFloat
+    ) -> NodeCardTextLayout {
+        let spec = cardGeometrySpec(forZoom: targetZoom, isFocus: isFocus)
+        let titleLineH = ceil(("文件Ag" as NSString).size(withAttributes: [.font: spec.titleFont]).height)
+        let subLineH = ceil(("关联 90% · 12 KB" as NSString).size(withAttributes: [.font: spec.subtitleFont]).height)
+
+        let iconRect: NSRect?
+        let textLeading: CGFloat
+        if hasIcon {
+            let iconY = floor((rect.midY - spec.iconSize / 2) * 2) / 2
+            iconRect = NSRect(x: rect.minX + spec.hPad, y: iconY, width: spec.iconSize, height: spec.iconSize)
+            textLeading = spec.hPad + spec.iconSize + spec.iconGap
+        } else {
+            iconRect = nil
+            textLeading = spec.hPad
+        }
+
+        let textW = max(20, rect.width - textLeading - spec.hPad)
+        let totalTextH = titleLineH + spec.lineGap + subLineH
+        let blockMinY = floor((rect.midY - totalTextH / 2) * 2) / 2
+        let subtitleRect = NSRect(x: rect.minX + textLeading, y: blockMinY, width: textW, height: subLineH)
+        let titleRect = NSRect(x: rect.minX + textLeading, y: subtitleRect.maxY + spec.lineGap, width: textW, height: titleLineH)
+
+        return NodeCardTextLayout(
+            cardRect: rect,
+            iconRect: iconRect,
+            titleRect: titleRect,
+            subtitleRect: subtitleRect,
+            titleFontSize: spec.titleFontSize,
+            subtitleFontSize: spec.subtitleFontSize,
+            titleFont: spec.titleFont,
+            subtitleFont: spec.subtitleFont,
+            iconSize: spec.iconSize,
+            lineGap: spec.lineGap,
+            cornerRadius: spec.cornerRadius
+        )
+    }
+
+    func nodeCardTextLayoutForTesting(atZoom targetZoom: CGFloat, isFocus: Bool) -> NodeCardTextLayout {
+        let spec = cardGeometrySpec(forZoom: targetZoom, isFocus: isFocus)
+        let cardRect = NSRect(x: 0, y: 0, width: spec.width, height: spec.minHeight)
+        return computeCardTextLayout(in: cardRect, hasIcon: true, isFocus: isFocus, zoom: targetZoom)
+    }
+
+    private func computeNodeLayoutGeometry() -> (
+        centerPt: NSPoint,
+        centerRect: NSRect,
+        centerIconSize: CGFloat,
+        neighborIconSize: CGFloat,
+        positions: [(index: Int, entry: FileEntry, edge: RelationEdge, pt: NSPoint, rect: NSRect)]
+    ) {
+        let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
+        let neighborSpec = cardGeometrySpec(forZoom: zoom, isFocus: false)
+        let focusSpec = cardGeometrySpec(forZoom: zoom, isFocus: true)
+
+        let nodeW = neighborSpec.width
+        let nodeH = neighborSpec.minHeight
+        let centerW = focusSpec.width
+        let centerH = focusSpec.minHeight
+        let centerRect = NSRect(
+            x: centerPt.x - centerW / 2,
+            y: centerPt.y - centerH / 2,
+            width: centerW,
+            height: centerH
+        )
+
+        let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
+        let maxRadiusY = max(48, bounds.height * 0.5 - nodeH * 0.5 - 16)
+        let desiredBase = min(bounds.width * 0.36, bounds.height * 0.36) * zoom
+        let radiusX = min(maxRadiusX, max(desiredBase * 1.25, centerW * 0.5 + nodeW * 0.5 + 32))
+        let radiusY = min(maxRadiusY, desiredBase)
+
+        var positions: [(index: Int, entry: FileEntry, edge: RelationEdge, pt: NSPoint, rect: NSRect)] = []
+        let count = max(1, neighbors.count)
+        for (i, pair) in neighbors.enumerated() {
+            let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2.0 - .pi / 2.0
+            let pt = NSPoint(x: centerPt.x + cos(angle) * radiusX, y: centerPt.y + sin(angle) * radiusY)
+            let rect = NSRect(x: pt.x - nodeW / 2, y: pt.y - nodeH / 2, width: nodeW, height: nodeH)
+            positions.append((i, pair.entry, pair.edge, pt, rect))
+        }
+        return (centerPt, centerRect, focusSpec.iconSize, neighborSpec.iconSize, positions)
+    }
+
+    private func recomputeNodeRects() {
+        nodeRects.removeAll()
+        guard let focus else { return }
+
+        let geom = computeNodeLayoutGeometry()
+        for item in geom.positions {
+            nodeRects.append((item.index, item.entry, item.rect))
+        }
+        nodeRects.append((-1, focus, geom.centerRect))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -769,27 +1144,10 @@ private final class RelationMapCanvasView: NSView {
         nodeRects.removeAll()
         guard let focus else { return }
 
-        let centerPt = NSPoint(x: bounds.midX + panOffset.x, y: bounds.midY + panOffset.y)
-        let nodeScale = min(1.15, max(0.82, zoom))
-        let nodeW: CGFloat = min(156, max(124, bounds.width * 0.21)) * nodeScale
-        let nodeH: CGFloat = 42 * nodeScale
-        let centerW: CGFloat = min(188, max(150, bounds.width * 0.25))
-        let centerRect = NSRect(x: centerPt.x - centerW / 2, y: centerPt.y - 25, width: centerW, height: 50)
-
-        let maxRadiusX = max(56, bounds.width * 0.5 - nodeW * 0.5 - 16)
-        let maxRadiusY = max(48, bounds.height * 0.5 - nodeH * 0.5 - 16)
-        let desiredBase = min(bounds.width * 0.36, bounds.height * 0.36) * zoom
-        let radiusX = min(maxRadiusX, max(desiredBase * 1.25, centerW * 0.5 + nodeW * 0.5 + 32))
-        let radiusY = min(maxRadiusY, desiredBase)
-
-        var computedPositions: [(Int, FileEntry, RelationEdge, NSPoint, NSRect)] = []
-        let count = max(1, neighbors.count)
-        for (i, pair) in neighbors.enumerated() {
-            let angle = (CGFloat(i) / CGFloat(count)) * .pi * 2.0 - .pi / 2.0
-            let pt = NSPoint(x: centerPt.x + cos(angle) * radiusX, y: centerPt.y + sin(angle) * radiusY)
-            let rect = NSRect(x: pt.x - nodeW / 2, y: pt.y - nodeH / 2, width: nodeW, height: nodeH)
-            computedPositions.append((i, pair.entry, pair.edge, pt, rect))
-        }
+        let geom = computeNodeLayoutGeometry()
+        let centerPt = geom.centerPt
+        let centerRect = geom.centerRect
+        let computedPositions = geom.positions
 
         // 1. 先绘制所有连接弧，并计算可见弧段中点胶囊（避免与焦点卡、外围卡及其他胶囊碰撞）
         struct RelationBadgeCandidate {
@@ -850,7 +1208,7 @@ private final class RelationMapCanvasView: NSView {
             let rightPart = entry.isDirectory ? "文件夹" : entry.formattedSize
             drawNodeCard(
                 rect: rect,
-                icon: ThumbnailService.shared.immediateIcon(for: entry, size: 16),
+                icon: ThumbnailService.shared.immediateIcon(for: entry, size: geom.neighborIconSize),
                 title: entry.name,
                 subtitle: "关联 \(Int((edge.affinity * 100).rounded()))% · \(rightPart)",
                 isFocus: false,
@@ -881,7 +1239,7 @@ private final class RelationMapCanvasView: NSView {
         // 4. 绘制中心焦点节点
         drawNodeCard(
             rect: centerRect,
-            icon: ThumbnailService.shared.immediateIcon(for: focus, size: 16),
+            icon: ThumbnailService.shared.immediateIcon(for: focus, size: geom.centerIconSize),
             title: focus.name,
             subtitle: "\(focus.localizedKind) · \(focus.formattedSize)",
             isFocus: true,
@@ -892,7 +1250,8 @@ private final class RelationMapCanvasView: NSView {
     }
 
     private func drawNodeCard(rect: NSRect, icon: NSImage?, title: String, subtitle: String, isFocus: Bool, isSelected: Bool, theme: ResolvedTheme) {
-        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        let layout = computeCardTextLayout(in: rect, hasIcon: icon != nil, isFocus: isFocus, zoom: zoom)
+        let path = NSBezierPath(roundedRect: rect, xRadius: layout.cornerRadius, yRadius: layout.cornerRadius)
         if isFocus {
             theme.surfaceRaised.setFill()
         } else if isSelected {
@@ -910,50 +1269,36 @@ private final class RelationMapCanvasView: NSView {
         }
         path.stroke()
 
-        let textLeading: CGFloat
-        if let icon {
-            let iconRect = NSRect(x: rect.minX + 10, y: rect.midY - 8, width: 16, height: 16)
+        if let icon, let iconRect = layout.iconRect {
             icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            textLeading = 32
-        } else {
-            textLeading = 10
         }
 
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: isFocus ? DesignTokens.fontMedium(12.5) : DesignTokens.fontSmall(11.5),
+            .font: layout.titleFont,
             .foregroundColor: theme.inkPrimary,
             .paragraphStyle: para
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
-            .font: DesignTokens.fontMicro(10),
+            .font: layout.subtitleFont,
             .foregroundColor: theme.inkSecondary,
             .paragraphStyle: para
         ]
-        let textW = max(20, rect.width - textLeading - 10)
-        let tRect = NSRect(x: rect.minX + textLeading, y: rect.maxY - 22, width: textW, height: 16)
-        (title as NSString).draw(with: tRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
-        let sRect = NSRect(x: rect.minX + textLeading, y: rect.minY + 7, width: textW, height: 14)
-        (subtitle as NSString).draw(with: sRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
+        (title as NSString).draw(with: layout.titleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: titleAttrs)
+        (subtitle as NSString).draw(with: layout.subtitleRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: subAttrs)
     }
 
     override func magnify(with event: NSEvent) {
-        zoom = max(0.6, min(1.8, zoom * (1.0 + event.magnification)))
-        onZoomChanged?(zoom)
-        needsDisplay = true
+        setZoom(zoom * (1.0 + event.magnification))
     }
 
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command) {
             let delta = event.scrollingDeltaY * 0.015
-            zoom = max(0.6, min(1.8, zoom + delta))
-            onZoomChanged?(zoom)
-            needsDisplay = true
+            setZoom(zoom + delta)
         } else {
-            panOffset.x += event.scrollingDeltaX
-            panOffset.y -= event.scrollingDeltaY
-            needsDisplay = true
+            panBy(dx: event.scrollingDeltaX, dy: -event.scrollingDeltaY)
         }
     }
 
@@ -968,16 +1313,14 @@ private final class RelationMapCanvasView: NSView {
             } else {
                 onSelectEntry?(node.entry)
             }
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
             return
         }
     }
 
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "0" {
-            zoom = 1.0
-            panOffset = .zero
-            onZoomChanged?(zoom)
-            needsDisplay = true
+            resetViewport()
             return
         }
         if event.charactersIgnoringModifiers == " " {
@@ -997,11 +1340,13 @@ private final class RelationMapCanvasView: NSView {
             let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
             if let chosen { onSelectEntry?(chosen) }
             needsDisplay = true
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         case 123, 126: // Left / Up
             selectedIndex = selectedIndex <= -1 ? (neighbors.count - 1) : (selectedIndex - 1)
             let chosen = selectedIndex == -1 ? focus : neighbors[safe: selectedIndex]?.entry
             if let chosen { onSelectEntry?(chosen) }
             needsDisplay = true
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         case 36: // Return
             if selectedIndex >= 0, let entry = neighbors[safe: selectedIndex]?.entry {
                 onFocusEntry?(entry)
@@ -1012,6 +1357,66 @@ private final class RelationMapCanvasView: NSView {
             super.keyDown(with: event)
         }
     }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "文件关系星图" }
+
+    override func accessibilityChildren() -> [Any]? {
+        guard let focus else { return [] }
+        if nodeRects.count != displayedCount {
+            recomputeNodeRects()
+        }
+        var children: [Any] = []
+        let focusProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .button,
+            localFrame: { [weak self] in
+                self?.nodeRects.first(where: { $0.index == -1 })?.rect ?? .zero
+            },
+            label: { "\(focus.name)，中心焦点，\(focus.localizedKind)" },
+            value: { [weak self] in (self?.selectedIndex == -1) ? 1 : 0 },
+            isSelected: { [weak self] in self?.selectedIndex == -1 },
+            onPress: { [weak self] in
+                guard let self else { return false }
+                self.selectedIndex = -1
+                self.needsDisplay = true
+                self.onSelectEntry?(focus)
+                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+                return true
+            }
+        )
+        children.append(focusProxy)
+
+        for (i, pair) in neighbors.enumerated() {
+            let entry = pair.entry
+            let edge = pair.edge
+            let affinityPercent = Int((edge.affinity * 100).rounded())
+            let neighborProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in
+                    self?.nodeRects.first(where: { $0.index == i })?.rect ?? .zero
+                },
+                label: { "\(entry.name)，\(edge.relationLabel)，关联 \(affinityPercent)%" },
+                value: { [weak self] in (self?.selectedIndex == i) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == i },
+                onPress: { [weak self] in
+                    guard let self else { return false }
+                    self.selectedIndex = i
+                    self.needsDisplay = true
+                    self.onSelectEntry?(entry)
+                    NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+                    return true
+                }
+            )
+            children.append(neighborProxy)
+        }
+
+        return children
+    }
 }
 
 private final class FlippedSpatialDocView: NSView {
@@ -1019,11 +1424,12 @@ private final class FlippedSpatialDocView: NSView {
 }
 
 @MainActor
-private final class ClusterItemButton: NSButton {
+final class ClusterItemButton: NSButton {
     var isRowSelected = false {
         didSet {
             if isRowSelected != oldValue {
                 refreshBackgroundColor()
+                NSAccessibility.post(element: self, notification: .valueChanged)
             }
         }
     }
@@ -1075,5 +1481,25 @@ private final class ClusterItemButton: NSButton {
             bg = .clear
         }
         layer?.backgroundColor = bg.cgColor
+    }
+
+    override func accessibilityLabel() -> String? {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty { return trimmedTitle }
+        if let tt = toolTip?.trimmingCharacters(in: .whitespacesAndNewlines), !tt.isEmpty {
+            return tt
+        }
+        if let superLabel = super.accessibilityLabel()?.trimmingCharacters(in: .whitespacesAndNewlines), !superLabel.isEmpty {
+            return superLabel
+        }
+        return "聚类项目"
+    }
+
+    override func accessibilityValue() -> Any? {
+        isRowSelected ? 1 : 0
+    }
+
+    override func isAccessibilitySelected() -> Bool {
+        isRowSelected
     }
 }

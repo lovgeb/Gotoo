@@ -10,7 +10,9 @@ public enum StatusBarHoverTrigger: Equatable, Hashable, Sendable {
 public final class StatusBarView: NSView {
 
     public static let taskHoverOpenDelay: TimeInterval = 0.18
+    public static let taskMilestoneInterval: TimeInterval = 10.0
 
+    public var announcementService: AccessibilityAnnouncementService = .shared
     public let hoverCoordinator = HoverMenuCoordinator<StatusBarHoverTrigger>(preferAbove: true)
 
     public var hoverMenusEnabled: Bool = AppState.shared.settings.hoverBarMenusEnabled {
@@ -28,6 +30,7 @@ public final class StatusBarView: NSView {
     public var onOpenAITimeline: (() -> Void)?
 
     private let summaryLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11))
+    private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .center)
     private let aiBriefLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
@@ -48,11 +51,20 @@ public final class StatusBarView: NSView {
     private var lastActiveTasks = 0
     private var lastTotalTasks = 0
     private var lastActiveTaskTooltipSummary: String?
+    private var rawStatusText: String = ""
+    private var currentMessageSymbolName: String = ""
+    private var lastTaskMilestoneAnnouncementAt: Date?
+    private var lastAnnouncedTaskPercent: Int?
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        refreshFontsForCurrentTier()
+    }
+
+    private func refreshFontsForCurrentTier() {
+        let tier = typographyTier
         let scale = DesignTokens.typography(for: tier)
         let labelFont = DesignTokens.fontMonoDigits(tier == .standard ? 11.0 : 10.0)
         for l in [summaryLabel, messageLabel, aiBriefLabel, freeSpaceLabel] {
@@ -69,12 +81,17 @@ public final class StatusBarView: NSView {
         }
         aiOrganizeBtn.needsDisplay = true
         taskButton.needsDisplay = true
+        updateMessageAppearance()
         needsLayout = true
         needsDisplay = true
     }
 
     public var visibleSummaryFrame: NSRect { .zero }
+    public var visibleMessageIconFrame: NSRect { messageIconView.isHidden ? .zero : messageIconView.frame }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
+    public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
+    public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
+    public var visibleMessageTextForTesting: String { messageLabel.stringValue }
     public var visibleAIBriefLabelFrame: NSRect { aiBriefLabel.isHidden ? .zero : aiBriefLabel.frame }
     public var visibleAIOrganizeButtonFrame: NSRect { aiOrganizeBtn.isHidden ? .zero : aiOrganizeBtn.frame }
     public var visibleAIBriefTextForTesting: String { aiBriefLabel.stringValue }
@@ -118,11 +135,17 @@ public final class StatusBarView: NSView {
             l.lineBreakMode = .byTruncatingMiddle
         }
         summaryLabel.isHidden = true
+        summaryLabel.setAccessibilityLabel("目录项目统计")
+        messageIconView.imageScaling = .scaleProportionallyDown
+        messageIconView.isHidden = true
+        messageIconView.setAccessibilityElement(true)
         messageLabel.alignment = .center
+        messageLabel.setAccessibilityLabel("状态消息")
         aiBriefLabel.alignment = .right
         aiBriefLabel.lineBreakMode = .byTruncatingTail
         aiBriefLabel.isHidden = true
         freeSpaceLabel.alignment = .right
+        freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
 
         aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
         aiOrganizeBtn.cornerRadius = 5
@@ -139,6 +162,7 @@ public final class StatusBarView: NSView {
         taskProgress.minValue = 0
         taskProgress.maxValue = 1
         taskProgress.isHidden = true
+        taskProgress.setAccessibilityLabel("后台任务进度")
 
         taskButton.font = DesignTokens.fontMonoDigits(10.5, weight: .medium)
         taskButton.cornerRadius = 5
@@ -193,7 +217,7 @@ public final class StatusBarView: NSView {
             btn.action = sel
         }
         aiClusterSep.isHidden = true
-        for v: NSView in [summaryLabel, messageLabel, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, taskProgress, taskButton, freeSpaceLabel] {
+        for v: NSView in [summaryLabel, messageIconView, messageLabel, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, taskProgress, taskButton, freeSpaceLabel] {
             addSubview(v)
         }
         applyTheme()
@@ -203,6 +227,7 @@ public final class StatusBarView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
+        refreshFontsForCurrentTier()
         summaryLabel.textColor = theme.inkSecondary
         aiBriefLabel.textColor = theme.inkSecondary
         freeSpaceLabel.textColor = theme.inkSecondary
@@ -213,7 +238,8 @@ public final class StatusBarView: NSView {
         aiTimelineBtn.needsDisplay = true
         taskButton.needsDisplay = true
         hoverCoordinator.applyTheme()
-        updateMessageColor()
+        updateMessageAppearance()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -221,13 +247,46 @@ public final class StatusBarView: NSView {
         hoverCoordinator.dismiss()
     }
 
-    private func updateMessageColor() {
+    private func updateMessageAppearance() {
         let theme = AppState.shared.resolvedTheme
-        switch AppState.shared.statusSeverity {
-        case .info: messageLabel.textColor = theme.inkSecondary
-        case .success: messageLabel.textColor = theme.success
-        case .error: messageLabel.textColor = theme.danger
+        let severity = AppState.shared.statusSeverity
+        let cue = DesignTokens.statusCue(for: severity)
+        let tint: NSColor
+        switch severity {
+        case .info: tint = theme.inkSecondary
+        case .success: tint = theme.success
+        case .error: tint = theme.danger
         }
+        messageLabel.textColor = tint
+        if rawStatusText.isEmpty {
+            messageLabel.stringValue = ""
+            messageLabel.toolTip = nil
+            messageIconView.image = nil
+            messageIconView.toolTip = nil
+            messageIconView.setAccessibilityLabel(nil)
+            currentMessageSymbolName = ""
+            return
+        }
+        let displayText: String
+        if theme.differentiateWithoutColor && !rawStatusText.hasPrefix(cue.textPrefix) {
+            displayText = cue.textPrefix + rawStatusText
+        } else {
+            displayText = rawStatusText
+        }
+        messageLabel.stringValue = displayText
+        messageLabel.toolTip = displayText
+        let pointSize: CGFloat = (typographyTier == .standard) ? 11.0 : 10.0
+        messageIconView.image = GotooSymbolMetrics.opticallyCenteredTemplateImage(
+            cue.symbolName,
+            pointSize: pointSize,
+            weight: .medium,
+            canvasSize: NSSize(width: 14, height: 20),
+            accessibilityDescription: cue.accessibilityLabel
+        )
+        messageIconView.contentTintColor = tint
+        messageIconView.toolTip = cue.accessibilityLabel
+        messageIconView.setAccessibilityLabel(cue.accessibilityLabel)
+        currentMessageSymbolName = cue.symbolName
     }
 
     private func applyCompactButtonAppearance() {
@@ -286,8 +345,12 @@ public final class StatusBarView: NSView {
         aiClusterSep.isHidden = true
         aiClusterSep.frame = .zero
 
-        let btnY = floor((h - 20) / 2)
-        let iconBtnW: CGFloat = 24
+        let labelFont = freeSpaceLabel.font
+        let fontLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
+        let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
+        let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))
+        let btnY = floor((h - itemH) / 2)
+        let iconBtnW: CGFloat = max(24, ceil(24 * DesignTokens.activeTextScale))
         let aiGap: CGFloat = 4
 
         func layoutAIBriefCluster(minX: CGFloat, rightEdge: CGFloat, btnY: CGFloat) -> CGFloat {
@@ -306,26 +369,47 @@ public final class StatusBarView: NSView {
             let fullBtnW = max(62, ceil(aiOrganizeBtn.intrinsicContentSize.width))
             if avail >= fullBtnW {
                 aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: 20)
+                aiOrganizeBtn.frame = NSRect(x: rightEdge - fullBtnW, y: btnY, width: fullBtnW, height: itemH)
             } else {
                 aiOrganizeBtn.compactIconOnly = true
                 aiOrganizeBtn.horizontalPadding = 5
                 aiOrganizeBtn.title = ""
                 aiOrganizeBtn.isHidden = false
-                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: 20)
+                aiOrganizeBtn.frame = NSRect(x: rightEdge - iconBtnW, y: btnY, width: iconBtnW, height: itemH)
             }
 
             let maxBriefW = aiOrganizeBtn.frame.minX - 6 - minX
             if !aiBriefLabel.stringValue.isEmpty && maxBriefW >= 54 {
-                let desiredBriefW = min(180, ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
+                let desiredBriefW = min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(aiBriefLabel.intrinsicContentSize.width) + 2)
                 let briefW = min(maxBriefW, desiredBriefW)
                 aiBriefLabel.isHidden = false
-                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: 20)
+                aiBriefLabel.frame = NSRect(x: aiOrganizeBtn.frame.minX - 6 - briefW, y: btnY, width: briefW, height: itemH)
                 return aiBriefLabel.frame.minX
             } else {
                 aiBriefLabel.isHidden = true
                 aiBriefLabel.frame = .zero
                 return aiOrganizeBtn.frame.minX
+            }
+        }
+
+        func layoutStatusMessage(msgX: CGFloat, msgMaxW: CGFloat, btnY: CGFloat) {
+            if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
+                let iconW: CGFloat = 14
+                let iconGap: CGFloat = 3
+                let maxTextW = max(0, msgMaxW - iconW - iconGap)
+                let desiredTextW = ceil(messageLabel.intrinsicContentSize.width) + 8
+                let textW = min(maxTextW, desiredTextW)
+                let groupW = iconW + iconGap + textW
+                let groupX = msgX + floor(max(0, (msgMaxW - groupW) / 2))
+                messageIconView.isHidden = false
+                messageIconView.frame = NSRect(x: groupX, y: btnY, width: iconW, height: itemH)
+                messageLabel.isHidden = false
+                messageLabel.frame = NSRect(x: groupX + iconW + iconGap, y: btnY, width: textW, height: itemH)
+            } else {
+                messageIconView.isHidden = true
+                messageIconView.frame = .zero
+                messageLabel.isHidden = true
+                messageLabel.frame = .zero
             }
         }
 
@@ -337,29 +421,23 @@ public final class StatusBarView: NSView {
             let rightW = max(80, rMaxX - rMinX)
             let desiredSpaceW: CGFloat = freeSpaceLabel.stringValue.isEmpty
                 ? 0
-                : min(180, ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
+                : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
 
             super.layout()
 
             // 中栏：AI 三纯图标按钮左顶格对齐，右侧放置简化目录简报与「AI 整理」，中间留给状态消息
-            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: 20)
-            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
-            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+            aiInboxBtn.frame = NSRect(x: centerMinX, y: btnY, width: iconBtnW, height: itemH)
+            aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
+            aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
 
             let msgX = aiTimelineBtn.frame.maxX + 8
             let msgReserved: CGFloat = messageLabel.stringValue.isEmpty ? 0 : 72
             let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: centerMaxX, btnY: btnY)
             let msgMaxW = clusterLeftX - 8 - msgX
-            if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
-                messageLabel.isHidden = false
-                messageLabel.frame = NSRect(x: msgX, y: btnY, width: msgMaxW, height: 20)
-            } else {
-                messageLabel.isHidden = true
-                messageLabel.frame = .zero
-            }
+            layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
 
             // 右栏：左端对齐任务队列纯图标按钮，右端对齐磁盘可用空间
-            taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: 20)
+            taskButton.frame = NSRect(x: rMinX, y: btnY, width: min(rightW, iconBtnW), height: itemH)
 
             let showProg = lastActiveTasks > 0 && (rightW - iconBtnW - min(desiredSpaceW, 110) - 16 >= 42)
             taskProgress.isHidden = !showProg
@@ -372,7 +450,7 @@ public final class StatusBarView: NSView {
             if !freeSpaceLabel.stringValue.isEmpty && availSpaceW >= 54 {
                 freeSpaceLabel.isHidden = false
                 let spaceW = min(availSpaceW, max(54, desiredSpaceW))
-                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: 20)
+                freeSpaceLabel.frame = NSRect(x: rMaxX - spaceW, y: btnY, width: spaceW, height: itemH)
             } else {
                 freeSpaceLabel.isHidden = true
                 freeSpaceLabel.frame = .zero
@@ -386,20 +464,21 @@ public final class StatusBarView: NSView {
         let compactBar = w > 0 && w < 680
         super.layout()
 
-        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: 20)
-        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
-        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: 20)
+        aiInboxBtn.frame = NSRect(x: leftEdge, y: btnY, width: iconBtnW, height: itemH)
+        aiDedupeBtn.frame = NSRect(x: aiInboxBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
+        aiTimelineBtn.frame = NSRect(x: aiDedupeBtn.frame.maxX + aiGap, y: btnY, width: iconBtnW, height: itemH)
 
         let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
         freeSpaceLabel.isHidden = !showFreeSpace
+        let maxSpaceW = compactBar ? 136 : max(220, ceil(220 * DesignTokens.activeTextScale))
         let spaceW: CGFloat = showFreeSpace
-            ? min(compactBar ? 136 : 220, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
+            ? min(maxSpaceW, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
             : 0
         let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
-        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: 20)
+        freeSpaceLabel.frame = NSRect(x: rightEdge - spaceW, y: btnY, width: spaceW, height: itemH)
 
         let taskX = rightEdge - spaceW - spaceGap - iconBtnW
-        taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: 20)
+        taskButton.frame = NSRect(x: taskX, y: btnY, width: iconBtnW, height: itemH)
 
         let showProg = lastActiveTasks > 0 && w >= 520
         taskProgress.isHidden = !showProg
@@ -414,13 +493,7 @@ public final class StatusBarView: NSView {
         let clusterLeftX = layoutAIBriefCluster(minX: msgX + msgReserved, rightEdge: clusterRightEdge, btnY: btnY)
 
         let msgMaxW = clusterLeftX - 8 - msgX
-        if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
-            messageLabel.isHidden = false
-            messageLabel.frame = NSRect(x: msgX, y: btnY, width: msgMaxW, height: 20)
-        } else {
-            messageLabel.isHidden = true
-            messageLabel.frame = .zero
-        }
+        layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
     }
 
     public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool = false) {
@@ -469,27 +542,25 @@ public final class StatusBarView: NSView {
                 }
             }
         }
-        let isRedundantSummary = AppState.shared.statusSeverity == .info && (
-            statusText == lastPaneSummaryText
-            || statusText.contains("个项目 ·")
-            || statusText.contains("项 ·")
-            || statusText == "1 个项目"
-            || statusText.hasSuffix(" 个项目")
-            || statusText.hasSuffix(" 项")
+        let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
+            statusText,
+            severity: AppState.shared.statusSeverity,
+            paneSummaryText: lastPaneSummaryText
         )
-        messageLabel.stringValue = isRedundantSummary ? "" : statusText
-        updateMessageColor()
+        rawStatusText = isRedundantSummary ? "" : statusText
+        updateMessageAppearance()
 
+        let previousActiveTasks = lastActiveTasks
         lastActiveTasks = activeTasks
         lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
         lastTotalTasks = totalTasks
 
         let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
+        let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
         if activeTasks > 0 {
             taskButton.style = .neutral
             taskButton.isToggledOn = true
             taskButton.alphaValue = 1.0
-            let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
             taskProgress.isIndeterminate = avgProg <= 0.01
             if taskProgress.isIndeterminate {
                 taskProgress.startAnimation(nil)
@@ -507,6 +578,12 @@ public final class StatusBarView: NSView {
             taskProgress.isHidden = true
             lastActiveTaskTooltipSummary = nil
         }
+        announceTaskLifecycleTransition(
+            previousActive: previousActiveTasks,
+            currentActive: activeTasks,
+            firstActiveTitle: activeItems.first?.title,
+            averageProgress: avgProg
+        )
         refreshShortcutTooltips()
         applyCompactButtonAppearance()
         if hoverCoordinator.activeTrigger == .tasks {
@@ -682,7 +759,103 @@ public final class StatusBarView: NSView {
         )
     }
 
+    private func announceTaskLifecycleTransition(
+        previousActive: Int,
+        currentActive: Int,
+        firstActiveTitle: String?,
+        averageProgress: Double
+    ) {
+        let now = announcementService.now()
+
+        if previousActive == 0 && currentActive > 0 {
+            let message: String
+            if currentActive == 1, let title = firstActiveTitle, !title.isEmpty {
+                message = "后台任务已开始：\(title)"
+            } else {
+                message = "后台任务已开始，共 \(currentActive) 个进行中任务"
+            }
+            lastTaskMilestoneAnnouncementAt = now
+            lastAnnouncedTaskPercent = nil
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+            return
+        }
+
+        if previousActive > 0 && currentActive == 0 {
+            lastTaskMilestoneAnnouncementAt = nil
+            lastAnnouncedTaskPercent = nil
+            announcementService.announce(
+                "所有后台任务已完成",
+                priority: .medium,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+            return
+        }
+
+        guard previousActive > 0 && currentActive > 0 else { return }
+        if let lastAt = lastTaskMilestoneAnnouncementAt,
+           now.timeIntervalSince(lastAt) < Self.taskMilestoneInterval {
+            return
+        }
+
+        if averageProgress > 0.01 {
+            let percent = min(100, max(1, Int(round(averageProgress * 100))))
+            if lastAnnouncedTaskPercent == percent {
+                return
+            }
+            lastTaskMilestoneAnnouncementAt = now
+            lastAnnouncedTaskPercent = percent
+            announcementService.announce(
+                "后台任务进度 \(percent)%，共 \(currentActive) 个进行中任务",
+                priority: .low,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+        } else {
+            lastTaskMilestoneAnnouncementAt = now
+            announcementService.announce(
+                "后台任务进行中，共 \(currentActive) 个进行中任务",
+                priority: .low,
+                channel: .tasks,
+                debounceInterval: 0,
+                element: window
+            )
+        }
+    }
+
     // MARK: - 悬停测试钩子
+
+    public var accessibilityLabelsForTesting: (summary: String?, message: String?, freeSpace: String?, taskProgress: String?) {
+        (
+            summaryLabel.accessibilityLabel(),
+            messageLabel.accessibilityLabel(),
+            freeSpaceLabel.accessibilityLabel(),
+            taskProgress.accessibilityLabel()
+        )
+    }
+
+    internal func simulateTaskLifecycleTickForTesting(
+        activeTasks: Int,
+        firstActiveTitle: String? = nil,
+        averageProgress: Double = 0
+    ) {
+        let previous = lastActiveTasks
+        lastActiveTasks = activeTasks
+        announceTaskLifecycleTransition(
+            previousActive: previous,
+            currentActive: activeTasks,
+            firstActiveTitle: firstActiveTitle,
+            averageProgress: averageProgress
+        )
+    }
 
     public var activeHoverTriggerForTesting: StatusBarHoverTrigger? {
         hoverCoordinator.activeTrigger

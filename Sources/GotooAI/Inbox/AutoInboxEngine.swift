@@ -9,6 +9,7 @@ public final class AutoInboxEngine: Sendable {
     private static let transientDownloadExtensions: Set<String> = [
         "crdownload", "download", "part", "partial", "tmp"
     ]
+    private static let sqlVariableChunkSize = 500
 
     private let db: SQLiteDatabase
 
@@ -126,17 +127,55 @@ public final class AutoInboxEngine: Sendable {
             )
         }
         if !staleIDs.isEmpty {
-            _ = try? db.inTransaction {
-                for sid in staleIDs {
-                    try db.execute("DELETE FROM pending_inbox_items WHERE item_id = ?;", bindings: [.text(sid)])
-                }
-            }
+            prunePendingItems(ids: staleIDs)
         }
         return items.compactMap { $0 }
     }
 
     public func pendingCount() -> Int {
-        (try? listPendingItems().count) ?? 0
+        var staleIDs: [String] = []
+        let rows: [(id: String, path: String)]
+        do {
+            rows = try db.query(
+                "SELECT item_id, matched_path FROM pending_inbox_items;"
+            ) { row in
+                (id: row.text(0) ?? "", path: row.text(1) ?? "")
+            }
+        } catch {
+            return 0
+        }
+
+        let fm = FileManager.default
+        var liveCount = 0
+        for row in rows {
+            if fm.fileExists(atPath: row.path) {
+                liveCount += 1
+            } else if !row.id.isEmpty {
+                staleIDs.append(row.id)
+            }
+        }
+        if !staleIDs.isEmpty {
+            prunePendingItems(ids: staleIDs)
+        }
+        return liveCount
+    }
+
+    private func prunePendingItems(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        _ = try? db.inTransaction {
+            var startIndex = 0
+            while startIndex < ids.count {
+                let endIndex = min(startIndex + Self.sqlVariableChunkSize, ids.count)
+                let slice = ids[startIndex..<endIndex]
+                let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ", ")
+                let bindings = slice.map { SQLiteDatabase.BindValue.text($0) }
+                try db.execute(
+                    "DELETE FROM pending_inbox_items WHERE item_id IN (\(placeholders));",
+                    bindings: bindings
+                )
+                startIndex = endIndex
+            }
+        }
     }
 
     public func dismissPendingItem(id: UUID) throws {
@@ -169,10 +208,19 @@ public final class AutoInboxEngine: Sendable {
         let enc = makeEncoder()
         var queued: [PendingInboxItem] = []
         var autoPlans: [AIActionPlan] = []
+        var existingPaths: Set<String> = []
+        var pendingInserts: [(item: PendingInboxItem, matchedPath: String, planJSON: String)] = []
+        if rule.executionMode != .autoWithJournal {
+            let paths = (try? db.query("SELECT matched_path FROM pending_inbox_items;") { $0.text(0) ?? "" }) ?? []
+            existingPaths = Set(paths)
+        }
 
         for fileURL in children {
             if Task.isCancelled { break }
             let std = fileURL.standardizedFileURL
+            if rule.executionMode != .autoWithJournal && existingPaths.contains(std.path) {
+                continue
+            }
             let resolved = fileURL.resolvingSymlinksInPath().standardizedFileURL
             if Self.transientDownloadExtensions.contains(std.pathExtension.lowercased()) ||
                 Self.transientDownloadExtensions.contains(resolved.pathExtension.lowercased()) {
@@ -202,19 +250,14 @@ public final class AutoInboxEngine: Sendable {
             }
 
             guard await matchesFile(resolved, values: vals, ast: rule.ast) else { continue }
+            if Task.isCancelled { break }
             let plan = await buildPlan(for: std, rule: rule, modDate: vals?.contentModificationDate ?? Date(), settings: settings)
+            if Task.isCancelled { break }
             guard !plan.operations.isEmpty else { continue }
 
             if rule.executionMode == .autoWithJournal {
                 autoPlans.append(plan)
             } else {
-                let alreadyQueued = (try? db.query(
-                    "SELECT 1 FROM pending_inbox_items WHERE matched_path = ? LIMIT 1;",
-                    bindings: [.text(std.path)],
-                    mapRow: { $0.int(0) }
-                ))?.isEmpty == false
-                if alreadyQueued { continue }
-
                 let item = PendingInboxItem(
                     ruleID: rule.id,
                     ruleName: rule.name,
@@ -223,22 +266,31 @@ public final class AutoInboxEngine: Sendable {
                 )
                 if let planData = try? enc.encode(plan),
                    let planStr = String(data: planData, encoding: .utf8) {
-                    _ = try? db.execute(
+                    existingPaths.insert(std.path)
+                    pendingInserts.append((item: item, matchedPath: std.path, planJSON: planStr))
+                    queued.append(item)
+                }
+            }
+        }
+
+        if !pendingInserts.isEmpty {
+            _ = try? db.inTransaction {
+                for entry in pendingInserts {
+                    try db.execute(
                         """
                         INSERT OR IGNORE INTO pending_inbox_items
                         (item_id, rule_id, rule_name, matched_path, plan_json, created_at)
                         VALUES (?, ?, ?, ?, ?, ?);
                         """,
                         bindings: [
-                            .text(item.id.uuidString),
-                            .text(item.ruleID.uuidString),
-                            .text(item.ruleName),
-                            .text(std.path),
-                            .text(planStr),
-                            .double(item.createdAt.timeIntervalSince1970)
+                            .text(entry.item.id.uuidString),
+                            .text(entry.item.ruleID.uuidString),
+                            .text(entry.item.ruleName),
+                            .text(entry.matchedPath),
+                            .text(entry.planJSON),
+                            .double(entry.item.createdAt.timeIntervalSince1970)
                         ]
                     )
-                    queued.append(item)
                 }
             }
         }
@@ -278,7 +330,9 @@ public final class AutoInboxEngine: Sendable {
 
         // 惰性内容检查：仅当配置了 contentKeywords 且文件名尚未命中时才触发内容/OCR 抽取
         if !ast.contentKeywords.isEmpty && !nameHit {
-            let extracted = ContentExtractor.extract(url: url, includeVision: true)
+            if Task.isCancelled { return false }
+            let extracted = await ContentExtractor.extractAsync(url: url, includeVision: true)
+            if Task.isCancelled { return false }
             let hay = (extracted.text + " " + (extracted.ocrText ?? "")).lowercased()
             let contentHit = ast.contentKeywords.contains(where: { hay.contains($0.lowercased()) })
             if !contentHit { return false }

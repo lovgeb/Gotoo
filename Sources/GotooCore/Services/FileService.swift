@@ -227,6 +227,133 @@ public enum FileService {
         )
     }
 
+    /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
+    public static func loadEntriesAsync(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) async -> [FileEntry] {
+        let workTask = Task.detached(priority: .userInitiated) { () -> [FileEntry] in
+            if Task.isCancelled { return [] }
+            let fm = FileManager()
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+            guard let items = try? fm.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: standardResourceKeys,
+                options: options
+            ) else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            let keySet = Set(standardResourceKeys)
+            let activePatterns = customHiddenPatterns
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+
+            var entries: [FileEntry] = []
+            entries.reserveCapacity(items.count)
+            for itemURL in items {
+                if Task.isCancelled { return [] }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden {
+                    if fileName.hasPrefix(".") {
+                        continue
+                    }
+                    if activePatterns.contains(where: { matchesGlob(fileName, pattern: $0) }) {
+                        continue
+                    }
+                }
+                entries.append(makeEntry(for: itemURL, keys: keySet))
+            }
+            if Task.isCancelled { return [] }
+            return sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+        }
+        return await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+    }
+
+    /// 面向路径栏同级目录菜单的轻量异步加载：仅读取目录与隐藏属性，在构造 FileEntry 前跳过非目录项，按名称排序并截断上限。
+    public static func loadSiblingDirectoriesAsync(
+        in parentURL: URL,
+        showHidden: Bool = false,
+        limit: Int = 30
+    ) async -> [FileEntry] {
+        let cappedLimit = max(0, limit)
+        guard cappedLimit > 0 else { return [] }
+        let workTask = Task.detached(priority: .userInitiated) { () -> [FileEntry] in
+            if Task.isCancelled { return [] }
+            let fm = FileManager()
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: parentURL.path, isDirectory: &isDir), isDir.boolValue else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey]
+            let keySet = Set(keys)
+            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+            guard let items = try? fm.contentsOfDirectory(
+                at: parentURL,
+                includingPropertiesForKeys: keys,
+                options: options
+            ) else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+
+            var directories: [FileEntry] = []
+            for itemURL in items {
+                if Task.isCancelled { return [] }
+                let fileName = itemURL.lastPathComponent
+                if !showHidden && fileName.hasPrefix(".") {
+                    continue
+                }
+                let values = try? itemURL.resourceValues(forKeys: keySet)
+                guard values?.isDirectory == true else { continue }
+                let isHidden = (values?.isHidden ?? false) || fileName.hasPrefix(".")
+                if !showHidden && isHidden {
+                    continue
+                }
+                directories.append(FileEntry(
+                    url: itemURL,
+                    name: fileName,
+                    isDirectory: true,
+                    isHidden: isHidden
+                ))
+            }
+            if Task.isCancelled { return [] }
+            directories.sort { lhs, rhs in
+                let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                if cmp != .orderedSame {
+                    return cmp == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+            if directories.count > cappedLimit {
+                return Array(directories.prefix(cappedLimit))
+            }
+            return directories
+        }
+        return await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+    }
+
     public static func makeEntry(for url: URL, keys: Set<URLResourceKey> = Set(standardResourceKeys)) -> FileEntry {
         let values = try? url.resourceValues(forKeys: keys)
         let isDir = values?.isDirectory ?? false
@@ -735,6 +862,29 @@ public enum FileService {
     }
 
     private static let templateDateRegex = try? NSRegularExpression(pattern: #"\$date\(([^)]+)\)"#)
+    private static let templateDateFormatterLock = NSLock()
+    nonisolated(unsafe) private static var templateDateFormatterCache: [String: DateFormatter] = [:]
+
+    static func formatTemplateDate(_ date: Date, format: String) -> String {
+        let trimmed = format.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveFormat = trimmed.isEmpty ? "yyyy-MM-dd" : trimmed
+        return templateDateFormatterLock.withLock {
+            let fmt: DateFormatter
+            if let cached = templateDateFormatterCache[effectiveFormat] {
+                fmt = cached
+            } else {
+                let created = DateFormatter()
+                created.locale = Locale(identifier: "en_US_POSIX")
+                created.dateFormat = effectiveFormat
+                if templateDateFormatterCache.count >= 32 {
+                    templateDateFormatterCache.removeAll()
+                }
+                templateDateFormatterCache[effectiveFormat] = created
+                fmt = created
+            }
+            return fmt.string(from: date)
+        }
+    }
 
     /// 展开新建文件模板中的日期与时间变量（`$date(yyyy-MM-dd)`、`$year`、`$month`、`$day`、`$timestamp`）。
     public static func expandTemplateVariables(_ input: String, now: Date = Date()) -> String {
@@ -746,10 +896,7 @@ public enum FileService {
                 guard let allRange = Range(m.range, in: result),
                       let fmtRange = Range(m.range(at: 1), in: result) else { continue }
                 let fmt = String(result[fmtRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let df = DateFormatter()
-                df.locale = Locale(identifier: "en_US_POSIX")
-                df.dateFormat = fmt.isEmpty ? "yyyy-MM-dd" : fmt
-                result.replaceSubrange(allRange, with: df.string(from: now))
+                result.replaceSubrange(allRange, with: formatTemplateDate(now, format: fmt))
             }
         }
         let cal = Calendar(identifier: .gregorian)
@@ -1681,6 +1828,50 @@ public enum FileService {
         return colorNames.contains(lower)
     }
 
+    /// 为标准 Finder 标签提供与色相独立的几何 SF Symbol 形状（满足 WCAG 2.2 SC 1.4.1）。
+    public static func finderTagSymbolName(for tagName: String) -> String {
+        switch tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "红色", "red":
+            return "circle.fill"
+        case "橙色", "orange":
+            return "triangle.fill"
+        case "黄色", "yellow":
+            return "star.fill"
+        case "绿色", "green":
+            return "square.fill"
+        case "蓝色", "blue":
+            return "diamond.fill"
+        case "紫色", "purple":
+            return "hexagon.fill"
+        case "灰色", "gray", "grey":
+            return "capsule.fill"
+        default:
+            return "tag.fill"
+        }
+    }
+
+    /// 为紧凑控件（如检查器标签按钮）在「不单靠颜色区分」模式下提供简短文字提示。
+    public static func finderTagShortLabel(for tagName: String) -> String {
+        let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "红色", "red": return "红"
+        case "橙色", "orange": return "橙"
+        case "黄色", "yellow": return "黄"
+        case "绿色", "green": return "绿"
+        case "蓝色", "blue": return "蓝"
+        case "紫色", "purple": return "紫"
+        case "灰色", "gray", "grey": return "灰"
+        default:
+            return String(trimmed.prefix(2))
+        }
+    }
+
+    /// VoiceOver 朗读标签的统一无障碍文案。
+    public static func finderTagAccessibilityLabel(for tagName: String) -> String {
+        let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "标签" : "标签：\(trimmed)"
+    }
+
     public static func finderTagColor(for tagName: String) -> NSColor {
         let lower = tagName.lowercased()
         if lower.contains("红") || lower.contains("red") || lower.contains("urgent") || lower.contains("重要") {
@@ -1736,13 +1927,39 @@ public enum FileService {
     ) -> OpResult {
         guard !items.isEmpty else { return .failure(FileOpError(message: "没有选择要压缩的条目")) }
         let fm = FileManager.default
-        let archiveDir = archiveURL.deletingLastPathComponent()
+        let normalizedArchiveURL = archiveURL.standardizedFileURL
+        let archivePath = normalizedArchiveURL.path
+        guard normalizedArchiveURL.isFileURL, archivePath.hasPrefix("/") else {
+            return .failure(FileOpError(message: "无效的归档目标路径"))
+        }
+        let archiveDir = normalizedArchiveURL.deletingLastPathComponent()
         guard fm.fileExists(atPath: archiveDir.path) else {
             return .failure(FileOpError(message: "目标目录不存在"))
         }
 
-        let commonParent = items[0].url.deletingLastPathComponent()
-        let relativeNames = items.map(\.name)
+        let firstURL = items[0].url.standardizedFileURL
+        guard firstURL.isFileURL else {
+            return .failure(FileOpError(message: "无效的压缩条目路径"))
+        }
+        let commonParent = firstURL.deletingLastPathComponent()
+        let commonParentPath = commonParent.path
+
+        var relativeNames: [String] = []
+        relativeNames.reserveCapacity(items.count)
+        for item in items {
+            guard isValidItemName(item.name) else {
+                return .failure(FileOpError(message: "无效的压缩条目名称：\(item.name)"))
+            }
+            let itemURL = item.url.standardizedFileURL
+            guard itemURL.isFileURL, itemURL.deletingLastPathComponent().path == commonParentPath else {
+                return .failure(FileOpError(message: "所有待压缩条目必须位于同一目录"))
+            }
+            let actualName = itemURL.lastPathComponent
+            guard isValidItemName(actualName), actualName == item.name else {
+                return .failure(FileOpError(message: "无效的压缩条目名称：\(item.name)"))
+            }
+            relativeNames.append(actualName)
+        }
 
         let process = Process()
         process.currentDirectoryURL = commonParent
@@ -1754,21 +1971,31 @@ public enum FileService {
             if let password, !password.isEmpty {
                 args.append(contentsOf: ["-P", password])
             }
-            args.append(archiveURL.path)
-            args.append(contentsOf: relativeNames)
             if !excludePatterns.isEmpty {
+                for pat in excludePatterns {
+                    guard !pat.isEmpty, !pat.contains("\0"), !pat.hasPrefix("-"), !pat.hasPrefix("@") else {
+                        return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
+                    }
+                }
                 args.append("-x")
                 args.append(contentsOf: excludePatterns)
+                args.append("@")
             }
+            args.append(archivePath)
+            args.append("--")
+            args.append(contentsOf: relativeNames)
             process.arguments = args
 
         case .tarGz:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
             var args: [String] = []
             for pat in excludePatterns {
+                guard !pat.isEmpty, !pat.contains("\0") else {
+                    return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
+                }
                 args.append("--exclude=\(pat)")
             }
-            args.append(contentsOf: ["-czf", archiveURL.path])
+            args.append(contentsOf: ["-czf", archivePath, "--"])
             args.append(contentsOf: relativeNames)
             process.arguments = args
         }
@@ -1792,7 +2019,7 @@ public enum FileService {
             errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
-                try? fm.removeItem(at: archiveURL)
+                try? fm.removeItem(at: normalizedArchiveURL)
                 return .failure(FileOpError(message: "压缩已取消"))
             }
             if process.terminationStatus != 0 {
@@ -1812,24 +2039,33 @@ public enum FileService {
         to destination: URL,
         processHandler: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
+        if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: archive.url, to: destination) {
+            return .failure(safetyErr)
+        }
+
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
             return .failure(FileOpError(message: "无法创建解压目录：\(error.localizedDescription)"))
         }
-        if case .failure(let safetyErr) = ArchiveBrowseService.validateSafeExtraction(of: archive.url, to: destination) {
-            return .failure(safetyErr)
+
+        let stagingDir: URL
+        do {
+            stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destination)
+        } catch {
+            return .failure(FileOpError(message: "无法创建临时暂存目录：\(error.localizedDescription)"))
         }
+        defer { try? fm.removeItem(at: stagingDir) }
 
         let nameLower = archive.name.lowercased()
         let process = Process()
         if nameLower.hasSuffix(".tar.gz") || nameLower.hasSuffix(".tgz") || nameLower.hasSuffix(".tar") || nameLower.hasSuffix(".tar.bz2") || nameLower.hasSuffix(".tar.xz") {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            process.arguments = ["-xf", archive.url.path, "-C", destination.path]
+            process.arguments = ["-xf", archive.url.path, "-C", stagingDir.path]
         } else {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = ["-o", "-q", "-d", destination.path, archive.url.path]
+            process.arguments = ["-o", "-q", "-d", stagingDir.path, archive.url.path]
         }
 
         let errPipe = Pipe()
@@ -1858,6 +2094,12 @@ public enum FileService {
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
                 return .failure(FileOpError(message: msg.isEmpty ? "解压失败 (exit \(process.terminationStatus))" : msg))
             }
+
+            if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: stagingDir) {
+                return .failure(containmentErr)
+            }
+
+            try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destination)
             return .success(())
         } catch {
             errPipe.fileHandleForReading.readabilityHandler = nil

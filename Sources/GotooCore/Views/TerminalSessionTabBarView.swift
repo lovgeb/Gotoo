@@ -44,6 +44,9 @@ public final class TerminalSessionTabBarView: NSView {
     private var tabButtons: [TerminalTabChipView] = []
     public private(set) var typographyTier: TypographyTier = .standard
 
+    internal var tabChipsForTesting: [TerminalTabChipView] { tabButtons }
+    internal var addButtonForTesting: IconToolButton { addButton }
+
     public override var isFlipped: Bool { true }
 
     public override init(frame frameRect: NSRect) {
@@ -85,10 +88,18 @@ public final class TerminalSessionTabBarView: NSView {
     }
 
     public func updateSessions(_ newItems: [TerminalSessionTabItem], activeID: UUID?) {
+        let itemsChanged = items != newItems
+        let activeChanged = activeSessionID != activeID
         items = newItems
         activeSessionID = activeID
         rebuildTabChips()
         needsLayout = true
+        if itemsChanged {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+        if activeChanged {
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
     }
 
     public func applyTheme() {
@@ -108,7 +119,7 @@ public final class TerminalSessionTabBarView: NSView {
         tabButtons.removeAll()
 
         let canClose = items.count > 1
-        for item in items {
+        for (idx, item) in items.enumerated() {
             let chip = TerminalTabChipView(
                 item: item,
                 isActive: item.id == activeSessionID,
@@ -119,9 +130,20 @@ public final class TerminalSessionTabBarView: NSView {
             chip.onClose = { [weak self] id in self?.onCloseSession?(id) }
             chip.onCloseOthers = { [weak self] id in self?.onCloseOtherSessions?(id) }
             chip.onNewLocal = { [weak self] in self?.onNewLocalSession?() }
+            chip.onMoveFocus = { [weak self] delta in
+                self?.moveChipFocus(from: idx, delta: delta)
+            }
             addSubview(chip)
             tabButtons.append(chip)
         }
+        GotooKeyViewLoop.chain(tabButtons + [addButton])
+    }
+
+    private func moveChipFocus(from index: Int, delta: Int) {
+        let targets: [NSView] = tabButtons + [addButton]
+        guard !targets.isEmpty else { return }
+        let nextIndex = (index + delta + targets.count) % targets.count
+        window?.makeFirstResponder(targets[nextIndex])
     }
 
     public override func layout() {
@@ -130,7 +152,7 @@ public final class TerminalSessionTabBarView: NSView {
         let h = bounds.height
         bottomHairline.frame = NSRect(x: 0, y: h - DesignTokens.strokeHairline, width: w, height: DesignTokens.strokeHairline)
 
-        let btnSize: CGFloat = 22
+        let btnSize = DesignTokens.minPointerTarget
         let rightPad: CGFloat = 6
         addButton.frame = NSRect(x: max(rightPad, w - rightPad - btnSize), y: floor((h - btnSize) / 2), width: btnSize, height: btnSize)
 
@@ -141,7 +163,7 @@ public final class TerminalSessionTabBarView: NSView {
         let totalChipsArea = max(24, addButton.frame.minX - leftPad - 4)
         let rawChipW = floor((totalChipsArea - gap * CGFloat(max(0, count - 1))) / CGFloat(count))
         let chipW = min(150, max(16, rawChipW))
-        let chipH: CGFloat = max(18, h - 4)
+        let chipH: CGFloat = max(DesignTokens.minPointerTarget, h - 2)
         let chipY: CGFloat = floor((h - chipH) / 2)
 
         var x = leftPad
@@ -152,10 +174,14 @@ public final class TerminalSessionTabBarView: NSView {
             x += wForChip + gap
         }
     }
+
+    internal var addButtonFrameForTesting: NSRect { addButton.frame }
+    internal var chipFramesForTesting: [NSRect] { tabButtons.map(\.frame) }
+    internal var chipCloseHitRectsForTesting: [NSRect] { tabButtons.map(\.closeHitRect) }
 }
 
 @MainActor
-private final class TerminalTabChipView: NSView {
+internal final class TerminalTabChipView: GotooFocusableView {
 
     let item: TerminalSessionTabItem
     let isActive: Bool
@@ -165,6 +191,7 @@ private final class TerminalTabChipView: NSView {
     var onClose: ((UUID) -> Void)?
     var onCloseOthers: ((UUID) -> Void)?
     var onNewLocal: (() -> Void)?
+    var onMoveFocus: ((Int) -> Void)?
 
     private var isHovered = false
     private var isCloseHovered = false
@@ -195,6 +222,10 @@ private final class TerminalTabChipView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        buildContextMenu()
+    }
+
+    private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -233,9 +264,52 @@ private final class TerminalTabChipView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    var closeHitRect: NSRect {
+        let side = DesignTokens.minPointerTarget
+        return NSRect(
+            x: max(0, bounds.width - side),
+            y: floor((bounds.height - side) / 2),
+            width: min(side, bounds.width),
+            height: min(side, bounds.height)
+        )
+    }
+
+    override var focusRingCornerRadius: CGFloat { 6 }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+            onMoveFocus?(-1)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+            onMoveFocus?(1)
+            return
+        }
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) { // Delete / Forward Delete
+            if canClose {
+                onClose?(item.id)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onSelect?(item.id)
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        let menu = buildContextMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
+        return true
+    }
+
     private var closeRect: NSRect {
         let side: CGFloat = 14
-        return NSRect(x: bounds.width - side - 4, y: floor((bounds.height - side) / 2), width: side, height: side)
+        let hit = closeHitRect
+        return NSRect(x: floor(hit.midX - side / 2), y: floor((bounds.height - side) / 2), width: side, height: side)
     }
 
     override func updateTrackingAreas() {
@@ -267,7 +341,7 @@ private final class TerminalTabChipView: NSView {
 
     private func updateCloseHover(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        let next = canClose && closeRect.insetBy(dx: -2, dy: -2).contains(pt)
+        let next = canClose && closeHitRect.contains(pt)
         if next != isCloseHovered {
             isCloseHovered = next
             needsDisplay = true
@@ -275,8 +349,9 @@ private final class TerminalTabChipView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
-        if canClose && closeRect.insetBy(dx: -2, dy: -2).contains(pt) {
+        if canClose && closeHitRect.contains(pt) {
             onClose?(item.id)
         } else {
             onSelect?(item.id)
@@ -357,5 +432,59 @@ private final class TerminalTabChipView: NSView {
                 isFlipped: true
             )
         }
+
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { item.title }
+    override func accessibilityValue() -> Any? { isActive ? 1 : 0 }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = []
+        let tabProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .radioButton,
+            localFrame: { [weak self] in
+                guard let self else { return .zero }
+                if self.canClose {
+                    return NSRect(x: 0, y: 0, width: max(1, self.closeRect.minX - 2), height: self.bounds.height)
+                }
+                return self.bounds
+            },
+            label: { [weak self] in self?.item.title },
+            help: { [weak self] in self?.toolTip },
+            value: { [weak self] in (self?.isActive == true) ? 1 : 0 },
+            isSelected: { [weak self] in self?.isActive == true },
+            onPress: { [weak self] in
+                guard let self else { return false }
+                self.onSelect?(self.item.id)
+                return true
+            }
+        )
+        children.append(tabProxy)
+
+        if canClose {
+            let closeProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .button,
+                localFrame: { [weak self] in self?.closeRect ?? .zero },
+                label: { [weak self] in
+                    guard let title = self?.item.title else { return "关闭会话" }
+                    return "关闭会话：\(title)"
+                },
+                onPress: { [weak self] in
+                    guard let self else { return false }
+                    self.onClose?(self.item.id)
+                    return true
+                }
+            )
+            children.append(closeProxy)
+        }
+
+        return children
     }
 }

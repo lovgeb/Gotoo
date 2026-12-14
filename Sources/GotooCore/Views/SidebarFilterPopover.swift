@@ -99,7 +99,7 @@ internal final class SidebarFilterTextField: NSTextField {
 
 /// 侧栏筛选轻量柔和清除/关闭按钮：默认使用低对比 `inkTertiary`，悬停/按下时呈现柔和圆角胶囊反馈。
 @MainActor
-internal final class SidebarFilterClearButton: NSView {
+internal final class SidebarFilterClearButton: GotooFocusableView {
 
     var onClick: (() -> Void)?
     var symbolName: String {
@@ -159,6 +159,15 @@ internal final class SidebarFilterClearButton: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var isKeyboardFocusable: Bool { isEnabled }
+    override var focusRingCornerRadius: CGFloat { min(bounds.width, bounds.height) / 2 }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? {
@@ -199,14 +208,38 @@ internal final class SidebarFilterClearButton: NSView {
         hovered = false
         pressed = false
         needsDisplay = true
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
         needsDisplay = true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        guard ok else { return false }
+        if showsKeyboardFocusRing {
+            GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
+        }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        GotooTooltipController.shared.hideForFocus(for: self)
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -229,13 +262,20 @@ internal final class SidebarFilterClearButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let radius = min(bounds.width, bounds.height) / 2
+        let pillSide = min(18, min(bounds.width, bounds.height))
+        let pillRect = NSRect(
+            x: floor((bounds.width - pillSide) / 2),
+            y: floor((bounds.height - pillSide) / 2),
+            width: pillSide,
+            height: pillSide
+        )
+        let radius = pillSide / 2
         if pressed && isEnabled {
             theme.controlPressed.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius).fill()
         } else if hovered && isEnabled {
             theme.controlHover.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius).fill()
         }
 
         let tint: NSColor
@@ -259,6 +299,8 @@ internal final class SidebarFilterClearButton: NSView {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 
@@ -415,7 +457,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.delegate = self
         p.contentView = view
-        p.onEscapePressed = { [weak self] in
+        p.onCancelOperation = { [weak self] in
             self?.clearAndDismiss()
         }
         panel = p
@@ -439,6 +481,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         rebuildFilteredItems()
 
         let p = ensurePanel()
+        p.captureHostFocus(from: hostWin)
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
         positionPanel(p, hostWindow: hostWin, anchorView: anchorView, sidebarFrameInWindow: sidebarFrameInWindow)
@@ -469,7 +512,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         layoutContent()
     }
 
-    func closePopover(recordOutsideDismiss: Bool = false) {
+    func closePopover(recordOutsideDismiss: Bool = false, restoreFocus: Bool = false) {
         removeParentWindowObservers()
         guard let panel else { return }
         let wasVisible = panel.isVisible
@@ -477,7 +520,14 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             if recordOutsideDismiss {
                 lastDismissUptime = ProcessInfo.processInfo.systemUptime
             }
-            panel.orderOut(nil)
+            if restoreFocus {
+                panel.dismissRestoringFocus()
+            } else {
+                panel.clearSavedHostFocus()
+                panel.orderOut(nil)
+            }
+        } else {
+            panel.clearSavedHostFocus()
         }
         isFieldFocused = false
         updateSearchBoxAppearance()
@@ -487,7 +537,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        closePopover(recordOutsideDismiss: true)
+        closePopover(recordOutsideDismiss: true, restoreFocus: false)
     }
 
     func setTypographyTier(_ tier: TypographyTier) {
@@ -718,7 +768,8 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         }
 
         filterIcon.frame = NSRect(x: 8, y: 0, width: 13, height: boxH)
-        clearBtn.frame = NSRect(x: boxW - 21, y: 4, width: 18, height: 18)
+        let clearSide = DesignTokens.minPointerTarget
+        clearBtn.frame = NSRect(x: boxW - clearSide - 1, y: floor((boxH - clearSide) / 2), width: clearSide, height: clearSide)
 
         let fieldRight: CGFloat
         if !countLabel.isHidden {
@@ -776,7 +827,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             panel?.makeFirstResponder(filterField)
             filterField.recenterEditorIfNeeded()
         } else {
-            closePopover()
+            closePopover(restoreFocus: true)
         }
     }
 
@@ -784,7 +835,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         currentQuery = ""
         filterField.stringValue = ""
         onClearFilter?()
-        closePopover()
+        closePopover(restoreFocus: true)
     }
 
     private func activateItem(at index: Int) {
@@ -887,15 +938,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
 // MARK: - 紧凑筛选弹出面板辅助视图
 
 @MainActor
-private final class CompactFilterDropdownPanel: NSPanel {
-    var onEscapePressed: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    override func cancelOperation(_ sender: Any?) {
-        onEscapePressed?()
-    }
+private final class CompactFilterDropdownPanel: AccessibleFloatingPanel {
 }
 
 @MainActor

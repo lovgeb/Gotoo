@@ -286,6 +286,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         previewBtn.onClick = { [weak self] in self?.onTogglePreview?() }
 
+        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, overflowBtn] {
+            btn.onKeyboardOpenMenu = { [weak btn] in
+                btn?.onClick?()
+            }
+        }
         for btn in [viewModeCompactBtn, sortBtn, layoutBtn, appearanceBtn, overflowBtn, terminalBtn] {
             btn.tracksHoverWhenInactive = true
             hoverCoordinator.registerTriggerView(btn)
@@ -309,6 +314,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         searchScopeBtn.font = DesignTokens.fontMicro(10)
         searchScopeBtn.cornerRadius = 9
+        searchScopeBtn.visualHeight = 18
         searchScopeBtn.horizontalPadding = 6
         searchScopeBtn.verticalPadding = 2
         searchScopeBtn.target = self
@@ -583,11 +589,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             let centerEndX = floor(m.centerMaxX)
 
             navGroupBg.frame = NSRect(x: centerStartX, y: midY, width: 80, height: 26)
-            backBtn.frame = NSRect(x: centerStartX + 2, y: midY + 2, width: 24, height: 22)
+            backBtn.frame = NSRect(x: centerStartX + 2, y: midY + 1, width: 24, height: 24)
             navSep1.frame = NSRect(x: centerStartX + 27, y: midY + 7, width: 0.5, height: 12)
-            forwardBtn.frame = NSRect(x: centerStartX + 28, y: midY + 2, width: 24, height: 22)
+            forwardBtn.frame = NSRect(x: centerStartX + 28, y: midY + 1, width: 24, height: 24)
             navSep2.frame = NSRect(x: centerStartX + 53, y: midY + 7, width: 0.5, height: 12)
-            upBtn.frame = NSRect(x: centerStartX + 54, y: midY + 2, width: 24, height: 22)
+            upBtn.frame = NSRect(x: centerStartX + 54, y: midY + 1, width: 24, height: 24)
             let trailingStartMinX = navGroupBg.frame.maxX + 8
 
             let centerAvail = centerEndX - trailingStartMinX
@@ -682,11 +688,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         // 1. 左侧导航胶囊：< | > | ↑
         navGroupBg.frame = NSRect(x: startX, y: midY, width: 80, height: 26)
-        backBtn.frame = NSRect(x: startX + 2, y: midY + 2, width: 24, height: 22)
+        backBtn.frame = NSRect(x: startX + 2, y: midY + 1, width: 24, height: 24)
         navSep1.frame = NSRect(x: startX + 27, y: midY + 7, width: 0.5, height: 12)
-        forwardBtn.frame = NSRect(x: startX + 28, y: midY + 2, width: 24, height: 22)
+        forwardBtn.frame = NSRect(x: startX + 28, y: midY + 1, width: 24, height: 24)
         navSep2.frame = NSRect(x: startX + 53, y: midY + 7, width: 0.5, height: 12)
-        upBtn.frame = NSRect(x: startX + 54, y: midY + 2, width: 24, height: 22)
+        upBtn.frame = NSRect(x: startX + 54, y: midY + 1, width: 24, height: 24)
         let trailingStartMinX = navGroupBg.frame.maxX + 8
 
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
@@ -789,17 +795,24 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    internal var searchClearButtonFrameForTesting: NSRect { searchClearBtn.frame }
+    internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
+    internal var searchFieldFrameForTesting: NSRect { searchField.frame }
+    internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
+
     private func layoutSearchContainerSubviews(searchW: CGFloat) {
+        let target = DesignTokens.minPointerTarget
         searchIcon.frame = NSRect(x: 9, y: 0, width: 14, height: 26)
         if searchScopeBtn.isHidden {
-            searchClearBtn.frame = NSRect(x: searchW - 22, y: 3, width: 20, height: 20)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchW - 24)
-            searchField.frame = NSRect(x: 26, y: 0, width: max(32, fieldEnd - 26), height: 26)
+            searchClearBtn.frame = NSRect(x: searchW - target - 2, y: 1, width: target, height: target)
+            let fieldEnd = searchClearBtn.isHidden ? (searchW - 8) : (searchClearBtn.frame.minX - 2)
+            searchField.frame = NSRect(x: 26, y: 0, width: max(16, fieldEnd - 26), height: 26)
         } else {
-            searchScopeBtn.frame = NSRect(x: searchW - 40, y: 3, width: 36, height: 20)
-            searchClearBtn.frame = NSRect(x: searchW - 60, y: 3, width: 20, height: 20)
-            let fieldEnd = searchClearBtn.isHidden ? (searchW - 44) : (searchW - 62)
-            searchField.frame = NSRect(x: 27, y: 0, width: max(40, fieldEnd - 27), height: 26)
+            let scopeW: CGFloat = 34
+            searchScopeBtn.frame = NSRect(x: searchW - scopeW - 2, y: 1, width: scopeW, height: target)
+            searchClearBtn.frame = NSRect(x: searchScopeBtn.frame.minX - 2 - target, y: 1, width: target, height: target)
+            let fieldEnd = searchClearBtn.isHidden ? (searchScopeBtn.frame.minX - 4) : (searchClearBtn.frame.minX - 2)
+            searchField.frame = NSRect(x: 27, y: 0, width: max(16, fieldEnd - 27), height: 26)
         }
     }
 
@@ -1432,11 +1445,14 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
 /// 极简图标工具栏按钮（悬停/按下/激活态严格遵循前景色低 alpha 规则）。
 @MainActor
-public final class IconToolButton: NSView {
+public final class IconToolButton: GotooFocusableView {
     public var onClick: (() -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
+    public var onKeyboardOpenMenu: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
+    public var onFocusChanged: ((Bool) -> Void)?
     public var suppressesHoverTooltip: Bool = false
+    public var acceptsKeyboardFocus: Bool = true
     public var tracksHoverWhenInactive: Bool = false {
         didSet {
             if tracksHoverWhenInactive != oldValue {
@@ -1448,6 +1464,12 @@ public final class IconToolButton: NSView {
         didSet { needsDisplay = true }
     }
     public var symbolPointSize: CGFloat = 13 {
+        didSet { needsDisplay = true }
+    }
+    public var title: String? = nil {
+        didSet { needsDisplay = true }
+    }
+    public var titleFont: NSFont? = nil {
         didSet { needsDisplay = true }
     }
     public var isEnabled: Bool = true {
@@ -1489,14 +1511,71 @@ public final class IconToolButton: NSView {
         self.toolTip = tooltip
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { acceptsKeyboardFocus && isEnabled }
+    public override var focusRingCornerRadius: CGFloat { cornerRadius }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        guard isEnabled else { return false }
+        if let onKeyboardOpenMenu {
+            onKeyboardOpenMenu()
+            return true
+        }
+        if let onRightClick {
+            onRightClick(event)
+            return true
+        }
+        return false
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            if showsKeyboardFocusRing && !suppressesHoverTooltip {
+                GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
+            }
+            onFocusChanged?(true)
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            GotooTooltipController.shared.hideForFocus(for: self)
+            onFocusChanged?(false)
+        }
+        return resigned
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func accessibilityLabel() -> String? {
+        if let explicit = super.accessibilityLabel(), !explicit.isEmpty {
+            return explicit
+        }
         if let custom = customTooltipText {
             let parsed = GotooTooltipController.parseTooltipLine(custom).label
             if !parsed.isEmpty { return parsed }
+        }
+        if let title, !title.isEmpty {
+            return title
         }
         return symbolName
     }
@@ -1530,10 +1609,11 @@ public final class IconToolButton: NSView {
         pressed = false
         needsDisplay = true
         onHoverChanged?(false)
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
@@ -1590,16 +1670,30 @@ public final class IconToolButton: NSView {
             ? theme.inkTertiary
             : ((isToggledOn || isHoverMenuOpen) ? theme.accent : theme.inkPrimary)
 
-        GotooSymbolMetrics.drawCenteredSymbol(
-            symbolName,
-            pointSize: symbolPointSize,
-            weight: .medium,
-            tint: tint,
-            in: bounds,
-            accessibilityDescription: toolTip,
-            backingScale: window?.backingScaleFactor ?? 2.0,
-            isFlipped: false
-        )
+        if let title, !title.isEmpty, symbolName.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: titleFont ?? DesignTokens.fontMonoDigits(10.5),
+                .foregroundColor: tint,
+            ]
+            let nsTitle = title as NSString
+            let size = nsTitle.size(withAttributes: attrs)
+            let origin = NSPoint(
+                x: round((bounds.width - size.width) / 2),
+                y: round((bounds.height - size.height) / 2)
+            )
+            nsTitle.draw(at: origin, withAttributes: attrs)
+        } else if !symbolName.isEmpty {
+            GotooSymbolMetrics.drawCenteredSymbol(
+                symbolName,
+                pointSize: symbolPointSize,
+                weight: .medium,
+                tint: tint,
+                in: bounds,
+                accessibilityDescription: toolTip,
+                backingScale: window?.backingScaleFactor ?? 2.0,
+                isFlipped: false
+            )
+        }
 
         if badgeCount > 0 {
             let badgeText = "\(min(99, badgeCount))" as NSString
@@ -1614,5 +1708,7 @@ public final class IconToolButton: NSView {
             let ts = badgeText.size(withAttributes: attrs)
             badgeText.draw(at: NSPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 }

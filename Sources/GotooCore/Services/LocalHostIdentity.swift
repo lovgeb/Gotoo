@@ -312,10 +312,33 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
 
 public enum LocalHostIdentity {
 
-    public static func current(
-        tailscale: TailscaleStatusSnapshot? = nil,
-        additionalSelfNodes: [TailscaleNode] = []
-    ) -> LocalMachineIdentitySnapshot {
+    private struct BaseSystemIdentity: Sendable {
+        let hostNames: Set<String>
+        let localDNSLabel: String
+        let interfaceIPs: Set<String>
+        let fetchedAt: Date
+    }
+
+    private static let baseCacheLock = NSLock()
+    private static let baseCacheTTL: TimeInterval = 30.0
+    private nonisolated(unsafe) static var cachedBaseIdentity: BaseSystemIdentity?
+
+    /// 清除本机主机名与网卡 IP 的短时缓存（用于网络或系统主机名变更后强制刷新）。
+    public static func invalidateCache() {
+        baseCacheLock.lock()
+        cachedBaseIdentity = nil
+        baseCacheLock.unlock()
+    }
+
+    private static func resolveBaseSystemIdentity() -> BaseSystemIdentity {
+        let now = Date()
+        baseCacheLock.lock()
+        if let cached = cachedBaseIdentity, now.timeIntervalSince(cached.fetchedAt) < baseCacheTTL {
+            baseCacheLock.unlock()
+            return cached
+        }
+        baseCacheLock.unlock()
+
         var hostNames = Set<String>(["localhost", "localhost.localdomain"])
         var primaryLabels: [String] = []
 
@@ -357,8 +380,25 @@ public enum LocalHostIdentity {
         }
 
         let localDNSLabel = primaryLabels.map(LocalMachineIdentitySnapshot.sanitizeDNSLabel).first(where: { !$0.isEmpty }) ?? ""
-
         let interfaceIPs = collectLocalInterfaceIPs()
+
+        let resolved = BaseSystemIdentity(
+            hostNames: hostNames,
+            localDNSLabel: localDNSLabel,
+            interfaceIPs: interfaceIPs,
+            fetchedAt: Date()
+        )
+        baseCacheLock.lock()
+        cachedBaseIdentity = resolved
+        baseCacheLock.unlock()
+        return resolved
+    }
+
+    public static func current(
+        tailscale: TailscaleStatusSnapshot? = nil,
+        additionalSelfNodes: [TailscaleNode] = []
+    ) -> LocalMachineIdentitySnapshot {
+        let base = resolveBaseSystemIdentity()
 
         var selfIDs = Set<String>()
         var selfHosts = Set<String>()
@@ -389,9 +429,9 @@ public enum LocalHostIdentity {
         }
 
         return LocalMachineIdentitySnapshot(
-            hostNames: hostNames,
-            localDNSLabel: localDNSLabel,
-            interfaceIPs: interfaceIPs,
+            hostNames: base.hostNames,
+            localDNSLabel: base.localDNSLabel,
+            interfaceIPs: base.interfaceIPs,
             tailscaleSelfIDs: selfIDs,
             tailscaleSelfHostNames: selfHosts,
             tailscaleSelfDNSNames: selfDNS,

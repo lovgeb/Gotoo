@@ -3,7 +3,7 @@ import AppKit
 /// 顶部标签栏（30pt 高）。
 /// 顶部标签栏（32pt 高），包含胶囊标签轨道与标签页组上下文菜单。
 @MainActor
-public final class TabBarView: NSView {
+public final class TabBarView: GotooFocusableView {
 
     public var onSelectTab: ((UUID) -> Void)?
     public var onCloseTab: ((UUID) -> Void)?
@@ -17,6 +17,15 @@ public final class TabBarView: NSView {
     public var onMoveTab: ((Int, Int) -> Void)?
     public var onDropURLsToTab: ((UUID, [URL], Bool) -> Void)?
 
+    public enum KeyboardFocusTarget: Equatable, Sendable {
+        case closeTab(Int)
+        case newTab
+    }
+
+    private enum TabReorderAction {
+        case move(from: Int, to: Int)
+    }
+
     private var tabs: [WindowTab] = []
     private var activeID: UUID?
     private var tabRects: [(id: UUID, rect: NSRect)] = []
@@ -25,11 +34,34 @@ public final class TabBarView: NSView {
     private var hoveredKey: String = ""
     private var dragStartIndex: Int?
     private var dropTargetTabID: UUID?
+    public private(set) var focusedActionTarget: KeyboardFocusTarget?
+    public private(set) var focusedSlotIndex: Int?
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public static func allowedMoveRange(forIndex index: Int, in tabs: [WindowTab]) -> ClosedRange<Int>? {
+        guard tabs.indices.contains(index) else { return nil }
+        let pinned = tabs[index].isPinned
+        var lower = index
+        while lower > 0 && tabs[lower - 1].isPinned == pinned {
+            lower -= 1
+        }
+        var upper = index
+        while upper + 1 < tabs.count && tabs[upper + 1].isPinned == pinned {
+            upper += 1
+        }
+        return lower...upper
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        recomputeRects()
+        needsDisplay = true
+    }
+
+    public func applyTheme() {
+        recomputeRects()
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -40,13 +72,136 @@ public final class TabBarView: NSView {
         registerForDraggedTypes([.fileURL])
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { !tabs.isEmpty }
+    public override var focusRingCornerRadius: CGFloat { 7 }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            recomputeRects()
+            if let activeID, let idx = tabs.firstIndex(where: { $0.id == activeID }) {
+                focusedSlotIndex = idx
+            } else {
+                focusedSlotIndex = tabs.isEmpty ? nil : 0
+            }
+            syncFocusedActionTargetFromSlot(showTooltip: showsKeyboardFocusRing)
+            needsDisplay = true
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusedSlotIndex = nil
+            focusedActionTarget = nil
+            GotooTooltipController.shared.hideForFocus(for: self)
+            needsDisplay = true
+        }
+        return resigned
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let totalSlots = tabs.count + 1
+        guard totalSlots >= 1 else {
+            super.keyDown(with: event)
+            return
+        }
+
+        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+            let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            focusedSlotIndex = (current - 1 + totalSlots) % totalSlots
+            syncFocusedActionTargetFromSlot(showTooltip: true)
+            needsDisplay = true
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+            let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            focusedSlotIndex = (current + 1) % totalSlots
+            syncFocusedActionTargetFromSlot(showTooltip: true)
+            needsDisplay = true
+            return
+        }
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) { // Delete / Forward Delete
+            let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            if let tab = tabs[safe: idx], !tab.isPinned && tabs.count > 1 {
+                GotooTooltipController.shared.hide(for: self)
+                onCloseTab?(tab.id)
+                return
+            }
+        }
+        if mods.isEmpty && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            GotooTooltipController.shared.hide(for: self)
+        }
+        super.keyDown(with: event)
+    }
+
+    private func syncFocusedActionTargetFromSlot(showTooltip: Bool) {
+        guard let idx = focusedSlotIndex else {
+            focusedActionTarget = nil
+            if showTooltip { GotooTooltipController.shared.hideForFocus(for: self) }
+            return
+        }
+        if idx == tabs.count {
+            focusedActionTarget = .newTab
+        } else if let tab = tabs[safe: idx], !tab.isPinned && tabs.count > 1 {
+            focusedActionTarget = .closeTab(idx)
+        } else {
+            focusedActionTarget = nil
+        }
+        if showTooltip {
+            showTooltipForFocusedAction()
+        }
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+        if let tab = tabs[safe: idx] {
+            onSelectTab?(tab.id)
+            return true
+        }
+        if idx == tabs.count {
+            onNewTab?()
+            return true
+        }
+        return false
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+        let targetTab = tabs[safe: idx]
+        let menu = buildContextMenu(for: targetTab)
+        let anchorRect: NSRect
+        if let item = tabRects[safe: idx] {
+            anchorRect = item.rect
+        } else {
+            anchorRect = plusRect
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: anchorRect.minX, y: anchorRect.minY), in: self)
+        return true
+    }
 
     public func setTabs(_ newTabs: [WindowTab], activeID newActiveID: UUID?) {
+        let tabsChanged = tabs.map(\.id) != newTabs.map(\.id)
+        let activeChanged = activeID != newActiveID
         tabs = newTabs
         activeID = newActiveID
+        if let current = focusedSlotIndex {
+            let maxSlot = tabs.count
+            focusedSlotIndex = tabs.isEmpty ? nil : min(current, maxSlot)
+        }
         recomputeRects()
         needsDisplay = true
+        if tabsChanged {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+        if activeChanged {
+            NSAccessibility.post(element: self, notification: .valueChanged)
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
     }
 
     public override func layout() {
@@ -54,9 +209,30 @@ public final class TabBarView: NSView {
         recomputeRects()
     }
 
+    internal var tabRectsForTesting: [NSRect] { tabRects.map(\.rect) }
+    internal var plusRectForTesting: NSRect { plusRect }
+    internal func closeHitRectForTesting(at index: Int) -> NSRect? {
+        guard let item = tabRects[safe: index] else { return nil }
+        return closeHitRect(for: item.rect)
+    }
+
+    private func closeHitRect(for tabRect: NSRect) -> NSRect {
+        let side = DesignTokens.minPointerTarget
+        return NSRect(
+            x: tabRect.maxX - side,
+            y: floor(tabRect.midY - side / 2),
+            width: side,
+            height: side
+        )
+    }
+
     private func recomputeRects() {
         tabRects.removeAll()
-        let plusWidth: CGFloat = 26
+        let target = max(
+            DesignTokens.minPointerTarget,
+            min(max(DesignTokens.minPointerTarget, bounds.height - 6), ceil(DesignTokens.minPointerTarget * DesignTokens.activeTextScale))
+        )
+        let plusWidth: CGFloat = target + 2
         let trackLeft: CGFloat = 8
         let trackRight: CGFloat = max(trackLeft + 80, bounds.width - DesignTokens.windowEdgeMargin)
         let available = max(60, trackRight - trackLeft - plusWidth - 8)
@@ -65,16 +241,21 @@ public final class TabBarView: NSView {
         let perTab = min(196, max(54, rawPerTab))
 
         var x = trackLeft + 3
-        let y: CGFloat = 5
-        let h: CGFloat = max(16, bounds.height - 10)
+        let y: CGFloat = 4
+        let h: CGFloat = max(target, bounds.height - 8)
         for tab in tabs {
             let idealW = tab.isPinned ? min(perTab, 120) : perTab
             let remaining = (trackRight - plusWidth - 4) - x
-            let w = max(44, min(idealW, remaining))
+            let w = max(48, min(idealW, remaining))
             tabRects.append((tab.id, NSRect(x: x, y: y, width: w, height: h)))
             x += w + 4
         }
-        plusRect = NSRect(x: min(trackRight - 25, x + 2), y: (bounds.height - 20) / 2, width: 20, height: 20)
+        plusRect = NSRect(
+            x: min(trackRight - target - 1, x + 2),
+            y: floor((bounds.height - target) / 2),
+            width: target,
+            height: target
+        )
     }
 
     public override func updateTrackingAreas() {
@@ -106,14 +287,14 @@ public final class TabBarView: NSView {
                       let item = tabRects[safe: idx],
                       let tab = tabs[safe: idx],
                       !tab.isPinned && tabs.count > 1 {
-                let closeRect = NSRect(x: item.rect.maxX - 20, y: item.rect.midY - 8, width: 16, height: 16)
+                let closeRect = closeHitRect(for: item.rect)
                 GotooTooltipController.shared.schedule(
                     text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
                     for: self,
                     anchorRect: closeRect
                 )
             } else {
-                GotooTooltipController.shared.hide(for: self)
+                GotooTooltipController.shared.scheduleHoverHide(for: self)
             }
         }
     }
@@ -124,7 +305,45 @@ public final class TabBarView: NSView {
             hoveredKey = ""
             needsDisplay = true
         }
-        GotooTooltipController.shared.hide(for: self)
+        GotooTooltipController.shared.scheduleHoverHide(for: self)
+    }
+
+    private var keyboardFocusTargets: [KeyboardFocusTarget] {
+        var targets: [KeyboardFocusTarget] = []
+        for (idx, tab) in tabs.enumerated() where !tab.isPinned && tabs.count > 1 {
+            targets.append(.closeTab(idx))
+        }
+        targets.append(.newTab)
+        return targets
+    }
+
+    private func showTooltipForFocusedAction() {
+        recomputeRects()
+        guard let target = focusedActionTarget else {
+            GotooTooltipController.shared.hideForFocus(for: self)
+            return
+        }
+        switch target {
+        case .newTab:
+            GotooTooltipController.shared.showForFocus(
+                text: GotooTooltipController.tooltipText("新建标签页", action: .newTab),
+                for: self,
+                anchorRect: plusRect
+            )
+        case .closeTab(let idx):
+            if let item = tabRects[safe: idx],
+               let tab = tabs[safe: idx],
+               !tab.isPinned && tabs.count > 1 {
+                let closeRect = closeHitRect(for: item.rect)
+                GotooTooltipController.shared.showForFocus(
+                    text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
+                    for: self,
+                    anchorRect: closeRect
+                )
+            } else {
+                GotooTooltipController.shared.hideForFocus(for: self)
+            }
+        }
     }
 
     public override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -137,8 +356,7 @@ public final class TabBarView: NSView {
     private func hoverStateKey(at pt: NSPoint) -> String {
         if plusRect.contains(pt) { return "plus" }
         for (idx, item) in tabRects.enumerated() where item.rect.contains(pt) {
-            let closeHitRect = NSRect(x: item.rect.maxX - 22, y: item.rect.midY - 10, width: 20, height: 20)
-            return closeHitRect.contains(pt) ? "close-\(idx)" : "tab-\(idx)"
+            return closeHitRect(for: item.rect).contains(pt) ? "close-\(idx)" : "tab-\(idx)"
         }
         return ""
     }
@@ -203,7 +421,8 @@ public final class TabBarView: NSView {
             }
 
             let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
-            let textEndX = showClose ? (rect.maxX - 22) : (rect.maxX - 8)
+            let trailingReserve: CGFloat = showClose ? DesignTokens.minPointerTarget : 8
+            let textEndX = rect.maxX - trailingReserve
             let typeScale = DesignTokens.typography(for: typographyTier)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
@@ -244,18 +463,19 @@ public final class TabBarView: NSView {
             }
 
             if showClose {
-                let closeRect = NSRect(x: rect.maxX - 20, y: textMidY - 8, width: 16, height: 16)
-                let closeHover = hoverPoint.map { closeRect.contains($0) } ?? false
+                let closeHit = closeHitRect(for: rect)
+                let closeVisualRect = NSRect(x: closeHit.midX - 8, y: textMidY - 8, width: 16, height: 16)
+                let closeHover = hoverPoint.map { closeHit.contains($0) } ?? false
                 if closeHover {
                     theme.controlPressed.setFill()
-                    NSBezierPath(roundedRect: closeRect, xRadius: 4, yRadius: 4).fill()
+                    NSBezierPath(roundedRect: closeVisualRect, xRadius: 4, yRadius: 4).fill()
                 }
                 GotooSymbolMetrics.drawCenteredSymbol(
                     "xmark",
                     pointSize: 9,
                     weight: .semibold,
                     tint: theme.inkSecondary,
-                    in: closeRect,
+                    in: closeVisualRect,
                     accessibilityDescription: "关闭标签",
                     backingScale: scale,
                     isFlipped: false
@@ -279,9 +499,23 @@ public final class TabBarView: NSView {
             backingScale: window?.backingScaleFactor ?? 2.0,
             isFlipped: false
         )
+
+        if isKeyboardFocused {
+            let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
+            if let item = tabRects[safe: idx] {
+                Self.drawFocusRing(in: item.rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 7)
+            } else if idx == tabs.count {
+                Self.drawFocusRing(in: plusRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5)
+            } else {
+                drawKeyboardFocusRingIfNeeded()
+            }
+        }
     }
 
     public override func mouseDown(with event: NSEvent) {
+        focusedActionTarget = nil
+        focusedSlotIndex = nil
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         let pt = convert(event.locationInWindow, from: nil)
         if plusRect.contains(pt) {
@@ -290,7 +524,7 @@ public final class TabBarView: NSView {
         }
         for (index, item) in tabRects.enumerated() where item.rect.contains(pt) {
             guard let tab = tabs[safe: index] else { return }
-            let closeRect = NSRect(x: item.rect.maxX - 22, y: item.rect.midY - 10, width: 20, height: 20)
+            let closeRect = closeHitRect(for: item.rect)
             if closeRect.contains(pt) && !tab.isPinned && tabs.count > 1 {
                 onCloseTab?(tab.id)
                 return
@@ -375,13 +609,21 @@ public final class TabBarView: NSView {
         let targetTab = tabRects.first(where: { $0.rect.contains(pt) }).flatMap { item in
             tabs.first(where: { $0.id == item.id })
         }
+        return buildContextMenu(for: targetTab)
+    }
 
+    private func buildContextMenu(for targetTab: WindowTab?) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil, actionID: .newTab))
         if let tab = targetTab {
             menu.addItem(.separator())
             menu.addItem(makeItem("复制标签页", #selector(actDuplicate(_:)), targetID: tab.id))
             menu.addItem(makeItem(tab.isPinned ? "取消固定标签页" : "固定标签页", #selector(actPin(_:)), targetID: tab.id))
+            if let tabIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
+                menu.addItem(.separator())
+                addReorderMenuItems(to: menu, forTabAt: tabIndex)
+            }
             menu.addItem(.separator())
             menu.addItem(makeItem("关闭标签页", #selector(actClose(_:)), targetID: tab.id, actionID: .closeTab))
             menu.addItem(makeItem("关闭其他标签页", #selector(actCloseOthers(_:)), targetID: tab.id))
@@ -415,6 +657,61 @@ public final class TabBarView: NSView {
         return item
     }
 
+    public func reorderMenu(forTabAt index: Int) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        addReorderMenuItems(to: menu, forTabAt: index)
+        return menu
+    }
+
+    private func addReorderMenuItems(to menu: NSMenu, forTabAt index: Int) {
+        let range = Self.allowedMoveRange(forIndex: index, in: tabs) ?? index...index
+        let canMoveLeft = index > range.lowerBound
+        let canMoveRight = index < range.upperBound
+
+        menu.addItem(makeReorderItem(
+            "向左移动标签页",
+            from: index,
+            to: max(range.lowerBound, index - 1),
+            enabled: canMoveLeft
+        ))
+        menu.addItem(makeReorderItem(
+            "向右移动标签页",
+            from: index,
+            to: min(range.upperBound, index + 1),
+            enabled: canMoveRight
+        ))
+        menu.addItem(makeReorderItem(
+            "移至最前",
+            from: index,
+            to: range.lowerBound,
+            enabled: canMoveLeft
+        ))
+        menu.addItem(makeReorderItem(
+            "移至最后",
+            from: index,
+            to: range.upperBound,
+            enabled: canMoveRight
+        ))
+    }
+
+    private func makeReorderItem(_ title: String, from: Int, to: Int, enabled: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(actMoveTab(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = TabReorderAction.move(from: from, to: to)
+        item.isEnabled = enabled
+        item.toolTip = title
+        return item
+    }
+
+    @objc private func actMoveTab(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? TabReorderAction else { return }
+        switch action {
+        case .move(let from, let to):
+            onMoveTab?(from, to)
+        }
+    }
+
     @objc private func actNewTab() { onNewTab?() }
     @objc private func actDuplicate(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDuplicateTab?(id) } }
     @objc private func actPin(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onPinTab?(id) } }
@@ -423,4 +720,111 @@ public final class TabBarView: NSView {
     @objc private func actCloseRight(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onCloseTabsToRight?(id) } }
     @objc private func actSaveGroup() { onSaveTabGroup?() }
     @objc private func actRestoreGroup(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRestoreTabGroup?(id) } }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .tabGroup }
+    public override func accessibilityLabel() -> String? { "标签栏" }
+
+    private func closeButtonRect(for tabRect: NSRect) -> NSRect {
+        NSRect(x: tabRect.maxX - 20, y: tabRect.midY - 8, width: 16, height: 16)
+    }
+
+    private func makeTabProxyElements() -> [GotooAccessibilityProxyElement] {
+        if tabRects.count != tabs.count {
+            recomputeRects()
+        }
+        return tabRects.enumerated().compactMap { index, item -> GotooAccessibilityProxyElement? in
+            guard let tab = tabs[safe: index] else { return nil }
+            let tabID = tab.id
+            let title = tab.displayTitle
+            let tabRect = item.rect
+            return GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
+                localFrame: { [weak self] in
+                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
+                },
+                label: { title },
+                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
+                isSelected: { [weak self] in self?.activeID == tabID },
+                onPress: { [weak self] in
+                    self?.onSelectTab?(tabID)
+                    return true
+                }
+            )
+        }
+    }
+
+    public override func accessibilityTabs() -> [Any]? {
+        makeTabProxyElements()
+    }
+
+    public override func accessibilityChildren() -> [Any]? {
+        if tabRects.count != tabs.count {
+            recomputeRects()
+        }
+        var children: [Any] = []
+        let canCloseAny = tabs.count > 1
+        for (index, item) in tabRects.enumerated() {
+            guard let tab = tabs[safe: index] else { continue }
+            let tabID = tab.id
+            let title = tab.displayTitle
+            let tabRect = item.rect
+            let tabProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .radioButton,
+                subrole: NSAccessibility.Subrole(rawValue: "AXTabButton"),
+                localFrame: { [weak self] in
+                    self?.tabRects.first(where: { $0.id == tabID })?.rect ?? tabRect
+                },
+                label: { title },
+                value: { [weak self] in (self?.activeID == tabID) ? 1 : 0 },
+                isSelected: { [weak self] in self?.activeID == tabID },
+                onPress: { [weak self] in
+                    self?.onSelectTab?(tabID)
+                    return true
+                }
+            )
+            children.append(tabProxy)
+
+            if !tab.isPinned && canCloseAny {
+                let closeRect = closeButtonRect(for: tabRect)
+                let closeProxy = GotooAccessibilityProxyElement(
+                    hostView: self,
+                    role: .button,
+                    localFrame: { [weak self] in
+                        guard let self else { return closeRect }
+                        if let currentRect = self.tabRects.first(where: { $0.id == tabID })?.rect {
+                            return self.closeButtonRect(for: currentRect)
+                        }
+                        return closeRect
+                    },
+                    label: { "关闭标签页：\(title)" },
+                    help: { GotooTooltipController.tooltipText("关闭标签页", action: .closeTab) },
+                    onPress: { [weak self] in
+                        self?.onCloseTab?(tabID)
+                        return true
+                    }
+                )
+                children.append(closeProxy)
+            }
+        }
+
+        let plusProxy = GotooAccessibilityProxyElement(
+            hostView: self,
+            role: .button,
+            localFrame: { [weak self] in self?.plusRect ?? .zero },
+            label: { "新建标签页" },
+            help: { GotooTooltipController.tooltipText("新建标签页", action: .newTab) },
+            onPress: { [weak self] in
+                self?.onNewTab?()
+                return true
+            }
+        )
+        children.append(plusProxy)
+        return children
+    }
 }

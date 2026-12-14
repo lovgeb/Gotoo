@@ -6,7 +6,14 @@ import Foundation
 public final class Pan123Client: Sendable {
 
     public static let defaultBaseURL = "https://open-api.123pan.com"
+    public static let allowedUploadDomainSuffixes: [String] = [
+        ".123pan.com",
+        ".123pan.cn",
+        ".123684.com",
+        ".123952.com",
+    ]
     public static let defaultSliceSize: Int64 = 16 * 1024 * 1024
+    public static let maxBatchFileIDCount: Int = 100
     private static let maxPaginationPages = 50
     private static let maxAsyncPollAttempts = 20
 
@@ -23,6 +30,7 @@ public final class Pan123Client: Sendable {
     public let transport: any CloudHTTPTransport
     public let secretStore: any CloudSecretStore
     public let retryPolicy: CloudRetryPolicy
+    private let tokenRefreshCoordinator = CloudTokenRefreshCoordinator()
 
     public init(
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
@@ -144,22 +152,41 @@ public final class Pan123Client: Sendable {
         return token
     }
 
+    private func refreshTokenSingleFlight(
+        account: CloudDriveAccount,
+        credentials: Credentials,
+        failedAccessToken: String?
+    ) async throws -> CloudOAuthToken {
+        try await tokenRefreshCoordinator.refresh(
+            accountID: account.id,
+            failedAccessToken: failedAccessToken,
+            currentToken: { self.loadToken(accountID: account.id) },
+            isStillValid: { !$0.isExpiringSoon(within: 120) }
+        ) {
+            try await self.authenticateWithCredentials(
+                account: account,
+                clientID: credentials.clientID,
+                clientSecret: credentials.clientSecret
+            )
+        }
+    }
+
     private func resolveValidToken(for account: CloudDriveAccount) async throws -> CloudOAuthToken {
         if let token = loadToken(accountID: account.id) {
             if token.isExpiringSoon(within: 120), let creds = loadCredentials(accountID: account.id) {
-                return try await authenticateWithCredentials(
+                return try await refreshTokenSingleFlight(
                     account: account,
-                    clientID: creds.clientID,
-                    clientSecret: creds.clientSecret
+                    credentials: creds,
+                    failedAccessToken: token.accessToken
                 )
             }
             return token
         }
         if let creds = loadCredentials(accountID: account.id) {
-            return try await authenticateWithCredentials(
+            return try await refreshTokenSingleFlight(
                 account: account,
-                clientID: creds.clientID,
-                clientSecret: creds.clientSecret
+                credentials: creds,
+                failedAccessToken: nil
             )
         }
         throw FileOpError(message: "未找到 123云盘访问令牌或开发者凭据，请先连接账号")
@@ -186,10 +213,10 @@ public final class Pan123Client: Sendable {
             if http.statusCode == 401 {
                 if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
                     refreshedOn401 = true
-                    token = try await authenticateWithCredentials(
+                    token = try await refreshTokenSingleFlight(
                         account: account,
-                        clientID: creds.clientID,
-                        clientSecret: creds.clientSecret
+                        credentials: creds,
+                        failedAccessToken: token.accessToken
                     )
                     continue
                 }
@@ -212,10 +239,10 @@ public final class Pan123Client: Sendable {
                 if header.code == 401 {
                     if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
                         refreshedOn401 = true
-                        token = try await authenticateWithCredentials(
+                        token = try await refreshTokenSingleFlight(
                             account: account,
-                            clientID: creds.clientID,
-                            clientSecret: creds.clientSecret
+                            credentials: creds,
+                            failedAccessToken: token.accessToken
                         )
                         continue
                     }
@@ -458,9 +485,19 @@ public final class Pan123Client: Sendable {
                 return .failure(FileOpError(message: "123云盘未返回 preuploadID"))
             }
 
+            let baseURLString = resolvedBaseURLString(for: account)
+            let baseURL = try CloudURLValidator.validateBaseURL(baseURLString, purpose: "123云盘 API 地址")
+            let allowedHosts: Set<String> = baseURL.host.map { Set([CloudURLValidator.normalizedHost($0)]) } ?? []
+
             let sliceServerBase = createData.servers?.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-                ?? resolvedBaseURLString(for: account)
+                ?? baseURLString
             let sliceURL = try makeAbsoluteURL(baseString: sliceServerBase, path: "/upload/v2/file/slice")
+            try CloudURLValidator.validate(
+                sliceURL,
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: Self.allowedUploadDomainSuffixes,
+                purpose: "123云盘分片上传地址"
+            )
             let sliceSize = max(1, createData.sliceSize ?? Self.defaultSliceSize)
             let totalSlices = Int((fileSize + sliceSize - 1) / sliceSize)
 
@@ -563,10 +600,10 @@ public final class Pan123Client: Sendable {
                 if http.statusCode == 401 {
                     if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
                         refreshedOn401 = true
-                        token = try await authenticateWithCredentials(
+                        token = try await refreshTokenSingleFlight(
                             account: account,
-                            clientID: creds.clientID,
-                            clientSecret: creds.clientSecret
+                            credentials: creds,
+                            failedAccessToken: token.accessToken
                         )
                         continue
                     }
@@ -587,10 +624,10 @@ public final class Pan123Client: Sendable {
                     if header.code == 401 {
                         if !refreshedOn401, let creds = loadCredentials(accountID: account.id) {
                             refreshedOn401 = true
-                            token = try await authenticateWithCredentials(
+                            token = try await refreshTokenSingleFlight(
                                 account: account,
-                                clientID: creds.clientID,
-                                clientSecret: creds.clientSecret
+                                credentials: creds,
+                                failedAccessToken: token.accessToken
                             )
                             continue
                         }
@@ -675,9 +712,11 @@ public final class Pan123Client: Sendable {
                 req.httpMethod = "GET"
                 return req
             }
-            guard let downloadURL = URL(string: info.downloadUrl) else {
+            let trimmedDownloadURL = info.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedDownloadURL.isEmpty, let downloadURL = URL(string: trimmedDownloadURL) else {
                 return .failure(FileOpError(message: "123云盘返回的下载地址无效"))
             }
+            try CloudURLValidator.validate(downloadURL, purpose: "123云盘下载地址")
             // CDN 签名直链严禁附带 Authorization 或 Platform 头
             let cleanRequest = URLRequest(url: downloadURL, timeoutInterval: 120)
             return await transport.download(
@@ -731,16 +770,20 @@ public final class Pan123Client: Sendable {
         fileIDs: [String],
         toParentID: String
     ) async throws {
+        guard !fileIDs.isEmpty else { return }
         let intIDs = try parseInt64IDs(fileIDs)
         let parentInt = Int64(toParentID) ?? 0
         let url = try makeAPIURL(account: account, path: "/api/v1/file/move")
-        let bodyData = try JSONEncoder().encode(MoveRequest(fileIDs: intIDs, toParentFileID: parentInt))
-        let _: Pan123EmptyData = try await sendAuthorizedAPI(account: account) { _ in
-            var req = URLRequest(url: url, timeoutInterval: 20)
-            req.httpMethod = "POST"
-            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            req.httpBody = bodyData
-            return req
+        for chunkStart in stride(from: 0, to: intIDs.count, by: Self.maxBatchFileIDCount) {
+            let chunk = Array(intIDs[chunkStart..<min(chunkStart + Self.maxBatchFileIDCount, intIDs.count)])
+            let bodyData = try JSONEncoder().encode(MoveRequest(fileIDs: chunk, toParentFileID: parentInt))
+            let _: Pan123EmptyData = try await sendAuthorizedAPI(account: account) { _ in
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                req.httpMethod = "POST"
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+                return req
+            }
         }
     }
 
@@ -749,15 +792,19 @@ public final class Pan123Client: Sendable {
     }
 
     public func trash(account: CloudDriveAccount, fileIDs: [String]) async throws {
+        guard !fileIDs.isEmpty else { return }
         let intIDs = try parseInt64IDs(fileIDs)
         let url = try makeAPIURL(account: account, path: "/api/v1/file/trash")
-        let bodyData = try JSONEncoder().encode(FileIDsRequest(fileIDs: intIDs))
-        let _: Pan123EmptyData = try await sendAuthorizedAPI(account: account) { _ in
-            var req = URLRequest(url: url, timeoutInterval: 20)
-            req.httpMethod = "POST"
-            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            req.httpBody = bodyData
-            return req
+        for chunkStart in stride(from: 0, to: intIDs.count, by: Self.maxBatchFileIDCount) {
+            let chunk = Array(intIDs[chunkStart..<min(chunkStart + Self.maxBatchFileIDCount, intIDs.count)])
+            let bodyData = try JSONEncoder().encode(FileIDsRequest(fileIDs: chunk))
+            let _: Pan123EmptyData = try await sendAuthorizedAPI(account: account) { _ in
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                req.httpMethod = "POST"
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+                return req
+            }
         }
     }
 
@@ -766,15 +813,19 @@ public final class Pan123Client: Sendable {
     }
 
     public func deletePermanently(account: CloudDriveAccount, fileIDs: [String]) async throws {
+        guard !fileIDs.isEmpty else { return }
         let intIDs = try parseInt64IDs(fileIDs)
         let url = try makeAPIURL(account: account, path: "/api/v1/file/delete")
-        let bodyData = try JSONEncoder().encode(FileIDsRequest(fileIDs: intIDs))
-        let _: Pan123EmptyData = try await sendAuthorizedAPI(account: account) { _ in
-            var req = URLRequest(url: url, timeoutInterval: 20)
-            req.httpMethod = "POST"
-            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            req.httpBody = bodyData
-            return req
+        for chunkStart in stride(from: 0, to: intIDs.count, by: Self.maxBatchFileIDCount) {
+            let chunk = Array(intIDs[chunkStart..<min(chunkStart + Self.maxBatchFileIDCount, intIDs.count)])
+            let bodyData = try JSONEncoder().encode(FileIDsRequest(fileIDs: chunk))
+            let _: Pan123EmptyData = try await sendAuthorizedAPI(account: account) { _ in
+                var req = URLRequest(url: url, timeoutInterval: 20)
+                req.httpMethod = "POST"
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+                return req
+            }
         }
     }
 
@@ -798,8 +849,10 @@ public final class Pan123Client: Sendable {
         path: String,
         queryItems: [URLQueryItem] = []
     ) throws -> URL {
-        guard var comps = URLComponents(string: baseString) else {
-            throw FileOpError(message: "无效的 123云盘 API 地址：\(baseString)")
+        let trimmedBase = baseString.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try CloudURLValidator.validateBaseURL(trimmedBase, purpose: "123云盘 API 地址")
+        guard var comps = URLComponents(string: trimmedBase) else {
+            throw FileOpError(message: "无效的 123云盘 API 地址")
         }
         let existingPath = comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path
         let subPath = path.hasPrefix("/") ? path : "/\(path)"
@@ -810,7 +863,7 @@ public final class Pan123Client: Sendable {
         guard let url = comps.url else {
             throw FileOpError(message: "无法构造 123云盘请求 URL")
         }
-        return url
+        return try CloudURLValidator.validate(url, purpose: "123云盘 API 地址")
     }
 
     private func parseInt64IDs(_ ids: [String]) throws -> [Int64] {

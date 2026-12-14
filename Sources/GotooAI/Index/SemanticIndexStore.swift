@@ -31,7 +31,28 @@ public actor SemanticIndexStore {
         let vector: [Float]
     }
 
+    public struct VisualQueryMetrics: Sendable, Equatable {
+        public let blobRowsRead: Int
+        public let unarchiveCalls: Int
+        public let cacheHits: Int
+        public let cacheMisses: Int
+    }
+
+    private final class VisualPrintCacheNode {
+        let fileID: Int64
+        var observation: VNFeaturePrintObservation
+        weak var prev: VisualPrintCacheNode?
+        var next: VisualPrintCacheNode?
+
+        init(fileID: Int64, observation: VNFeaturePrintObservation) {
+            self.fileID = fileID
+            self.observation = observation
+        }
+    }
+
     public static let defaultMaxCachedEmbeddings = 16_384
+    public static let defaultMaxCachedVisualPrints = 2_048
+    private static let visualPrintBlobBatchSize = 128
 
     private let maxCachedEmbeddings: Int
     private var hasHydratedEmbeddings = false
@@ -39,13 +60,33 @@ public actor SemanticIndexStore {
     private var embeddingCache: [Int64: CachedEmbeddingEntry] = [:]
     private var embeddingCacheOrder: [Int64] = []
 
-    private let maxVisualPrintCacheCount = 512
-    private var visualPrintCache: [Int64: VNFeaturePrintObservation] = [:]
-    private var visualPrintOrder: [Int64] = []
+    private let maxVisualPrintCacheCount: Int
+    private var visualPrintCache: [Int64: VisualPrintCacheNode] = [:]
+    private var visualPrintHead: VisualPrintCacheNode?
+    private var visualPrintTail: VisualPrintCacheNode?
+    private var clearGeneration: UInt64 = 0
 
-    public init(database: SQLiteDatabase, maxCachedEmbeddings: Int = SemanticIndexStore.defaultMaxCachedEmbeddings) {
+    private struct PendingIndexTarget: Sendable {
+        let url: URL
+        let inode: Int64
+        let sizeBytes: Int64
+        let mtime: Double
+        let ctime: Double
+    }
+
+    private var visualBlobRowsRead: Int = 0
+    private var visualUnarchiveCalls: Int = 0
+    private var visualCacheHits: Int = 0
+    private var visualCacheMisses: Int = 0
+
+    public init(
+        database: SQLiteDatabase,
+        maxCachedEmbeddings: Int = SemanticIndexStore.defaultMaxCachedEmbeddings,
+        maxCachedVisualPrints: Int = SemanticIndexStore.defaultMaxCachedVisualPrints
+    ) {
         self.db = database
         self.maxCachedEmbeddings = max(1, maxCachedEmbeddings)
+        self.maxVisualPrintCacheCount = max(1, maxCachedVisualPrints)
     }
 
     private struct PreparedIndexPayload: Sendable {
@@ -85,7 +126,7 @@ public actor SemanticIndexStore {
         let urls = collectCandidateURLs(in: directory, recursive: recursive, maxFiles: maxFiles)
         let preloadedMeta = urls.isEmpty ? [:] : preloadDirectoryMeta(directory: directory, recursive: recursive)
         var dirIgnoreCache: [String: [String]] = [:]
-        var toIndex: [(url: URL, inode: Int64, sizeBytes: Int64, mtime: Double, ctime: Double)] = []
+        var toIndex: [PendingIndexTarget] = []
         var skipped = 0
 
         for url in urls {
@@ -109,33 +150,61 @@ public actor SemanticIndexStore {
             }
 
             if let meta = fileMetaIfNeedsIndex(url: std, preloaded: preloadedMeta[std.path], queryIfMissing: false) {
-                toIndex.append((std, meta.inode, meta.sizeBytes, meta.mtime, meta.ctime))
+                toIndex.append(PendingIndexTarget(
+                    url: std,
+                    inode: meta.inode,
+                    sizeBytes: meta.sizeBytes,
+                    mtime: meta.mtime,
+                    ctime: meta.ctime
+                ))
             } else {
                 skipped += 1
             }
         }
 
+        let generation = clearGeneration
         var indexed = 0
-        // 在 actor 外部执行高耗时的 PDF / Vision OCR 抽取，避免阻塞并发检索与简介查询
+        // 在共享有界池外执行器中执行高耗时的 PDF / Vision OCR 抽取，避免阻塞 actor 与 Swift 协同线程池
         let batchSize = 8
         for start in stride(from: 0, to: toIndex.count, by: batchSize) {
-            if Task.isCancelled { break }
+            if Task.isCancelled || clearGeneration != generation { break }
             if ProcessInfo.processInfo.thermalState == .critical { break }
             let slice = Array(toIndex[start..<min(toIndex.count, start + batchSize)])
-            let payloads = await Task.detached(priority: .utility) {
-                slice.map { item in
-                    Self.preparePayload(
-                        url: item.url,
-                        inode: item.inode,
-                        sizeBytes: item.sizeBytes,
-                        mtime: item.mtime,
-                        ctime: item.ctime
-                    )
+            let payloads: [PreparedIndexPayload] = await withTaskGroup(of: PreparedIndexPayload?.self) { group in
+                for item in slice {
+                    group.addTask {
+                        await ContentExtractor.runOffPool(onCancel: { nil }) {
+                            Self.preparePayload(
+                                url: item.url,
+                                inode: item.inode,
+                                sizeBytes: item.sizeBytes,
+                                mtime: item.mtime,
+                                ctime: item.ctime
+                            )
+                        }
+                    }
                 }
-            }.value
+                var collected: [PreparedIndexPayload] = []
+                collected.reserveCapacity(slice.count)
+                for await payload in group {
+                    if let payload {
+                        collected.append(payload)
+                    }
+                }
+                return collected
+            }
 
+            if Task.isCancelled || clearGeneration != generation { break }
             try? db.inTransaction {
                 for payload in payloads {
+                    if Task.isCancelled || clearGeneration != generation { break }
+                    guard let currentMeta = fileMetaIfNeedsIndex(url: payload.stdURL),
+                          currentMeta.inode == payload.inode,
+                          currentMeta.sizeBytes == payload.sizeBytes,
+                          abs(currentMeta.mtime - payload.mtime) < 0.01,
+                          abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+                        continue
+                    }
                     if persistPayload(payload) {
                         indexed += 1
                     }
@@ -148,20 +217,133 @@ public actor SemanticIndexStore {
             }
         }
 
-        pruneMissingFiles(in: directory, recursive: recursive)
+        if !Task.isCancelled && clearGeneration == generation {
+            pruneMissingFiles(in: directory, recursive: recursive)
+        }
         return IndexStats(scanned: urls.count, indexed: indexed, skippedUnchanged: skipped)
     }
 
     @discardableResult
-    public func indexSingleFile(url: URL, settings: AISettings) -> Bool {
-        let std = url.standardizedFileURL
-        let ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
-        guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) else {
-            return false
+    public func indexFiles(urls: [URL], settings: AISettings) async -> IndexStats {
+        var seenPaths = Set<String>()
+        var uniqueURLs: [URL] = []
+        uniqueURLs.reserveCapacity(urls.count)
+        for url in urls {
+            guard url.isFileURL else { continue }
+            let std = url.standardizedFileURL
+            if seenPaths.insert(std.path).inserted {
+                uniqueURLs.append(std)
+            }
         }
-        guard let meta = fileMetaIfNeedsIndex(url: std) else { return false }
-        let payload = Self.preparePayload(url: std, inode: meta.inode, sizeBytes: meta.sizeBytes, mtime: meta.mtime, ctime: meta.ctime)
-        return persistPayload(payload)
+        guard !uniqueURLs.isEmpty, !Task.isCancelled else {
+            return IndexStats(scanned: 0, indexed: 0, skippedUnchanged: 0)
+        }
+
+        var dirIgnoreCache: [String: [String]] = [:]
+        var eligibleURLs: [URL] = []
+        eligibleURLs.reserveCapacity(uniqueURLs.count)
+
+        for std in uniqueURLs {
+            if Task.isCancelled {
+                return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: 0)
+            }
+            let parentURL = std.deletingLastPathComponent()
+            let parentPath = parentURL.path
+            let ignore: [String]
+            if let cached = dirIgnoreCache[parentPath] {
+                ignore = cached
+            } else {
+                let loaded = PrivacyGuard.loadGotooIgnore(around: parentURL)
+                dirIgnoreCache[parentPath] = loaded
+                ignore = loaded
+            }
+
+            if PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+                continue
+            }
+            eligibleURLs.append(std)
+        }
+
+        guard !eligibleURLs.isEmpty else {
+            return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: 0)
+        }
+
+        let preloadedMeta = preloadFileMeta(paths: eligibleURLs.map(\.path))
+        var toIndex: [PendingIndexTarget] = []
+        toIndex.reserveCapacity(eligibleURLs.count)
+        var skipped = 0
+
+        for std in eligibleURLs {
+            if Task.isCancelled {
+                return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
+            }
+            if let meta = fileMetaIfNeedsIndex(url: std, preloaded: preloadedMeta[std.path], queryIfMissing: false) {
+                toIndex.append(PendingIndexTarget(
+                    url: std,
+                    inode: meta.inode,
+                    sizeBytes: meta.sizeBytes,
+                    mtime: meta.mtime,
+                    ctime: meta.ctime
+                ))
+            } else {
+                skipped += 1
+            }
+        }
+
+        guard !toIndex.isEmpty, !Task.isCancelled else {
+            return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
+        }
+
+        let generation = clearGeneration
+        let payloads: [PreparedIndexPayload] = await withTaskGroup(of: (Int, PreparedIndexPayload?).self) { group in
+            for (idx, item) in toIndex.enumerated() {
+                group.addTask {
+                    let payload: PreparedIndexPayload? = await ContentExtractor.runOffPool(onCancel: { nil }) {
+                        Self.preparePayload(
+                            url: item.url,
+                            inode: item.inode,
+                            sizeBytes: item.sizeBytes,
+                            mtime: item.mtime,
+                            ctime: item.ctime
+                        )
+                    }
+                    return (idx, payload)
+                }
+            }
+            var ordered = Array<PreparedIndexPayload?>(repeating: nil, count: toIndex.count)
+            for await (idx, payload) in group {
+                ordered[idx] = payload
+            }
+            return ordered.compactMap { $0 }
+        }
+
+        guard !Task.isCancelled, clearGeneration == generation, !payloads.isEmpty else {
+            return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
+        }
+
+        var indexed = 0
+        try? db.inTransaction {
+            for payload in payloads {
+                if Task.isCancelled || clearGeneration != generation { break }
+                guard let currentMeta = fileMetaIfNeedsIndex(url: payload.stdURL),
+                      currentMeta.inode == payload.inode,
+                      currentMeta.sizeBytes == payload.sizeBytes,
+                      abs(currentMeta.mtime - payload.mtime) < 0.01,
+                      abs(currentMeta.ctime - payload.ctime) < 0.01 else {
+                    continue
+                }
+                if persistPayload(payload) {
+                    indexed += 1
+                }
+            }
+        }
+        return IndexStats(scanned: uniqueURLs.count, indexed: indexed, skippedUnchanged: skipped)
+    }
+
+    @discardableResult
+    public func indexSingleFile(url: URL, settings: AISettings) async -> Bool {
+        let stats = await indexFiles(urls: [url], settings: settings)
+        return stats.indexed > 0
     }
 
     public func pruneMissingFiles(in directory: URL? = nil, recursive: Bool = true) {
@@ -282,6 +464,31 @@ public actor SemanticIndexStore {
         map.reserveCapacity(rows.count)
         for (path, meta) in rows where !path.isEmpty {
             map[path] = meta
+        }
+        return map
+    }
+
+    private func preloadFileMeta(paths: [String]) -> [String: ExistingFileMeta] {
+        guard !paths.isEmpty else { return [:] }
+        var map: [String: ExistingFileMeta] = [:]
+        map.reserveCapacity(paths.count)
+        for start in stride(from: 0, to: paths.count, by: 500) {
+            let chunk = Array(paths[start..<min(paths.count, start + 500)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let bindings = chunk.map { SQLiteDatabase.BindValue.text($0) }
+            let rows = (try? db.query(
+                "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path IN (\(placeholders));",
+                bindings: bindings,
+                mapRow: {
+                    (
+                        $0.text(0) ?? "",
+                        ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
+                    )
+                }
+            )) ?? []
+            for (path, meta) in rows where !path.isEmpty {
+                map[path] = meta
+            }
         }
         return map
     }
@@ -592,26 +799,112 @@ public actor SemanticIndexStore {
         embeddingCache.count
     }
 
-    private func cachedOrUnarchiveVisualPrint(fileID: Int64, blob: Data) -> VNFeaturePrintObservation? {
-        if let cached = visualPrintCache[fileID] {
-            return cached
+    public var cachedVisualPrintCount: Int {
+        visualPrintCache.count
+    }
+
+    public var visualQueryMetrics: VisualQueryMetrics {
+        VisualQueryMetrics(
+            blobRowsRead: visualBlobRowsRead,
+            unarchiveCalls: visualUnarchiveCalls,
+            cacheHits: visualCacheHits,
+            cacheMisses: visualCacheMisses
+        )
+    }
+
+    public func resetVisualQueryMetrics() {
+        visualBlobRowsRead = 0
+        visualUnarchiveCalls = 0
+        visualCacheHits = 0
+        visualCacheMisses = 0
+    }
+
+    private func insertVisualPrintNodeAtHead(_ node: VisualPrintCacheNode) {
+        node.prev = nil
+        node.next = visualPrintHead
+        visualPrintHead?.prev = node
+        visualPrintHead = node
+        if visualPrintTail == nil {
+            visualPrintTail = node
         }
-        guard let obs = ContentExtractor.unarchiveFeaturePrint(blob) else { return nil }
-        if visualPrintCache.count >= maxVisualPrintCacheCount {
-            while visualPrintCache.count >= maxVisualPrintCacheCount, !visualPrintOrder.isEmpty {
-                let oldest = visualPrintOrder.removeFirst()
-                visualPrintCache.removeValue(forKey: oldest)
-            }
+    }
+
+    private func unlinkVisualPrintNode(_ node: VisualPrintCacheNode) {
+        let prev = node.prev
+        let next = node.next
+        if let prev {
+            prev.next = next
+        } else {
+            visualPrintHead = next
         }
-        visualPrintCache[fileID] = obs
-        visualPrintOrder.append(fileID)
+        if let next {
+            next.prev = prev
+        } else {
+            visualPrintTail = prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func moveVisualPrintNodeToHead(_ node: VisualPrintCacheNode) {
+        guard visualPrintHead !== node else { return }
+        unlinkVisualPrintNode(node)
+        insertVisualPrintNodeAtHead(node)
+    }
+
+    private func cachedVisualPrint(for fileID: Int64, promote: Bool = true) -> VNFeaturePrintObservation? {
+        guard let node = visualPrintCache[fileID] else {
+            visualCacheMisses += 1
+            return nil
+        }
+        visualCacheHits += 1
+        if promote {
+            moveVisualPrintNodeToHead(node)
+        }
+        return node.observation
+    }
+
+    private func storeVisualPrint(_ observation: VNFeaturePrintObservation, for fileID: Int64) {
+        if let existing = visualPrintCache[fileID] {
+            existing.observation = observation
+            moveVisualPrintNodeToHead(existing)
+            return
+        }
+        while visualPrintCache.count >= maxVisualPrintCacheCount, let tail = visualPrintTail {
+            unlinkVisualPrintNode(tail)
+            visualPrintCache.removeValue(forKey: tail.fileID)
+        }
+        let node = VisualPrintCacheNode(fileID: fileID, observation: observation)
+        visualPrintCache[fileID] = node
+        insertVisualPrintNodeAtHead(node)
+    }
+
+    private func unarchiveVisualPrintTransient(_ blob: Data) -> VNFeaturePrintObservation? {
+        visualUnarchiveCalls += 1
+        return ContentExtractor.unarchiveFeaturePrint(blob)
+    }
+
+    private func unarchiveAndCacheVisualPrint(fileID: Int64, blob: Data) -> VNFeaturePrintObservation? {
+        guard let obs = unarchiveVisualPrintTransient(blob) else { return nil }
+        storeVisualPrint(obs, for: fileID)
         return obs
     }
 
     private func invalidateVisualPrint(for fileID: Int64) {
-        if visualPrintCache.removeValue(forKey: fileID) != nil {
-            visualPrintOrder.removeAll { $0 == fileID }
+        guard let node = visualPrintCache.removeValue(forKey: fileID) else { return }
+        unlinkVisualPrintNode(node)
+    }
+
+    private func clearVisualPrintCache() {
+        var cur = visualPrintHead
+        while let node = cur {
+            cur = node.next
+            node.prev = nil
+            node.next = nil
         }
+        visualPrintHead = nil
+        visualPrintTail = nil
+        visualPrintCache.removeAll()
     }
 
     private func escapeLike(_ raw: String) -> String {
@@ -783,67 +1076,168 @@ public actor SemanticIndexStore {
 
     // MARK: - 视觉相似检索与局部关系图
 
-    public func findSimilarImages(to targetURL: URL, limit: Int = 20, maxDistance: Float = 0.72) -> [SearchHit] {
+    public func findSimilarImages(
+        to targetURL: URL,
+        scopeDirectory: URL? = nil,
+        limit: Int = 20,
+        maxDistance: Float = 0.72
+    ) async -> [SearchHit] {
         let clampedLimit = max(1, min(200, limit))
         let std = targetURL.standardizedFileURL
-        let targetRow = try? db.query(
+        let targetFileID = (try? db.query(
             """
-            SELECT f.file_id, vp.print_blob
+            SELECT f.file_id
             FROM visual_prints vp
             JOIN indexed_files f ON f.file_id = vp.file_id
             WHERE f.path = ?;
             """,
             bindings: [.text(std.path)],
-            mapRow: { (id: $0.int(0), blob: $0.blob(1) ?? Data()) }
-        ).first
+            mapRow: { $0.int(0) }
+        ))?.first
 
         let refObs: VNFeaturePrintObservation?
-        if let targetRow {
-            refObs = cachedOrUnarchiveVisualPrint(fileID: targetRow.id, blob: targetRow.blob)
+        if let targetFileID {
+            if let cached = cachedVisualPrint(for: targetFileID, promote: scopeDirectory != nil) {
+                refObs = cached
+            } else if let blob = (try? db.query(
+                "SELECT print_blob FROM visual_prints WHERE file_id = ?;",
+                bindings: [.int(targetFileID)],
+                mapRow: { $0.blob(0) ?? Data() }
+            ))?.first {
+                visualBlobRowsRead += 1
+                if scopeDirectory != nil || visualPrintCache.count < maxVisualPrintCacheCount {
+                    refObs = unarchiveAndCacheVisualPrint(fileID: targetFileID, blob: blob)
+                } else {
+                    refObs = unarchiveVisualPrintTransient(blob)
+                }
+            } else {
+                refObs = nil
+            }
         } else {
-            guard ContentExtractor.classifyKind(for: std) == "image",
-                  let extracted = ContentExtractor.extractVisualFeaturePrintOnly(url: std) else {
+            guard ContentExtractor.classifyKind(for: std) == "image" else {
                 return []
             }
-            refObs = ContentExtractor.unarchiveFeaturePrint(extracted.printData)
+            guard let extracted = await ContentExtractor.extractVisualFeaturePrintOnlyAsync(url: std) else {
+                return []
+            }
+            if Task.isCancelled { return [] }
+            refObs = unarchiveVisualPrintTransient(extracted.printData)
         }
         guard let refObs else { return [] }
 
-        let allPrints = (try? db.query(
+        struct VisualCandidate {
+            let fileID: Int64
+            let path: String
+            let name: String
+            let width: Int
+            let height: Int
+        }
+
+        // Phase 1: 仅加载轻量元数据（不读取 print_blob），若指定目录则下推到 SQLite 路径前缀范围索引
+        let candidateSQL: String
+        let candidateBindings: [SQLiteDatabase.BindValue]
+        if let scopeDirectory {
+            let scopeStdPath = scopeDirectory.standardizedFileURL.path
+            let scopePrefix = scopeStdPath.hasSuffix("/") ? scopeStdPath : scopeStdPath + "/"
+            let scopeUpperBound = String(scopePrefix.dropLast()) + "0"
+            candidateSQL = """
+            SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
+            FROM visual_prints vp
+            JOIN indexed_files f ON f.file_id = vp.file_id
+            WHERE f.path != ? AND (f.path = ? OR (f.path >= ? AND f.path < ?));
             """
-            SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height, vp.print_blob
+            candidateBindings = [
+                .text(std.path),
+                .text(scopeStdPath),
+                .text(scopePrefix),
+                .text(scopeUpperBound)
+            ]
+        } else {
+            candidateSQL = """
+            SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height
             FROM visual_prints vp
             JOIN indexed_files f ON f.file_id = vp.file_id
             WHERE f.path != ?;
-            """,
-            bindings: [.text(std.path)]
-        ) { row in
-            (
+            """
+            candidateBindings = [.text(std.path)]
+        }
+
+        let allCandidates = (try? db.query(candidateSQL, bindings: candidateBindings) { row in
+            VisualCandidate(
                 fileID: row.int(0),
                 path: row.text(1) ?? "",
                 name: row.text(2) ?? "",
-                w: Int(row.int(3)),
-                h: Int(row.int(4)),
-                blob: row.blob(5) ?? Data()
+                width: Int(row.int(3)),
+                height: Int(row.int(4))
             )
         }) ?? []
 
         let fm = FileManager.default
+        let liveCandidates = allCandidates.filter { !$0.path.isEmpty && fm.fileExists(atPath: $0.path) }
+
+        // Phase 2: 命中 LRU 缓存的候选直接评分；仅对未命中的存活候选按有界批次读取 print_blob
+        let shouldCacheMisses = (scopeDirectory != nil) || (liveCandidates.count <= maxVisualPrintCacheCount)
         var hits: [SearchHit] = []
-        for item in allPrints where fm.fileExists(atPath: item.path) {
-            guard let itemObs = cachedOrUnarchiveVisualPrint(fileID: item.fileID, blob: item.blob),
-                  let dist = ContentExtractor.visualDistance(refObs, itemObs) else { continue }
-            guard dist <= maxDistance else { continue }
+        var missedCandidates: [VisualCandidate] = []
+        missedCandidates.reserveCapacity(liveCandidates.count)
+
+        func scoreCandidate(_ candidate: VisualCandidate, observation: VNFeaturePrintObservation) {
+            guard let dist = ContentExtractor.visualDistance(refObs, observation) else { return }
+            guard dist <= maxDistance else { return }
             let sim = max(0.0, 1.0 - Double(dist) / 1.5)
             hits.append(SearchHit(
-                url: URL(fileURLWithPath: item.path),
-                fileName: item.name,
+                url: URL(fileURLWithPath: candidate.path),
+                fileName: candidate.name,
                 kind: "image",
                 score: sim,
                 matchReason: "视觉相似 \(Int((sim * 100).rounded()))%",
-                snippet: "\(item.w)×\(item.h)"
+                snippet: "\(candidate.width)×\(candidate.height)"
             ))
         }
+
+        for candidate in liveCandidates {
+            if let cachedObs = cachedVisualPrint(for: candidate.fileID, promote: shouldCacheMisses) {
+                scoreCandidate(candidate, observation: cachedObs)
+            } else {
+                missedCandidates.append(candidate)
+            }
+        }
+
+        let batchSize = Self.visualPrintBlobBatchSize
+        for start in stride(from: 0, to: missedCandidates.count, by: batchSize) {
+            let chunk = Array(missedCandidates[start..<min(missedCandidates.count, start + batchSize)])
+            var byID: [Int64: VisualCandidate] = [:]
+            byID.reserveCapacity(chunk.count)
+            var bindings: [SQLiteDatabase.BindValue] = []
+            bindings.reserveCapacity(chunk.count)
+            for candidate in chunk {
+                byID[candidate.fileID] = candidate
+                bindings.append(.int(candidate.fileID))
+            }
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let blobRows = (try? db.query(
+                "SELECT file_id, print_blob FROM visual_prints WHERE file_id IN (\(placeholders));",
+                bindings: bindings
+            ) { row in
+                (fileID: row.int(0), blob: row.blob(1) ?? Data())
+            }) ?? []
+
+            visualBlobRowsRead += blobRows.count
+
+            for row in blobRows {
+                guard let candidate = byID[row.fileID] else { continue }
+                let obs: VNFeaturePrintObservation?
+                if shouldCacheMisses {
+                    obs = unarchiveAndCacheVisualPrint(fileID: row.fileID, blob: row.blob)
+                } else {
+                    obs = unarchiveVisualPrintTransient(row.blob)
+                }
+                if let obs {
+                    scoreCandidate(candidate, observation: obs)
+                }
+            }
+        }
+
         hits.sort {
             if $0.score != $1.score { return $0.score > $1.score }
             return $0.url.path < $1.url.path
@@ -851,33 +1245,26 @@ public actor SemanticIndexStore {
         return Array(hits.prefix(clampedLimit))
     }
 
-    public func findRelatedFiles(to targetURL: URL, inDirectory directory: URL? = nil, limit: Int = 10) -> [RelationEdge] {
+    public func findRelatedFiles(to targetURL: URL, inDirectory directory: URL? = nil, limit: Int = 10) async -> [RelationEdge] {
         let clampedLimit = max(1, min(100, limit))
         let std = targetURL.standardizedFileURL
         var edgesByPath: [String: RelationEdge] = [:]
 
         // 1. 仅对图片执行视觉近邻检索（避免对代码/PDF 误跑图片指纹）
         if ContentExtractor.classifyKind(for: std) == "image" {
-            let scopePrefix = directory.map {
-                let p = $0.standardizedFileURL.path
-                return p.hasSuffix("/") ? p : p + "/"
-            }
-            for vis in findSimilarImages(to: std, limit: 6, maxDistance: 0.65) {
-                if let scopePrefix, let directory {
-                    let p = vis.url.standardizedFileURL.path
-                    if p != directory.standardizedFileURL.path && !p.hasPrefix(scopePrefix) { continue }
-                }
+            for vis in await findSimilarImages(to: std, scopeDirectory: directory, limit: 6, maxDistance: 0.65) {
                 edgesByPath[vis.url.path] = RelationEdge(
                     targetURL: vis.url, targetName: vis.fileName,
                     affinity: vis.score, relationLabel: vis.matchReason
                 )
             }
         }
+        if Task.isCancelled { return [] }
 
         // 2. 语义近邻
         let scopeStdPath = directory?.standardizedFileURL.path
         let scopePrefix = scopeStdPath.map { p in p.hasSuffix("/") ? p : p + "/" }
-        let candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
+        var candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
 
         let targetVec: [Float]
         if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path })
@@ -894,8 +1281,14 @@ public actor SemanticIndexStore {
         ))?.first, !dbBlob.isEmpty {
             targetVec = VectorMath.decodeFloat32(dbBlob)
         } else {
-            let ex = ContentExtractor.extract(url: std, includeVision: false)
-            targetVec = SemanticEmbedder.embed(text: std.lastPathComponent + "\n" + String(ex.text.prefix(1500)))
+            let computedVec: [Float]? = await ContentExtractor.runOffPool(onCancel: { nil }) {
+                let ex = ContentExtractor.extract(url: std, includeVision: false)
+                return SemanticEmbedder.embed(text: std.lastPathComponent + "\n" + String(ex.text.prefix(1500)))
+            }
+            guard !Task.isCancelled, let computedVec else { return [] }
+            targetVec = computedVec
+            ensureEmbeddingsHydrated()
+            candidates = candidateEmbeddings(scopeStdPath: scopeStdPath, scopePrefix: scopePrefix)
         }
 
         let fm = FileManager.default
@@ -957,12 +1350,12 @@ public actor SemanticIndexStore {
             try db.execute("DELETE FROM files_fts;")
             try db.execute("DELETE FROM indexed_files;")
         }
+        clearGeneration &+= 1
         hasHydratedEmbeddings = false
         embeddingCacheIsComplete = false
         embeddingCache.removeAll()
         embeddingCacheOrder.removeAll()
-        visualPrintCache.removeAll()
-        visualPrintOrder.removeAll()
+        clearVisualPrintCache()
     }
 
     public func clusterFiles(fileURLs: [URL]) -> [SemanticCluster] {
@@ -1042,21 +1435,29 @@ public actor SemanticIndexStore {
         let weekAgo = Date().addingTimeInterval(-7 * 86400)
         var recentCount = 0
         var catCounts: [String: Int] = [:]
-        var imagePrints: [(fileID: Int64, url: URL, blob: Data)] = []
 
         let fm = FileManager.default
         let stdDir = directory.standardizedFileURL.path
-        let cachedPrints = (try? db.query(
+        // Phase 1: 仅读取轻量元数据并校验磁盘存活，达到 41 张时提前终止，避免超限目录读取任何 print_blob
+        let imageMetaRows = (try? db.query(
             """
-            SELECT f.file_id, f.path, vp.print_blob
+            SELECT f.file_id, f.path
             FROM visual_prints vp
             JOIN indexed_files f ON f.file_id = vp.file_id
             WHERE f.parent_path = ?;
             """,
             bindings: [.text(stdDir)]
-        ) { row in (fileID: row.int(0), path: row.text(1) ?? "", blob: row.blob(2) ?? Data()) }) ?? []
-        for item in cachedPrints where fm.fileExists(atPath: item.path) {
-            imagePrints.append((item.fileID, URL(fileURLWithPath: item.path), item.blob))
+        ) { row in (fileID: row.int(0), path: row.text(1) ?? "") }) ?? []
+
+        var liveImageIDs: [Int64] = []
+        liveImageIDs.reserveCapacity(min(41, imageMetaRows.count))
+        for item in imageMetaRows {
+            if !item.path.isEmpty && fm.fileExists(atPath: item.path) {
+                liveImageIDs.append(item.fileID)
+                if liveImageIDs.count > 40 {
+                    break
+                }
+            }
         }
 
         for u in fileURLs {
@@ -1080,9 +1481,39 @@ public actor SemanticIndexStore {
             catCounts[label, default: 0] += 1
         }
 
+        // Phase 2: 仅当目录内活图数在 2...40 之间时，复用 LRU 缓存并仅对未命中 file_id 拉取 print_blob
         var approxDupPairs = 0
-        if imagePrints.count >= 2 && imagePrints.count <= 40 {
-            let observations = imagePrints.compactMap { cachedOrUnarchiveVisualPrint(fileID: $0.fileID, blob: $0.blob) }
+        if liveImageIDs.count >= 2 && liveImageIDs.count <= 40 {
+            var observations: [VNFeaturePrintObservation] = []
+            observations.reserveCapacity(liveImageIDs.count)
+            var missedIDs: [Int64] = []
+            missedIDs.reserveCapacity(liveImageIDs.count)
+
+            for fileID in liveImageIDs {
+                if let cached = cachedVisualPrint(for: fileID, promote: true) {
+                    observations.append(cached)
+                } else {
+                    missedIDs.append(fileID)
+                }
+            }
+
+            if !missedIDs.isEmpty {
+                let placeholders = Array(repeating: "?", count: missedIDs.count).joined(separator: ", ")
+                let bindings = missedIDs.map { SQLiteDatabase.BindValue.int($0) }
+                let blobRows = (try? db.query(
+                    "SELECT file_id, print_blob FROM visual_prints WHERE file_id IN (\(placeholders));",
+                    bindings: bindings
+                ) { row in
+                    (fileID: row.int(0), blob: row.blob(1) ?? Data())
+                }) ?? []
+                visualBlobRowsRead += blobRows.count
+                for row in blobRows {
+                    if let obs = unarchiveAndCacheVisualPrint(fileID: row.fileID, blob: row.blob) {
+                        observations.append(obs)
+                    }
+                }
+            }
+
             if observations.count >= 2 {
                 for i in 0..<(observations.count - 1) {
                     for j in (i + 1)..<observations.count {

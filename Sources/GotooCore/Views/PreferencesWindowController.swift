@@ -326,6 +326,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         rebuildSidebarRows()
         refreshServiceStatusCard()
+        rebuildKeyViewLoop()
+    }
+
+    /// 按确定性逻辑顺序重建设置窗口键视图循环（搜索框 → 服务状态卡 → 分类列表 → 详情内容区）。
+    public func rebuildKeyViewLoop() {
+        guard let window else { return }
+        GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: [
+                settingsSearchField.textField,
+                serviceStatusCard,
+                sidebarTable,
+                detailContainer,
+            ],
+            preferredInitialFirstResponder: sidebarTable
+        )
     }
 
     public func applyTheme() {
@@ -590,6 +606,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         if page == .shortcuts {
             buildShortcutsPage(in: detailContainer, width: W, topY: H - headerH - 12, theme: theme)
+            rebuildKeyViewLoop()
             return
         }
 
@@ -655,6 +672,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         bodyScroll.reflectScrolledClipView(bodyScroll.contentView)
         updateBodyBottomFade()
+        rebuildKeyViewLoop()
     }
 
     private func highlightSectionGroupBox(titled sectionTitle: String, theme: ResolvedTheme) {
@@ -984,6 +1002,56 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardW = width - 48
 
         y = addSectionHeading("默认视图与节奏", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let textScalePresets: [Double] = [1.0, 1.25, 1.5, 1.75, 2.0]
+        let currentTextScalePct = Int(round(settings.textScale * 100.0))
+        let nearestScaleIdx = textScalePresets.enumerated().min(by: {
+            abs($0.element - settings.textScale) < abs($1.element - settings.textScale)
+        })?.offset ?? 0
+        let activeScale = DesignTokens.activeTextScale
+        let scaleTitleH = max(17, ceil(17 * activeScale))
+        let scaleSubH = max(15, ceil(15 * activeScale))
+        let scaleCtrlH = max(26, ceil(26 * activeScale))
+        let scaleRowH = 10 + scaleTitleH + 4 + scaleSubH + 8 + scaleCtrlH + 10
+        let textScaleRow: SettingRow = .customView(height: scaleRowH) { [weak self] rowView, rowW, t in
+            let padX: CGFloat = 14
+            let textW = max(140, rowW - padX * 2)
+            let titleLbl = NSTextField(labelWithString: "全局界面文字缩放")
+            titleLbl.font = DesignTokens.fontBody(13)
+            titleLbl.textColor = t.inkPrimary
+            titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: scaleTitleH)
+            rowView.addSubview(titleLbl)
+
+            let subLbl = NSTextField(labelWithString: "当前：\(currentTextScalePct)% · 支持在「视图」菜单使用 ⌘= / ⌘- / ⌘0 实时缩放（100%–200%）")
+            subLbl.font = DesignTokens.fontSmall(11)
+            subLbl.textColor = t.inkTertiary
+            subLbl.lineBreakMode = .byTruncatingTail
+            subLbl.frame = NSRect(x: padX, y: 10 + scaleTitleH + 4, width: textW, height: scaleSubH)
+            rowView.addSubview(subLbl)
+
+            let ctrlY = 10 + scaleTitleH + 4 + scaleSubH + 8
+            let resetBtn = GotooPillButton(title: "重置", style: .neutral)
+            resetBtn.controlSize = .small
+            resetBtn.setAccessibilityLabel("重置全局界面文字缩放为 100%")
+            resetBtn.isEnabled = abs(settings.textScale - 1.0) > 0.001
+            resetBtn.target = self
+            resetBtn.action = #selector(PreferencesWindowController.resetTextScaleClicked)
+            let resetW = max(60, ceil(resetBtn.intrinsicContentSize.width) + 8)
+
+            let seg = GotooSegmentedPill(titles: textScalePresets.map { "\(Int(round($0 * 100)))%" })
+            seg.setAccessibilityLabel("全局界面文字缩放")
+            seg.selectedIndex = nearestScaleIdx
+            seg.onSelect = { idx in
+                let preset = textScalePresets[safe: idx] ?? 1.0
+                AppState.shared.applyTextScale(preset)
+            }
+            let maxSegW = max(160, rowW - padX * 2 - resetW - 10)
+            let segW = min(maxSegW, max(seg.intrinsicContentSize.width + 18, 260))
+            seg.frame = NSRect(x: padX, y: ctrlY, width: segW, height: scaleCtrlH)
+            resetBtn.frame = NSRect(x: rowW - padX - resetW, y: ctrlY, width: resetW, height: scaleCtrlH)
+            rowView.addSubview(seg)
+            rowView.addSubview(resetBtn)
+        }
+
         y = addSettingGroup([
             .segmented(
                 title: "新建标签/窗格默认视图",
@@ -1003,6 +1071,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 guard let d = DensityMode.allCases[safe: idx] else { return }
                 AppState.shared.applyDensity(d)
             },
+            textScaleRow,
             .segmented(
                 title: "界面动效档位",
                 subtitle: "影响侧栏折叠与呼吸指示灯；若开启系统减弱动态效果则自动停用",
@@ -1476,6 +1545,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ) { idx in
                     let pt = fontSizes[safe: idx] ?? 12
                     AppState.shared.updateSettings { $0.embeddedTerminalFontSize = Double(pt) }
+                    AppState.shared.notifyTerminalSettingsChanged()
+                },
+                .toggle(
+                    title: "内置终端光标闪烁",
+                    subtitle: "关闭后光标保持常亮；开启系统「减弱动态效果」或将动效设为「关闭」时也会自动停止闪烁",
+                    isOn: settings.embeddedTerminalCursorBlink
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = isOn }
                     AppState.shared.notifyTerminalSettingsChanged()
                 },
                 .popup(
@@ -2264,8 +2341,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             urlField.font = DesignTokens.fontMonoDigits(11.5)
             urlField.stringValue = settings.ai.ollamaBaseURL
             urlField.placeholderString = "http://127.0.0.1:11434/v1"
-            urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields() }
-            urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields() }
+            urlField.onTextChanged = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: false) }
+            urlField.onEndEditing = { [weak self] _ in self?.commitAIServerFields(validateOnEndEditing: true) }
             self.ollamaURLField = urlField
 
             let modelField = GotooCapsuleTextField()
@@ -2567,6 +2644,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             },
         ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
+        y = addSectionHeading("无障碍语音播报", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup([
+            .toggle(
+                title: "播报非必要后台状态更新（VoiceOver）",
+                subtitle: "关闭后将静音目录简报、任务中间进度、命令面板筛选与 AI 后台微光等低优先级提示；错误与关键完成提示仍会播报",
+                isOn: settings.enableBackgroundAccessibilityAnnouncements
+            ) { _ in
+                AppState.shared.updateSettings { $0.enableBackgroundAccessibilityAnnouncements.toggle() }
+            },
+        ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
         return y
     }
 
@@ -2818,12 +2906,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func addSectionHeading(_ title: String, to doc: NSView, x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> CGFloat {
         sectionYOffsets[title] = y
         currentBuildingSectionTitle = title
+        let headingH = max(15, ceil(15 * DesignTokens.activeTextScale))
         let lbl = NSTextField(labelWithString: title)
         lbl.font = DesignTokens.fontSmall(11.5)
         lbl.textColor = theme.inkSecondary
-        lbl.frame = NSRect(x: x + 4, y: y, width: width - 8, height: 15)
+        lbl.frame = NSRect(x: x + 4, y: y, width: width - 8, height: headingH)
         doc.addSubview(lbl)
-        return y + 18
+        return y + headingH + 3
     }
 
     private func makeGroupBox(x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> FlippedSettingsGroupBoxView {
@@ -3234,12 +3323,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         theme: ResolvedTheme
     ) {
         if let subtitle, !subtitle.isEmpty {
-            let topY: CGFloat = wrapSubtitle ? 7 : max(1, floor((rowH - 34) / 2))
+            let s = DesignTokens.activeTextScale
+            let titleH = max(17, ceil(17 * s))
+            let subH = wrapSubtitle ? max(36, ceil(36 * s)) : max(15, ceil(15 * s))
+            let gap: CGFloat = 2
+            let blockH = titleH + gap + subH
+            let topY: CGFloat = wrapSubtitle ? 7 : max(1, floor((rowH - blockH) / 2))
             let titleLbl = NSTextField(labelWithString: title)
             titleLbl.font = DesignTokens.fontBody(13)
             titleLbl.textColor = theme.inkPrimary
             titleLbl.lineBreakMode = .byTruncatingTail
-            titleLbl.frame = NSRect(x: x, y: topY, width: textW, height: 17)
+            titleLbl.frame = NSRect(x: x, y: topY, width: textW, height: titleH)
             rowView.addSubview(titleLbl)
 
             let subLbl = wrapSubtitle ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
@@ -3252,7 +3346,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 subLbl.cell?.wraps = true
                 subLbl.preferredMaxLayoutWidth = textW
             }
-            subLbl.frame = NSRect(x: x, y: topY + 19, width: textW, height: wrapSubtitle ? 36 : 15)
+            subLbl.frame = NSRect(x: x, y: topY + titleH + gap, width: textW, height: subH)
             rowView.addSubview(subLbl)
         } else {
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
@@ -3394,10 +3488,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func commitAIServerFields() {
+    private func commitAIServerFields(validateOnEndEditing: Bool = false) {
+        var rejectedStrictLocalURL: String?
+        var warnedNonHTTPSHybridURL = false
+        var preservedOllamaURL: String?
+
         AppState.shared.updateSettings { s in
             if let ollamaURLField {
-                s.ai.ollamaBaseURL = ollamaURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidate = ollamaURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if s.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(candidate) {
+                    rejectedStrictLocalURL = candidate
+                    preservedOllamaURL = s.ai.ollamaBaseURL
+                } else {
+                    s.ai.ollamaBaseURL = candidate
+                    if s.ai.privacyMode == .hybridOptIn,
+                       !candidate.isEmpty,
+                       !PrivacyGuard.isLoopbackEndpoint(candidate),
+                       URLComponents(string: candidate)?.scheme?.lowercased() != "https" {
+                        warnedNonHTTPSHybridURL = true
+                    }
+                }
             }
             if let ollamaModelField {
                 s.ai.ollamaModel = ollamaModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3407,6 +3517,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             if let cloudModelField {
                 s.ai.cloudModel = cloudModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        if validateOnEndEditing {
+            if rejectedStrictLocalURL != nil {
+                if let preservedOllamaURL {
+                    ollamaURLField?.stringValue = preservedOllamaURL
+                }
+                AppState.shared.setStatus("仅限本地模式仅允许回环地址 (localhost / 127.0.0.1 / ::1)，已保留原设置", severity: .error)
+            } else if warnedNonHTTPSHybridURL {
+                AppState.shared.setStatus("非回环模型端点在混合模式下必须使用 HTTPS 加密连接", severity: .error)
             }
         }
     }
@@ -3944,6 +4065,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(.interface)
     }
 
+    @objc private func resetTextScaleClicked() {
+        AppState.shared.resetTextScale()
+    }
+
     @objc private func addColorRuleClicked() {
         let raw = newColorRuleExtField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let exts = raw.split(separator: ",")
@@ -4045,8 +4170,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, let src = panel.url else { return }
         switch SettingsStore.importJSON(from: src) {
         case .success(let restored):
+            let sensitiveItems = SettingsStore.sensitiveImportDescriptions(for: restored)
+            if !sensitiveItems.isEmpty {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "确认导入包含网络端点或命令的配置？"
+                alert.informativeText = "该备份文件包含以下可能影响隐私或命令执行的配置项，请确认来源可信后再应用：\n\n• "
+                    + sensitiveItems.joined(separator: "\n• ")
+                alert.addButton(withTitle: "确认导入")
+                alert.addButton(withTitle: "取消")
+                guard alert.runModal() == .alertFirstButtonReturn else {
+                    AppState.shared.setStatus("已取消导入配置", severity: .info)
+                    return
+                }
+            }
             AppState.shared.replaceSettings(restored)
             applyTheme()
+            showPage(selectedPage, preserveScroll: true)
             AppState.shared.setStatus("已从备份恢复配置", severity: .success)
         case .failure(let err):
             AppState.shared.setStatus(err.message, severity: .error)
@@ -4321,7 +4461,7 @@ private final class FlippedSettingsGroupBoxView: NSView {
 
 /// 5 主题微缩配色预览按钮（绘制侧栏 + 浮动内容卡 + 强调色点）。
 @MainActor
-private final class ThemeSwatchButton: NSView {
+internal final class ThemeSwatchButton: GotooFocusableView {
     private let preset: ThemePreset
     private let appearanceMode: AppearanceMode
     private let isSelectedSwatch: Bool
@@ -4338,6 +4478,14 @@ private final class ThemeSwatchButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var focusRingCornerRadius: CGFloat { 8 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 1, dy: 1) }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onPick(preset)
+        return true
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -4361,6 +4509,7 @@ private final class ThemeSwatchButton: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         onPick(preset)
     }
 
@@ -4432,6 +4581,20 @@ private final class ThemeSwatchButton: NSView {
             cardPath.lineWidth = DesignTokens.strokeHairline
             cardPath.stroke()
         }
+
+        drawKeyboardFocusRingIfNeeded()
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    override func accessibilityLabel() -> String? { preset.rawValue }
+    override func accessibilityValue() -> Any? { isSelectedSwatch ? 1 : 0 }
+    override func isAccessibilitySelected() -> Bool { isSelectedSwatch }
+    override func accessibilityPerformPress() -> Bool {
+        onPick(preset)
+        return true
     }
 }
 

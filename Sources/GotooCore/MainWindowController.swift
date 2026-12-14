@@ -37,6 +37,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
     private var remoteLoadTokenByPane: [UUID: UUID] = [:]
+    private var directoryLoadTaskByPane: [UUID: Task<Void, Never>] = [:]
+    private var syncBrowseTaskByPane: [UUID: Task<Void, Never>] = [:]
     private var similarSearchToken = UUID()
     nonisolated(unsafe) private var splitSaveDebounceWork: DispatchWorkItem?
     private let paneProxy = PaneViewActionProxy()
@@ -101,11 +103,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
 
+    private struct PaneAIRequestKey: Equatable, Sendable {
+        let directoryPath: String
+        let entryCount: Int
+        let entrySignature: Int
+
+        init(directory: URL, entries: [FileEntry]) {
+            let normalizedDir = directory.standardizedFileURL.path
+            self.directoryPath = normalizedDir
+            self.entryCount = entries.count
+            var hasher = Hasher()
+            hasher.combine(normalizedDir)
+            hasher.combine(entries.count)
+            for entry in entries {
+                hasher.combine(entry.url.standardizedFileURL.path)
+                hasher.combine(entry.isDirectory)
+                hasher.combine(entry.fileSize)
+                hasher.combine(entry.modificationDate)
+            }
+            self.entrySignature = hasher.finalize()
+        }
+    }
+
     private var observerIDs: [UUID] = []
     private var taskListenerID: UUID?
     private var lastForegroundResyncAt: Date = .distantPast
     private var folderBriefGeneration: UInt64 = 0
+    nonisolated(unsafe) private var spatialClusterTasks: [UUID: Task<Void, Never>] = [:]
+    private var lastSpatialClusterKeyByPane: [UUID: PaneAIRequestKey] = [:]
+    nonisolated(unsafe) private var folderBriefTasks: [UUID: Task<Void, Never>] = [:]
+    private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
+
+    internal private(set) var syncWorkspaceCountForTesting: Int = 0
+    internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
+    internal private(set) var spatialClusterTaskSpawnCountForTesting: Int = 0
+    internal private(set) var folderBriefTaskSpawnCountForTesting: Int = 0
+    internal private(set) var spatialClusterTaskCancelCountForTesting: Int = 0
+    internal private(set) var folderBriefTaskCancelCountForTesting: Int = 0
+
+    internal func resetPerformanceCountersForTesting() {
+        syncWorkspaceCountForTesting = 0
+        reloadAllVisiblePanesCountForTesting = 0
+        spatialClusterTaskSpawnCountForTesting = 0
+        folderBriefTaskSpawnCountForTesting = 0
+        spatialClusterTaskCancelCountForTesting = 0
+        folderBriefTaskCancelCountForTesting = 0
+    }
 
     public init() {
         let size = DesignTokens.defaultWindowSize
@@ -157,6 +201,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarSnapTimer = nil
         bottomAIAnimTimer?.cancel()
         bottomAIAnimTimer = nil
+        for task in spatialClusterTasks.values {
+            task.cancel()
+        }
+        spatialClusterTasks.removeAll()
+        for task in folderBriefTasks.values {
+            task.cancel()
+        }
+        folderBriefTasks.removeAll()
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -204,13 +256,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.onCollapsedLeadingEdgeDoubleClick = { [weak self] in
             self?.expandSidebarToOptimalWidth(animated: true)
         }
+        mainSplitView.onProgrammaticDividerDidChange = { [weak self] _ in
+            guard let self else { return }
+            self.handleProgrammaticSplitResize(self.mainSplitView)
+        }
 
         contentSplitView.isVertical = true
         contentSplitView.dividerStyle = .thin
         contentSplitView.delegate = self
+        contentSplitView.onProgrammaticDividerDidChange = { [weak self] _ in
+            guard let self else { return }
+            self.handleProgrammaticSplitResize(self.contentSplitView)
+        }
 
         workspaceGrid.frame = workspaceContainer.bounds
         workspaceGrid.autoresizingMask = [.width, .height]
+        workspaceGrid.onLayoutTreeDidRebuild = { [weak self] in
+            self?.rebuildKeyViewLoop()
+        }
         workspaceContainer.addSubview(workspaceGrid)
 
         contentSplitView.addArrangedSubview(workspaceContainer)
@@ -276,6 +339,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingRightPanelLayout = false
         syncBarColumnSplitMetrics()
         syncWorkspaceSwitcher()
+        rebuildKeyViewLoop()
+    }
+
+    /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏 → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
+    public func rebuildKeyViewLoop() {
+        guard let window else { return }
+        GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: [
+                sidebarZoomButton,
+                workspaceSwitcher,
+                sidebarView,
+                toolbarView,
+                tabBarView,
+                workspaceGrid,
+                rightPanelContainer,
+                stashShelf,
+                bottomAIPanel,
+                statusBar,
+            ],
+            preferredInitialFirstResponder: preferredInitialFirstResponderView()
+        )
+    }
+
+    private func preferredInitialFirstResponderView() -> NSView? {
+        func firstContentKeyView(in root: NSView) -> NSView? {
+            guard !root.isHidden, root.alphaValue > 0.01 else { return nil }
+            if let table = root as? NSTableView, table.isEnabled {
+                return table
+            }
+            if root is NSCollectionView || root is SpatialCanvasView {
+                return root
+            }
+            for sub in root.subviews {
+                if let match = firstContentKeyView(in: sub) {
+                    return match
+                }
+            }
+            return nil
+        }
+
+        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView,
+           let content = firstContentKeyView(in: activeBrowser) {
+            return content
+        }
+        if let gridContent = firstContentKeyView(in: workspaceGrid) {
+            return gridContent
+        }
+        return firstContentKeyView(in: sidebarView)
     }
 
     public func windowDidResize(_ notification: Notification) {
@@ -326,6 +438,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
+        for task in directoryLoadTaskByPane.values {
+            task.cancel()
+        }
+        directoryLoadTaskByPane.removeAll()
+        for task in syncBrowseTaskByPane.values {
+            task.cancel()
+        }
+        syncBrowseTaskByPane.removeAll()
         stashSmartClassifyRequestGeneration += 1
         toolbarView.dismissHoverMenus()
         statusBar.dismissHoverMenus()
@@ -402,14 +522,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private var effectiveToolbarHeight: CGFloat {
+        let scaledToolbarH = DesignTokens.scaledTitleToolbarHeight
         guard let window, !window.styleMask.contains(.fullScreen) else {
-            return DesignTokens.titleToolbarHeight
+            return scaledToolbarH
         }
         let topInset = window.frame.height - window.contentLayoutRect.maxY
         if topInset >= 34 && topInset <= 52 {
-            return round(topInset)
+            return DesignTokens.activeTextScale > 1.0 ? max(round(topInset), scaledToolbarH) : round(topInset)
         }
-        return DesignTokens.titleToolbarHeight
+        return scaledToolbarH
     }
 
     private var effectiveToolbarLeadingInset: CGFloat {
@@ -514,8 +635,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let h = rightColumnView.bounds.height
         guard h > 0 else { return BottomAIPanelView.defaultHeight }
         let toolH = effectiveToolbarHeight
-        let tabH: CGFloat = state.tabs.count > 1 ? DesignTokens.tabBarHeight : 0
-        let statusH = DesignTokens.statusBarHeight
+        let tabH: CGFloat = state.tabs.count > 1 ? DesignTokens.scaledTabBarHeight : 0
+        let statusH = DesignTokens.scaledStatusBarHeight
         let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
         let interCardGap: CGFloat = stashVisible ? 10 : 6
         return max(BottomAIPanelView.minHeight, min(540, h - toolH - tabH - statusH - stashH - interCardGap - 160))
@@ -529,8 +650,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let toolH = effectiveToolbarHeight
         toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
         let showTabs = state.tabs.count > 1
-        let tabH: CGFloat = showTabs ? DesignTokens.tabBarHeight : 0
-        let statusH = DesignTokens.statusBarHeight
+        let tabH: CGFloat = showTabs ? DesignTokens.scaledTabBarHeight : 0
+        let statusH = DesignTokens.scaledStatusBarHeight
         let stashH: CGFloat = stashVisible ? (DesignTokens.stashShelfHeight + 4) : 0
         let maxAIH = maxBottomAIPanelHeight()
         let configuredAIH = CGFloat(state.settings.bottomAIPanelHeight)
@@ -547,8 +668,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let contentBottomGap: CGFloat = stashVisible ? 4 : (showingAI ? aiTopGap : 0)
 
         toolbarView.frame = NSRect(x: 0, y: h - toolH, width: w, height: toolH)
+        let wasTabBarHidden = tabBarView.isHidden
         tabBarView.isHidden = !showTabs
         tabBarView.frame = NSRect(x: 0, y: h - toolH - tabH, width: w, height: tabH)
+        if tabBarView.isHidden != wasTabBarHidden {
+            rebuildKeyViewLoop()
+        }
         statusBar.frame = NSRect(x: 0, y: 0, width: w, height: statusH + 2)
         bottomAIPanel.isHidden = !showingAI
         bottomAIPanel.hasSidebar = sidebarVisible
@@ -676,6 +801,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        scheduleSplitSettingsPersistence(for: resizedSplit)
+    }
+
+    private func handleProgrammaticSplitResize(_ splitView: GotooCanvasSplitView) {
+        if splitView === mainSplitView {
+            let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
+            let effectiveVisible = !isCollapsed
+            if effectiveVisible != sidebarVisible {
+                sidebarVisible = effectiveVisible
+                toolbarView.setSidebarVisible(sidebarVisible)
+                syncWorkspace()
+                window?.invalidateCursorRects(for: mainSplitView)
+            }
+            if sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0 {
+                let shouldBeCompactRail = sidebarView.bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold
+                sidebarView.setCompactRail(shouldBeCompactRail)
+            }
+            layoutWorkspaceSwitcher()
+            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+            layoutRightColumn()
+            syncSidebarZoomButton()
+        }
+        if splitView === mainSplitView || splitView === contentSplitView {
+            syncBarColumnSplitMetrics()
+        }
+        scheduleSplitSettingsPersistence(for: splitView)
+    }
+
+    private func scheduleSplitSettingsPersistence(for resizedSplit: NSSplitView?) {
         let newShowSidebar: Bool? = (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
             ? sidebarVisible : nil
         let newSidebarW: Double? = (sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)
@@ -931,39 +1085,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         tabBarView.onCloseTab = { [weak self] id in
             guard let self else { return }
-            self.state.closeTab(id: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.closeTab(id: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onDuplicateTab = { [weak self] id in
             guard let self else { return }
-            self.state.duplicateTab(id: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.duplicateTab(id: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onPinTab = { [weak self] id in self?.state.togglePinTab(id: id) }
         tabBarView.onCloseOtherTabs = { [weak self] id in
             guard let self else { return }
-            self.state.closeOtherTabs(keeping: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.closeOtherTabs(keeping: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onCloseTabsToRight = { [weak self] id in
             guard let self else { return }
-            self.state.closeTabsToRight(of: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
+            self.state.performBatch {
+                self.state.closeTabsToRight(of: id)
+                self.reloadAllVisiblePanes()
+            }
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onSaveTabGroup = { [weak self] in self?.promptSaveTabGroup() }
         tabBarView.onRestoreTabGroup = { [weak self] id in
             guard let self else { return }
             self.state.restoreTabGroup(id: id)
-            self.reloadAllVisiblePanes()
-            self.syncWorkspace()
             self.restoreActivePaneFirstResponder()
         }
         tabBarView.onNewTab = { [weak self] in self?.newTab() }
@@ -1261,6 +1417,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         palette.onConnectCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
         palette.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
         palette.onEjectActiveVolume = { [weak self] in self?.ejectActiveVolume() }
+        palette.onFallbackFocusRestore = { [weak self] _ in
+            self?.focusActiveFileBrowserPane() ?? false
+        }
         palette.onAsyncSemanticSearch = { [weak self] query in
             guard let self else { return [] }
             return await self.state.aiCoordinator.searchSemantic(query: query, scopeDirectory: nil, limit: 8)
@@ -1345,6 +1504,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 familyName: self.state.settings.terminalFontFamily,
                 size: CGFloat(self.state.settings.embeddedTerminalFontSize)
             )
+            self.terminalPanel.syncCursorBlinkState()
             self.syncToolbarAndStatus()
         })
         observerIDs.append(state.observe(.shortcuts) { [weak self] in
@@ -1372,21 +1532,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.sidebarView.setNodes(self.state.sidebarNodes)
         })
-        observerIDs.append(state.observe(.tabs) { [weak self] in
-            self?.syncTabBar()
-            self?.syncWorkspace()
-            self?.syncToolbarAndStatus()
-        })
-        observerIDs.append(state.observe(.activeTab) { [weak self] in
-            self?.syncTabBar()
-            self?.syncWorkspace()
-            self?.syncToolbarAndStatus()
-        })
-        observerIDs.append(state.observe(.layout) { [weak self] in
-            self?.reloadAllVisiblePanes()
-            self?.syncTabBar()
-            self?.syncWorkspace()
-            self?.syncToolbarAndStatus()
+        observerIDs.append(state.observe([.tabs, .activeTab, .layout]) { [weak self] topics in
+            guard let self else { return }
+            if topics.contains(.layout) {
+                self.reloadAllVisiblePanes()
+            }
+            self.syncTabBar()
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
         })
         observerIDs.append(state.observe(.workspace) { [weak self] in
             self?.syncWorkspaceSwitcher()
@@ -1485,6 +1638,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         SystemIntegrationService.shared.startWatchingPendingMCPPlans()
         SystemIntegrationService.shared.indexWorkspacesInSpotlight(state.settings.workspaces)
         publishExternalContext()
+        if let window,
+           window.firstResponder == nil
+            || window.firstResponder === window
+            || window.firstResponder === sidebarZoomButton {
+            sidebarZoomButton.clearKeyboardFocusRing()
+            workspaceGrid.activePaneView(for: state.activeTab)?.browserView.focusContentView()
+        }
     }
 
     private func publishExternalContext() {
@@ -1508,7 +1668,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarZoomButton.needsDisplay = true
         workspaceSwitcher.applyTheme()
         workspacePopover?.applyTheme()
-        tabBarView.needsDisplay = true
+        tabBarView.applyTheme()
         sidebarView.applyTheme()
         rightPanelContainer.applyTheme()
         stashShelf.applyTheme()
@@ -1560,6 +1720,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             DesignTokens.refreshFonts(in: wsView)
         }
         GotooTooltipController.shared.refreshThemeIfVisible()
+        layoutWindowSubtree()
         syncWorkspace()
     }
 
@@ -1569,6 +1730,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncWorkspace() {
+        syncWorkspaceCountForTesting += 1
         guard let tab = state.activeTab else { return }
         workspaceGrid.sync(
             tab: tab,
@@ -1598,16 +1760,52 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func refreshSpatialClustersIfNeeded(tab: WindowTab) {
-        for pane in tab.panes.prefix(tab.layout.paneCount)
-        where pane.viewMode == .spatial && pane.activeCloudAccountID == nil && pane.activeServerID == nil && pane.currentURL.isFileURL {
+        let visiblePanes = Array(tab.panes.prefix(tab.layout.paneCount))
+        var activeSpatialPaneIDs = Set<UUID>()
+        for pane in visiblePanes
+        where pane.viewMode == .spatial
+            && pane.activeCloudAccountID == nil
+            && pane.activeServerID == nil
+            && pane.currentURL.isFileURL
+            && !pane.entries.isEmpty {
+            activeSpatialPaneIDs.insert(pane.id)
+        }
+
+        for pid in Array(spatialClusterTasks.keys) where !activeSpatialPaneIDs.contains(pid) {
+            if let task = spatialClusterTasks.removeValue(forKey: pid) {
+                task.cancel()
+                spatialClusterTaskCancelCountForTesting += 1
+            }
+        }
+        for pid in Array(lastSpatialClusterKeyByPane.keys) where !activeSpatialPaneIDs.contains(pid) {
+            lastSpatialClusterKeyByPane.removeValue(forKey: pid)
+        }
+
+        for pane in visiblePanes where activeSpatialPaneIDs.contains(pane.id) {
             let pid = pane.id
             let dir = pane.currentURL
+            let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
+            if lastSpatialClusterKeyByPane[pid] == key {
+                continue
+            }
+            if let existing = spatialClusterTasks.removeValue(forKey: pid) {
+                existing.cancel()
+                spatialClusterTaskCancelCountForTesting += 1
+            }
+            lastSpatialClusterKeyByPane[pid] = key
             let urls = pane.entries.map(\.url)
-            Task { [weak self] in
-                guard let self else { return }
+            spatialClusterTaskSpawnCountForTesting += 1
+            spatialClusterTasks[pid] = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 let clusters = await self.state.aiCoordinator.clusterFiles(urls: urls)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.path == dir.path else { return }
+                    guard !Task.isCancelled,
+                          self.lastSpatialClusterKeyByPane[pid] == key,
+                          self.state.activeTab?.panes.first(where: { $0.id == pid })?.currentURL.standardizedFileURL.path == key.directoryPath else {
+                        return
+                    }
+                    self.spatialClusterTasks.removeValue(forKey: pid)
                     self.workspaceGrid.paneView(for: pid)?.browserView.spatialView.applyAsyncClusters(clusters)
                 }
             }
@@ -1684,8 +1882,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func refreshFolderBriefForVisiblePanes(tab: WindowTab) {
-        folderBriefGeneration &+= 1
-        let gen = folderBriefGeneration
         guard state.settings.ai.showFolderBrief,
               let pane = tab.activePane,
               !pane.isSearching,
@@ -1693,20 +1889,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
               pane.activeCloudAccountID == nil,
               pane.currentURL.isFileURL,
               !pane.entries.isEmpty else {
+            for task in folderBriefTasks.values {
+                task.cancel()
+                folderBriefTaskCancelCountForTesting += 1
+            }
+            folderBriefTasks.removeAll()
+            lastFolderBriefKeyByPane.removeAll()
+            folderBriefGeneration &+= 1
             statusBar.updateFolderBrief(nil)
             return
         }
+
         let pid = pane.id
+        for otherID in Array(folderBriefTasks.keys) where otherID != pid {
+            if let task = folderBriefTasks.removeValue(forKey: otherID) {
+                task.cancel()
+                folderBriefTaskCancelCountForTesting += 1
+            }
+        }
+        for otherID in Array(lastFolderBriefKeyByPane.keys) where otherID != pid {
+            lastFolderBriefKeyByPane.removeValue(forKey: otherID)
+        }
+
         let dir = pane.currentURL
+        let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
+        if lastFolderBriefKeyByPane[pid] == key {
+            return
+        }
+
+        if let existing = folderBriefTasks.removeValue(forKey: pid) {
+            existing.cancel()
+            folderBriefTaskCancelCountForTesting += 1
+        }
+        lastFolderBriefKeyByPane[pid] = key
+        folderBriefGeneration &+= 1
+        let gen = folderBriefGeneration
         let urls = pane.entries.map(\.url)
-        Task { [weak self] in
-            guard let self else { return }
+        folderBriefTaskSpawnCountForTesting += 1
+        folderBriefTasks[pid] = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
             let brief = await self.state.aiCoordinator.computeFolderBrief(for: dir, urls: urls)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard self.folderBriefGeneration == gen,
+                guard !Task.isCancelled,
+                      self.folderBriefGeneration == gen,
+                      self.lastFolderBriefKeyByPane[pid] == key,
                       let active = self.state.activePane,
                       active.id == pid,
-                      active.currentURL.path == dir.path else { return }
+                      active.currentURL.standardizedFileURL.path == key.directoryPath else { return }
+                self.folderBriefTasks.removeValue(forKey: pid)
                 self.statusBar.updateFolderBrief(brief)
             }
         }
@@ -1777,6 +2008,114 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         navigatePane(pane.id, to: url)
     }
 
+    @discardableResult
+    private func beginPaneLoad(for paneID: UUID) -> UUID {
+        directoryLoadTaskByPane[paneID]?.cancel()
+        directoryLoadTaskByPane.removeValue(forKey: paneID)
+        syncBrowseTaskByPane[paneID]?.cancel()
+        syncBrowseTaskByPane.removeValue(forKey: paneID)
+        let token = UUID()
+        remoteLoadTokenByPane[paneID] = token
+        return token
+    }
+
+    public func waitForPendingDirectoryLoads() async {
+        while true {
+            let syncTasks = Array(syncBrowseTaskByPane.values)
+            let loadTasks = Array(directoryLoadTaskByPane.values)
+            if syncTasks.isEmpty && loadTasks.isEmpty {
+                break
+            }
+            for task in syncTasks {
+                await task.value
+            }
+            for task in loadTasks {
+                await task.value
+            }
+        }
+    }
+
+    private func scheduleLocalDirectoryLoad(
+        for paneID: UUID,
+        url: URL,
+        sortKey: SortKey,
+        ascending: Bool,
+        folderPlacement: FolderPlacement,
+        showHidden: Bool,
+        customHiddenPatterns: [String],
+        onlyUpdateIfChanged: Bool = false,
+        reloadSubcolumnsIfColumnsMode: Bool = false,
+        selecting pendingSelection: Set<URL>? = nil,
+        updateStatusOnComplete: Bool = false
+    ) {
+        let token = beginPaneLoad(for: paneID)
+        let targetPath = url.standardizedFileURL.path
+        directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
+            let loaded = await FileService.loadEntriesAsync(
+                at: url,
+                showHidden: showHidden,
+                sortKey: sortKey,
+                ascending: ascending,
+                folderPlacement: folderPlacement,
+                customHiddenPatterns: customHiddenPatterns
+            )
+            guard let self else { return }
+            defer {
+                if self.remoteLoadTokenByPane[paneID] == token {
+                    self.directoryLoadTaskByPane.removeValue(forKey: paneID)
+                }
+            }
+            guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == token else { return }
+
+            guard let currentPane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                  currentPane.activeCloudAccountID == nil,
+                  currentPane.activeServerID == nil,
+                  !currentPane.isSearching,
+                  currentPane.currentURL.isFileURL,
+                  currentPane.currentURL.standardizedFileURL.path == targetPath else {
+                return
+            }
+
+            let latestPlacement = self.state.settings.folderPlacement
+            let finalEntries: [FileEntry]
+            if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
+                finalEntries = FileService.sortEntries(
+                    loaded,
+                    by: currentPane.sortKey,
+                    ascending: currentPane.sortAscending,
+                    folderPlacement: latestPlacement
+                )
+            } else {
+                finalEntries = loaded
+            }
+
+            if onlyUpdateIfChanged && FileEntry.listContentEquals(finalEntries, currentPane.entries) {
+                if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
+                    self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                }
+                return
+            }
+
+            self.state.updatePane(id: paneID) { p in
+                p.entries = finalEntries
+                if let pendingSelection, !pendingSelection.isEmpty {
+                    p.selection = pendingSelection
+                }
+            }
+            self.syncWorkspace()
+            if let pendingSelection, !pendingSelection.isEmpty {
+                self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(pendingSelection)
+            }
+            if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
+                self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+            }
+            self.syncToolbarAndStatus()
+            if updateStatusOnComplete, paneID == self.state.activePane?.id {
+                self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
+            }
+        }
+    }
+
     public func navigatePane(
         _ paneID: UUID,
         to url: URL,
@@ -1787,7 +2126,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         spotlightSession.stop()
         directorySearchCancellation?.cancel()
         directorySearchToken = UUID()
-        remoteLoadTokenByPane[paneID] = UUID()
+        syncBrowseTaskByPane[paneID]?.cancel()
+        syncBrowseTaskByPane.removeValue(forKey: paneID)
+        beginPaneLoad(for: paneID)
 
         if let parsed = CloudLocationURL.parse(url) {
             loadCloudDirectory(
@@ -1821,7 +2162,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         var oldFolderName: String?
+        var paneSortKey: SortKey = .name
+        var paneSortAscending: Bool = true
         state.updatePane(id: paneID) { pane in
+            let prevPath = pane.currentURL.isFileURL ? pane.currentURL.standardizedFileURL.path : pane.currentURL.absoluteString
+            let nextPath = std.isFileURL ? std.standardizedFileURL.path : std.absoluteString
             oldFolderName = pane.currentURL.lastPathComponent
             if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
                 pane.backStack.append(pane.currentURL)
@@ -1844,34 +2189,76 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 pane.sortAscending = pref.sortAscending
                 pane.groupBy = pref.groupBy
             }
-            pane.entries = FileService.loadEntries(
-                at: std,
-                showHidden: state.settings.showHiddenFiles,
-                sortKey: pane.sortKey,
-                ascending: pane.sortAscending,
-                folderPlacement: state.settings.folderPlacement,
-                customHiddenPatterns: state.settings.customHiddenPatterns
-            )
+            if prevPath != nextPath {
+                pane.entries = []
+            }
+            paneSortKey = pane.sortKey
+            paneSortAscending = pane.sortAscending
         }
         if !fromSync {
             state.setActivePane(id: paneID)
         }
         state.recordRecentLocation(std)
 
-        // 双窗格同步浏览：若另一侧窗格也存在同名子目录或共同父目录，自动跟随导航（不抢占焦点）
+        let settings = state.settings
+        scheduleLocalDirectoryLoad(
+            for: paneID,
+            url: std,
+            sortKey: paneSortKey,
+            ascending: paneSortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            updateStatusOnComplete: true
+        )
+
+        // 双窗格同步浏览：在后台检查另一侧窗格同名子目录或共同父目录存在性，再异步跟随导航（不抢占焦点）
         if propagateSync, let tab = state.activeTab, tab.syncBrowsing, tab.layout.paneCount > 1,
            let folder = oldFolderName {
             let newName = std.lastPathComponent
-            for other in tab.panes.prefix(tab.layout.paneCount)
-            where other.id != paneID && other.activeCloudAccountID == nil && other.activeServerID == nil && other.currentURL.isFileURL {
-                let candidate = other.currentURL.appendingPathComponent(newName)
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
-                    navigatePane(other.id, to: candidate, recordHistory: true, propagateSync: false, fromSync: true)
-                } else if std.lastPathComponent == other.currentURL.deletingLastPathComponent().lastPathComponent || newName != folder {
+            let candidates: [(paneID: UUID, siblingURL: URL, parentURL: URL, shouldCheckParent: Bool)] =
+                tab.panes.prefix(tab.layout.paneCount).compactMap { other in
+                    guard other.id != paneID,
+                          other.activeCloudAccountID == nil,
+                          other.activeServerID == nil,
+                          other.currentURL.isFileURL else { return nil }
+                    let candidate = other.currentURL.appendingPathComponent(newName)
                     let parent = other.currentURL.deletingLastPathComponent()
-                    if parent.lastPathComponent == newName {
-                        navigatePane(other.id, to: parent, recordHistory: true, propagateSync: false, fromSync: true)
+                    let shouldCheckParent = (std.lastPathComponent == parent.lastPathComponent || newName != folder)
+                        && parent.lastPathComponent == newName
+                    return (other.id, candidate, parent, shouldCheckParent)
+                }
+            if !candidates.isEmpty {
+                let syncToken = remoteLoadTokenByPane[paneID]
+                syncBrowseTaskByPane[paneID] = Task { @MainActor [weak self] in
+                    let probeTask = Task.detached(priority: .userInitiated) { () -> [(UUID, URL)] in
+                        let fm = FileManager()
+                        var matches: [(UUID, URL)] = []
+                        for item in candidates {
+                            if Task.isCancelled { return [] }
+                            var isDir: ObjCBool = false
+                            if fm.fileExists(atPath: item.siblingURL.path, isDirectory: &isDir), isDir.boolValue {
+                                matches.append((item.paneID, item.siblingURL))
+                            } else if item.shouldCheckParent {
+                                matches.append((item.paneID, item.parentURL))
+                            }
+                        }
+                        return matches
+                    }
+                    let resolved = await withTaskCancellationHandler {
+                        await probeTask.value
+                    } onCancel: {
+                        probeTask.cancel()
+                    }
+                    guard let self else { return }
+                    defer {
+                        if self.remoteLoadTokenByPane[paneID] == syncToken {
+                            self.syncBrowseTaskByPane.removeValue(forKey: paneID)
+                        }
+                    }
+                    guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == syncToken else { return }
+                    for (otherID, targetURL) in resolved {
+                        self.navigatePane(otherID, to: targetURL, recordHistory: true, propagateSync: false, fromSync: true)
                     }
                 }
             }
@@ -1887,7 +2274,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 terminalPanel.updateActiveFolder(std, autoFollow: state.settings.embeddedTerminalFollowFolder)
             }
             let env = ProcessInfo.processInfo.environment
-            if env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
+            let isRunningTests = env["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+            if env["GOTOO_SNAPSHOT"] == nil && !isRunningTests {
                 autoStashService.ensureWatchersActiveAndScan()
             }
         }
@@ -1896,6 +2284,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reloadPane(_ paneID: UUID) {
+        reloadPane(paneID, selecting: nil)
+    }
+
+    private func reloadPane(_ paneID: UUID, selecting pendingSelection: Set<URL>?) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if let cloudID = pane.activeCloudAccountID {
             let folderID = pane.cloudFolderID
@@ -1921,78 +2313,66 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             performSearch(query: pane.searchQuery, scope: pane.searchScope)
             return
         }
-        state.updatePane(id: paneID) { p in
-            p.entries = FileService.loadEntries(
-                at: p.currentURL,
-                showHidden: state.settings.showHiddenFiles,
-                sortKey: p.sortKey,
-                ascending: p.sortAscending,
-                folderPlacement: state.settings.folderPlacement,
-                customHiddenPatterns: state.settings.customHiddenPatterns
-            )
-        }
-        syncWorkspace()
-        if pane.viewMode == .columns {
-            workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
-        }
-        syncToolbarAndStatus()
+        let settings = state.settings
+        scheduleLocalDirectoryLoad(
+            for: paneID,
+            url: pane.currentURL,
+            sortKey: pane.sortKey,
+            ascending: pane.sortAscending,
+            folderPlacement: settings.folderPlacement,
+            showHidden: settings.showHiddenFiles,
+            customHiddenPatterns: settings.customHiddenPatterns,
+            reloadSubcolumnsIfColumnsMode: true,
+            selecting: pendingSelection
+        )
     }
 
     private func resyncVisibleLocalPanes() {
         guard let tab = state.activeTab else { return }
-        var changed = false
+        let settings = state.settings
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             guard pane.activeCloudAccountID == nil,
                   pane.activeServerID == nil,
                   !pane.isSearching,
                   pane.currentURL.isFileURL else { continue }
-            let fresh = FileService.loadEntries(
-                at: pane.currentURL,
-                showHidden: state.settings.showHiddenFiles,
+            scheduleLocalDirectoryLoad(
+                for: pane.id,
+                url: pane.currentURL,
                 sortKey: pane.sortKey,
                 ascending: pane.sortAscending,
-                folderPlacement: state.settings.folderPlacement,
-                customHiddenPatterns: state.settings.customHiddenPatterns
+                folderPlacement: settings.folderPlacement,
+                showHidden: settings.showHiddenFiles,
+                customHiddenPatterns: settings.customHiddenPatterns,
+                onlyUpdateIfChanged: true,
+                reloadSubcolumnsIfColumnsMode: true
             )
-            if !FileEntry.listContentEquals(fresh, pane.entries) {
-                state.updatePane(id: pane.id) { p in
-                    p.entries = fresh
-                }
-                changed = true
-            }
-            if pane.viewMode == .columns {
-                workspaceGrid.paneView(for: pane.id)?.browserView.columnsView.reloadSubcolumns()
-            }
-        }
-        if changed {
-            syncWorkspace()
-            syncToolbarAndStatus()
         }
     }
 
     public func reloadAllVisiblePanes() {
+        reloadAllVisiblePanesCountForTesting += 1
         guard let tab = state.activeTab else { return }
+        let settings = state.settings
         for pane in tab.panes.prefix(tab.layout.paneCount) {
             if pane.activeCloudAccountID != nil {
                 reloadPane(pane.id)
             } else if pane.activeServerID == nil && !pane.isSearching && pane.currentURL.isFileURL {
-                state.updatePane(id: pane.id) { p in
-                    p.entries = FileService.loadEntries(
-                        at: p.currentURL,
-                        showHidden: state.settings.showHiddenFiles,
-                        sortKey: p.sortKey,
-                        ascending: p.sortAscending,
-                        folderPlacement: state.settings.folderPlacement,
-                        customHiddenPatterns: state.settings.customHiddenPatterns
-                    )
-                }
+                scheduleLocalDirectoryLoad(
+                    for: pane.id,
+                    url: pane.currentURL,
+                    sortKey: pane.sortKey,
+                    ascending: pane.sortAscending,
+                    folderPlacement: settings.folderPlacement,
+                    showHidden: settings.showHiddenFiles,
+                    customHiddenPatterns: settings.customHiddenPatterns
+                )
             } else {
                 state.updatePane(id: pane.id) { p in
                     p.entries = FileService.sortEntries(
                         p.entries,
                         by: p.sortKey,
                         ascending: p.sortAscending,
-                        folderPlacement: state.settings.folderPlacement
+                        folderPlacement: settings.folderPlacement
                     )
                 }
             }
@@ -2412,8 +2792,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             handleSelectionChanged(paneID: paneID, entries: updatedSelection)
             return
         }
-        reloadPane(paneID)
         let selection = Set(urls)
+        reloadPane(paneID, selecting: selection.isEmpty ? nil : selection)
         if !selection.isEmpty {
             state.updatePane(id: paneID) { $0.selection = selection }
             workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(selection)
@@ -2644,6 +3024,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         window?.invalidateCursorRects(for: mainSplitView)
+        rebuildKeyViewLoop()
     }
 
     public func toggleSidebarOptimalWidth() {
@@ -2738,6 +3119,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
         syncToolbarAndStatus()
+        rebuildKeyViewLoop()
     }
 
     @discardableResult
@@ -2769,34 +3151,59 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return focused
     }
 
+    @discardableResult
+    public func focusActiveFileBrowserPane() -> Bool {
+        guard let activeID = state.activePane?.id,
+              let paneView = workspaceGrid.paneView(for: activeID) else {
+            return false
+        }
+        paneView.browserView.focusContentView()
+        workspaceGrid.refreshWindowFocusState()
+        return true
+    }
+
+    @discardableResult
+    public func exitTerminalFocusToActivePane() -> Bool {
+        guard previewVisible && rightPanelMode == .terminal else { return false }
+        if !focusActiveFileBrowserPane() {
+            window?.makeFirstResponder(nil)
+            return false
+        }
+        return true
+    }
+
+    public var isRightTerminalVisibleForTesting: Bool {
+        previewVisible && rightPanelMode == .terminal && !rightPanelContainer.isHidden
+    }
+
     private func restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: Bool) {
         guard let responderView = window?.firstResponder as? NSView else { return }
         let container: NSView = onlyIfInTerminal ? terminalPanel : rightPanelContainer
         guard responderView === container || responderView.isDescendant(of: container) else { return }
-        if let activeID = state.activePane?.id, let paneView = workspaceGrid.paneView(for: activeID) {
-            paneView.browserView.focusContentView()
-        } else {
+        if !focusActiveFileBrowserPane() {
             window?.makeFirstResponder(nil)
         }
     }
 
     func handleWindowKeyDownIntercept(_ event: NSEvent) -> Bool {
         guard window?.attachedSheet == nil else { return false }
-        let isTerminalCanvasFocused = previewVisible
-            && rightPanelMode == .terminal
-            && window?.firstResponder === terminalPanel.canvasView
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
 
-        if isTerminalCanvasFocused,
-           !terminalPanel.canvasView.hasMarkedText(),
-           state.binding(for: .cyclePane).matches(event: event) {
+        let isTerminalFocus: Bool = {
+            guard previewVisible && rightPanelMode == .terminal,
+                  let responder = window?.firstResponder as? NSView else { return false }
+            return responder === terminalPanel || responder.isDescendant(of: terminalPanel)
+        }()
+
+        // WCAG 2.1.2 / G21：在终端内按下当前生效的 cyclePane 快捷键时，将焦点迁回活动文件窗格且保持终端面板可见。
+        if isTerminalFocus && !terminalPanel.canvasView.hasMarkedText() && state.binding(for: .cyclePane).matches(event: event) {
             if !event.isARepeat {
-                focusActivePaneFromTerminal()
+                exitTerminalFocusToActivePane()
             }
             return true
         }
 
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
         let isNonCommandShortcut = !mods.contains(.command)
         let isNonASCIIGraveKey = (event.keyCode == 50 && chars != "`" && chars != "~")
         guard isNonCommandShortcut || isNonASCIIGraveKey else { return false }
@@ -2809,12 +3216,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return true
             }
         }
-
-        let isTerminalFocus: Bool = {
-            guard previewVisible && rightPanelMode == .terminal,
-                  let responder = window?.firstResponder as? NSView else { return false }
-            return responder === terminalPanel || responder.isDescendant(of: terminalPanel)
-        }()
 
         if isTerminalFocus && terminalPanel.activeSessionCount >= 2 && event.keyCode == 48 && (mods == [.control] || mods == [.control, .shift]) {
             if !event.isARepeat {
@@ -2863,11 +3264,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func handleTerminalPerformKeyEquivalent(_ event: NSEvent) -> Bool {
         guard previewVisible && rightPanelMode == .terminal else { return false }
-        if window?.firstResponder === terminalPanel.canvasView,
+        if let responder = window?.firstResponder as? NSView,
+           (responder === terminalPanel || responder.isDescendant(of: terminalPanel)),
            !terminalPanel.canvasView.hasMarkedText(),
            state.binding(for: .cyclePane).matches(event: event) {
             if !event.isARepeat {
-                focusActivePaneFromTerminal()
+                exitTerminalFocusToActivePane()
             }
             return true
         }
@@ -2923,6 +3325,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             stashShelf.refreshHoverTrackingAfterReveal()
         }
         syncToolbarAndStatus()
+        rebuildKeyViewLoop()
     }
 
     // MARK: - 搜索
@@ -2973,8 +3376,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                         let sorted = FileService.sortEntries(
                             items,
-                            by: activeP?.sortKey ?? .name,
-                            ascending: activeP?.sortAscending ?? true,
+                            by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                            ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                             folderPlacement: self.state.settings.folderPlacement
                         )
                         self.state.updatePane(id: pid) { p in
@@ -3002,8 +3405,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
                     results,
-                    by: activeP?.sortKey ?? .name,
-                    ascending: activeP?.sortAscending ?? true,
+                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
                 self.state.updatePane(id: pid) { $0.entries = sorted }
@@ -3056,8 +3459,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                     let sorted = FileService.sortEntries(
                         hits,
-                        by: activeP?.sortKey ?? .name,
-                        ascending: activeP?.sortAscending ?? true,
+                        by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                        ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
                     )
                     self.state.updatePane(id: pid) { $0.entries = sorted }
@@ -3120,31 +3523,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func newTab() {
-        let active = state.activePane
-        let cur = active?.currentURL
-        let tab = state.addTab(url: cur)
-        if let active, let firstPaneID = tab.panes.first?.id {
-            if active.activeCloudAccountID != nil || active.activeServerID != nil {
-                state.updatePane(id: firstPaneID) { p in
-                    p.activeCloudAccountID = active.activeCloudAccountID
-                    p.cloudFolderID = active.cloudFolderID
-                    p.cloudBreadcrumbs = active.cloudBreadcrumbs
-                    p.cloudErrorMessage = active.cloudErrorMessage
-                    p.activeServerID = active.activeServerID
-                    p.remotePath = active.remotePath
-                    p.entries = active.entries
+        state.performBatch {
+            let active = state.activePane
+            let cur = active?.currentURL
+            let tab = state.addTab(url: cur)
+            if let active, let firstPaneID = tab.panes.first?.id {
+                if active.activeCloudAccountID != nil || active.activeServerID != nil {
+                    state.updatePane(id: firstPaneID) { p in
+                        p.activeCloudAccountID = active.activeCloudAccountID
+                        p.cloudFolderID = active.cloudFolderID
+                        p.cloudBreadcrumbs = active.cloudBreadcrumbs
+                        p.cloudErrorMessage = active.cloudErrorMessage
+                        p.activeServerID = active.activeServerID
+                        p.remotePath = active.remotePath
+                        p.entries = active.entries
+                    }
                 }
             }
+            reloadAllVisiblePanes()
         }
-        reloadAllVisiblePanes()
-        syncWorkspace()
     }
 
     public func closeCurrentTab() {
         guard let id = state.activeTabID else { return }
-        state.closeTab(id: id)
-        reloadAllVisiblePanes()
-        syncWorkspace()
+        state.performBatch {
+            state.closeTab(id: id)
+            reloadAllVisiblePanes()
+        }
         restoreActivePaneFirstResponder()
     }
 
@@ -3155,30 +3560,29 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reopenClosedTab() {
-        guard state.reopenLastClosedTab() != nil else {
-            state.setStatus("没有可恢复的已关闭标签页", severity: .info)
-            return
+        state.performBatch {
+            guard state.reopenLastClosedTab() != nil else {
+                state.setStatus("没有可恢复的已关闭标签页", severity: .info)
+                return
+            }
+            reloadAllVisiblePanes()
         }
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
     }
 
     public func selectNextTab() {
-        state.selectNextTab()
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
+        guard state.tabs.count > 1 else { return }
+        state.performBatch {
+            state.selectNextTab()
+            reloadAllVisiblePanes()
+        }
     }
 
     public func selectPreviousTab() {
-        state.selectPreviousTab()
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
+        guard state.tabs.count > 1 else { return }
+        state.performBatch {
+            state.selectPreviousTab()
+            reloadAllVisiblePanes()
+        }
     }
 
     public func newFolder() {
@@ -3643,7 +4047,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
             if src.activeCloudAccountID == dstCloudID, isMove {
-                moveCloudEntries(entries, toAccount: dstAccount, folderID: dstFolderID, paneID: dst.id, sourcePaneID: src.id)
+                let sourceParentIDs: [String]? = {
+                    guard let srcFolder = src.cloudFolderID,
+                          !srcFolder.isEmpty,
+                          srcFolder != GoogleDriveClient.sharedDrivesVirtualID else {
+                        return nil
+                    }
+                    return [srcFolder]
+                }()
+                moveCloudEntries(
+                    entries,
+                    toAccount: dstAccount,
+                    folderID: dstFolderID,
+                    paneID: dst.id,
+                    sourcePaneID: src.id,
+                    currentParentIDs: sourceParentIDs
+                )
                 return
             }
             state.setStatus("暂不支持跨云端账号直接传输，请先下载到本地", severity: .info)
@@ -3984,8 +4403,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
                     results,
-                    by: activeP?.sortKey ?? .name,
-                    ascending: activeP?.sortAscending ?? true,
+                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
                 self.state.updatePane(id: pid) { p in
@@ -4088,8 +4507,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
         }
 
-        let reqToken = UUID()
-        remoteLoadTokenByPane[paneID] = reqToken
+        let reqToken = beginPaneLoad(for: paneID)
         transientRemoteServers[config.id] = config
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
 
@@ -4251,6 +4669,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             switch res {
             case .success:
+                let sourceURL: URL?
+                switch config.kind {
+                case .webdav:
+                    sourceURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath)
+                case .sftp:
+                    sourceURL = NetworkService.buildSFTPURL(config: config, remotePath: remotePath)
+                default:
+                    sourceURL = entry.url
+                }
+                if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL, sourceURL: sourceURL) {
+                    self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                    return
+                }
                 self.state.setStatus("已打开远程文件：\(entry.name)", severity: .success)
                 NSWorkspace.shared.open(localURL)
             case .failure(let err):
@@ -5539,7 +5970,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)? = nil) {
-        let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai)
+        let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: state.settings.ai)
+        let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai, allowedRoots: allowedRoots)
         guard !validated.operations.isEmpty else {
             state.setStatus("当前规划没有可执行的安全文件变更（已屏蔽敏感路径）", severity: .info)
             return
@@ -5555,7 +5987,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func presentNextQueuedGhostDiff() {
         while !pendingGhostDiffQueue.isEmpty {
             let next = pendingGhostDiffQueue.removeFirst()
-            let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai)
+            let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: next.plan, settings: state.settings.ai)
+            let validated = PrivacyGuard.validatePlan(next.plan, settings: state.settings.ai, allowedRoots: allowedRoots)
             guard !validated.operations.isEmpty else {
                 continue
             }
@@ -5635,6 +6068,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let activePV = workspaceGrid.activePaneView(for: state.activeTab) {
             window?.makeFirstResponder(activePV.browserView)
         }
+        rebuildKeyViewLoop()
     }
 
     public func toggleBottomAIPanelExpanded() {
@@ -5708,6 +6142,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         syncStatusBarOnly()
         syncBottomAIPanelDirectoryContext()
+        rebuildKeyViewLoop()
     }
 
     private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat) {
@@ -6155,15 +6590,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func activateWorkspace(id: UUID) {
-        guard let ws = state.activateWorkspace(id: id) else { return }
-        if let wl = ws.windowLayout {
-            applyWorkspaceWindowLayout(wl)
+        state.performBatch {
+            guard let ws = state.activateWorkspace(id: id) else { return }
+            if let wl = ws.windowLayout {
+                applyWorkspaceWindowLayout(wl)
+            }
         }
-        reloadAllVisiblePanes()
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
-        syncWorkspaceSwitcher()
     }
 
     @discardableResult
@@ -6185,28 +6617,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func restoreWorkspaceChanges() {
         if let activeWS = state.activeWorkspace {
             let activeTabIndex = activeWS.windowLayout?.activeTabIndex ?? 0
-            state.revertToWorkspaceSnapshot(tabs: activeWS.tabs, activeTabIndex: activeTabIndex)
-            if let wl = activeWS.windowLayout {
-                applyWorkspaceWindowLayout(wl)
+            state.performBatch {
+                state.revertToWorkspaceSnapshot(tabs: activeWS.tabs, activeTabIndex: activeTabIndex)
+                if let wl = activeWS.windowLayout {
+                    applyWorkspaceWindowLayout(wl)
+                }
+                state.setStatus("已恢复工作区「\(activeWS.name)」的初始布局", severity: .info)
             }
-            reloadAllVisiblePanes()
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            syncWorkspaceSwitcher()
-            state.setStatus("已恢复工作区「\(activeWS.name)」的初始布局", severity: .info)
         } else if !sessionBaselineTabs.isEmpty {
             let activeTabIndex = sessionBaselineLayout?.activeTabIndex ?? 0
-            state.revertToWorkspaceSnapshot(tabs: sessionBaselineTabs, activeTabIndex: activeTabIndex)
-            if let wl = sessionBaselineLayout {
-                applyWorkspaceWindowLayout(wl)
+            state.performBatch {
+                state.revertToWorkspaceSnapshot(tabs: sessionBaselineTabs, activeTabIndex: activeTabIndex)
+                if let wl = sessionBaselineLayout {
+                    applyWorkspaceWindowLayout(wl)
+                }
+                state.setStatus("已恢复到初始窗口布局", severity: .info)
             }
-            reloadAllVisiblePanes()
-            syncTabBar()
-            syncWorkspace()
-            syncToolbarAndStatus()
-            syncWorkspaceSwitcher()
-            state.setStatus("已恢复到初始窗口布局", severity: .info)
         }
     }
 
@@ -6317,6 +6743,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         pop.onPopoverClosed = { [weak self] in
             self?.workspaceSwitcher.isPopoverOpen = false
+        }
+        pop.onFallbackFocusRestore = { [weak self] _ in
+            self?.focusActiveFileBrowserPane() ?? false
         }
         workspacePopover = pop
         return pop
@@ -6443,8 +6872,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         recordHistory: Bool,
         fromSync: Bool = false
     ) {
-        let reqToken = UUID()
-        remoteLoadTokenByPane[paneID] = reqToken
+        let reqToken = beginPaneLoad(for: paneID)
 
         guard let account = state.cloudAccount(id: accountID) else {
             let fallbackURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: folderID)
@@ -6555,8 +6983,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
                     let sorted = FileService.sortEntries(
                         items,
-                        by: pane?.sortKey ?? .name,
-                        ascending: pane?.sortAscending ?? true,
+                        by: pane?.sortKey ?? self.state.settings.defaultSortKey,
+                        ascending: pane?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
                     )
                     self.state.updatePane(id: paneID) { p in
@@ -6608,8 +7036,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let service = state.cloudDriveService
+        let cloudSourceURL = Self.cloudQuarantineSourceURL(account: account, entry: entry)
         if service.isMaterialized(account: account, entry: entry) {
             let cachedURL = service.cachedFileURL(account: account, entry: entry)
+            if case .failure(let err) = FileQuarantine.ensureQuarantined(at: cachedURL, sourceURL: cloudSourceURL) {
+                state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                return
+            }
             NSWorkspace.shared.open(cachedURL)
             state.setStatus("已打开本地缓存文件：\(entry.name)", severity: .success)
             return
@@ -6642,6 +7075,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self, !taskItem.isCancelled else { return }
                 switch res {
                 case .success(let localURL):
+                    if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL, sourceURL: cloudSourceURL) {
+                        self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                        return
+                    }
                     self.state.setStatus("已打开云端文件：\(entry.name)", severity: .success)
                     self.reloadPane(paneID)
                     NSWorkspace.shared.open(localURL)
@@ -6650,6 +7087,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
             return res.map { _ in () }
+        }
+    }
+
+    private static func cloudQuarantineSourceURL(account: CloudDriveAccount, entry: FileEntry) -> URL? {
+        if let rawBase = account.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawBase.isEmpty,
+           let customURL = URL(string: rawBase) {
+            return customURL
+        }
+        switch account.provider {
+        case .googleDrive:
+            return URL(string: GoogleDriveClient.defaultBaseURL) ?? entry.url
+        case .cloud123:
+            return URL(string: Pan123Client.defaultBaseURL) ?? entry.url
         }
     }
 
@@ -6945,29 +7396,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toAccount account: CloudDriveAccount,
         folderID: String,
         paneID: UUID,
-        sourcePaneID: UUID?
+        sourcePaneID: UUID?,
+        currentParentIDs: [String]? = nil
     ) {
         let targets = entries.compactMap { entry -> String? in
             entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
         }
         guard !targets.isEmpty else { return }
+        let resolvedParentIDs: [String]? = currentParentIDs ?? sourcePaneID.flatMap { id in
+            guard let folder = state.tabs.flatMap(\.panes).first(where: { $0.id == id })?.cloudFolderID,
+                  !folder.isEmpty,
+                  folder != GoogleDriveClient.sharedDrivesVirtualID else {
+                return nil
+            }
+            return [folder]
+        }
         state.setStatus("正在云端移动 \(targets.count) 项…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
-            var moved = 0
-            var lastError: String?
-            for fileID in targets {
-                let res = await self.state.cloudDriveService.move(account: account, fileID: fileID, toParentID: folderID)
-                switch res {
-                case .success: moved += 1
-                case .failure(let err): lastError = err.message
-                }
-            }
+            let result = await self.state.cloudDriveService.move(
+                account: account,
+                fileIDs: targets,
+                toParentID: folderID,
+                currentParentIDs: resolvedParentIDs
+            )
             await MainActor.run {
-                if let lastError {
-                    self.state.setStatus("云端移动失败：\(lastError)", severity: .error)
+                if let lastError = result.lastError {
+                    self.state.setStatus("云端移动失败：\(lastError.message)", severity: .error)
                 } else {
-                    self.state.setStatus("云端已移动 \(moved) 项", severity: .success)
+                    self.state.setStatus("云端已移动 \(result.succeededCount) 项", severity: .success)
                 }
                 self.reloadPane(paneID)
                 if let sourcePaneID, sourcePaneID != paneID {
@@ -7030,19 +7487,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在移到云端废纸篓…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
-            var ok = 0
-            var lastError: String?
-            for fileID in ids {
-                switch await self.state.cloudDriveService.trash(account: account, fileID: fileID) {
-                case .success: ok += 1
-                case .failure(let err): lastError = err.message
-                }
-            }
+            let result = await self.state.cloudDriveService.trash(account: account, fileIDs: ids)
             await MainActor.run {
-                if let lastError {
-                    self.state.setStatus("移到云端废纸篓失败：\(lastError)", severity: .error)
+                if let lastError = result.lastError {
+                    self.state.setStatus("移到云端废纸篓失败：\(lastError.message)", severity: .error)
                 } else {
-                    self.state.setStatus("已移到云端废纸篓：\(ok) 项", severity: .success)
+                    self.state.setStatus("已移到云端废纸篓：\(result.succeededCount) 项", severity: .success)
                 }
                 self.reloadPane(paneID)
             }
@@ -7063,19 +7513,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在永久删除云端项目…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
-            var ok = 0
-            var lastError: String?
-            for fileID in ids {
-                switch await self.state.cloudDriveService.deletePermanently(account: account, fileID: fileID) {
-                case .success: ok += 1
-                case .failure(let err): lastError = err.message
-                }
-            }
+            let result = await self.state.cloudDriveService.deletePermanently(account: account, fileIDs: ids)
             await MainActor.run {
-                if let lastError {
-                    self.state.setStatus("永久删除失败：\(lastError)", severity: .error)
+                if let lastError = result.lastError {
+                    self.state.setStatus("永久删除失败：\(lastError.message)", severity: .error)
                 } else {
-                    self.state.setStatus("已永久删除云端项目：\(ok) 项", severity: .success)
+                    self.state.setStatus("已永久删除云端项目：\(result.succeededCount) 项", severity: .success)
                 }
                 self.reloadPane(paneID)
             }

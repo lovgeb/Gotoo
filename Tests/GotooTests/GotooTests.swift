@@ -191,6 +191,76 @@ struct GotooTests {
         #expect(FileManager.default.fileExists(atPath: outTgz.appendingPathComponent("sub/inner.txt").path))
     }
 
+    @Test("Compress safely handles leading-hyphen filenames and rejects invalid entry names or parents")
+    func compressHandlesLeadingHyphenFilenamesAndValidatesInputs() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        guard case .success(let flagFile) = FileService.createNewFile(at: dir, name: "-flag.txt", content: Data("flag-data".utf8)),
+              case .success(let optFile) = FileService.createNewFile(at: dir, name: "--option", content: Data("option-data".utf8)),
+              case .success(let normalFile) = FileService.createNewFile(at: dir, name: "normal.txt", content: Data("normal-data".utf8)),
+              case .success(let otherDir) = FileService.createNewFolder(at: dir, name: "other"),
+              case .success(let otherFile) = FileService.createNewFile(at: otherDir, name: "elsewhere.txt", content: Data("elsewhere".utf8)) else {
+            Issue.record("setup failed")
+            return
+        }
+
+        let entries = [
+            FileService.makeEntry(for: flagFile),
+            FileService.makeEntry(for: optFile),
+            FileService.makeEntry(for: normalFile)
+        ]
+
+        let zipURL = dir.appendingPathComponent("dash.zip")
+        if case .failure(let err) = FileService.compress(entries, to: zipURL, format: .zip) {
+            Issue.record("zip with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        let outZip = dir.appendingPathComponent("out-dash-zip")
+        if case .failure(let err) = FileService.extract(FileService.makeEntry(for: zipURL), to: outZip) {
+            Issue.record("unzip with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        #expect(try String(contentsOf: outZip.appendingPathComponent("-flag.txt"), encoding: .utf8) == "flag-data")
+        #expect(try String(contentsOf: outZip.appendingPathComponent("--option"), encoding: .utf8) == "option-data")
+        #expect(try String(contentsOf: outZip.appendingPathComponent("normal.txt"), encoding: .utf8) == "normal-data")
+
+        let tgzURL = dir.appendingPathComponent("dash.tar.gz")
+        if case .failure(let err) = FileService.compress(entries, to: tgzURL, format: .tarGz) {
+            Issue.record("tar.gz with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        let outTgz = dir.appendingPathComponent("out-dash-tgz")
+        if case .failure(let err) = FileService.extract(FileService.makeEntry(for: tgzURL), to: outTgz) {
+            Issue.record("untar with leading-hyphen files failed: \(err.message)")
+            return
+        }
+        #expect(try String(contentsOf: outTgz.appendingPathComponent("-flag.txt"), encoding: .utf8) == "flag-data")
+        #expect(try String(contentsOf: outTgz.appendingPathComponent("--option"), encoding: .utf8) == "option-data")
+        #expect(try String(contentsOf: outTgz.appendingPathComponent("normal.txt"), encoding: .utf8) == "normal-data")
+
+        // Invalid entry names must be rejected before invoking Process
+        for badName in ["", ".", "..", "sub/file.txt"] {
+            let badEntry = FileEntry(url: dir.appendingPathComponent("normal.txt"), name: badName, isDirectory: false)
+            if case .success = FileService.compress([badEntry], to: dir.appendingPathComponent("bad.zip"), format: .zip) {
+                Issue.record("Expected compress to reject invalid entry name: \(badName)")
+            }
+        }
+
+        // Items from different parent directories must be rejected
+        let mixedEntries = [FileService.makeEntry(for: normalFile), FileService.makeEntry(for: otherFile)]
+        if case .success = FileService.compress(mixedEntries, to: dir.appendingPathComponent("mixed.zip"), format: .zip) {
+            Issue.record("Expected compress to reject items from different parent directories")
+        }
+
+        // Invalid zip exclude patterns must be rejected
+        for badPattern in ["@", "@list.txt", "-TT"] {
+            if case .success = FileService.compress([FileService.makeEntry(for: normalFile)], to: dir.appendingPathComponent("bad-exclude.zip"), format: .zip, excludePatterns: [badPattern]) {
+                Issue.record("Expected zip compress to reject invalid exclude pattern: \(badPattern)")
+            }
+        }
+    }
+
     // MARK: - 3. BatchRenameRule & RenamePresetStore
 
     @Test("BatchRenameRule templates, regex, and preset store persistence")
@@ -257,6 +327,352 @@ struct GotooTests {
         #expect(qOr.matches(img, now: now))
         #expect(qOr.matches(swiftFile, now: now))
         #expect(!qOr.matches(thumb, now: now))
+    }
+
+    @Test("SearchQuery.requiredResourceKeys requests minimal keys per term type")
+    func searchQueryRequiredResourceKeysMinimalPerTerm() {
+        let baseKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey]
+
+        // Empty queries prefetch standardResourceKeys to avoid a second lookup for matched items.
+        #expect(SearchQuery(rawQuery: "").requiredResourceKeys == FileService.standardResourceKeys)
+        #expect(SearchQuery(rawQuery: "   ").requiredResourceKeys == FileService.standardResourceKeys)
+        #expect(SearchQuery(rawQuery: "OR").requiredResourceKeys == FileService.standardResourceKeys)
+
+        // Purely name/extension/folder structured queries prefetch only the 2 traversal keys.
+        for raw in [
+            "ext:swift",
+            "-ext:tmp",
+            "kind:image",
+            "kind:folder",
+            "kind:video",
+            "kind:audio",
+            "kind:document",
+            "kind:code",
+            "kind:archive",
+            "/photo_\\d+/",
+            "ext:png -kind:folder /img_\\d+/",
+        ] {
+            let keys = SearchQuery(rawQuery: raw).requiredResourceKeys
+            #expect(keys.count == 2)
+            #expect(Set(keys) == baseKeys)
+        }
+
+        // .text adds only .localizedTypeDescriptionKey.
+        let textKeys = SearchQuery(rawQuery: "文稿").requiredResourceKeys
+        #expect(Set(textKeys) == baseKeys.union([.localizedTypeDescriptionKey]))
+        #expect(textKeys.count == 3)
+
+        let negTextKeys = SearchQuery(rawQuery: "-thumb").requiredResourceKeys
+        #expect(Set(negTextKeys) == baseKeys.union([.localizedTypeDescriptionKey]))
+
+        // .size adds only .fileSizeKey and .totalFileSizeKey.
+        let sizeKeys = SearchQuery(rawQuery: "size:>1MB").requiredResourceKeys
+        #expect(Set(sizeKeys) == baseKeys.union([.fileSizeKey, .totalFileSizeKey]))
+        #expect(sizeKeys.count == 4)
+
+        // .modifiedWithinDays adds only .contentModificationDateKey.
+        let modKeys = SearchQuery(rawQuery: "modified:7d").requiredResourceKeys
+        #expect(Set(modKeys) == baseKeys.union([.contentModificationDateKey]))
+        #expect(modKeys.count == 3)
+
+        // .tag adds only .tagNamesKey.
+        let tagKeys = SearchQuery(rawQuery: "tag:工作").requiredResourceKeys
+        #expect(Set(tagKeys) == baseKeys.union([.tagNamesKey]))
+        #expect(tagKeys.count == 3)
+
+        // Combined query unions only needed keys with no duplicates and excludes unused standard keys.
+        let combined = SearchQuery(rawQuery: "ext:png -thumb size:>1MB OR modified:7d tag:工作").requiredResourceKeys
+        let expectedCombined: Set<URLResourceKey> = [
+            .isDirectoryKey,
+            .isPackageKey,
+            .localizedTypeDescriptionKey,
+            .fileSizeKey,
+            .totalFileSizeKey,
+            .contentModificationDateKey,
+            .tagNamesKey,
+        ]
+        #expect(Set(combined) == expectedCombined)
+        #expect(combined.count == expectedCombined.count)
+        #expect(!combined.contains(.isSymbolicLinkKey))
+        #expect(!combined.contains(.isHiddenKey))
+        #expect(!combined.contains(.creationDateKey))
+        #expect(!combined.contains(.addedToDirectoryDateKey))
+        #expect(!combined.contains(.isExecutableKey))
+        #expect(!combined.contains(.fileAllocatedSizeKey))
+        #expect(!combined.contains(.totalFileAllocatedSizeKey))
+    }
+
+    private func referenceFullHydrationSearch(
+        at root: URL,
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400
+    ) -> [FileEntry] {
+        struct DirIdentity: Hashable {
+            let dev: dev_t
+            let ino: ino_t
+        }
+        func dirIdentity(for url: URL) -> DirIdentity? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return DirIdentity(dev: st.st_dev, ino: st.st_ino)
+        }
+
+        let fm = FileManager.default
+        var results: [FileEntry] = []
+        let keys = Set(FileService.standardResourceKeys)
+        let searchNow = Date()
+        var visitedDirs = Set<DirIdentity>()
+        if let rootID = dirIdentity(for: root) {
+            visitedDirs.insert(rootID)
+        }
+
+        func walk(_ dir: URL, depth: Int) {
+            if results.count >= limit { return }
+            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+            guard let children = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: FileService.standardResourceKeys,
+                options: options
+            ) else { return }
+
+            var subdirs: [URL] = []
+            for item in children {
+                if results.count >= limit { return }
+                let entry = FileService.makeEntry(for: item, keys: keys)
+                if query.matches(entry, now: searchNow) {
+                    results.append(entry)
+                }
+                if entry.isDirectory && !entry.isPackage && !entry.isSymlink && depth < maxDepth {
+                    if let id = dirIdentity(for: item) {
+                        if visitedDirs.insert(id).inserted {
+                            subdirs.append(item)
+                        }
+                    } else {
+                        subdirs.append(item)
+                    }
+                }
+            }
+            for sub in subdirs {
+                if results.count >= limit { return }
+                walk(sub, depth: depth + 1)
+            }
+        }
+
+        walk(root, depth: 0)
+        return results
+    }
+
+    @Test("SearchService deferred hydration matches full hydration across all query terms")
+    func searchDirectoryDeferredHydrationMatchesFullHydration() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let oldDate = Date().addingTimeInterval(-60 * 86400)
+
+        let sub = dir.appendingPathComponent("sub", isDirectory: true)
+        let nested = sub.appendingPathComponent("nested", isDirectory: true)
+        let hiddenDir = dir.appendingPathComponent(".hidden_dir", isDirectory: true)
+        let packageDir = dir.appendingPathComponent("Notes.rtfd", isDirectory: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: hiddenDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: packageDir, withIntermediateDirectories: true)
+
+        // Regular files covering all kinds, sizes, dates, tags, hidden, and localizedKind fallbacks.
+        let swiftFile = nested.appendingPathComponent("AppModel.swift")
+        let imgFile = dir.appendingPathComponent("PHOTO_01.JPG")
+        let archiveFile = sub.appendingPathComponent("backup.zip")
+        let videoFile = sub.appendingPathComponent("clip.mp4")
+        let audioFile = sub.appendingPathComponent("song.mp3")
+        let pdfFile = dir.appendingPathComponent("spec.pdf")
+        let noExtFile = dir.appendingPathComponent("README")
+        let customExtFile = dir.appendingPathComponent("memo.xyz123")
+        let hiddenFile = dir.appendingPathComponent(".secret.swift")
+        let hiddenNestedFile = hiddenDir.appendingPathComponent("inside.swift")
+        let packageInnerFile = packageDir.appendingPathComponent("TXT.rtf")
+
+        try Data("struct AppModel {}".utf8).write(to: swiftFile)
+        try Data(repeating: 0xAB, count: 2 * 1024 * 1024).write(to: imgFile)
+        try Data(repeating: 0x01, count: 2048).write(to: archiveFile)
+        try Data(repeating: 0x02, count: 4096).write(to: videoFile)
+        try Data(repeating: 0x03, count: 1024).write(to: audioFile)
+        try Data("%PDF-1.4".utf8).write(to: pdfFile)
+        try Data("plain text".utf8).write(to: noExtFile)
+        try Data("custom".utf8).write(to: customExtFile)
+        try Data("hidden".utf8).write(to: hiddenFile)
+        try Data("inside hidden".utf8).write(to: hiddenNestedFile)
+        try Data("rtf inside package".utf8).write(to: packageInnerFile)
+
+        // Symlink loop back to root.
+        let loopLink = sub.appendingPathComponent("loop")
+        try fm.createSymbolicLink(at: loopLink, withDestinationURL: dir)
+
+        // Set older modification dates on a subset of files and Finder tags on another subset.
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: archiveFile.path)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: pdfFile.path)
+        try (swiftFile as NSURL).setResourceValue(["工作", "Swift"], forKey: .tagNamesKey)
+        try (imgFile as NSURL).setResourceValue(["摄影"], forKey: .tagNamesKey)
+
+        // Verify Candidate localizedKind fallback matches FileEntry when localizedTypeDescription is absent.
+        let folderValues = try sub.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        let folderFallback = SearchQuery.Candidate(url: sub, resourceValues: folderValues)
+        let docFallback = SearchQuery.Candidate(url: noExtFile, resourceValues: nil)
+        let extFallback = SearchQuery.Candidate(url: customExtFile, resourceValues: nil)
+        #expect(folderFallback.localizedKind == "文件夹")
+        #expect(folderFallback.localizedKind == FileEntry(url: sub, isDirectory: true).localizedKind)
+        #expect(docFallback.localizedKind == "文稿")
+        #expect(docFallback.localizedKind == FileEntry(url: noExtFile, isDirectory: false).localizedKind)
+        #expect(extFallback.localizedKind == "XYZ123 文件")
+        #expect(extFallback.localizedKind == FileEntry(url: customExtFile, isDirectory: false).localizedKind)
+
+        let queries = [
+            "ext:swift",
+            "-ext:swift",
+            "kind:folder",
+            "kind:image",
+            "kind:video",
+            "kind:audio",
+            "kind:document",
+            "kind:code",
+            "kind:archive",
+            "-kind:folder",
+            "/PHOTO_\\d+/",
+            "-/PHOTO_\\d+/",
+            "size:>1MB",
+            "size:<100B",
+            "-size:>1MB",
+            "modified:7d",
+            "-modified:7d",
+            "tag:工作",
+            "-tag:工作",
+            "文稿",
+            "文件夹",
+            "PDF",
+            "XYZ123",
+            "-secret",
+            "ext:jpg size:>1MB OR kind:archive",
+            "ext:swift -secret modified:7d tag:工作",
+            "",
+        ]
+
+        for showHidden in [false, true] {
+            for raw in queries {
+                let query = SearchQuery(rawQuery: raw)
+                let baseline = referenceFullHydrationSearch(
+                    at: dir, query: query, showHidden: showHidden, maxDepth: 5, limit: 400
+                )
+                let optimized = SearchService.searchDirectoryInternal(
+                    at: dir, query: query, showHidden: showHidden, maxDepth: 5, limit: 400
+                ) { false }
+
+                #expect(optimized.entries == baseline)
+                #expect(optimized.diagnostics.prefetchedKeys == query.requiredResourceKeys)
+                #expect(optimized.diagnostics.hydratedEntryCount == optimized.entries.count)
+                if !query.isEmpty {
+                    #expect(optimized.diagnostics.prefetchedKeys.count < FileService.standardResourceKeys.count)
+                }
+            }
+        }
+
+        // Verify limit cap equivalence.
+        let limitQuery = SearchQuery(rawQuery: "-kind:folder")
+        let limitedBaseline = referenceFullHydrationSearch(at: dir, query: limitQuery, showHidden: false, limit: 3)
+        let limitedOptimized = SearchService.searchDirectoryInternal(at: dir, query: limitQuery, showHidden: false, limit: 3) { false }
+        #expect(limitedOptimized.entries == limitedBaseline)
+        #expect(limitedOptimized.entries.count == 3)
+        #expect(limitedOptimized.diagnostics.hydratedEntryCount == 3)
+    }
+
+    @Test("SearchService benchmark on 5,000-file tree verifies minimal prefetch and deferred hydration")
+    func searchDirectoryBenchmark5000Files() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let oldDate = Date().addingTimeInterval(-60 * 86400)
+        let smallPayload = Data(repeating: 0x20, count: 32)
+        let largePayload = Data(repeating: 0x41, count: 24 * 1024)
+
+        // Build a 5,000-file tree (depth 4: root -> L1 (5) -> L2 (5) -> L3 (4) = 100 leaf dirs * 50 files = 5,000 files)
+        // with exactly 20 files matching ext:swift, size:>10KB, modified:7d, tag:BenchTag, and text "target_match".
+        var createdDirs: [URL] = []
+        var totalFiles = 0
+        var targetCount = 0
+
+        for i in 0..<5 {
+            let l1 = dir.appendingPathComponent("d1_\(i)", isDirectory: true)
+            createdDirs.append(l1)
+            for j in 0..<5 {
+                let l2 = l1.appendingPathComponent("d2_\(j)", isDirectory: true)
+                createdDirs.append(l2)
+                for k in 0..<4 {
+                    let l3 = l2.appendingPathComponent("d3_\(k)", isDirectory: true)
+                    try fm.createDirectory(at: l3, withIntermediateDirectories: true)
+                    createdDirs.append(l3)
+
+                    for f in 0..<50 {
+                        let isMatch = (totalFiles % 250 == 0) && targetCount < 20
+                        let fileURL: URL
+                        if isMatch {
+                            fileURL = l3.appendingPathComponent("target_match_\(targetCount).swift")
+                            try largePayload.write(to: fileURL)
+                            try (fileURL as NSURL).setResourceValue(["BenchTag"], forKey: .tagNamesKey)
+                            targetCount += 1
+                        } else {
+                            fileURL = l3.appendingPathComponent("noise_\(totalFiles).dat")
+                            fm.createFile(atPath: fileURL.path, contents: smallPayload)
+                            try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: fileURL.path)
+                        }
+                        totalFiles += 1
+                    }
+                }
+            }
+        }
+
+        // Backdate created directories bottom-up so modified:7d matches only the 20 target files.
+        for folder in createdDirs.reversed() {
+            try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: folder.path)
+        }
+
+        #expect(totalFiles == 5000)
+        #expect(targetCount == 20)
+
+        let benchmarkQueries: [(label: String, raw: String, expectedKeyCount: Int)] = [
+            ("ext", "ext:swift", 2),
+            ("size", "size:>10KB", 4),
+            ("modified", "modified:7d", 3),
+            ("tag", "tag:BenchTag", 3),
+            ("text", "target_match", 3),
+        ]
+
+        for item in benchmarkQueries {
+            let query = SearchQuery(rawQuery: item.raw)
+
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let baseline = referenceFullHydrationSearch(
+                at: dir, query: query, showHidden: false, maxDepth: 5, limit: 400
+            )
+            let baselineElapsed = CFAbsoluteTimeGetCurrent() - t0
+
+            let t1 = CFAbsoluteTimeGetCurrent()
+            let optimized = SearchService.searchDirectoryInternal(
+                at: dir, query: query, showHidden: false, maxDepth: 5, limit: 400
+            ) { false }
+            let optimizedElapsed = CFAbsoluteTimeGetCurrent() - t1
+
+            #expect(optimized.entries == baseline)
+            #expect(optimized.entries.count == 20)
+            #expect(optimized.diagnostics.prefetchedKeys.count == item.expectedKeyCount)
+            #expect(optimized.diagnostics.prefetchedKeys == query.requiredResourceKeys)
+            #expect(optimized.diagnostics.visitedItemCount >= 5000)
+            #expect(optimized.diagnostics.hydratedEntryCount == 20)
+
+            let baselineKeyRequests = optimized.diagnostics.visitedItemCount * FileService.standardResourceKeys.count
+            #expect(optimized.diagnostics.totalPrefetchKeyRequests < baselineKeyRequests)
+            #expect(baselineElapsed >= 0 && optimizedElapsed >= 0)
+        }
     }
 
     // MARK: - 5. UndoService & SyncCompareService
@@ -768,7 +1184,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView maintains ancestor column selection and AppState cycles/swaps panes")
-    func columnsAndMultiPaneErgonomics() throws {
+    func columnsAndMultiPaneErgonomics() async throws {
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("SubFolder")
         let inner = sub.appendingPathComponent("inside.txt")
@@ -780,6 +1196,7 @@ struct GotooTests {
         let rootEntries = FileService.loadEntries(at: dir)
         colView.setEntries(rootEntries)
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 0])
         #expect(colView.selectedEntries.first?.name == "SubFolder")
 
@@ -816,7 +1233,7 @@ struct GotooTests {
 
     @MainActor
     @Test("setActivePane no-op avoids redundant emit and FileColumnsView setEntries preserves identical tree")
-    func activePaneNoOpAndColumnsPreservesSelection() throws {
+    func activePaneNoOpAndColumnsPreservesSelection() async throws {
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("Alpha")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -826,6 +1243,7 @@ struct GotooTests {
         let entries = FileService.loadEntries(at: dir)
         colView.setEntries(entries)
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 0])
 
         // 传入相同条目列表不应重建或丢失 2 栏选中态
@@ -1043,7 +1461,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView reloadColumn preserves ancestor columns after depth > 0 rename")
-    func columnsReloadDepthGreaterThanZero() throws {
+    func columnsReloadDepthGreaterThanZero() async throws {
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("Parent")
         let childA = sub.appendingPathComponent("before.txt")
@@ -1055,10 +1473,12 @@ struct GotooTests {
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
         colView.setEntries(FileService.loadEntries(at: dir))
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 0])
 
         try FileManager.default.moveItem(at: childA, to: childB)
         colView.reloadColumn(at: 1, directory: sub, selecting: childB)
+        await colView.waitForPendingColumnLoads()
         #expect(colView.columnSelectionCounts == [1, 1])
         #expect(colView.selectedEntries.first?.name == "before_renamed.txt")
     }
@@ -1108,7 +1528,7 @@ struct GotooTests {
         toggle.layoutSubtreeIfNeeded()
         toggle.isOn = true
         toggle.applyTheme()
-        #expect(toggle.intrinsicContentSize == NSSize(width: 36, height: 20))
+        #expect(toggle.intrinsicContentSize == NSSize(width: 36, height: 24))
         #expect(toggle.isOn)
         #expect(toggledVal == nil)
 
@@ -2428,7 +2848,9 @@ struct GotooTests {
         let decoded = try JSONDecoder().decode(UserSettings.self, from: Data(legacyJSON.utf8))
         #expect(decoded.folderPlacement == .mixed)
         #expect(decoded.foldersOnTop == false)
-        #expect(decoded.defaultSortKey == .name)
+        #expect(decoded.defaultSortKey == .dateAdded)
+        #expect(decoded.defaultSortAscending == false)
+        #expect(decoded.defaultGroupBy == .date)
         #expect(decoded.rememberFolderSort == true)
 
         var settings = UserSettings()
@@ -2458,7 +2880,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileListView, FileIconsView grouping and FileColumnsView sort propagation")
-    func viewsGroupingAndColumnsSortPropagation() throws {
+    func viewsGroupingAndColumnsSortPropagation() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("SubFolder")
@@ -2497,7 +2919,9 @@ struct GotooTests {
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
         colView.setEntries(entries, sortKey: .size, ascending: false, folderPlacement: .top)
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         colView.reloadColumn(at: 1, directory: sub, selecting: fileBig)
+        await colView.waitForPendingColumnLoads()
         #expect(colView.selectedEntries.first?.name == "b.txt")
     }
 
@@ -2601,7 +3025,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView syncs sort/group to child columns and expands width for long filenames")
-    func columnsViewGlobalSyncGroupingAndFullFilenameWidth() throws {
+    func columnsViewGlobalSyncGroupingAndFullFilenameWidth() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         let sub = dir.appendingPathComponent("FolderA", isDirectory: true)
@@ -2627,6 +3051,7 @@ struct GotooTests {
         #expect((colView.columnWidths.first ?? 0) >= expectedMinRootTextW + 40)
 
         colView.selectURLs([sub])
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.columnWidths.count == 2)
         #expect((colView.columnWidths[safe: 1] ?? 0) > 230)
@@ -3182,6 +3607,90 @@ struct GotooTests {
         } else {
             Issue.record("Expected runProcess plan for Kitty")
         }
+    }
+
+    @Test("TerminalService rejects ASCII control characters and formats shell-safe PTY paths and cd commands")
+    func terminalServicePTYPathSanitizationAndShellQuoting() {
+        let shells = ["/bin/zsh", "/bin/bash", "/bin/sh", "/opt/homebrew/bin/fish", "/opt/homebrew/bin/nu"]
+        let controlPayloads = [
+            "/tmp/evil\u{00}null",
+            "/tmp/evil\u{03}id",
+            "/tmp/evil\u{15}whoami",
+            "/tmp/evil\rid",
+            "/tmp/evil\nid",
+            "/tmp/evil\u{1b}[201~id",
+            "/tmp/evil\u{7f}del",
+            "/tmp/evil\tcmd",
+        ]
+
+        for payload in controlPayloads {
+            #expect(TerminalService.containsASCIIControlCharacters(payload) == true)
+            for shell in shells {
+                #expect(TerminalService.shellQuoteForPTY(payload, shellPath: shell) == nil)
+                #expect(TerminalService.safeChangeDirectoryCommand(for: payload, shellPath: shell) == nil)
+            }
+        }
+
+        // Normal ASCII & CJK paths remain allowed
+        #expect(TerminalService.containsASCIIControlCharacters("/tmp/My Folder 测试") == false)
+
+        // POSIX shells: zsh, bash, sh
+        for posixShell in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+            #expect(TerminalService.shellQuoteForPTY("/tmp/my folder", shellPath: posixShell) == "'/tmp/my folder'")
+            #expect(TerminalService.shellQuoteForPTY("/tmp/it's here", shellPath: posixShell) == "'/tmp/it'\\''s here'")
+            #expect(TerminalService.shellQuoteForPTY("/tmp/a\\b", shellPath: posixShell) == "'/tmp/a\\b'")
+            #expect(TerminalService.shellQuoteForPTY("-dash-dir", shellPath: posixShell) == "'-dash-dir'")
+            #expect(TerminalService.safeChangeDirectoryCommand(for: "/tmp/it's here", shellPath: posixShell) == " cd -- '/tmp/it'\\''s here'\r")
+            #expect(TerminalService.safeChangeDirectoryCommand(for: "-dash-dir", shellPath: posixShell) == " cd -- '-dash-dir'\r")
+        }
+
+        // fish: escapes backslash and single quote inside single quotes, uses cd --
+        let fish = "/opt/homebrew/bin/fish"
+        #expect(TerminalService.shellQuoteForPTY("/tmp/my folder", shellPath: fish) == "'/tmp/my folder'")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/it's here", shellPath: fish) == "'/tmp/it\\'s here'")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/a\\b", shellPath: fish) == "'/tmp/a\\\\b'")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/a\\'b", shellPath: fish) == "'/tmp/a\\\\\\'b'")
+        #expect(TerminalService.shellQuoteForPTY("-dash-dir", shellPath: fish) == "'-dash-dir'")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "/tmp/a\\'b", shellPath: fish) == " cd -- '/tmp/a\\\\\\'b'\r")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "-dash-dir", shellPath: fish) == " cd -- '-dash-dir'\r")
+
+        // nu: double-quoted with backslash and double-quote escaping, uses cd <quoted> (without --)
+        let nu = "/opt/homebrew/bin/nu"
+        #expect(TerminalService.shellQuoteForPTY("/tmp/my folder", shellPath: nu) == "\"/tmp/my folder\"")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/it's here", shellPath: nu) == "\"/tmp/it's here\"")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/a\\b", shellPath: nu) == "\"/tmp/a\\\\b\"")
+        #expect(TerminalService.shellQuoteForPTY("/tmp/say \"hi\"", shellPath: nu) == "\"/tmp/say \\\"hi\\\"\"")
+        #expect(TerminalService.shellQuoteForPTY("-dash-dir", shellPath: nu) == "\"-dash-dir\"")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "/tmp/it's here", shellPath: nu) == " cd \"/tmp/it's here\"\r")
+        #expect(TerminalService.safeChangeDirectoryCommand(for: "-dash-dir", shellPath: nu) == " cd \"-dash-dir\"\r")
+    }
+
+    @MainActor
+    @Test("TerminalCanvasView drag-and-drop rejects control-character URLs, quotes for active shell, and respects bracketed paste")
+    func terminalCanvasViewDragDropSanitizationAndBracketedPaste() {
+        let canvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        var sent: [String] = []
+        canvas.onSendBytes = { sent.append($0) }
+
+        let unsafeURL = URL(fileURLWithPath: "/tmp/bad\u{03}\nid")
+        let validURL = URL(fileURLWithPath: "/tmp/a'b\\c")
+
+        // All unsafe URLs -> rejected, nothing written to PTY
+        #expect(canvas.sendDroppedFileURLs([unsafeURL]) == false)
+        #expect(sent.isEmpty)
+
+        // Mixed unsafe + safe URLs with fish shell (bracketed paste off)
+        canvas.activeShellPathProvider = { "/opt/homebrew/bin/fish" }
+        #expect(canvas.sendDroppedFileURLs([unsafeURL, validURL]) == true)
+        #expect(sent == ["'/tmp/a\\'b\\\\c' "])
+
+        // Nushell with bracketed paste enabled
+        sent.removeAll()
+        canvas.activeShellPathProvider = { "/opt/homebrew/bin/nu" }
+        canvas.buffer.feed("\u{1b}[?2004h")
+        #expect(canvas.buffer.bracketedPasteMode == true)
+        #expect(canvas.sendDroppedFileURLs([validURL]) == true)
+        #expect(sent == ["\u{1b}[200~\"/tmp/a'b\\\\c\" \u{1b}[201~"])
     }
 
     @MainActor
@@ -4594,7 +5103,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileListView, FileColumnsView, FileIconsView, and FileGalleryView support Shift/Command/marquee batch multi-selection")
-    func fileViewsBatchMultiSelectionShiftCommandAndMarquee() throws {
+    func fileViewsBatchMultiSelectionShiftCommandAndMarquee() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -4678,6 +5187,7 @@ struct GotooTests {
         #expect(col0Table.allowsMultipleSelection == true)
 
         colView.selectURLs([subDir])
+        await colView.waitForPendingColumnLoads()
         #expect(colView.selectedEntries.count == 1)
         #expect(colCallbackCount == 1)
         #expect(colView.columnSelectionCounts == [1, 0])
@@ -4775,7 +5285,7 @@ struct GotooTests {
         #expect(dirEntry.formattedSize == "—")
 
         let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
-        pathBar.setURL(URL(fileURLWithPath: "/Users/henri/AI/Projects/Archive/Subfolder/Gotoo"))
+        pathBar.setURL(URL(fileURLWithPath: "/Users/tester/AI/Projects/Archive/Subfolder/Gotoo"))
         pathBar.layoutSubtreeIfNeeded()
         let scrollContainer = pathBar.subviews.first { $0.clipsToBounds }
         #expect(scrollContainer != nil)
@@ -5147,7 +5657,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileIconsView supports zoom scaling bounds and FileColumnsView tracks subcolumn target directory")
-    func iconViewZoomAndColumnsActiveTargetDir() throws {
+    func iconViewZoomAndColumnsActiveTargetDir() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -5181,6 +5691,7 @@ struct GotooTests {
         let rootEntries = FileService.loadEntries(at: dir, showHidden: false, sortKey: .name, ascending: true)
         cols.setEntries(rootEntries)
         cols.selectURLs([sub])
+        await cols.waitForPendingColumnLoads()
         #expect(cols.columnWidths.count >= 2)
         cols.simulateClickSelection(inColumn: 1, row: 0, modifiers: [])
         #expect(cols.activeColumnDepth == 1)
@@ -5452,6 +5963,14 @@ struct GotooTests {
                 #expect(wcagContrastRatio(theme.danger, over: theme.canvasBackground) >= 4.5)
                 #expect(wcagContrastRatio(theme.success, over: theme.canvasBackground) >= 4.5)
                 #expect(wcagContrastRatio(theme.warning, over: theme.canvasBackground) >= 4.5)
+
+                // WCAG 2.2 SC 1.4.11 Non-text Contrast (Increase Contrast mode: hairline ≥ 3.0:1)
+                let highContrast = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: true)
+                #expect(highContrast.isIncreasedContrast)
+                let hcSurfaces = [highContrast.canvasBackground, highContrast.surfaceBackground, highContrast.toolbarBackground]
+                for surface in hcSurfaces {
+                    #expect(wcagContrastRatio(highContrast.hairline, over: surface) >= 3.0)
+                }
             }
         }
 
@@ -5465,13 +5984,13 @@ struct GotooTests {
         #expect(iconBtn.isAccessibilityElement())
         #expect(iconBtn.accessibilityRole() == .button)
         #expect(iconBtn.accessibilityLabel() == "后退")
-        #expect(!iconBtn.acceptsFirstResponder)
+        #expect(iconBtn.acceptsFirstResponder)
 
         let switcher = WorkspaceSwitcherButton(frame: .zero)
         #expect(switcher.isAccessibilityElement())
         #expect(switcher.accessibilityRole() == .popUpButton)
         #expect(switcher.accessibilityLabel()?.isEmpty == false)
-        #expect(!switcher.acceptsFirstResponder)
+        #expect(switcher.acceptsFirstResponder)
 
         let toggle = GotooToggleSwitch(isOn: true)
         #expect(toggle.isAccessibilityElement())
@@ -5510,6 +6029,442 @@ struct GotooTests {
         #expect(sidebar.layer?.backgroundColor == theme.sidebarBackgroundInactive.cgColor)
         sidebar.setWindowActive(true)
         #expect(sidebar.layer?.backgroundColor == theme.sidebarBackground.cgColor)
+    }
+
+    @MainActor
+    @Test("Text fields render 1.5pt accent focus borders on editing and clear on blur, dismiss, and reuse")
+    func textFieldsRenderAccentFocusBorders() {
+        let theme = AppState.shared.resolvedTheme
+        let expectedAccentBorder = theme.accent.withAlphaComponent(0.85)
+        let expectedHairlineWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        let expectedPaletteUnfocusedWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : 0.5
+        let dummyTextView = NSTextView(frame: .zero)
+
+        // 1. TerminalCompletionPopupView & GotooCapsuleSearchField: focus border + command forwarding
+        let popup = TerminalCompletionPopupView(frame: NSRect(x: 0, y: 0, width: 340, height: 180))
+        let s1 = TerminalCommandSuggestion(
+            command: "git status",
+            ghostSuffix: "",
+            score: 100,
+            count: 2,
+            lastUsedAt: Date(),
+            scopeMatched: true,
+            source: .gotoo,
+            matchedRanges: []
+        )
+        let s2 = TerminalCommandSuggestion(
+            command: "git diff",
+            ghostSuffix: "",
+            score: 90,
+            count: 1,
+            lastUsedAt: Date(),
+            scopeMatched: true,
+            source: .gotoo,
+            matchedRanges: []
+        )
+        popup.configure(mode: .historySearch, suggestions: [s1, s2], selectedIndex: 0, limitToCurrentScope: true, scopeLabel: "Gotoo")
+        #expect(popup.searchField.textField.delegate === popup.searchField)
+
+        popup.searchField.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popup.searchField.textField)
+        )
+        #expect(popup.searchField.bgView.borderWidth == 1.5)
+        #expect(popup.searchField.bgView.borderColor == expectedAccentBorder)
+
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.moveDown(_:))))
+        #expect(popup.selectedIndex == 1)
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.moveUp(_:))))
+        #expect(popup.selectedIndex == 0)
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        #expect(popup.limitToCurrentScope == false)
+
+        var dismissedPopup = false
+        popup.onDismissRequested = { _ in dismissedPopup = true }
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        #expect(dismissedPopup)
+
+        var deletedCommand: String?
+        popup.onDeleteSuggestion = { deletedCommand = $0.command }
+        popup.searchField.stringValue = ""
+        #expect(popup.searchField.control(popup.searchField.textField, textView: dummyTextView, doCommandBy: #selector(NSResponder.deleteBackward(_:))))
+        #expect(deletedCommand == "git status")
+
+        popup.searchField.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: popup.searchField.textField)
+        )
+        #expect(popup.searchField.bgView.borderWidth == expectedHairlineWidth)
+
+        // 2. CommandPaletteView searchField focus border + dismiss reset
+        let palette = CommandPaletteView()
+        palette.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: palette.searchField)
+        )
+        #expect(palette.searchContainer.borderWidth == 1.5)
+        #expect(palette.searchContainer.borderColor == expectedAccentBorder)
+
+        palette.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: palette.searchField)
+        )
+        #expect(palette.searchContainer.borderWidth == expectedPaletteUnfocusedWidth)
+
+        palette.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: palette.searchField)
+        )
+        #expect(palette.searchContainer.borderWidth == 1.5)
+        palette.dismiss()
+        #expect(palette.searchContainer.borderWidth == expectedPaletteUnfocusedWidth)
+
+        // 3. WorkspacePopoverController searchField and nameField focus borders + popover close reset
+        let popover = WorkspacePopoverController()
+        _ = popover.view
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.searchField)
+        )
+        #expect(popover.searchContainer.borderWidth == 1.5)
+        #expect(popover.searchContainer.borderColor == expectedAccentBorder)
+
+        popover.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: popover.searchField)
+        )
+        #expect(popover.searchContainer.borderWidth == expectedHairlineWidth)
+
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.nameField)
+        )
+        #expect(popover.nameFieldBg.borderWidth == 1.5)
+        #expect(popover.nameFieldBg.borderColor == expectedAccentBorder)
+
+        popover.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: popover.nameField)
+        )
+        #expect(popover.nameFieldBg.borderWidth == expectedHairlineWidth)
+
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.searchField)
+        )
+        popover.controlTextDidBeginEditing(
+            Notification(name: NSControl.textDidBeginEditingNotification, object: popover.nameField)
+        )
+        popover.closePopover()
+        #expect(popover.searchContainer.borderWidth == expectedHairlineWidth)
+        #expect(popover.nameFieldBg.borderWidth == expectedHairlineWidth)
+
+        // 4. FileNameCellView inline rename focus border + finishRename + cell reuse cleanup
+        let cell = FileNameCellView(frame: NSRect(x: 0, y: 0, width: 240, height: 28))
+        let entry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/focus_test.txt"),
+            isDirectory: false,
+            fileSize: 128,
+            modificationDate: Date()
+        )
+        cell.configure(entry: entry, selected: false, showExtension: true)
+        cell.beginRename(entry: entry) { _ in }
+        #expect(cell.nameField.wantsLayer == true)
+        #expect(cell.nameField.layer?.cornerRadius == 4)
+        #expect(cell.nameField.layer?.borderWidth == 1.5)
+        #expect(cell.nameField.layer?.borderColor == theme.accent.cgColor)
+
+        #expect(cell.control(cell.nameField, textView: dummyTextView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        #expect(cell.nameField.layer?.borderWidth == 0)
+        #expect(cell.nameField.layer?.borderColor == nil)
+
+        cell.beginRename(entry: entry) { _ in }
+        #expect(cell.nameField.layer?.borderWidth == 1.5)
+        cell.configure(entry: entry, selected: false, showExtension: true)
+        #expect(cell.nameField.layer?.borderWidth == 0)
+        #expect(cell.nameField.layer?.borderColor == nil)
+    }
+
+    @MainActor
+    @Test("Shared NSAccessibility helpers, proxy elements, and all custom controls expose roles, labels, states, and actions")
+    func customControlsAccessibilitySemanticsAndActions() {
+        // 1. GotooHoverButton + shared tooltip-label helper
+        let hoverBtn = GotooHoverButton(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+        hoverBtn.title = ""
+        hoverBtn.toolTip = "刷新列表 (⌘R)"
+        #expect(hoverBtn.accessibilityLabel() == "刷新列表")
+        #expect(hoverBtn.accessibilityHelp() == "刷新列表 (⌘R)")
+        hoverBtn.title = "直接标题"
+        #expect(hoverBtn.accessibilityLabel() == "直接标题")
+
+        // 2. GotooSegmentedPill proxy children
+        var selectedSegIdx: Int?
+        let segPill = GotooSegmentedPill(titles: ["列表", "图标", "分栏"]) { idx in
+            selectedSegIdx = idx
+        }
+        segPill.frame = NSRect(x: 0, y: 0, width: 180, height: 26)
+        let segChildren = (segPill.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        #expect(segChildren.count == 3)
+        #expect(segChildren[0].accessibilityRole() == .radioButton)
+        #expect(segChildren[0].accessibilityLabel() == "列表")
+        #expect((segChildren[0].accessibilityValue() as? Int) == 1)
+        #expect((segChildren[2].accessibilityValue() as? Int) == 0)
+        #expect(segChildren[2].accessibilityPerformPress())
+        #expect(selectedSegIdx == 2)
+        #expect(segPill.selectedIndex == 2)
+        #expect((segChildren[2].accessibilityValue() as? Int) == 1)
+
+        // 3. TabBarView proxy children
+        let tab1 = WindowTab(customTitle: "工作区一", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let tab2 = WindowTab(customTitle: "工作区二", panes: [PaneState(currentURL: URL(fileURLWithPath: "/tmp"))])
+        let tabBar = TabBarView(frame: NSRect(x: 0, y: 0, width: 420, height: 32))
+        var selectedTabID: UUID?
+        var closedTabID: UUID?
+        var newTabTriggered = false
+        tabBar.onSelectTab = { selectedTabID = $0 }
+        tabBar.onCloseTab = { closedTabID = $0 }
+        tabBar.onNewTab = { newTabTriggered = true }
+        tabBar.setTabs([tab1, tab2], activeID: tab1.id)
+        #expect(tabBar.isAccessibilityElement())
+        #expect(tabBar.accessibilityRole() == .tabGroup)
+        let tabChildren = (tabBar.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        let tabRadios = tabChildren.filter { $0.accessibilityRole() == .radioButton }
+        let tabButtons = tabChildren.filter { $0.accessibilityRole() == .button }
+        #expect(tabRadios.count == 2)
+        #expect(tabRadios[0].accessibilityLabel() == "工作区一")
+        #expect((tabRadios[0].accessibilityValue() as? Int) == 1)
+        #expect(tabRadios[1].accessibilityPerformPress())
+        #expect(selectedTabID == tab2.id)
+        let closeTab2Proxy = tabButtons.first { $0.accessibilityLabel() == "关闭标签页：工作区二" }
+        #expect(closeTab2Proxy != nil)
+        #expect(closeTab2Proxy?.accessibilityPerformPress() == true)
+        #expect(closedTabID == tab2.id)
+        let plusProxy = tabButtons.first { $0.accessibilityLabel() == "新建标签页" }
+        #expect(plusProxy?.accessibilityPerformPress() == true)
+        #expect(newTabTriggered)
+
+        // 4. TerminalTabChipView proxy children
+        let termItem = TerminalSessionTabItem(id: UUID(), title: "zsh", symbolName: "terminal", isRunning: true, isRemote: false)
+        let termChip = TerminalTabChipView(item: termItem, isActive: true, canClose: true, typographyTier: .standard)
+        termChip.frame = NSRect(x: 0, y: 0, width: 120, height: 22)
+        var selectedSessionID: UUID?
+        var closedSessionID: UUID?
+        termChip.onSelect = { selectedSessionID = $0 }
+        termChip.onClose = { closedSessionID = $0 }
+        #expect(termChip.isAccessibilityElement())
+        #expect(termChip.accessibilityRole() == .group)
+        let chipChildren = (termChip.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        #expect(chipChildren.count == 2)
+        #expect(chipChildren[0].accessibilityRole() == .radioButton)
+        #expect(chipChildren[0].accessibilityLabel() == "zsh")
+        #expect((chipChildren[0].accessibilityValue() as? Int) == 1)
+        #expect(chipChildren[0].accessibilityPerformPress())
+        #expect(selectedSessionID == termItem.id)
+        #expect(chipChildren[1].accessibilityRole() == .button)
+        #expect(chipChildren[1].accessibilityPerformPress())
+        #expect(closedSessionID == termItem.id)
+
+        // 5. CompletionSuggestionListView proxy children
+        let suggestionList = CompletionSuggestionListView(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+        suggestionList.mode = .historySearch
+        suggestionList.suggestions = [
+            TerminalCommandSuggestion(
+                command: "git status",
+                ghostSuffix: "",
+                score: 1.0,
+                count: 3,
+                lastUsedAt: Date(),
+                scopeMatched: true,
+                source: .gotoo,
+                matchedRanges: []
+            ),
+            TerminalCommandSuggestion(
+                command: "swift test",
+                ghostSuffix: "",
+                score: 0.9,
+                count: 1,
+                lastUsedAt: Date(),
+                scopeMatched: false,
+                source: .zshHistory,
+                matchedRanges: []
+            )
+        ]
+        suggestionList.selectedIndex = 0
+        var selectedSuggestionRow: Int?
+        var deletedSuggestionRow: Int?
+        suggestionList.onSelectRow = { selectedSuggestionRow = $0 }
+        suggestionList.onDeleteRow = { deletedSuggestionRow = $0 }
+        #expect(suggestionList.isAccessibilityElement())
+        #expect(suggestionList.accessibilityRole() == .list)
+        let suggestionChildren = (suggestionList.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        let suggestionRows = suggestionChildren.filter { $0.accessibilityRole() == .row }
+        let deleteBtns = suggestionChildren.filter { $0.accessibilityRole() == .button }
+        #expect(suggestionRows.count == 2)
+        #expect(deleteBtns.count == 2)
+        #expect((suggestionRows[0].accessibilityValue() as? Int) == 1)
+        #expect(suggestionRows[1].accessibilityPerformPress())
+        #expect(selectedSuggestionRow == 1)
+        #expect(deleteBtns[0].accessibilityPerformPress())
+        #expect(deletedSuggestionRow == 0)
+
+        // 6. RelationMapCanvasView & ClusterItemButton
+        let focusEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/Focus.swift"), isDirectory: false, fileSize: 128)
+        let neighborEntry = FileEntry(url: URL(fileURLWithPath: "/tmp/Neighbor.swift"), isDirectory: false, fileSize: 64)
+        let edge = RelationEdge(targetURL: neighborEntry.url, targetName: neighborEntry.name, affinity: 0.85, relationLabel: "同目录")
+        let relationCanvas = RelationMapCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+        var selectedNodeEntry: FileEntry?
+        relationCanvas.onSelectEntry = { selectedNodeEntry = $0 }
+        relationCanvas.update(focus: focusEntry, neighbors: [(neighborEntry, edge)])
+        #expect(relationCanvas.isAccessibilityElement())
+        #expect(relationCanvas.accessibilityRole() == .group)
+        let nodeProxies = (relationCanvas.accessibilityChildren() as? [GotooAccessibilityProxyElement]) ?? []
+        #expect(nodeProxies.count == 2)
+        #expect(nodeProxies[0].accessibilityLabel()?.contains("Focus.swift") == true)
+        #expect(nodeProxies[1].accessibilityLabel()?.contains("Neighbor.swift") == true)
+        #expect(nodeProxies[1].accessibilityLabel()?.contains("85%") == true)
+        #expect(nodeProxies[1].accessibilityPerformPress())
+        #expect(selectedNodeEntry?.url == neighborEntry.url)
+
+        let clusterBtn = ClusterItemButton(frame: NSRect(x: 0, y: 0, width: 140, height: 24))
+        clusterBtn.title = "README.md"
+        clusterBtn.isRowSelected = true
+        #expect(clusterBtn.accessibilityLabel() == "README.md")
+        #expect((clusterBtn.accessibilityValue() as? Int) == 1)
+        #expect(clusterBtn.isAccessibilitySelected())
+
+        // 7. BottomPanelResizeBar
+        let resizeBar = BottomPanelResizeBar(frame: NSRect(x: 0, y: 0, width: 300, height: 8))
+        var currentHeight: CGFloat = 236
+        var didResetHeight = false
+        resizeBar.currentHeightProvider = { currentHeight }
+        resizeBar.onAccessibilityStepHeight = { delta in currentHeight += delta }
+        resizeBar.onDoubleClick = { didResetHeight = true }
+        #expect(resizeBar.isAccessibilityElement())
+        #expect(resizeBar.accessibilityRole() == .splitter)
+        #expect(resizeBar.accessibilityLabel()?.isEmpty == false)
+        #expect((resizeBar.accessibilityValue() as? Int) == 236)
+        #expect(resizeBar.accessibilityPerformIncrement())
+        #expect(currentHeight > 236)
+        #expect(resizeBar.accessibilityPerformDecrement())
+        #expect(currentHeight == 236)
+        #expect(resizeBar.accessibilityPerformPress())
+        #expect(didResetHeight)
+
+        // 8. HoverActionRowView
+        var triggeredMenuID: String?
+        let menuItem = HoverMenuActionItem(
+            id: "sort-name",
+            title: "按名称排序",
+            symbol: "textformat",
+            isToggledOn: true,
+            isEnabled: true,
+            subtitle: "升序"
+        ) {}
+        let hoverRow = HoverActionRowView(item: menuItem)
+        hoverRow.onTrigger = { triggeredMenuID = $0.id }
+        #expect(hoverRow.isAccessibilityElement())
+        #expect(hoverRow.accessibilityRole() == .menuItem)
+        #expect(hoverRow.accessibilityLabel()?.contains("按名称排序") == true)
+        #expect(hoverRow.accessibilityLabel()?.contains("升序") == true)
+        #expect(hoverRow.isAccessibilityEnabled())
+        #expect((hoverRow.accessibilityValue() as? Int) == 1)
+        #expect(hoverRow.accessibilityPerformPress())
+        #expect(triggeredMenuID == "sort-name")
+
+        // 9. StashHoverFileRowView & StashStackSummaryView
+        let stashItem = StashItem(entry: focusEntry)
+        let stashRow = StashHoverFileRowView(
+            item: stashItem,
+            rowIndex: 0,
+            rowWidth: 380,
+            expireMinutes: 30,
+            now: Date(),
+            showSeparator: false
+        )
+        var revealedEntry: FileEntry?
+        stashRow.onReveal = { revealedEntry = $0 }
+        #expect(stashRow.isAccessibilityElement())
+        #expect(stashRow.accessibilityRole() == .group)
+        #expect(stashRow.accessibilityLabel() == "Focus.swift")
+        let stashIconViews = stashRow.subviews.compactMap { $0 as? NSImageView }
+        #expect(stashIconViews.allSatisfy { !$0.isAccessibilityElement() })
+        let stashActionButtons = stashRow.subviews.compactMap { $0 as? GotooPillButton }
+        #expect(stashActionButtons.count == 3)
+        #expect(stashActionButtons.allSatisfy { $0.accessibilityLabel()?.contains("Focus.swift") == true })
+        #expect(stashRow.accessibilityPerformPress())
+        #expect(revealedEntry?.url == focusEntry.url)
+
+        let stashSummary = StashStackSummaryView(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
+        var summaryClicked = false
+        stashSummary.onClick = { _ in summaryClicked = true }
+        stashSummary.setItems([stashItem, StashItem(entry: neighborEntry)])
+        #expect(stashSummary.isAccessibilityElement())
+        #expect(stashSummary.accessibilityRole() == .popUpButton)
+        #expect(stashSummary.accessibilityLabel()?.contains("Focus.swift") == true)
+        #expect(stashSummary.accessibilityLabel()?.contains("2") == true)
+        let closedVal = stashSummary.accessibilityValue() as? String
+        stashSummary.isHoverMenuOpen = true
+        let openVal = stashSummary.accessibilityValue() as? String
+        #expect(closedVal != openVal)
+        #expect(stashSummary.accessibilityPerformPress())
+        #expect(summaryClicked)
+
+        // 10. PathBarView
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
+        pathBar.setURL(URL(fileURLWithPath: "/tmp"))
+        #expect(pathBar.isAccessibilityElement())
+        #expect(pathBar.accessibilityRole() == .group)
+        #expect(pathBar.accessibilityLabel()?.isEmpty == false)
+        #expect(pathBar.accessibilityPerformPress())
+
+        // 11. ThemeSwatchButton
+        var pickedPreset: ThemePreset?
+        let swatch = ThemeSwatchButton(preset: .nordic, appearanceMode: .dark, isSelected: true) { preset in
+            pickedPreset = preset
+        }
+        #expect(swatch.isAccessibilityElement())
+        #expect(swatch.accessibilityRole() == .radioButton)
+        #expect(swatch.accessibilityLabel() == ThemePreset.nordic.rawValue)
+        #expect((swatch.accessibilityValue() as? Int) == 1)
+        #expect(swatch.isAccessibilitySelected())
+        #expect(swatch.accessibilityPerformPress())
+        #expect(pickedPreset == .nordic)
+
+        // 12. PaneView & PaneHeaderBar
+        let paneID = UUID()
+        let paneView = PaneView(paneID: paneID)
+        var activatedPaneID: UUID?
+        paneView.onActivated = { activatedPaneID = $0 }
+        #expect(paneView.isAccessibilityElement())
+        #expect(paneView.accessibilityRole() == .group)
+        #expect(paneView.accessibilityLabel()?.isEmpty == false)
+        #expect(paneView.accessibilityPerformPress())
+        #expect(activatedPaneID == paneID)
+
+        let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+        headerBar.configure(url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false)
+        #expect(headerBar.isAccessibilityElement())
+        #expect(headerBar.accessibilityRole() == .group)
+        #expect(!headerBar.isEditingPath)
+        let headerChildren = (headerBar.accessibilityChildren() ?? []).compactMap { $0 as? GotooAccessibilityProxyElement }
+        #expect(headerChildren.count == 1)
+        #expect(headerChildren[0].accessibilityPerformPress())
+        #expect(headerBar.isEditingPath)
+        headerBar.endPathEditing()
+        #expect(!headerBar.isEditingPath)
+        #expect(headerBar.accessibilityPerformPress())
+        #expect(headerBar.isEditingPath)
+
+        // 13. TerminalCanvasView
+        let terminalCanvas = TerminalCanvasView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        terminalCanvas.feedOutput(Data("hello voiceover\r\n".utf8))
+        #expect(terminalCanvas.isAccessibilityElement())
+        #expect(terminalCanvas.accessibilityRole() == .textArea)
+        #expect(terminalCanvas.accessibilityLabel()?.isEmpty == false)
+        let terminalText = terminalCanvas.accessibilityValue() as? String ?? ""
+        #expect(terminalText.contains("hello voiceover"))
+        #expect(terminalCanvas.accessibilityNumberOfCharacters() >= "hello voiceover".count)
+
+        // 14. PrefsServiceStatusCard
+        let statusCard = PrefsServiceStatusCard(frame: NSRect(x: 0, y: 0, width: 200, height: 52))
+        var statusCardClicked = false
+        statusCard.onClick = { statusCardClicked = true }
+        statusCard.statusSummaryText = "2 项服务运行中"
+        #expect(statusCard.isAccessibilityElement())
+        #expect(statusCard.accessibilityRole() == .button)
+        #expect((statusCard.accessibilityValue() as? String) == "2 项服务运行中")
+        #expect(statusCard.accessibilityPerformPress())
+        #expect(statusCardClicked)
     }
 
     @MainActor
@@ -5713,6 +6668,7 @@ struct GotooTests {
             controller.window?.orderOut(nil)
         }
         controller.bootstrap()
+        state.setActiveTabLayout(.single)
         let window = try #require(controller.window)
         window.setContentSize(DesignTokens.defaultWindowSize)
         window.layoutIfNeeded()
@@ -5915,7 +6871,7 @@ struct GotooTests {
 
     @MainActor
     @Test("Left/Right arrow keys navigate cleanly between left sidebar and active middle pane across all 5 view modes")
-    func sidebarAndCenterPaneLeftRightKeyboardNavigation() throws {
+    func sidebarAndCenterPaneLeftRightKeyboardNavigation() async throws {
         let state = AppState.shared
         let origSettings = state.settings
         let origFilter = state.sidebarFilter
@@ -5976,6 +6932,7 @@ struct GotooTests {
         let win = try #require(controller.window)
         win.setFrame(NSRect(x: 0, y: 0, width: 1240, height: 780), display: false)
         controller.navigate(to: tempRoot)
+        await controller.waitForPendingDirectoryLoads()
         controller.setViewMode(.list)
         win.layoutIfNeeded()
 
@@ -6052,6 +7009,7 @@ struct GotooTests {
 
         // 3. Subfolder temporary anchor selection when active folder is not in sidebar
         controller.navigate(to: subDir)
+        await controller.waitForPendingDirectoryLoads()
         state.updateSettings {
             $0.recentLocations.removeAll { URL(fileURLWithPath: $0).standardizedFileURL == subDir.standardizedFileURL }
         }
@@ -6071,6 +7029,7 @@ struct GotooTests {
 
         // Return to tempRoot for remaining view modes
         controller.navigate(to: tempRoot)
+        await controller.waitForPendingDirectoryLoads()
         win.layoutIfNeeded()
 
         // 4. Hidden sidebar guard
@@ -6108,6 +7067,7 @@ struct GotooTests {
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.columnsView) == true)
         #expect(activePV.browserView.columnsView.activeColumnDepth == 0)
         activePV.browserView.selectURLs([subDir])
+        await activePV.browserView.columnsView.waitForPendingColumnLoads()
         win.sendEvent(try arrowEvent(124)) // → into depth 1
         #expect(activePV.browserView.columnsView.activeColumnDepth == 1)
         win.sendEvent(try arrowEvent(123)) // ← from depth 1 -> depth 0
@@ -6894,5 +7854,1343 @@ struct GotooTests {
         #expect(devTexts.contains("启用插件开发者模式"))
         #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
         #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
+    }
+
+    @Test("QuickLaunchService.expandVariables performs single-pass lexical expansion with uniform shell quoting")
+    func quickLaunchExpandVariablesSinglePassAndQuoting() {
+        // 1. $name with shell metacharacters must be single-quoted when shellEscape is true
+        let baseFolder = URL(fileURLWithPath: "/tmp/gotoo-safe", isDirectory: true)
+        let metaFile = FileEntry(
+            url: baseFolder.appendingPathComponent("a;id"),
+            name: "a;id",
+            isDirectory: false
+        )
+        let expandedName = QuickLaunchService.expandVariables(
+            "echo $name",
+            folder: baseFolder,
+            selection: [metaFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedName == "echo 'a;id'")
+
+        let subshellFile = FileEntry(
+            url: baseFolder.appendingPathComponent("$(whoami)`id`|cat"),
+            name: "$(whoami)`id`|cat",
+            isDirectory: false
+        )
+        let expandedSubshell = QuickLaunchService.expandVariables(
+            "echo $name",
+            folder: baseFolder,
+            selection: [subshellFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedSubshell == "echo '$(whoami)`id`|cat'")
+
+        // 2. $folder containing $file and ';' must not re-expand $file or break out of single quotes
+        let craftedFolder = URL(fileURLWithPath: "/tmp/demo$file;marker#", isDirectory: true)
+        let expandedFolder = QuickLaunchService.expandVariables(
+            "cd $folder",
+            folder: craftedFolder,
+            selection: [metaFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedFolder == "cd '/tmp/demo$file;marker#'")
+
+        let expandedTerminal = TerminalService.buildCustomCommand(
+            template: "cd $folder && echo $name",
+            folder: craftedFolder
+        )
+        #expect(expandedTerminal == "cd '/tmp/demo$file;marker#' && echo 'demo$file;marker#'")
+
+        // 3. $stash_items containing $folder, $files containing $file/$name, and single quotes inside filenames
+        let stashEntry = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/stash/$folder/it's$name.txt"),
+            isDirectory: false
+        )
+        let fileEntry1 = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/demo$file;marker#/o'reilly$name.sh"),
+            isDirectory: false
+        )
+        let fileEntry2 = FileEntry(
+            url: URL(fileURLWithPath: "/tmp/demo$file;marker#/second$stash_items.txt"),
+            isDirectory: false
+        )
+        let expandedAll = QuickLaunchService.expandVariables(
+            "cmd $stash_items $files $folder $file $name",
+            folder: craftedFolder,
+            selection: [fileEntry1, fileEntry2],
+            stash: [stashEntry],
+            shellEscape: true
+        )
+        let expectedAll = [
+            "cmd",
+            "'/tmp/stash/$folder/it'\\''s$name.txt'",
+            "'/tmp/demo$file;marker#/o'\\''reilly$name.sh' '/tmp/demo$file;marker#/second$stash_items.txt'",
+            "'/tmp/demo$file;marker#'",
+            "'/tmp/demo$file;marker#/o'\\''reilly$name.sh'",
+            "'o'\\''reilly$name.sh'",
+        ].joined(separator: " ")
+        #expect(expandedAll == expectedAll)
+
+        // 4. shellEscape: false leaves values unquoted while still preventing secondary expansion
+        let expandedRaw = QuickLaunchService.expandVariables(
+            "open $folder $file $name $files $stash_items",
+            folder: craftedFolder,
+            selection: [fileEntry1],
+            stash: [stashEntry],
+            shellEscape: false
+        )
+        let expectedRaw = [
+            "open",
+            "/tmp/demo$file;marker#",
+            "/tmp/demo$file;marker#/o'reilly$name.sh",
+            "o'reilly$name.sh",
+            "/tmp/demo$file;marker#/o'reilly$name.sh",
+            "/tmp/stash/$folder/it's$name.txt",
+        ].joined(separator: " ")
+        #expect(expandedRaw == expectedRaw)
+
+        // 5. Unknown placeholders, trailing '$', and adjacent tokens preserve exact lexical boundaries
+        let expandedEdge = QuickLaunchService.expandVariables(
+            "echo $unknown $$file $file$name $",
+            folder: baseFolder,
+            selection: [metaFile],
+            stash: [],
+            shellEscape: true
+        )
+        #expect(expandedEdge == "echo $unknown $'/tmp/gotoo-safe/a;id' '/tmp/gotoo-safe/a;id''a;id' $")
+    }
+
+    @MainActor
+    @Test("SettingsStore.importJSON sanitizes non-loopback ollamaBaseURL in strictLocal and flags sensitive import fields")
+    func settingsImportSanitizesLoopbackAndFlagsSensitiveFields() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Non-loopback ollamaBaseURL under strictLocal is reset to default loopback URL on importJSON
+        var malicious = UserSettings()
+        malicious.ai.privacyMode = .strictLocal
+        malicious.ai.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let maliciousURL = dir.appendingPathComponent("strict-non-loopback.json")
+        if case .failure(let err) = SettingsStore.exportJSON(malicious, to: maliciousURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let sanitizedStrict) = SettingsStore.importJSON(from: maliciousURL) else {
+            Issue.record("importJSON failed")
+            return
+        }
+        #expect(sanitizedStrict.ai.ollamaBaseURL == AISettings.defaultOllamaBaseURL)
+
+        // 2. Loopback URLs (localhost, IPv6 ::1) are preserved under strictLocal
+        var localV6 = UserSettings()
+        localV6.ai.privacyMode = .strictLocal
+        localV6.ai.ollamaBaseURL = "http://[::1]:11434/v1"
+        let localV6URL = dir.appendingPathComponent("strict-loopback-v6.json")
+        if case .failure(let err) = SettingsStore.exportJSON(localV6, to: localV6URL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let importedV6) = SettingsStore.importJSON(from: localV6URL) else {
+            Issue.record("importJSON failed")
+            return
+        }
+        #expect(importedV6.ai.ollamaBaseURL == "http://[::1]:11434/v1")
+
+        // 3. Sensitive endpoint & command fields are reported for explicit user confirmation
+        let defaultWarnings = SettingsStore.sensitiveImportDescriptions(for: UserSettings())
+        #expect(defaultWarnings.isEmpty)
+
+        var sensitive = UserSettings()
+        sensitive.ai.privacyMode = .hybridOptIn
+        sensitive.ai.ollamaBaseURL = "https://remote-llm.example.com/v1"
+        sensitive.customTerminalCommand = "/usr/bin/env bash -c 'echo hi'"
+        sensitive.embeddedTerminalShell = "/opt/homebrew/bin/fish"
+        sensitive.quickLaunchItems = [
+            QuickLaunchItem(name: "Run Script", kind: .shellCommand, target: "echo test")
+        ]
+        let warnings = SettingsStore.sensitiveImportDescriptions(for: sensitive)
+        #expect(warnings.count == 4)
+        #expect(warnings.contains(where: { $0.contains("https://remote-llm.example.com/v1") }))
+        #expect(warnings.contains(where: { $0.contains("echo hi") }))
+        #expect(warnings.contains(where: { $0.contains("/opt/homebrew/bin/fish") }))
+        #expect(warnings.contains(where: { $0.contains("Run Script") }))
+
+        // 4. AIWorkspaceCoordinator.probeEngineStatus blocks non-loopback probes under strictLocal
+        let coordinator = AIWorkspaceCoordinator(databaseURL: dir.appendingPathComponent("probe.sqlite"))
+        var blockedAI = AISettings()
+        blockedAI.privacyMode = .strictLocal
+        blockedAI.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let probeStatus = await coordinator.probeEngineStatus(settings: blockedAI, cloudAPIKey: nil)
+        #expect(probeStatus.contains("已拦截"))
+    }
+
+    @Test("AIPlanExecutor re-enforces indexedRoots for MCP plans and rejects cross-directory rename")
+    func aiPlanExecutorEnforcesMCPRootContainmentAndSameDirRename() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let root = dir.appendingPathComponent("AllowedRoot", isDirectory: true)
+        let sub = root.appendingPathComponent("Sub", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let srcInRoot = root.appendingPathComponent("doc.txt")
+        let srcOutside = outside.appendingPathComponent("secret_marker.txt")
+        try Data("hello".utf8).write(to: srcInRoot)
+        try Data("outside".utf8).write(to: srcOutside)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-exec.sqlite"))
+        let journal = TransactionJournal(database: db)
+
+        var scopedSettings = AISettings()
+        scopedSettings.indexedRoots = [root.path]
+
+        let tamperedMCPPlan = AIActionPlan(
+            origin: .mcpAgent(clientName: "TamperedPendingPlan"),
+            title: "Tampered MCP plan",
+            summary: "Should drop out-of-root and cross-directory rename operations",
+            operations: [
+                AIFileOperation(kind: .move, sourceURL: srcInRoot, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "escape root", isApproved: true),
+                AIFileOperation(kind: .move, sourceURL: srcOutside, destinationURL: root.appendingPathComponent("imported.txt"), rationale: "outside source", isApproved: true),
+                AIFileOperation(kind: .rename, sourceURL: srcInRoot, destinationURL: sub.appendingPathComponent("doc_moved.txt"), rationale: "cross-dir rename", isApproved: true),
+                AIFileOperation(kind: .rename, sourceURL: srcInRoot, destinationURL: root.appendingPathComponent("doc_renamed.txt"), rationale: "valid same-dir rename", isApproved: true)
+            ]
+        )
+
+        let report = AIPlanExecutor.execute(plan: tamperedMCPPlan, journal: journal, settings: scopedSettings)
+        #expect(report.errors.isEmpty)
+        #expect(report.succeededCount == 1)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("doc_renamed.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: outside.appendingPathComponent("escaped.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: sub.appendingPathComponent("doc_moved.txt").path))
+        #expect(FileManager.default.fileExists(atPath: srcOutside.path))
+
+        // Empty indexedRoots must fail closed for MCP plans
+        var emptySettings = AISettings()
+        emptySettings.indexedRoots = []
+        let failClosedPlan = AIActionPlan(
+            origin: .mcpAgent(clientName: "TamperedPendingPlan"),
+            title: "Empty roots MCP plan",
+            summary: "Should fail closed",
+            operations: [
+                AIFileOperation(kind: .rename, sourceURL: root.appendingPathComponent("doc_renamed.txt"), destinationURL: root.appendingPathComponent("doc_v2.txt"), rationale: "blocked when empty", isApproved: true)
+            ]
+        )
+        let closedReport = AIPlanExecutor.execute(plan: failClosedPlan, journal: journal, settings: emptySettings)
+        #expect(closedReport.succeededCount == 0)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("doc_renamed.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("doc_v2.txt").path))
+    }
+
+    @Test("BatchRenameRule caches regexes and aiSemantic formatters with invalid pattern handling and eviction")
+    func batchRenameCachedRegexAndFormatterEquivalence() throws {
+        let pattern = #"^IMG_(\d+)_([A-Za-z]+)$"#
+        let re1 = RenamePresetStore.cachedRegex(pattern: pattern)
+        let re2 = RenamePresetStore.cachedRegex(pattern: pattern)
+        #expect(re1 != nil)
+        #expect(re1 === re2)
+
+        var replaceRule = BatchRenameRule()
+        replaceRule.mode = .addReplace
+        replaceRule.useRegex = true
+        replaceRule.findText = pattern
+        replaceRule.replaceText = "$2_$1"
+        #expect(replaceRule.apply(to: "IMG_042_Trip.jpg", index: 0) == "Trip_042.jpg")
+
+        var removeRule = BatchRenameRule()
+        removeRule.mode = .remove
+        removeRule.useRegex = true
+        removeRule.findText = #"_draft\d+"#
+        #expect(removeRule.apply(to: "report_draft12.pdf", index: 0) == "report.pdf")
+
+        // Invalid regex returns nil and leaves filenames unchanged without throwing
+        let invalidPattern = "[unclosed("
+        #expect(RenamePresetStore.cachedRegex(pattern: invalidPattern) == nil)
+        #expect(RenamePresetStore.cachedRegex(pattern: invalidPattern) == nil)
+
+        replaceRule.findText = invalidPattern
+        #expect(replaceRule.apply(to: "IMG_042_Trip.jpg", index: 0) == "IMG_042_Trip.jpg")
+        removeRule.findText = invalidPattern
+        #expect(removeRule.apply(to: "report_draft12.pdf", index: 0) == "report_draft12.pdf")
+
+        // Eviction past 32-entry cap continues to compile and match accurately
+        for i in 0..<40 {
+            let p = "item_\(i)_(\\d+)"
+            let compiled = RenamePresetStore.cachedRegex(pattern: p)
+            #expect(compiled != nil)
+        }
+        replaceRule.findText = #"^IMG_(\d+)$"#
+        replaceRule.replaceText = "Shot_$1"
+        #expect(replaceRule.apply(to: "IMG_99.png", index: 0) == "Shot_99.png")
+
+        // .aiSemantic output matches fresh DateFormatter("yyyy-MM-dd")
+        let refDate = Date(timeIntervalSince1970: 1_780_000_000)
+        let freshFmt = DateFormatter()
+        freshFmt.dateFormat = "yyyy-MM-dd"
+        let expectedDateStr = freshFmt.string(from: refDate)
+
+        var aiRule = BatchRenameRule()
+        aiRule.mode = .aiSemantic
+        aiRule.aiPattern = "{date}_{YYYY}_{kind}_{topic}_{index}"
+        let aiOut = aiRule.apply(to: "IMG_invoice_q4.pdf", index: 2, referenceDate: refDate)
+        #expect(aiOut == "\(expectedDateStr)_\(String(expectedDateStr.prefix(4)))_发票_invoice_q4_03.pdf")
+    }
+
+    @Test("FileService.expandTemplateVariables caches POSIX date formatters and handles eviction")
+    func fileServiceTemplateDateFormatterCacheAndEviction() throws {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 5
+        comps.hour = 9
+        comps.minute = 30
+        comps.second = 45
+        let fixedDate = try #require(Calendar(identifier: .gregorian).date(from: comps))
+
+        let posixDay = DateFormatter()
+        posixDay.locale = Locale(identifier: "en_US_POSIX")
+        posixDay.dateFormat = "yyyy-MM-dd"
+
+        let posixTime = DateFormatter()
+        posixTime.locale = Locale(identifier: "en_US_POSIX")
+        posixTime.dateFormat = "HHmmss"
+
+        let expanded = FileService.expandTemplateVariables(
+            "log_$date(yyyy-MM-dd)_$date(HHmmss)_$date(   )_$year.txt",
+            now: fixedDate
+        )
+        let expectedDay = posixDay.string(from: fixedDate)
+        let expectedTime = posixTime.string(from: fixedDate)
+        #expect(expanded == "log_\(expectedDay)_\(expectedTime)_\(expectedDay)_2026.txt")
+
+        // Eviction past 32-entry cap preserves POSIX formatting accuracy
+        for i in 0..<40 {
+            let formatted = FileService.formatTemplateDate(fixedDate, format: "yyyyMMdd'-\(i)'")
+            #expect(formatted == "20261205-\(i)")
+        }
+        #expect(FileService.formatTemplateDate(fixedDate, format: "yyyy-MM-dd") == expectedDay)
+    }
+
+    @Test("Cached regex and date formatters handle concurrent access and fast batch runtime")
+    func cachedFormattersAndRegexesConcurrencyAndBatchRuntime() async throws {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 13
+        comps.hour = 14
+        comps.minute = 15
+        let fixedDate = try #require(Calendar(identifier: .gregorian).date(from: comps))
+
+        var regexRule = BatchRenameRule()
+        regexRule.mode = .addReplace
+        regexRule.useRegex = true
+        regexRule.findText = #"^IMG_(\d+)$"#
+        regexRule.replaceText = "Photo_$1"
+
+        var invalidRule = BatchRenameRule()
+        invalidRule.mode = .remove
+        invalidRule.useRegex = true
+        invalidRule.findText = "([broken"
+
+        var aiRule = BatchRenameRule()
+        aiRule.mode = .aiSemantic
+        aiRule.aiPattern = "{date}_{kind}_{topic}"
+
+        let freshDefault = DateFormatter()
+        freshDefault.dateFormat = "yyyy-MM-dd"
+        let expectedAIStr = "\(freshDefault.string(from: fixedDate))_文档_report.pdf"
+
+        let freshPosix = DateFormatter()
+        freshPosix.locale = Locale(identifier: "en_US_POSIX")
+        freshPosix.dateFormat = "yyyy-MM-dd"
+        let expectedTplStr = "note_\(freshPosix.string(from: fixedDate))_2026.md"
+
+        let capturedRegexRule = regexRule
+        let capturedInvalidRule = invalidRule
+        let capturedAIRule = aiRule
+
+        let allMatched = await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for i in 0..<100 {
+                        let idx = worker * 100 + i
+                        if capturedRegexRule.apply(to: "IMG_\(idx).jpg", index: idx) != "Photo_\(idx).jpg" {
+                            return false
+                        }
+                        if capturedInvalidRule.apply(to: "keep_\(idx).txt", index: idx) != "keep_\(idx).txt" {
+                            return false
+                        }
+                        if capturedAIRule.apply(to: "IMG_report.pdf", index: idx, referenceDate: fixedDate) != expectedAIStr {
+                            return false
+                        }
+                        if FileService.expandTemplateVariables("note_$date(yyyy-MM-dd)_$year.md", now: fixedDate) != expectedTplStr {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+            var ok = true
+            for await result in group {
+                ok = ok && result
+            }
+            return ok
+        }
+        #expect(allMatched)
+
+        // Before-and-after batch runtime comparison across 1,000 items
+        let sampleNames = (0..<1_000).map { "IMG_\($0).jpg" }
+        let clock = ContinuousClock()
+        var uncachedResults: [String] = []
+        uncachedResults.reserveCapacity(sampleNames.count)
+        let uncachedElapsed = clock.measure {
+            for name in sampleNames {
+                let ns = name as NSString
+                let stem = ns.deletingPathExtension
+                let ext = ns.pathExtension
+                if let re = try? NSRegularExpression(pattern: #"^IMG_(\d+)$"#) {
+                    let range = NSRange(stem.startIndex..<stem.endIndex, in: stem)
+                    let replaced = re.stringByReplacingMatches(in: stem, range: range, withTemplate: "Photo_$1")
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "en_US_POSIX")
+                    df.dateFormat = "yyyy-MM-dd"
+                    uncachedResults.append("\(replaced)_\(df.string(from: fixedDate)).\(ext)")
+                }
+            }
+        }
+
+        var cachedResults: [String] = []
+        cachedResults.reserveCapacity(sampleNames.count)
+        let cachedElapsed = clock.measure {
+            for (idx, name) in sampleNames.enumerated() {
+                let renamed = regexRule.apply(to: name, index: idx, referenceDate: fixedDate)
+                let ns = renamed as NSString
+                let stamped = FileService.expandTemplateVariables("\(ns.deletingPathExtension)_$date(yyyy-MM-dd).\(ns.pathExtension)", now: fixedDate)
+                cachedResults.append(stamped)
+            }
+        }
+
+        #expect(cachedResults == uncachedResults)
+        #expect(uncachedElapsed > .zero)
+        #expect(cachedElapsed < .seconds(2), "1,000 cached rename + template evaluations took \(cachedElapsed) vs uncached \(uncachedElapsed)")
+    }
+
+    private final class ColumnsMockDraggingInfo: NSObject, NSDraggingInfo {
+        private let ownedPasteboard: NSPasteboard
+        private let operationMask: NSDragOperation
+        private let location: NSPoint
+
+        init(urls: [URL], mask: NSDragOperation = [.copy, .move, .link], location: NSPoint = .zero) {
+            let pb = NSPasteboard.withUniqueName()
+            pb.writeObjects(urls as [NSURL])
+            self.ownedPasteboard = pb
+            self.operationMask = mask
+            self.location = location
+            super.init()
+        }
+
+        deinit {
+            ownedPasteboard.releaseGlobally()
+        }
+
+        var draggingPasteboard: NSPasteboard { ownedPasteboard }
+        var draggingSourceOperationMask: NSDragOperation { operationMask }
+        var draggingLocation: NSPoint { location }
+        var draggingDestinationWindow: NSWindow? { nil }
+        var draggedImageLocation: NSPoint { .zero }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 0 }
+        var draggingFormation: NSDraggingFormation {
+            get { .default }
+            set {}
+        }
+        var animatesToDestination: Bool {
+            get { false }
+            set {}
+        }
+        var numberOfValidItemsForDrop: Int {
+            get { 1 }
+            set {}
+        }
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+        func enumerateDraggingItems(
+            options enumOpts: NSDraggingItemEnumerationOptions,
+            for view: NSView?,
+            classes classArray: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+            using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
+        func resetSpringLoading() {}
+    }
+
+    @MainActor
+    @Test("FileColumnsView caches idealWidth across layout passes and invalidates on reload, showFileExtensions toggle, and applyTheme")
+    func columnsViewIdealWidthCacheAndInvalidation() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = AppState.shared
+        let saved = state.settings
+        defer { state.updateSettings { $0 = saved } }
+        state.updateSettings { $0.showFileExtensions = true }
+
+        let fileWithLongExt = "column_width_cache_regression_document_name.superlongcustomextension"
+        try Data("x".utf8).write(to: dir.appendingPathComponent(fileWithLongExt))
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        colView.currentDirectory = dir
+        let entries = FileService.loadEntries(at: dir)
+        colView.setEntries(entries)
+        colView.layoutSubtreeIfNeeded()
+
+        let initialWidth = colView.columnWidths[0]
+        let initialComputes = colView.idealWidthComputationCountsForTesting[0]
+        #expect(initialWidth > 230)
+        #expect(initialComputes >= 1)
+
+        // Repeated resize layout passes must hit the idealWidth cache (0 recomputations)
+        for nextW in [680, 760, 840, 920] {
+            colView.frame = NSRect(x: 0, y: 0, width: CGFloat(nextW), height: 320)
+            colView.layoutSubtreeIfNeeded()
+        }
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes)
+        #expect(colView.columnWidths[0] == initialWidth)
+
+        // Toggling showFileExtensions without replacing entries invalidates cache on next idealWidth read
+        state.updateSettings { $0.showFileExtensions = false }
+        colView.needsLayout = true
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 1)
+        #expect(colView.columnWidths[0] < initialWidth)
+
+        // applyTheme() invalidates cached width and recomputes via layoutColumns()
+        colView.applyTheme()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 2)
+
+        // Entry reload invalidates cached width and reflects new longest filename
+        let longerFile = "column_width_cache_regression_document_name_extended_with_much_longer_title_for_reload_check.txt"
+        try Data("y".utf8).write(to: dir.appendingPathComponent(longerFile))
+        colView.reloadColumn(at: 0, directory: dir, selecting: nil)
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 3)
+        #expect(colView.columnWidths[0] > initialWidth)
+
+        // Typography tier change also invalidates cached width
+        colView.setTypographyTier(.compact)
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 4)
+    }
+
+    @MainActor
+    @Test("FileColumnsView preserves ancestor selection and drag-hover highlights without duplicate refreshes")
+    func columnsViewAncestorAndDragHighlightPreservation() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        let externalDir = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: externalDir)
+        }
+
+        let folderA = dir.appendingPathComponent("FolderA", isDirectory: true)
+        let subFolder = folderA.appendingPathComponent("SubFolder", isDirectory: true)
+        let siblingInCol1 = folderA.appendingPathComponent("note.txt")
+        let leafInCol2 = subFolder.appendingPathComponent("leaf.txt")
+        let draggedFile = externalDir.appendingPathComponent("dragged.txt")
+
+        try FileManager.default.createDirectory(at: subFolder, withIntermediateDirectories: true)
+        try Data("n".utf8).write(to: siblingInCol1)
+        try Data("l".utf8).write(to: leafInCol2)
+        try Data("d".utf8).write(to: draggedFile)
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 760, height: 320))
+        colView.currentDirectory = dir
+        let rootEntries = FileService.loadEntries(at: dir)
+        colView.setEntries(rootEntries, folderPlacement: .top)
+        colView.layoutSubtreeIfNeeded()
+
+        colView.selectURLs([folderA])
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnSelectionCounts == [1, 0])
+        #expect(colView.columnActiveFlagsForTesting == [true, false])
+
+        // Select SubFolder in column 1: col 0 becomes inactive ancestor, col 1 becomes active
+        colView.selectURLsForTesting([subFolder], inColumn: 1)
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnSelectionCounts == [1, 1, 0])
+        #expect(colView.columnActiveFlagsForTesting == [false, true, false])
+
+        let theme = AppState.shared.resolvedTheme
+        if let col0Snap = colView.columnCellHighlightSnapshotForTesting(column: 0, row: 0) {
+            #expect(col0Snap.backgroundColor == theme.rowSelectedUnfocused)
+            #expect(col0Snap.borderWidth == 0)
+        }
+        if let col1Snap = colView.columnCellHighlightSnapshotForTesting(column: 1, row: 0) {
+            #expect(col1Snap.backgroundColor == theme.rowSelected)
+            #expect(col1Snap.borderWidth == 0)
+        }
+
+        // Changing selection within column 1 must NOT trigger redundant refreshes on inactive ancestor column 0
+        let col0RefreshesBefore = colView.highlightRefreshCountsForTesting[0]
+        colView.selectURLsForTesting([siblingInCol1], inColumn: 1)
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0RefreshesBefore)
+        #expect(colView.columnSelectionCounts == [1, 1])
+
+        // Drag-hover validation highlights row/column and suppresses duplicate refreshes when target is unchanged
+        let dragInfo = ColumnsMockDraggingInfo(urls: [draggedFile])
+        let col0BeforeRowDrop = colView.highlightRefreshCountsForTesting[0]
+        let rowDropOp = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: 0, operation: .on)
+        #expect(!rowDropOp.isEmpty)
+        let col0AfterFirstRowDrop = colView.highlightRefreshCountsForTesting[0]
+        #expect(col0AfterFirstRowDrop == col0BeforeRowDrop + 1)
+        #expect(colView.columnDropBorderWidthForTesting(column: 0) == 0)
+        if let dropSnap = colView.columnCellHighlightSnapshotForTesting(column: 0, row: 0) {
+            #expect(dropSnap.borderWidth == 1.5)
+        }
+
+        // Repeating identical validateDrop must not re-run refreshRowHighlights()
+        let repeatRowDropOp = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: 0, operation: .on)
+        #expect(repeatRowDropOp == rowDropOp)
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0AfterFirstRowDrop)
+
+        // Switching to column-level drop target updates column border once and deduplicates repeats
+        let colDropOp = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: -1, operation: .above)
+        #expect(!colDropOp.isEmpty)
+        let col0AfterColDrop = colView.highlightRefreshCountsForTesting[0]
+        #expect(col0AfterColDrop == col0AfterFirstRowDrop + 1)
+        #expect(colView.columnDropBorderWidthForTesting(column: 0) == 2)
+
+        _ = colView.validateColumnDropForTesting(column: 0, info: dragInfo, row: -1, operation: .above)
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0AfterColDrop)
+
+        colView.clearColumnDropHighlightsForTesting(column: 0)
+        #expect(colView.columnDropBorderWidthForTesting(column: 0) == 0)
+    }
+
+    @MainActor
+    @Test("FileColumnsView resize layout and selection highlight benchmark on 3-column 2,000-entry fixture")
+    func columnsViewResizeAndSelectionBenchmark() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let level1 = root.appendingPathComponent("00_Level1", isDirectory: true)
+        let level2 = level1.appendingPathComponent("00_Level2", isDirectory: true)
+        try FileManager.default.createDirectory(at: level2, withIntermediateDirectories: true)
+
+        // Build 2,000 entries across 3 columns (700 + 700 + 600)
+        let fm = FileManager.default
+        for i in 0..<699 {
+            let name = String(format: "root_file_%04d.txt", i)
+            fm.createFile(atPath: root.appendingPathComponent(name).path, contents: nil)
+        }
+        for i in 0..<699 {
+            let name = String(format: "lvl1_file_%04d.txt", i)
+            fm.createFile(atPath: level1.appendingPathComponent(name).path, contents: nil)
+        }
+        var leafURLs: [URL] = []
+        leafURLs.reserveCapacity(600)
+        for i in 0..<600 {
+            let url = level2.appendingPathComponent(String(format: "lvl2_file_%04d.txt", i))
+            fm.createFile(atPath: url.path, contents: nil)
+            leafURLs.append(url)
+        }
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 960, height: 360))
+        colView.currentDirectory = root
+        let rootEntries = FileService.loadEntries(at: root)
+        colView.setEntries(rootEntries)
+        colView.selectURLs([level1])
+        await colView.waitForPendingColumnLoads()
+        colView.selectURLsForTesting([level2], inColumn: 1)
+        await colView.waitForPendingColumnLoads()
+        colView.layoutSubtreeIfNeeded()
+        #expect(colView.columnWidths.count == 3)
+
+        // Benchmark resize layoutSubtreeIfNeeded() passes: O(C) cached width reads
+        let computesBeforeResize = colView.idealWidthComputationCountsForTesting
+        let clock = ContinuousClock()
+        let resizeElapsed = clock.measure {
+            for step in 0..<20 {
+                colView.frame = NSRect(x: 0, y: 0, width: 900 + CGFloat((step % 5) * 24), height: 360)
+                colView.layoutSubtreeIfNeeded()
+            }
+        }
+        #expect(colView.idealWidthComputationCountsForTesting == computesBeforeResize)
+        #expect(resizeElapsed < .seconds(1.0), "20 resize passes on 3-column 2,000-entry fixture took \(resizeElapsed)")
+
+        // Benchmark selection highlight updates: O(V) visible + changed rows, 0 ancestor column sweeps
+        let col0RefreshesBefore = colView.highlightRefreshCountsForTesting[0]
+        let col1RefreshesBefore = colView.highlightRefreshCountsForTesting[1]
+        colView.selectURLsForTesting([leafURLs[0]], inColumn: 2)
+        let col0AfterActivation = colView.highlightRefreshCountsForTesting[0]
+        let col1AfterActivation = colView.highlightRefreshCountsForTesting[1]
+        #expect(col0AfterActivation == col0RefreshesBefore)
+        #expect(col1AfterActivation == col1RefreshesBefore + 1)
+
+        let selectElapsed = clock.measure {
+            for step in 0..<20 {
+                let target = leafURLs[step % 2 == 0 ? 1 : 2]
+                colView.selectURLsForTesting([target], inColumn: 2)
+            }
+        }
+        #expect(colView.highlightRefreshCountsForTesting[0] == col0AfterActivation)
+        #expect(colView.highlightRefreshCountsForTesting[1] == col1AfterActivation)
+        #expect((colView.lastRefreshedRowCountsForTesting[safe: 2] ?? 600) < 100)
+        #expect(selectElapsed < .seconds(1.0), "20 selection updates on 3-column 2,000-entry fixture took \(selectElapsed)")
+
+        // Also exercise selectURLs(_:) on root column
+        let rootSelectElapsed = clock.measure {
+            colView.selectURLs([level1])
+        }
+        await colView.waitForPendingColumnLoads()
+        #expect((colView.lastRefreshedRowCountsForTesting.first ?? 700) < 100)
+        #expect(rootSelectElapsed < .seconds(1.0), "Root selectURLs took \(rootSelectElapsed)")
+    }
+
+    @Test("UserSettings embeddedTerminalCursorBlink defaults to true and persists across Codable and SettingsStore")
+    func userSettingsEmbeddedTerminalCursorBlinkPersistence() throws {
+        let legacyJSON = #"{"themePreset":"北境蓝灰"}"#
+        let legacy = try JSONDecoder().decode(UserSettings.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.embeddedTerminalCursorBlink == true)
+
+        var custom = UserSettings()
+        #expect(custom.embeddedTerminalCursorBlink == true)
+        custom.embeddedTerminalCursorBlink = false
+
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.embeddedTerminalCursorBlink == false)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("settings.json")
+        #expect(SettingsStore.save(custom, to: fileURL) == true)
+        let loaded = SettingsStore.load(from: fileURL)
+        #expect(loaded.embeddedTerminalCursorBlink == false)
+    }
+
+    @MainActor
+    @Test("TerminalCanvasView gates cursor blinking on Reduce Motion, MotionSpeed.off, and cursor blink preference")
+    func terminalCanvasViewGatesCursorBlinkOnMotionAndPreference() {
+        let originalMotion = AppState.shared.settings.motionSpeed
+        let originalCursorBlink = AppState.shared.settings.embeddedTerminalCursorBlink
+        let originalLaunchMode = AppState.shared.settings.terminalLaunchMode
+
+        let panel = EmbeddedTerminalPanelView(frame: NSRect(x: 0, y: 0, width: 420, height: 300))
+        let win = NSWindow(contentRect: panel.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        win.contentView = panel
+
+        defer {
+            win.makeFirstResponder(nil)
+            AppState.shared.updateSettings {
+                $0.motionSpeed = originalMotion
+                $0.embeddedTerminalCursorBlink = originalCursorBlink
+                $0.terminalLaunchMode = originalLaunchMode
+            }
+            AppState.shared.notifyTerminalSettingsChanged()
+        }
+
+        AppState.shared.updateSettings {
+            $0.motionSpeed = .snappy
+            $0.embeddedTerminalCursorBlink = true
+            $0.terminalLaunchMode = .embedded
+        }
+
+        var reduceMotion = false
+        panel.canvasView.reduceMotionProvider = { reduceMotion }
+
+        // Default focused state with blinking enabled starts the blink timer.
+        #expect(win.makeFirstResponder(panel.canvasView) == true)
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        // Disabling embeddedTerminalCursorBlink stops the timer and keeps the cursor steady and visible.
+        AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = false }
+        panel.syncCursorBlinkState()
+        #expect(panel.canvasView.shouldBlinkCursor == false)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        // Re-focusing while disabled does not schedule a timer.
+        win.makeFirstResponder(nil)
+        #expect(win.makeFirstResponder(panel.canvasView) == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        // Re-enabling resumes blinking live while focused.
+        AppState.shared.updateSettings { $0.embeddedTerminalCursorBlink = true }
+        panel.syncCursorBlinkState()
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+
+        // MotionSpeed.off emits .terminalSettings and stops blinking immediately.
+        var terminalSettingsEvents = 0
+        let obsID = AppState.shared.observe(.terminalSettings) {
+            terminalSettingsEvents += 1
+            panel.syncCursorBlinkState()
+        }
+        defer { AppState.shared.removeObserver(obsID) }
+
+        AppState.shared.applyMotionSpeed(.off)
+        #expect(terminalSettingsEvents == 1)
+        #expect(panel.canvasView.shouldBlinkCursor == false)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        AppState.shared.applyMotionSpeed(.snappy)
+        #expect(terminalSettingsEvents == 2)
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+
+        // Live macOS Reduce Motion toggle flows through applyTheme() and stops/restarts blinking.
+        reduceMotion = true
+        panel.applyTheme()
+        #expect(panel.canvasView.shouldBlinkCursor == false)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == false)
+        #expect(panel.canvasView.isCursorBlinkVisibleForTesting == true)
+
+        reduceMotion = false
+        panel.applyTheme()
+        #expect(panel.canvasView.shouldBlinkCursor == true)
+        #expect(panel.canvasView.isCursorBlinkTimerActiveForTesting == true)
+
+        // Preferences renders the cursor blink toggle in embedded mode and cross-page search finds it.
+        let prefs = PreferencesWindowController(restoreLastCategory: false)
+        prefs.applySettingsSearchForTesting("光标")
+        #expect(prefs.searchResultPageIDsForTesting.contains(.terminal))
+        prefs.showPage(.terminal)
+        #expect(prefs.renderedTextsInBodyForTesting.contains("内置终端光标闪烁"))
+    }
+
+    @MainActor
+    @Test("GotooTooltipController supports bubble hover retention across grace period and consumes Escape only when visible")
+    func tooltipHoverRetentionAndEscapeConsumption() async throws {
+        _ = NSApplication.shared
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 120, y: 200, width: 420, height: 140),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer {
+            GotooTooltipController.shared.hide(immediately: true)
+            win.close()
+        }
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 140))
+        win.contentView = content
+        let iconBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
+        iconBtn.frame = NSRect(x: 20, y: 40, width: 26, height: 26)
+        content.addSubview(iconBtn)
+
+        let ctrl = GotooTooltipController.shared
+        #expect(ctrl.panelIgnoresMouseEvents == false)
+        #expect(ctrl.panelIsNonActivating == true)
+        #expect(GotooTooltipController.hoverHideGracePeriod >= 0.15)
+        #expect(GotooTooltipController.hoverHideGracePeriod <= 0.20)
+
+        // 1. Moving off anchor starts deferred hide; entering bubble cancels it
+        ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .hover)
+
+        ctrl.scheduleHoverHide(for: iconBtn, delay: 0.06)
+        #expect(ctrl.isVisible == true)
+
+        ctrl.handleBubbleHoverChanged(true)
+        #expect(ctrl.isPointerInsideBubble == true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(ctrl.isVisible == true)
+
+        // 2. Exiting bubble after exiting anchor hides after grace period
+        ctrl.handleBubbleHoverChanged(false)
+        #expect(ctrl.isPointerInsideBubble == false)
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(ctrl.isVisible == false)
+
+        // 3. Plain Escape consumes event only when tooltip is visible
+        let plainEsc = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        #expect(ctrl.handleMonitoredEvent(plainEsc) != nil)
+
+        ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.handleMonitoredEvent(plainEsc) == nil)
+        #expect(ctrl.isVisible == false)
+
+        // Subsequent Escape passes through untouched
+        #expect(ctrl.handleMonitoredEvent(plainEsc) != nil)
+
+        // Modifier + Escape is not consumed as plain Escape
+        let cmdEsc = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
+        #expect(ctrl.handleMonitoredEvent(cmdEsc) != nil)
+        #expect(ctrl.isVisible == false)
+    }
+
+    @MainActor
+    @Test("GotooTooltipController displays focus-triggered tooltips across custom controls and updates on arrow navigation")
+    func tooltipFocusTriggersAcrossControlsAndArrowUpdates() throws {
+        _ = NSApplication.shared
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 100, y: 200, width: 640, height: 220),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer {
+            GotooTooltipController.shared.hide(immediately: true)
+            win.close()
+        }
+
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 220))
+        win.contentView = content
+
+        let pillBtn = GotooPillButton(title: "隐藏: 关", symbol: "eye.slash", style: .ghost, tooltip: "切换显示隐藏文件 (⇧⌘.)")
+        pillBtn.frame = NSRect(x: 10, y: 20, width: 90, height: 24)
+        let iconBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
+        iconBtn.frame = NSRect(x: 110, y: 20, width: 26, height: 26)
+        let hoverBtn = GotooHoverButton(title: "退出", target: nil, action: nil)
+        hoverBtn.toolTip = "推出磁盘"
+        hoverBtn.frame = NSRect(x: 150, y: 20, width: 44, height: 24)
+        let wsBtn = WorkspaceSwitcherButton(frame: NSRect(x: 205, y: 20, width: 96, height: 26))
+        wsBtn.configure(title: "1/4", iconName: "square.stack.3d.up", isNamedWorkspace: true, isModified: false, changeHint: nil)
+        let seg = GotooSegmentedPill(frame: NSRect(x: 315, y: 20, width: 140, height: 26))
+        seg.configure(items: ViewMode.allCases.map { GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.toolTip) })
+        let sidebarCell = SidebarCellView(frame: NSRect(x: 10, y: 70, width: 48, height: 28))
+        let homeNode = SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house", path: "/tmp")
+        sidebarCell.configure(node: homeNode, selected: true, isCompactRail: true)
+
+        let tabBar = TabBarView(frame: NSRect(x: 10, y: 120, width: 420, height: 32))
+        let pane1 = PaneState(currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list)
+        let pane2 = PaneState(currentURL: URL(fileURLWithPath: "/var"), viewMode: .list)
+        let tab1 = WindowTab(layout: .single, panes: [pane1])
+        let tab2 = WindowTab(layout: .single, panes: [pane2])
+        tabBar.setTabs([tab1, tab2], activeID: tab1.id)
+
+        for v: NSView in [pillBtn, iconBtn, hoverBtn, wsBtn, seg, sidebarCell, tabBar] {
+            content.addSubview(v)
+        }
+        seg.layoutSubtreeIfNeeded()
+        tabBar.layoutSubtreeIfNeeded()
+
+        let ctrl = GotooTooltipController.shared
+
+        // 1. GotooPillButton focus shows tooltip without stealing first responder and resists hover exit
+        #expect(win.makeFirstResponder(pillBtn) == true)
+        #expect(win.firstResponder === pillBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "切换显示隐藏文件 ⇧⌘.")
+        ctrl.scheduleHoverHide(for: pillBtn, delay: 0)
+        #expect(ctrl.isVisible == true)
+
+        // 2. IconToolButton focus
+        #expect(win.makeFirstResponder(iconBtn) == true)
+        #expect(win.firstResponder === iconBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "后退 ⌘[")
+
+        // 3. GotooHoverButton focus
+        #expect(win.makeFirstResponder(hoverBtn) == true)
+        #expect(win.firstResponder === hoverBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "推出磁盘")
+
+        // 4. WorkspaceSwitcherButton focus
+        #expect(win.makeFirstResponder(wsBtn) == true)
+        #expect(win.firstResponder === wsBtn)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == "1/4 · 已同步")
+
+        // 5. GotooSegmentedPill focus + Left/Right arrow updates active segment tooltip instead of dismissing
+        #expect(seg.becomeFirstResponder() == true)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[0].toolTip))
+
+        let rightArrow = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 124
+        ))
+        let leftArrow = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: win.windowNumber,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 123
+        ))
+
+        #expect(ctrl.handleMonitoredEvent(rightArrow) != nil)
+        #expect(ctrl.isVisible == true)
+        seg.keyDown(with: rightArrow)
+        #expect(seg.selectedIndex == 1)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[1].toolTip))
+
+        #expect(ctrl.handleMonitoredEvent(leftArrow) != nil)
+        seg.keyDown(with: leftArrow)
+        #expect(seg.selectedIndex == 0)
+        #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[0].toolTip))
+
+        #expect(seg.resignFirstResponder() == true)
+        #expect(ctrl.isVisible == false)
+
+        // 6. Compact SidebarCellView focus tooltip
+        sidebarCell.showCompactFocusTooltipIfNeeded()
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(ctrl.currentBeakEdge == .leading)
+        #expect(ctrl.currentDisplayedText == "主目录")
+
+        // 7. TabBarView focus tooltip for close-tab and new-tab actions
+        #expect(win.makeFirstResponder(tabBar) == true)
+        #expect(win.firstResponder === tabBar)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentTrigger == .focus)
+        #expect(tabBar.focusedActionTarget == .closeTab(0))
+        #expect(ctrl.currentDisplayedText?.hasPrefix("关闭标签页") == true)
+
+        tabBar.keyDown(with: rightArrow)
+        tabBar.keyDown(with: rightArrow)
+        #expect(tabBar.focusedActionTarget == .newTab)
+        #expect(ctrl.isVisible == true)
+        #expect(ctrl.currentDisplayedText?.hasPrefix("新建标签页") == true)
+
+        #expect(win.makeFirstResponder(nil) == true)
+        #expect(ctrl.isVisible == false)
+    }
+
+    @Test("UserSettings decodes, clamps, and persists global textScale within 1.0...2.0")
+    func userSettingsTextScaleDecodingAndClamping() throws {
+        let legacy = try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8))
+        #expect(legacy.textScale == 1.0)
+
+        let tooSmall = try JSONDecoder().decode(UserSettings.self, from: Data(#"{"textScale": 0.5}"#.utf8))
+        #expect(tooSmall.textScale == 1.0)
+
+        let tooLarge = try JSONDecoder().decode(UserSettings.self, from: Data(#"{"textScale": 3.25}"#.utf8))
+        #expect(tooLarge.textScale == 2.0)
+
+        #expect(UserSettings.clampTextScale(.nan) == 1.0)
+        #expect(UserSettings.clampTextScale(.infinity) == 1.0)
+        #expect(UserSettings.clampTextScale(1.75) == 1.75)
+
+        var custom = UserSettings()
+        custom.textScale = 1.75
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: encoded)
+        #expect(decoded.textScale == 1.75)
+    }
+
+    @MainActor
+    @Test("DesignTokens scales all UI font helpers and bar/row metrics at 100%, 150%, and 200%")
+    func designTokensFontAndMetricScaling() {
+        defer { DesignTokens.configureTextScale(1.0) }
+
+        DesignTokens.configureTextScale(1.0)
+        let baseTitle = DesignTokens.fontTitle()
+        let baseBody = DesignTokens.fontBody()
+        let baseMedium = DesignTokens.fontMedium()
+        let baseSection = DesignTokens.fontSection()
+        let baseSmall = DesignTokens.fontSmall()
+        let baseMicro = DesignTokens.fontMicro()
+        let baseMonoDigits = DesignTokens.fontMonoDigits()
+        let baseTerminal = DesignTokens.fontTerminal(12.0)
+
+        #expect(DesignTokens.scaledTitleToolbarHeight == DesignTokens.titleToolbarHeight)
+        #expect(DesignTokens.scaledTabBarHeight == DesignTokens.tabBarHeight)
+        #expect(DesignTokens.scaledPaneHeaderHeight == DesignTokens.paneHeaderHeight)
+        #expect(DesignTokens.scaledStatusBarHeight == DesignTokens.statusBarHeight)
+        for density in DensityMode.allCases {
+            #expect(density.scaledListRowHeight(for: 1.0) == density.listRowHeight)
+            #expect(density.scaledSidebarRowHeight(for: 1.0) == density.sidebarRowHeight)
+        }
+
+        DesignTokens.configureTextScale(1.5)
+        #expect(abs(DesignTokens.fontBody().pointSize - baseBody.pointSize * 1.5) < 0.01)
+        #expect(DesignTokens.scaledTabBarHeight(for: 1.5) == 48)
+        #expect(DesignTokens.scaledPaneHeaderHeight(for: 1.5) == 45)
+        #expect(DesignTokens.scaledStatusBarHeight(for: 1.5) == 39)
+        #expect(DensityMode.comfortable.scaledListRowHeight(for: 1.5) == 39)
+        #expect(DensityMode.comfortable.scaledSidebarRowHeight(for: 1.5) == 42)
+
+        DesignTokens.configureTextScale(2.0)
+        #expect(abs(DesignTokens.fontTitle().pointSize - baseTitle.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontBody().pointSize - baseBody.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontMedium().pointSize - baseMedium.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontSection().pointSize - baseSection.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontSmall().pointSize - baseSmall.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontMicro().pointSize - baseMicro.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontMonoDigits().pointSize - baseMonoDigits.pointSize * 2.0) < 0.01)
+        #expect(abs(DesignTokens.fontTerminal(12.0).pointSize - baseTerminal.pointSize) < 0.01)
+
+        #expect(DesignTokens.scaledTabBarHeight == 64)
+        #expect(DesignTokens.scaledPaneHeaderHeight == 60)
+        #expect(DesignTokens.scaledStatusBarHeight == 52)
+        #expect(DesignTokens.scaledTitleToolbarHeight == 60)
+        #expect(DensityMode.compact.scaledListRowHeight(for: 2.0) == 48)
+        #expect(DensityMode.comfortable.scaledListRowHeight(for: 2.0) == 52)
+        #expect(DensityMode.spacious.scaledListRowHeight(for: 2.0) == 60)
+        #expect(DensityMode.comfortable.scaledSidebarRowHeight(for: 2.0) == 56)
+
+        // Remapping previously vended fonts should re-scale from base size without compounding drift
+        let remapped2x = DesignTokens.remappedFont(from: baseBody)
+        #expect(abs(remapped2x.pointSize - baseBody.pointSize * 2.0) < 0.01)
+        DesignTokens.configureTextScale(1.0)
+        let remapped1x = DesignTokens.remappedFont(from: remapped2x)
+        #expect(abs(remapped1x.pointSize - baseBody.pointSize) < 0.01)
+    }
+
+    @MainActor
+    @Test("AppState.applyTextScale clamps, persists settings.json, updates DesignTokens, and emits .theme")
+    func appStateApplyTextScalePersistsAndBroadcasts() throws {
+        let dir = try makeTempDir()
+        defer {
+            DesignTokens.configureTextScale(1.0)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let settingsFile = dir.appendingPathComponent("settings.json")
+        let state = AppState(settingsURL: settingsFile, initialSettings: UserSettings(), monitorVolumes: false)
+
+        var themeEmitCount = 0
+        let obsID = state.observe(.theme) {
+            themeEmitCount += 1
+        }
+        defer { state.removeObserver(obsID) }
+
+        state.applyTextScale(1.5)
+        #expect(themeEmitCount == 1)
+        #expect(state.settings.textScale == 1.5)
+        #expect(abs(DesignTokens.activeTextScale - 1.5) < 0.001)
+        #expect(SettingsStore.load(from: settingsFile).textScale == 1.5)
+
+        state.zoomInTextScale()
+        #expect(abs(state.settings.textScale - 1.6) < 0.001)
+
+        state.zoomOutTextScale()
+        #expect(abs(state.settings.textScale - 1.5) < 0.001)
+
+        state.applyTextScale(4.0)
+        #expect(state.settings.textScale == 2.0)
+        #expect(abs(DesignTokens.activeTextScale - 2.0) < 0.001)
+
+        state.resetTextScale()
+        #expect(state.settings.textScale == 1.0)
+        #expect(abs(DesignTokens.activeTextScale - 1.0) < 0.001)
+    }
+
+    @Test("App default sort is dateAdded descending grouped by date with mixed folders and v1->v2 migration preserves explicit choices")
+    func defaultSortAndMigrationTests() throws {
+        let defaults = UserSettings()
+        #expect(defaults.defaultSortKey == .dateAdded)
+        #expect(defaults.defaultSortAscending == false)
+        #expect(defaults.defaultGroupBy == .date)
+        #expect(defaults.folderPlacement == .mixed)
+        #expect(defaults.sortDefaultsVersion == 2)
+
+        let pref = FolderSortPreference()
+        #expect(pref.sortKey == .dateAdded)
+        #expect(pref.sortAscending == false)
+        #expect(pref.groupBy == .date)
+
+        let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
+        #expect(pane.sortKey == .dateAdded)
+        #expect(pane.sortAscending == false)
+        #expect(pane.groupBy == .date)
+
+        // 1. v1 settings.json with untouched v1 defaults migrates to v2 defaults
+        let v1UntouchedJSON = """
+        {
+            "defaultSortKey": "名称",
+            "defaultSortAscending": true,
+            "defaultGroupBy": "不分组",
+            "folderPlacement": "文件夹置顶"
+        }
+        """
+        let migrated = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
+        #expect(migrated.defaultSortKey == .dateAdded)
+        #expect(migrated.defaultSortAscending == false)
+        #expect(migrated.defaultGroupBy == .date)
+        #expect(migrated.folderPlacement == .mixed)
+        #expect(migrated.sortDefaultsVersion == 2)
+
+        // 2. v2 settings.json with explicit name/asc/none/top choice is preserved
+        let v2ExplicitJSON = """
+        {
+            "sortDefaultsVersion": 2,
+            "defaultSortKey": "名称",
+            "defaultSortAscending": true,
+            "defaultGroupBy": "不分组",
+            "folderPlacement": "文件夹置顶"
+        }
+        """
+        let preservedV2 = try JSONDecoder().decode(UserSettings.self, from: Data(v2ExplicitJSON.utf8))
+        #expect(preservedV2.defaultSortKey == .name)
+        #expect(preservedV2.defaultSortAscending == true)
+        #expect(preservedV2.defaultGroupBy == .none)
+        #expect(preservedV2.folderPlacement == .top)
+        #expect(preservedV2.sortDefaultsVersion == 2)
+
+        // 3. v1 settings.json with custom sort key is preserved
+        let v1CustomJSON = """
+        {
+            "defaultSortKey": "大小",
+            "defaultSortAscending": false,
+            "defaultGroupBy": "类型",
+            "folderPlacement": "文件夹置顶"
+        }
+        """
+        let preservedCustom = try JSONDecoder().decode(UserSettings.self, from: Data(v1CustomJSON.utf8))
+        #expect(preservedCustom.defaultSortKey == .size)
+        #expect(preservedCustom.defaultSortAscending == false)
+        #expect(preservedCustom.defaultGroupBy == .kind)
+        #expect(preservedCustom.folderPlacement == .top)
+        #expect(preservedCustom.sortDefaultsVersion == 2)
+    }
+
+    @Test("FinderFavoritesService parses SFL bookmarks, skips hidden and non-directory entries, and deduplicates paths")
+    func finderFavoritesServiceParsingTests() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let folderA = dir.appendingPathComponent("Projects", isDirectory: true)
+        let folderB = dir.appendingPathComponent("HiddenFolder", isDirectory: true)
+        let fileC = dir.appendingPathComponent("notes.txt", isDirectory: false)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: fileC)
+
+        let bmA = try folderA.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bmB = try folderB.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bmC = try fileC.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+
+        let payload: [String: Any] = [
+            "items": [
+                ["Name": "Projects", "visibility": 0, "Bookmark": bmA],
+                ["Name": "ProjectsDup", "visibility": 0, "Bookmark": bmA],
+                ["Name": "Hidden", "visibility": 1, "Bookmark": bmB],
+                ["Name": "FileItem", "visibility": 0, "Bookmark": bmC],
+            ]
+        ]
+        let sflData = try NSKeyedArchiver.archivedData(withRootObject: payload, requiringSecureCoding: false)
+        let parsed = FinderFavoritesService.parseSFLData(sflData)
+        #expect(parsed.count == 1)
+        #expect(parsed[0].title == "Projects")
+        #expect(parsed[0].path == folderA.standardizedFileURL.path)
+        #expect(parsed[0].iconName == "folder.fill")
+    }
+
+    @MainActor
+    @Test("Left sidebar favorites include Finder standard folders, synced custom favorites, deduplication, and hide/unhide")
+    func sidebarFinderFavoritesIntegrationTests() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settingsFile = dir.appendingPathComponent("settings.json")
+        let customDir = dir.appendingPathComponent("MyFinderFav", isDirectory: true)
+        let bookmarkedDir = dir.appendingPathComponent("MyBookmark", isDirectory: true)
+        try FileManager.default.createDirectory(at: customDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bookmarkedDir, withIntermediateDirectories: true)
+
+        let state = AppState(settingsURL: settingsFile, initialSettings: UserSettings(), monitorVolumes: false)
+        let favSec = try #require(state.sidebarNodes.first { $0.id == "sec-fav" })
+        let favIDs = Set(favSec.children.map(\.id))
+        for expectedID in ["loc-home", "loc-desktop", "loc-docs", "loc-downloads", "loc-apps", "loc-pictures", "loc-movies", "loc-music", "loc-trash"] {
+            #expect(favIDs.contains(expectedID), "Missing standard favorite \(expectedID)")
+        }
+
+        // Filter matching on Chinese and English names for newly added standard folders
+        state.sidebarFilter = "图片"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-pictures" }))
+        state.sidebarFilter = "Movies"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-movies" }))
+        state.sidebarFilter = "音乐"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-music" }))
+        state.sidebarFilter = ""
+
+        // Bookmarks and built-ins are deduplicated against synced Finder favorites
+        state.addBookmark(url: bookmarkedDir)
+        let homeDownloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").standardizedFileURL.path
+        state.setFinderFavoritesForTesting([
+            FinderFavoriteEntry(title: "下载重复", path: homeDownloads, iconName: "arrow.down.circle.fill"),
+            FinderFavoriteEntry(title: "书签重复", path: bookmarkedDir.standardizedFileURL.path, iconName: "folder.fill"),
+            FinderFavoriteEntry(title: "MyFinderFav", path: customDir.standardizedFileURL.path, iconName: "folder.fill"),
+        ])
+
+        let updatedFavs = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
+        let customNodeID = "finder-fav-\(customDir.standardizedFileURL.path)"
+        #expect(updatedFavs.contains(where: { $0.id == customNodeID && $0.title == "MyFinderFav" }))
+        #expect(!updatedFavs.contains(where: { $0.title == "下载重复" }))
+        #expect(!updatedFavs.contains(where: { $0.title == "书签重复" }))
+
+        // Hide and unhide synced Finder favorite
+        let hideKey = SidebarNode.finderFavoriteHideKey(path: customDir.standardizedFileURL.path)
+        state.hideSidebarItem(key: hideKey)
+        let afterHide = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
+        #expect(!afterHide.contains(where: { $0.id == customNodeID }))
+
+        state.unhideSidebarItem(key: hideKey)
+        let afterUnhide = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
+        #expect(afterUnhide.contains(where: { $0.id == customNodeID }))
     }
 }

@@ -56,7 +56,7 @@ public final class PreviewPanelView: NSView {
     private let pathRow = MetaRowView(key: "路径")
 
     private let tagBar = NSStackView()
-    private var dotButtons: [(button: GotooHoverButton, color: NSColor)] = []
+    private var dotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let clearTagBtn = GotooPillButton(title: "清除", style: .neutral, tooltip: "清除标签")
     private let actionBar = NSStackView()
     private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
@@ -97,6 +97,17 @@ public final class PreviewPanelView: NSView {
     }
 
     public var isCompactInspectorMode: Bool { isCompactInspector }
+
+    public var tagButtonStatesForTesting: [(name: String, symbolName: String, title: String, accessibilityLabel: String?)] {
+        dotButtons.map { pair in
+            (
+                name: pair.name,
+                symbolName: FileService.finderTagSymbolName(for: pair.name),
+                title: pair.button.attributedTitle.string,
+                accessibilityLabel: pair.button.accessibilityLabel()
+            )
+        }
+    }
     public var activeTypographyTier: TypographyTier { inspectorTypographyTier }
     public var titleFontSize: CGFloat { titleLabel.font?.pointSize ?? 0 }
     public var subtitleFontSize: CGFloat { subtitleLabel.font?.pointSize ?? 0 }
@@ -129,6 +140,7 @@ public final class PreviewPanelView: NSView {
     }
     public var isActionBarCompactIconOnly: Bool { hashBtn.compactIconOnly && similarBtn.compactIconOnly }
     public var tagBarFittingMaxX: CGFloat { tagBar.frame.maxX }
+    internal var tagDotFramesForTesting: [NSRect] { dotButtons.map { $0.button.frame } }
     public var cardContainerWidth: CGFloat { cardContainer.bounds.width }
     public var innerRimFrame: NSRect { cardContainer.innerRimLayer.frame }
     public var cardContainerBounds: NSRect { cardContainer.bounds }
@@ -356,20 +368,22 @@ public final class PreviewPanelView: NSView {
         ])
 
         tagBar.orientation = .horizontal
-        tagBar.spacing = 6
+        tagBar.spacing = 2
         tagBar.alignment = .centerY
         tagBar.setContentHuggingPriority(.required, for: .vertical)
         tagBar.setContentCompressionResistancePriority(.required, for: .vertical)
         for pair in FileService.standardTagPalette {
             let dotBtn = GotooHoverButton(title: "", target: self, action: #selector(tagClicked(_:)))
             dotBtn.isBordered = false
+            dotBtn.imagePosition = .imageOnly
+            dotBtn.minimumTargetSize = NSSize(width: DesignTokens.minPointerTarget, height: DesignTokens.minPointerTarget)
             dotBtn.toolTip = pair.name
-            dotBtn.setAccessibilityLabel("标签：\(pair.name)")
+            dotBtn.setAccessibilityLabel(FileService.finderTagAccessibilityLabel(for: pair.name))
             dotBtn.identifier = NSUserInterfaceItemIdentifier(pair.name)
-            dotBtn.image = circleImage(color: pair.color, size: 13)
-            dotButtons.append((dotBtn, pair.color))
+            dotButtons.append((dotBtn, pair.name, pair.color))
             tagBar.addArrangedSubview(dotBtn)
         }
+        refreshTagButtonsAppearance(compact: isCompactInspector)
         clearTagBtn.font = DesignTokens.fontMicro(10)
         clearTagBtn.cornerRadius = 5
         clearTagBtn.horizontalPadding = 6
@@ -455,8 +469,8 @@ public final class PreviewPanelView: NSView {
             metaDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
             metaDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
-            tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
-            tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -12),
+            tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
+            tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -8),
 
             actionDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             actionDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
@@ -681,7 +695,7 @@ public final class PreviewPanelView: NSView {
         let availableH = max(0, cardH - edgePad * 2)
         let candidates = prioritizedMetaRows.filter { dataVisibleMetaRowIDs.contains(ObjectIdentifier($0)) }
         let headerH: CGFloat = scale.inspectorHeaderHeightEstimate
-        let tagBarH: CGFloat = 18
+        let tagBarH: CGFloat = DesignTokens.minPointerTarget
         let actionBarH: CGFloat = scale.inspectorActionBarHeight
         let minPreviewH: CGFloat = !lazyPreviewBox.isHidden ? 108 : (headerWantedVisible ? 72 : 68)
         let comfortPreviewH: CGFloat = !lazyPreviewBox.isHidden ? 116 : 96
@@ -942,11 +956,8 @@ public final class PreviewPanelView: NSView {
     }
 
     private func applyCompactInspectorMode(_ compact: Bool) {
+        refreshTagButtonsAppearance(compact: compact)
         if compact {
-            tagBar.spacing = 4
-            for pair in dotButtons {
-                pair.button.image = circleImage(color: pair.color, size: 11)
-            }
             clearTagBtn.symbolName = "xmark"
             clearTagBtn.symbolPointSize = 9.5
             clearTagBtn.compactIconOnly = true
@@ -958,10 +969,6 @@ public final class PreviewPanelView: NSView {
                 btn.horizontalPadding = 5
             }
         } else {
-            tagBar.spacing = 6
-            for pair in dotButtons {
-                pair.button.image = circleImage(color: pair.color, size: 13)
-            }
             clearTagBtn.symbolName = nil
             clearTagBtn.compactIconOnly = false
             clearTagBtn.horizontalPadding = 6
@@ -1034,6 +1041,7 @@ public final class PreviewPanelView: NSView {
         for row in [kindRow, tagsRow, sizeRow, availabilityRow, sizeOnDiskRow, dimsRow, permRow, modifiedRow, createdRow, pathRow] {
             row.applyTheme()
         }
+        refreshTagButtonsAppearance(compact: isCompactInspector)
         updateTagBarEnabled(!currentEntries.isEmpty)
         for btn in [downloadPreviewBtn, clearTagBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
@@ -1323,14 +1331,47 @@ public final class PreviewPanelView: NSView {
             pair.button.alphaValue = dotAlpha
         }
         clearTagBtn.isEnabled = enabled
+        clearTagBtn.isHidden = !enabled
         clearTagBtn.alphaValue = enabled ? 1.0 : (isDark ? 0.45 : 0.56)
     }
 
-    private func circleImage(color: NSColor, size: CGFloat) -> NSImage {
-        NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
-            color.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 1, y: 1, width: size - 2, height: size - 2)).fill()
-            return true
+    private func refreshTagButtonsAppearance(compact: Bool? = nil) {
+        let isCompact = compact ?? isCompactInspector
+        let theme = AppState.shared.resolvedTheme
+        let showTextCue = theme.differentiateWithoutColor
+        tagBar.spacing = isCompact ? 0 : 2
+        let iconSize: CGFloat = isCompact ? (showTextCue ? 9.5 : 11) : (showTextCue ? 10.5 : 12.5)
+        let textFont = DesignTokens.fontMicro(isCompact ? 9 : 9.5)
+        for pair in dotButtons {
+            let symbolName = FileService.finderTagSymbolName(for: pair.name)
+            let a11yLabel = FileService.finderTagAccessibilityLabel(for: pair.name)
+            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: a11yLabel) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
+                let configured = img.withSymbolConfiguration(cfg) ?? img
+                configured.isTemplate = true
+                pair.button.image = configured
+            }
+            pair.button.contentTintColor = pair.color
+            pair.button.toolTip = pair.name
+            pair.button.setAccessibilityLabel(a11yLabel)
+            if showTextCue {
+                let shortText = FileService.finderTagShortLabel(for: pair.name)
+                pair.button.imagePosition = .imageLeading
+                pair.button.font = textFont
+                pair.button.attributedTitle = NSAttributedString(
+                    string: shortText,
+                    attributes: [
+                        .font: textFont,
+                        .foregroundColor: theme.inkPrimary,
+                    ]
+                )
+            } else {
+                pair.button.imagePosition = .imageOnly
+                pair.button.attributedTitle = NSAttributedString(string: "")
+                pair.button.title = ""
+            }
+            pair.button.invalidateIntrinsicContentSize()
+            pair.button.needsDisplay = true
         }
     }
 

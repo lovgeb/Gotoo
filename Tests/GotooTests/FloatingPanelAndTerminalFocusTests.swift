@@ -1,0 +1,278 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooCore
+
+@Suite("FloatingPanelAndTerminalFocusTests")
+struct FloatingPanelAndTerminalFocusTests {
+
+    @MainActor
+    private func makeHostWindow(width: CGFloat = 960, height: CGFloat = 640) -> NSWindow {
+        let win = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: width, height: height),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentView = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        win.orderFront(nil)
+        return win
+    }
+
+    @MainActor
+    private func makeKeyEvent(
+        keyCode: UInt16,
+        characters: String,
+        modifiers: NSEvent.ModifierFlags = [],
+        isARepeat: Bool = false
+    ) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: isARepeat,
+            keyCode: keyCode
+        ))
+    }
+
+    // MARK: - 1. AccessibleFloatingPanel focus capture, restoration, fallback, and non-activating resignKey
+
+    @MainActor
+    @Test("AccessibleFloatingPanel captures and restores prior firstResponder, falls back when hidden, and handles cancelOperation")
+    func accessibleFloatingPanelFocusLifecycle() {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let priorField = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
+        let otherField = NSTextField(frame: NSRect(x: 20, y: 60, width: 200, height: 24))
+        hostWindow.contentView?.addSubview(priorField)
+        hostWindow.contentView?.addSubview(otherField)
+        hostWindow.makeFirstResponder(priorField)
+
+        let panel = AccessibleFloatingPanel(
+            contentRect: NSRect(x: 200, y: 200, width: 320, height: 200),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        defer { panel.orderOut(nil) }
+
+        // 1. Capture host focus and move host firstResponder elsewhere to verify restore
+        panel.captureHostFocus(from: hostWindow)
+        #expect(panel.savedHostWindowForTesting === hostWindow)
+        #expect(panel.savedFirstResponderForTesting === priorField)
+
+        hostWindow.makeFirstResponder(otherField)
+        panel.orderFront(nil)
+        panel.cancelOperation(nil)
+        #expect(panel.isVisible == false)
+        let restoredIsPrior = (hostWindow.firstResponder === priorField)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorField)
+        #expect(restoredIsPrior == true)
+
+        // 2. Fallback invoked when prior responder is hidden
+        hostWindow.makeFirstResponder(priorField)
+        panel.captureHostFocus(from: hostWindow)
+        priorField.isHidden = true
+        var fallbackCalled = false
+        panel.onFallbackFocusRestore = { win in
+            fallbackCalled = true
+            return win.makeFirstResponder(otherField)
+        }
+        panel.orderFront(nil)
+        panel.dismissRestoringFocus()
+        #expect(fallbackCalled == true)
+        let restoredIsOther = (hostWindow.firstResponder === otherField)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === otherField)
+        #expect(restoredIsOther == true)
+    }
+
+    // MARK: - 2. WorkspacePopoverController form focus, 3-stage Escape, arrow keys, and resignKey
+
+    @MainActor
+    @Test("WorkspacePopoverController restores searchField focus after closeForm/submitForm and handles 3-stage Escape and panel-level arrows")
+    func workspacePopoverFocusAndEscapeFlow() throws {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let priorControl = NSTextField(frame: NSRect(x: 20, y: 580, width: 180, height: 24))
+        let anchorBtn = WorkspaceSwitcherButton(frame: NSRect(x: 220, y: 580, width: 120, height: 26))
+        hostWindow.contentView?.addSubview(priorControl)
+        hostWindow.contentView?.addSubview(anchorBtn)
+        hostWindow.makeFirstResponder(priorControl)
+
+        let popover = WorkspacePopoverController()
+        popover.bypassAppActiveCheckForTesting = true
+        defer { popover.closePopover(restoreFocus: false) }
+
+        popover.present(from: anchorBtn, stealFocus: true)
+        #expect(popover.isShown == true)
+        let panel = try #require(popover.panelForTesting as? AccessibleFloatingPanel)
+
+        // Open form -> closeForm restores focus to searchField
+        popover.openCreateFormForTesting()
+        #expect(popover.isFormVisibleForTesting == true)
+        panel.cancelOperation(nil) // Stage 1: Escape closes open form first
+        #expect(popover.isFormVisibleForTesting == false)
+        #expect(popover.isShown == true)
+        let focusedSearchAfterClose = (panel.firstResponder === popover.searchFieldForTesting)
+            || ((panel.firstResponder as? NSTextView)?.delegate as? NSView === popover.searchFieldForTesting)
+        #expect(focusedSearchAfterClose == true)
+
+        // Open form -> submitForm restores focus to searchField
+        var savedName: String?
+        popover.onSaveNewWorkspace = { name, _ in savedName = name }
+        popover.openCreateFormForTesting()
+        popover.nameFieldForTesting.stringValue = "FocusTestWS"
+        popover.submitFormForTesting()
+        #expect(savedName == "FocusTestWS")
+        #expect(popover.isFormVisibleForTesting == false)
+        let focusedSearchAfterSubmit = (panel.firstResponder === popover.searchFieldForTesting)
+            || ((panel.firstResponder as? NSTextView)?.delegate as? NSView === popover.searchFieldForTesting)
+        #expect(focusedSearchAfterSubmit == true)
+
+        // Stage 2: Escape clears non-empty search text second
+        popover.searchFieldForTesting.stringValue = "abc"
+        popover.applySearchQuery("abc")
+        panel.makeFirstResponder(panel.contentView) // Move focus off searchField to verify panel-level Escape
+        panel.cancelOperation(nil)
+        #expect(popover.isShown == true)
+        #expect(popover.searchFieldForTesting.stringValue.isEmpty)
+
+        // Stage 3: Escape closes popover third and restores host focus
+        panel.cancelOperation(nil)
+        #expect(popover.isShown == false)
+        let hostRestored = (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(hostRestored == true)
+
+        // Dismissing via windowDidResignKey does not restore focus or reactivate host window
+        let secondaryControl = NSTextField(frame: NSRect(x: 20, y: 520, width: 180, height: 24))
+        hostWindow.contentView?.addSubview(secondaryControl)
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(from: anchorBtn, stealFocus: true)
+        hostWindow.makeFirstResponder(secondaryControl)
+        popover.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        #expect(popover.isShown == false)
+        #expect(panel.savedHostWindowForTesting == nil)
+        let keptSecondary = (hostWindow.firstResponder === secondaryControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === secondaryControl)
+        #expect(keptSecondary == true)
+    }
+
+    // MARK: - 3. CommandPaletteView Escape from table, focus restoration, and skip when command moves focus
+
+    @MainActor
+    @Test("CommandPaletteView dismisses on cancelOperation from table, restores prior focus, and skips restore when command moves focus")
+    func commandPaletteFocusAndEscape() {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let priorControl = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 24))
+        let newTargetControl = NSTextField(frame: NSRect(x: 20, y: 60, width: 200, height: 24))
+        hostWindow.contentView?.addSubview(priorControl)
+        hostWindow.contentView?.addSubview(newTargetControl)
+        hostWindow.makeFirstResponder(priorControl)
+
+        let palette = CommandPaletteView()
+        defer { palette.dismiss(restoreFocus: false) }
+
+        // 1. Escape while table has focus closes palette and restores prior host control
+        palette.open(relativeTo: hostWindow, activeEntries: [])
+        #expect(palette.isVisible == true)
+        palette.makeFirstResponder(palette.tableForTesting)
+        palette.cancelOperation(nil)
+        #expect(palette.isVisible == false)
+        let restoredPrior = (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(restoredPrior == true)
+
+        // 2. Executing a command that moves focus skips restoring the old responder
+        palette.open(relativeTo: hostWindow, activeEntries: [])
+        palette.onCommand = { _ in
+            hostWindow.makeFirstResponder(newTargetControl)
+        }
+        palette.executeSelectedForTesting()
+        #expect(palette.isVisible == false)
+        let keptNewTarget = (hostWindow.firstResponder === newTargetControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === newTargetControl)
+        #expect(keptNewTarget == true)
+
+        // 3. windowDidResignKey dismisses without touching host focus
+        hostWindow.makeFirstResponder(priorControl)
+        palette.open(relativeTo: hostWindow, activeEntries: [])
+        hostWindow.makeFirstResponder(newTargetControl)
+        palette.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: palette))
+        #expect(palette.isVisible == false)
+        #expect(palette.savedHostWindowForTesting == nil)
+        let keptAfterResign = (hostWindow.firstResponder === newTargetControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === newTargetControl)
+        #expect(keptAfterResign == true)
+    }
+
+    // MARK: - 4. Terminal cyclePane focus exit & dynamic hint / accessibilityHelp
+
+    @MainActor
+    @Test("MainWindowController intercepts effective cyclePane inside TerminalCanvasView without hiding terminal and preserves PTY keys")
+    func terminalCyclePaneFocusExitAndHint() throws {
+        let originalBinding = AppState.shared.settings.customShortcuts[ShortcutActionID.cyclePane.rawValue]
+        defer {
+            AppState.shared.setShortcut(originalBinding, for: .cyclePane)
+        }
+        AppState.shared.setShortcut(nil, for: .cyclePane)
+
+        let controller = MainWindowController()
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+
+        // Open right terminal and focus TerminalCanvasView
+        controller.toggleRightTerminal()
+        if !controller.isRightTerminalVisibleForTesting {
+            controller.toggleRightTerminal()
+        }
+        #expect(controller.isRightTerminalVisibleForTesting == true)
+        controller.terminalPanel.focusTerminal()
+        #expect(controller.window?.firstResponder === controller.terminalPanel.canvasView)
+
+        // Default accessibilityHelp reflects Ctrl+Tab (⌃⇥)
+        controller.terminalPanel.refreshShortcutTooltips()
+        #expect((controller.terminalPanel.canvasView.accessibilityHelp() ?? "").contains("⌃⇥"))
+
+        // Unmodified Tab, Shift+Tab, Escape, Arrow, Ctrl+C are NOT intercepted by cyclePane
+        let plainTab = try makeKeyEvent(keyCode: 48, characters: "\t", modifiers: [])
+        let shiftTab = try makeKeyEvent(keyCode: 48, characters: "\t", modifiers: [.shift])
+        let escapeKey = try makeKeyEvent(keyCode: 53, characters: "\u{1b}", modifiers: [])
+        let upArrow = try makeKeyEvent(keyCode: 126, characters: "\u{F700}", modifiers: [])
+        let ctrlC = try makeKeyEvent(keyCode: 8, characters: "c", modifiers: [.control])
+        #expect(controller.handleWindowKeyDownIntercept(plainTab) == false)
+        #expect(controller.handleWindowKeyDownIntercept(shiftTab) == false)
+        #expect(controller.handleWindowKeyDownIntercept(escapeKey) == false)
+        #expect(controller.handleWindowKeyDownIntercept(upArrow) == false)
+        #expect(controller.handleWindowKeyDownIntercept(ctrlC) == false)
+
+        // Default cyclePane (Ctrl+Tab) exits terminal focus to active file pane while keeping terminal open
+        let ctrlTab = try makeKeyEvent(keyCode: 48, characters: "\t", modifiers: [.control])
+        #expect(controller.handleWindowKeyDownIntercept(ctrlTab) == true)
+        #expect(controller.isRightTerminalVisibleForTesting == true)
+        #expect(controller.window?.firstResponder !== controller.terminalPanel.canvasView)
+
+        // Customizing cyclePane updates VoiceOver accessibilityHelp and intercepts new binding
+        let customBinding = KeyBinding(key: "j", modifiers: [.command, .option])
+        AppState.shared.setShortcut(customBinding, for: .cyclePane)
+        #expect((controller.terminalPanel.canvasView.accessibilityHelp() ?? "").contains(customBinding.displayString))
+
+        controller.terminalPanel.focusTerminal()
+        #expect(controller.window?.firstResponder === controller.terminalPanel.canvasView)
+        let customEvent = try makeKeyEvent(keyCode: 38, characters: "j", modifiers: [.command, .option])
+        #expect(controller.handleWindowKeyDownIntercept(customEvent) == true)
+        #expect(controller.isRightTerminalVisibleForTesting == true)
+        #expect(controller.window?.firstResponder !== controller.terminalPanel.canvasView)
+    }
+}

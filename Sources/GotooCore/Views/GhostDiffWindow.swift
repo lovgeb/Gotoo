@@ -14,9 +14,11 @@ public enum AIPlanExecutor {
     public static func execute(
         plan: AIActionPlan,
         journal: TransactionJournal?,
-        settings: AISettings = AISettings()
+        settings: AISettings = AISettings(),
+        allowedRoot: URL? = nil
     ) -> ExecutionReport {
-        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings)
+        let effectiveRoots = allowedRoot.map { [$0] } ?? PrivacyGuard.enforcedAllowedRoots(for: plan, settings: settings)
+        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings, allowedRoots: effectiveRoots)
         let approvedOps = safePlan.operations.filter(\.isApproved)
         guard !approvedOps.isEmpty else {
             return ExecutionReport(transactionID: nil, succeededCount: 0, skippedCount: safePlan.operations.count, errors: [])
@@ -32,11 +34,19 @@ public enum AIPlanExecutor {
             switch op.kind {
             case .createDirectory:
                 guard let dst = op.destinationURL else { continue }
-                if !fm.fileExists(atPath: dst.path) {
+                guard let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                    dst,
+                    settings: settings,
+                    allowedRoots: effectiveRoots
+                ) else {
+                    errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                    continue
+                }
+                if !fm.fileExists(atPath: canonicalDst.path) {
                     do {
-                        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
+                        try fm.createDirectory(at: canonicalDst, withIntermediateDirectories: true)
                         executedRecords.append(TransactionOpRecord(
-                            txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: dst.path
+                            txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: canonicalDst.path
                         ))
                         seq += 1
                     } catch {
@@ -46,16 +56,55 @@ public enum AIPlanExecutor {
 
             case .move, .rename:
                 guard let src = op.sourceURL, let dst = op.destinationURL else { continue }
-                guard fm.fileExists(atPath: src.path) else { continue }
-                if fm.fileExists(atPath: dst.path) && src.path.lowercased() != dst.path.lowercased() {
+                if op.kind == .rename && !PrivacyGuard.hasSameParentDirectory(src, dst) {
+                    errors.append("重命名不允许跨目录：\(src.lastPathComponent)")
+                    continue
+                }
+                guard let canonicalSrc = PrivacyGuard.validatedCanonicalURL(
+                    src,
+                    settings: settings,
+                    allowedRoots: effectiveRoots
+                ),
+                let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                    dst,
+                    settings: settings,
+                    allowedRoots: effectiveRoots
+                ) else {
+                    errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                    continue
+                }
+                guard fm.fileExists(atPath: canonicalSrc.path) else { continue }
+                if fm.fileExists(atPath: canonicalDst.path) && canonicalSrc.path.lowercased() != canonicalDst.path.lowercased() {
                     errors.append("目标已存在：\(dst.lastPathComponent)")
                     continue
                 }
                 do {
-                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.moveItem(at: src, to: dst)
+                    let parentDir = canonicalDst.deletingLastPathComponent()
+                    guard PrivacyGuard.validatedCanonicalURL(
+                        parentDir,
+                        settings: settings,
+                        allowedRoots: effectiveRoots
+                    ) != nil else {
+                        errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                        continue
+                    }
+                    try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                    guard let finalSrc = PrivacyGuard.validatedCanonicalURL(
+                        src,
+                        settings: settings,
+                        allowedRoots: effectiveRoots
+                    ),
+                    let finalDst = PrivacyGuard.validatedCanonicalURL(
+                        dst,
+                        settings: settings,
+                        allowedRoots: effectiveRoots
+                    ) else {
+                        errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                        continue
+                    }
+                    try fm.moveItem(at: finalSrc, to: finalDst)
                     executedRecords.append(TransactionOpRecord(
-                        txID: txID, seq: seq, kind: op.kind, srcPath: src.path, dstPath: dst.path
+                        txID: txID, seq: seq, kind: op.kind, srcPath: finalSrc.path, dstPath: finalDst.path
                     ))
                     seq += 1
                 } catch {
@@ -135,6 +184,8 @@ public final class GhostDiffWindowController: NSWindowController {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public static let reviewAnnouncementDebounce: TimeInterval = 0.20
 
     private let originIconBg = BackgroundView(frame: .zero)
     private let originIconView = NSImageView()
@@ -359,22 +410,35 @@ public final class GhostDiffWindowController: NSWindowController {
         ])
     }
 
-    private func refreshUI(reloadRows: Bool = true) {
+    private func refreshUI(reloadRows: Bool = true, announce: Bool = false) {
         let theme = AppState.shared.resolvedTheme
         let approved = plan.approvedCount
         let total = plan.operations.count
         let conflicts = plan.conflictCount
         statsLabel.stringValue = "已选 \(approved) / \(total) 项"
+        let conflictText: String
         if conflicts > 0 {
-            conflictBadge.configure(text: "⚠ \(conflicts) 项冲突", tint: theme.warning)
+            conflictText = "\(conflicts) 项冲突"
+            conflictBadge.configure(text: "⚠ \(conflictText)", tint: theme.warning)
         } else {
-            conflictBadge.configure(text: "✓ 零冲突", tint: theme.success)
+            conflictText = "零冲突"
+            conflictBadge.configure(text: "✓ \(conflictText)", tint: theme.success)
         }
         safeOnlyBtn.isHidden = (conflicts == 0)
         applyBtn.title = "批准并执行 (\(approved))"
         applyBtn.isEnabled = approved > 0
         if reloadRows {
             table.reloadData()
+        }
+        if announce {
+            let message = "已选 \(approved) / \(total) 项，\(conflictText)"
+            announcementService.announce(
+                message,
+                priority: .medium,
+                channel: .ghostDiff,
+                debounceInterval: Self.reviewAnnouncementDebounce,
+                element: window
+            )
         }
     }
 
@@ -400,49 +464,52 @@ public final class GhostDiffWindowController: NSWindowController {
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        announcementService.cancelPending(for: .ghostDiff)
         close()
     }
 
-    @objc private func selectAllOps() {
+    @objc internal func selectAllOps() {
         for idx in plan.operations.indices { plan.operations[idx].isApproved = true }
-        refreshUI()
+        refreshUI(announce: true)
     }
 
-    @objc private func selectSafeOpsOnly() {
+    @objc internal func selectSafeOpsOnly() {
         for idx in plan.operations.indices {
             plan.operations[idx].isApproved = !plan.operations[idx].hasConflict
         }
-        refreshUI()
+        refreshUI(announce: true)
     }
 
-    @objc private func clearAllOps() {
+    @objc internal func clearAllOps() {
         for idx in plan.operations.indices { plan.operations[idx].isApproved = false }
-        refreshUI()
+        refreshUI(announce: true)
     }
 
     @objc private func cancelPlan() {
+        announcementService.cancelPending(for: .ghostDiff)
         close()
     }
 
     @objc private func approvePlan() {
+        announcementService.cancelPending(for: .ghostDiff)
         applyBtn.isEnabled = false
         let finalPlan = plan
         close()
         onApprove?(finalPlan)
     }
 
-    @objc private func toggleRowCheck(_ sender: GotooCheckBox) {
+    @objc internal func toggleRowCheck(_ sender: GotooCheckBox) {
         let idx = sender.tag
         guard plan.operations.indices.contains(idx) else { return }
         plan.operations[idx].isApproved = sender.isChecked
-        refreshUI(reloadRows: false)
+        refreshUI(reloadRows: false, announce: true)
         table.reloadData(forRowIndexes: IndexSet(integer: idx), columnIndexes: IndexSet(integer: 0))
     }
 
-    private func toggleOperation(at row: Int) {
+    internal func toggleOperation(at row: Int) {
         guard plan.operations.indices.contains(row) else { return }
         plan.operations[row].isApproved.toggle()
-        refreshUI(reloadRows: false)
+        refreshUI(reloadRows: false, announce: true)
         table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
     }
 }
@@ -554,7 +621,8 @@ private final class GhostDiffRowCell: NSTableCellView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        check.frame = NSRect(x: 13, y: 17, width: 20, height: 20)
+        let checkSize = DesignTokens.minPointerTarget
+        check.frame = NSRect(x: 11, y: floor((bounds.height - checkSize) / 2), width: checkSize, height: checkSize)
         iconView.frame = NSRect(x: 40, y: 15, width: 24, height: 24)
         confLabel.frame = NSRect(x: w - 14 - 36, y: 20, width: 36, height: 14)
         let badgeW = max(54, kindBadge.intrinsicContentSize.width)
@@ -568,8 +636,12 @@ private final class GhostDiffRowCell: NSTableCellView {
 
     private static func shortenPath(_ path: String) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) {
-            return "~" + String(path.dropFirst(home.count))
+        if path == home {
+            return "~"
+        }
+        let homePrefix = home.hasSuffix("/") ? home : home + "/"
+        if path.hasPrefix(homePrefix) {
+            return "~/" + String(path.dropFirst(homePrefix.count))
         }
         return path
     }
@@ -634,6 +706,7 @@ private final class GhostDiffRowCell: NSTableCellView {
 
         let srcName = op.sourceURL?.lastPathComponent ?? ""
         let dstName = op.destinationURL?.lastPathComponent ?? ""
+        let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
         let shortDest = op.destinationURL.map { Self.shortenPath($0.path) } ?? ""
         let shortParent = op.destinationURL.map { Self.shortenPath($0.deletingLastPathComponent().path) } ?? ""
         let conflictPrefix = op.hasConflict ? "⚠ 同名冲突 · " : ""
@@ -646,27 +719,26 @@ private final class GhostDiffRowCell: NSTableCellView {
         case .move:
             pathLabel.stringValue = srcName
             rationaleLabel.stringValue = "\(conflictPrefix)移至 \(shortParent)"
-            let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
             toolTip = "\(shortSrc) → \(shortDest)"
         case .rename:
             pathLabel.stringValue = "\(srcName)  →  \(dstName)"
-            rationaleLabel.stringValue = "\(conflictPrefix)\(op.rationale)"
-            toolTip = "\(srcName) → \(shortDest)"
+            let parentSummary = shortParent.isEmpty ? "" : "\(shortParent) · "
+            rationaleLabel.stringValue = "\(conflictPrefix)\(parentSummary)\(op.rationale)"
+            toolTip = "\(shortSrc) → \(shortDest)"
         case .moveToTrash:
             pathLabel.stringValue = srcName
-            rationaleLabel.stringValue = "移入废纸篓 · \(op.rationale)"
-            toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
+            rationaleLabel.stringValue = "移入废纸篓 · \(shortSrc) · \(op.rationale)"
+            toolTip = shortSrc
         case .updateFinderTags:
             let payload = op.commentOrTags.joined(separator: "、")
             pathLabel.stringValue = payload.isEmpty ? "「\(srcName)」更新标签" : "「\(srcName)」添加标签：\(payload)"
-            let shortSrc = op.sourceURL.map { Self.shortenPath($0.path) } ?? srcName
             rationaleLabel.stringValue = "\(shortSrc) · \(op.rationale)"
             toolTip = shortSrc
         case .updateFinderComment:
             pathLabel.stringValue = srcName
             let payload = op.commentOrTags.joined(separator: ", ")
-            rationaleLabel.stringValue = payload.isEmpty ? op.rationale : "\(payload) · \(op.rationale)"
-            toolTip = op.sourceURL.map { Self.shortenPath($0.path) }
+            rationaleLabel.stringValue = payload.isEmpty ? "\(shortSrc) · \(op.rationale)" : "\(shortSrc) · \(payload) · \(op.rationale)"
+            toolTip = shortSrc
         }
 
         let conflictTone = theme.warning.blendedToEnsureContrast(

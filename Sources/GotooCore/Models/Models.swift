@@ -162,7 +162,7 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
     public var sortAscending: Bool
     public var groupBy: GroupByKey
 
-    public init(sortKey: SortKey = .name, sortAscending: Bool = true, groupBy: GroupByKey = .none) {
+    public init(sortKey: SortKey = .dateAdded, sortAscending: Bool = false, groupBy: GroupByKey = .date) {
         self.sortKey = sortKey
         self.sortAscending = sortAscending
         self.groupBy = groupBy
@@ -170,9 +170,9 @@ public struct FolderSortPreference: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .name
+        sortKey = try c.decodeIfPresent(SortKey.self, forKey: .sortKey) ?? .dateAdded
         sortAscending = try c.decodeIfPresent(Bool.self, forKey: .sortAscending) ?? sortKey.defaultAscending
-        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .none
+        groupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .groupBy) ?? .date
     }
 }
 
@@ -1277,6 +1277,11 @@ public final class SidebarNode: Identifiable {
         case .volume:
             guard let vol = volumeInfo, !vol.isStartupDisk else { return nil }
             return Self.volumeHideKey(locationKey: vol.locationKey)
+        case .location:
+            if id.hasPrefix("finder-fav-"), let path {
+                return Self.finderFavoriteHideKey(path: path)
+            }
+            return nil
         default:
             return nil
         }
@@ -1288,6 +1293,7 @@ public final class SidebarNode: Identifiable {
     public static func cloudAccountHideKey(id: UUID) -> String { "cloud-acc:\(id.uuidString.lowercased())" }
     public static func cloudPathHideKey(path: String) -> String { "cloud:\(path)" }
     public static func volumeHideKey(locationKey: String) -> String { "vol:\(locationKey)" }
+    public static func finderFavoriteHideKey(path: String) -> String { "finder-fav:\(path)" }
 }
 
 // MARK: - 窗格与标签页状态
@@ -1298,9 +1304,9 @@ public struct PaneState: Identifiable, Sendable {
     public var backStack: [URL] = []
     public var forwardStack: [URL] = []
     public var viewMode: ViewMode
-    public var sortKey: SortKey = .name
-    public var sortAscending: Bool = true
-    public var groupBy: GroupByKey = .none
+    public var sortKey: SortKey = .dateAdded
+    public var sortAscending: Bool = false
+    public var groupBy: GroupByKey = .date
     public var searchQuery: String = ""
     public var searchScope: SearchScope = .currentFolder
     public var isSearching: Bool = false
@@ -1318,9 +1324,9 @@ public struct PaneState: Identifiable, Sendable {
         id: UUID = UUID(),
         currentURL: URL,
         viewMode: ViewMode = .list,
-        sortKey: SortKey = .name,
-        sortAscending: Bool = true,
-        groupBy: GroupByKey = .none,
+        sortKey: SortKey = .dateAdded,
+        sortAscending: Bool = false,
+        groupBy: GroupByKey = .date,
         activeServerID: UUID? = nil,
         remotePath: String? = nil,
         activeCloudAccountID: UUID? = nil,

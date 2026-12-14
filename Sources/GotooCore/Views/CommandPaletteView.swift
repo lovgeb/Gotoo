@@ -4,7 +4,7 @@ import GotooAI
 /// 统一意图万能栏（⌘K Intent Omnibar）：瞬时命令 + 语义混合检索命中 + 自然语言目录规划。
 /// 采用 `FloatingSurfaceView`（macOS 26+ 支持选择性 Liquid Glass 浮层，遵循无障碍降级）。
 @MainActor
-public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDelegate {
+public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDelegate, NSWindowDelegate {
 
     public struct Command: Identifiable {
         public let id = UUID()
@@ -36,17 +36,20 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     public var onConnectCloudDrive: (() -> Void)?
     public var onSelectCloudAccount: ((UUID) -> Void)?
     public var onEjectActiveVolume: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    public static let filterAnnouncementDebounce: TimeInterval = 0.25
 
     private var allCommands: [Command] = []
     private var semanticCommands: [Command] = []
     private var filtered: [Command] = []
     private var semanticTask: Task<Void, Never>?
-    private weak var previousHostWindow: NSWindow?
-    private weak var previousFirstResponder: NSResponder?
+    private var isPaletteOpen: Bool = false
 
     private let container = FloatingSurfaceView(frame: .zero)
+    let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
-    private let searchField = NSTextField(frame: .zero)
+    let searchField = NSTextField(frame: .zero)
+    private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
     private let bottomFade = BottomFadeScrimView(frame: .zero)
@@ -84,6 +87,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         hidesOnDeactivate = true
         delegate = self
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        onCancelOperation = { [weak self] in
+            self?.dismiss()
+        }
 
         container.cornerRadius = DesignTokens.radiusCard
         container.isInteractiveGlass = true
@@ -138,7 +144,11 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         footerHintLabel.font = DesignTokens.fontMicro(10.5)
         footerHintLabel.alignment = .center
 
-        for v: NSView in [searchIcon, searchField, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
+        searchContainer.cornerRadius = DesignTokens.radiusControl
+        searchContainer.addSubview(searchIcon)
+        searchContainer.addSubview(searchField)
+
+        for v: NSView in [searchContainer, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
             container.innerContentView.addSubview(v)
         }
         contentView = container
@@ -152,8 +162,10 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         let host = container.innerContentView
         let w = host.bounds.width > 0 ? host.bounds.width : 520
         let h = host.bounds.height > 0 ? host.bounds.height : 420
-        searchIcon.frame = NSRect(x: 16, y: h - 39, width: 16, height: 26)
-        searchField.frame = NSRect(x: 40, y: h - 39, width: max(100, w - 56), height: 26)
+        searchContainer.frame = NSRect(x: 10, y: h - 42, width: max(120, w - 20), height: 32)
+        let cw = searchContainer.frame.width
+        searchIcon.frame = NSRect(x: 8, y: 3, width: 16, height: 26)
+        searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38), height: 26)
         divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
         scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
         bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 18)
@@ -184,11 +196,24 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         bottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
     }
 
+    private func updateSearchContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
+        if isSearchFocused {
+            searchContainer.backgroundColor = container.isUsingLiquidGlass ? .clear : theme.surfaceRaised
+            searchContainer.borderColor = theme.accent.withAlphaComponent(0.85)
+            searchContainer.borderWidth = 1.5
+        } else {
+            searchContainer.backgroundColor = container.isUsingLiquidGlass ? .clear : theme.controlBg
+            searchContainer.borderColor = theme.hairline
+            searchContainer.borderWidth = theme.isIncreasedContrast ? 1.0 : 0.5
+        }
+    }
+
     public func applyTheme() {
         let state = AppState.shared
         let theme = state.resolvedTheme
         appearance = theme.appearance
         container.applyAppearance(theme: theme, useLiquidGlass: state.settings.ai.enableLiquidGlass)
+        updateSearchContainerAppearance(theme: theme)
         searchIcon.tintColor = theme.inkSecondary
         searchField.textColor = theme.inkPrimary
         divider.lineColor = theme.hairline
@@ -201,23 +226,14 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
         updateBottomFadeVisibility()
     }
 
-    private static func restorableResponder(from responder: NSResponder?) -> NSResponder? {
-        if let textView = responder as? NSTextView,
-           textView.isFieldEditor,
-           let delegateResponder = textView.delegate as? NSResponder {
-            return delegateResponder
-        }
-        return responder
-    }
-
     public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
-        previousHostWindow = parentWindow
-        previousFirstResponder = Self.restorableResponder(from: parentWindow?.firstResponder)
-
+        captureHostFocus(from: parentWindow)
         applyTheme()
         buildCommands(activeEntries: activeEntries)
         searchField.stringValue = ""
+        isPaletteOpen = false
         applyFilter()
+        isPaletteOpen = true
 
         if let parent = parentWindow {
             let pf = parent.frame
@@ -233,48 +249,18 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public func dismiss(restoreFocus: Bool = true) {
-        let hostWindow = previousHostWindow
-        let priorResponder = previousFirstResponder
-        previousHostWindow = nil
-        previousFirstResponder = nil
-
+        isPaletteOpen = false
         semanticTask?.cancel()
         semanticTask = nil
-        let wasVisible = isVisible
-        orderOut(nil)
-
-        guard restoreFocus,
-              wasVisible,
-              (NSApp?.isActive ?? true),
-              let hostWindow,
-              !hostWindow.isMiniaturized else {
-            return
+        announcementService.cancelPending(for: .commandPalette)
+        isSearchFocused = false
+        updateSearchContainerAppearance()
+        if restoreFocus {
+            dismissRestoringFocus()
+        } else {
+            clearSavedHostFocus()
+            orderOut(nil)
         }
-        if hostWindow.isVisible {
-            hostWindow.makeKeyAndOrderFront(nil)
-        }
-        if let priorResponder {
-            if let view = priorResponder as? NSView {
-                if view.window === hostWindow, !view.isHiddenOrHasHiddenAncestor {
-                    hostWindow.makeFirstResponder(view)
-                }
-            } else {
-                hostWindow.makeFirstResponder(priorResponder)
-            }
-        }
-    }
-
-    public override func cancelOperation(_ sender: Any?) {
-        dismiss()
-    }
-
-    public override func keyDown(with event: NSEvent) {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if mods.isEmpty && event.keyCode == 53 {
-            cancelOperation(nil)
-            return
-        }
-        super.keyDown(with: event)
     }
 
     public func windowDidResignKey(_ notification: Notification) {
@@ -655,9 +641,11 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             table.scrollRowToVisible(0)
         }
         updateBottomFadeVisibility()
+        announceFilterResults(isSemanticUpdate: false)
     }
 
     private func mergeFilteredWithSemantic(query q: String) {
+        let previousCount = filtered.count
         var base = allCommands
             .compactMap { cmd -> (Command, Int)? in
                 let score = fuzzyScore(query: q, title: cmd.title, subtitle: cmd.subtitle)
@@ -683,6 +671,48 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
         updateBottomFadeVisibility()
+        if filtered.count != previousCount {
+            announceFilterResults(isSemanticUpdate: true)
+        }
+    }
+
+    private func announceFilterResults(isSemanticUpdate: Bool) {
+        guard isPaletteOpen || isVisible else { return }
+        let message: String
+        if filtered.isEmpty {
+            message = emptyLabel.stringValue
+        } else if isSemanticUpdate {
+            message = "找到 \(filtered.count) 个匹配结果（含语义搜索）"
+        } else {
+            message = "找到 \(filtered.count) 个匹配结果"
+        }
+        announcementService.announce(
+            message,
+            priority: .low,
+            channel: .commandPalette,
+            debounceInterval: Self.filterAnnouncementDebounce,
+            element: self
+        )
+    }
+
+    internal func setOpenForTesting(_ open: Bool) {
+        isPaletteOpen = open
+        if !open {
+            announcementService.cancelPending(for: .commandPalette)
+        }
+    }
+
+    internal func applySemanticResultsForTesting(query: String, hits: [SearchHit]) {
+        semanticCommands = hits.prefix(8).map { hit in
+            Command(
+                title: hit.fileName,
+                subtitle: "[\(hit.matchReason)] \(hit.url.deletingLastPathComponent().lastPathComponent)/ — \(hit.snippet)",
+                icon: "sparkles",
+                shortcut: "语义",
+                payload: .navigate(hit.url)
+            )
+        }
+        mergeFilteredWithSemantic(query: query)
     }
 
     private func buildIntentCommandIfApplicable(for q: String) -> Command? {
@@ -702,8 +732,9 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     }
 
     public var filteredCount: Int { filtered.count }
-    var tableForTesting: NSTableView { table }
-    var searchFieldForTesting: NSTextField { searchField }
+    public var tableForTesting: NSTableView { table }
+    public var searchFieldForTesting: NSTextField { searchField }
+    public func executeSelectedForTesting() { executeSelected() }
 
     private func fuzzyScore(query: String, title: String, subtitle: String) -> Int {
         if title.localizedCaseInsensitiveContains(query) { return 100 }
@@ -716,6 +747,20 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
             if tc == qChars[qi] { qi += 1 }
         }
         return qi == qChars.count ? 40 : 0
+    }
+
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        if obj.object as? NSTextField === searchField {
+            isSearchFocused = true
+            updateSearchContainerAppearance()
+        }
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        if obj.object as? NSTextField === searchField {
+            isSearchFocused = false
+            updateSearchContainerAppearance()
+        }
     }
 
     public func controlTextDidChange(_ obj: Notification) {
@@ -758,24 +803,29 @@ public final class CommandPaletteView: NSPanel, NSTextFieldDelegate, NSWindowDel
     private func executeSelected() {
         let row = table.selectedRow
         guard row >= 0, let cmd = filtered[safe: row] else { return }
+        let focusSnapshot = takeSavedHostFocusSnapshot()
         dismiss(restoreFocus: false)
+        var handledSpecial = false
         if case .action(let key) = cmd.payload {
             if key == "connectCloudDrive", let onConnectCloudDrive {
                 onConnectCloudDrive()
-                return
-            }
-            if key == "ejectActiveVolume", let onEjectActiveVolume {
+                handledSpecial = true
+            } else if key == "ejectActiveVolume", let onEjectActiveVolume {
                 onEjectActiveVolume()
-                return
-            }
-            if key.hasPrefix("cloudAccount:"),
-               let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
-               let onSelectCloudAccount {
+                handledSpecial = true
+            } else if key.hasPrefix("cloudAccount:"),
+                      let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
+                      let onSelectCloudAccount {
                 onSelectCloudAccount(id)
-                return
+                handledSpecial = true
             }
         }
-        onCommand?(cmd)
+        if !handledSpecial {
+            onCommand?(cmd)
+        }
+        if !didCommandMoveFocus(from: focusSnapshot) {
+            restoreHostFocus(from: focusSnapshot)
+        }
     }
 
     private func refreshRowHighlights() {

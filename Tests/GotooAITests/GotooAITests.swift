@@ -534,31 +534,114 @@ struct GotooAITests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let root = dir.appendingPathComponent("SafeRoot", isDirectory: true)
+        let siblingRoot = dir.appendingPathComponent("SafeRoot2", isDirectory: true)
         let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        let fakeSSH = dir.appendingPathComponent(".ssh", isDirectory: true)
+        let ignoredBase = root.appendingPathComponent("Protected", isDirectory: true)
+        let ignoredSub = ignoredBase.appendingPathComponent("sub", isDirectory: true)
+        let internalSub = root.appendingPathComponent("InternalTarget", isDirectory: true)
+
         let secret = outside.appendingPathComponent(".env")
         let linkInside = root.appendingPathComponent("escape_env")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let escapeDirLink = root.appendingPathComponent("escape_link")
+        let sshDirLink = root.appendingPathComponent("ssh_link")
+        let ignoredDirLink = root.appendingPathComponent("ignored_link")
+        let internalDirLink = root.appendingPathComponent("internal_link")
+        let brokenLink = root.appendingPathComponent("broken_link")
+        let loopLinkA = root.appendingPathComponent("loop_a")
+        let loopLinkB = root.appendingPathComponent("loop_b")
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeSSH, withIntermediateDirectories: true)
+        try fm.createDirectory(at: ignoredSub, withIntermediateDirectories: true)
+        try fm.createDirectory(at: internalSub, withIntermediateDirectories: true)
+
         try Data("SECRET=1".utf8).write(to: secret)
-        try FileManager.default.createSymbolicLink(at: linkInside, withDestinationURL: secret)
+        try Data("*.txt\n".utf8).write(to: ignoredBase.appendingPathComponent(".gotooignore"))
+        try fm.createSymbolicLink(at: linkInside, withDestinationURL: secret)
+        try fm.createSymbolicLink(at: escapeDirLink, withDestinationURL: outside)
+        try fm.createSymbolicLink(at: sshDirLink, withDestinationURL: fakeSSH)
+        try fm.createSymbolicLink(at: ignoredDirLink, withDestinationURL: ignoredSub)
+        try fm.createSymbolicLink(at: internalDirLink, withDestinationURL: internalSub)
+        try fm.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: outside.appendingPathComponent("does_not_exist").path)
+        try fm.createSymbolicLink(atPath: loopLinkA.path, withDestinationPath: loopLinkB.path)
+        try fm.createSymbolicLink(atPath: loopLinkB.path, withDestinationPath: loopLinkA.path)
 
         #expect(PrivacyGuard.isSensitive(url: linkInside))
+
+        // Multi-component non-existent destination under symlink pointing into .ssh
+        let sshNestedDst = sshDirLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("keys.txt")
+        #expect(PrivacyGuard.isSensitive(url: sshNestedDst))
+
+        // Broken symlink and symlink loop fail closed
+        let brokenNestedDst = brokenLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("file.txt")
+        let loopNestedDst = loopLinkA
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("file.txt")
+        #expect(PrivacyGuard.isSensitive(url: brokenLink))
+        #expect(PrivacyGuard.isSensitive(url: brokenNestedDst))
+        #expect(PrivacyGuard.isSensitive(url: loopLinkA))
+        #expect(PrivacyGuard.isSensitive(url: loopNestedDst))
+
+        // Legitimate internal workspace symlink with multi-component non-existent destination
+        let internalNestedDst = internalDirLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("ok.txt")
+        #expect(!PrivacyGuard.isSensitive(url: internalNestedDst))
 
         let validFile = root.appendingPathComponent("note.txt")
         try Data("ok".utf8).write(to: validFile)
         let badDest = outside.appendingPathComponent("moved.txt")
+        let siblingPrefixDest = siblingRoot.appendingPathComponent("prefix_bypass.txt")
+        let escapeNestedDest = escapeDirLink
+            .appendingPathComponent("nonexistent_sub", isDirectory: true)
+            .appendingPathComponent("canary.txt")
+        let ignoredNestedDest = ignoredDirLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("file.txt")
+        let validDest = root.appendingPathComponent("Docs/note.txt")
+
         let plan = AIActionPlan(
             origin: .intentOmnibar,
             title: "越界检查",
             summary: "test",
             operations: [
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: badDest, rationale: "逃逸根目录"),
-                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: root.appendingPathComponent("Docs/note.txt"), rationale: "合法目标")
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: siblingPrefixDest, rationale: "前缀碰撞 SafeRoot2"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: escapeNestedDest, rationale: "多层不存在路径经符号链接逃逸"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: sshNestedDst, rationale: "多层不存在路径经符号链接写入 .ssh"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: ignoredNestedDest, rationale: "多层不存在路径经符号链接命中 .gotooignore"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: brokenNestedDst, rationale: "断裂符号链接"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: loopNestedDst, rationale: "循环符号链接"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: validDest, rationale: "合法目标"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法工作区内符号链接")
             ]
         )
         let checked = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoot: root)
-        #expect(checked.operations.count == 1)
-        #expect(checked.operations.first?.destinationURL?.lastPathComponent == "note.txt")
+        #expect(checked.operations.count == 2)
+        #expect(checked.operations.map { $0.destinationURL?.lastPathComponent } == ["note.txt", "ok.txt"])
+
+        // Even without allowedRoot, .ssh and .gotooignore symlink targets must be blocked
+        let noRootPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "无根目录约束下的敏感与忽略校验",
+            summary: "test",
+            operations: [
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: sshNestedDst, rationale: "写入 .ssh"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: ignoredNestedDest, rationale: "命中目标父目录 .gotooignore"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法内部链接")
+            ]
+        )
+        let checkedNoRoot = PrivacyGuard.validatePlan(noRootPlan, settings: AISettings(), allowedRoot: nil)
+        #expect(checkedNoRoot.operations.count == 1)
+        #expect(checkedNoRoot.operations.first?.destinationURL?.lastPathComponent == "ok.txt")
     }
 
     @Test("TransactionJournal partial rollback is idempotent and handles dir with .DS_Store")
@@ -665,5 +748,273 @@ struct GotooAITests {
 
         try await store.clearAll()
         #expect(await store.indexedDocumentCount() == 0)
+    }
+
+    @Test("PrivacyGuard.isLoopbackEndpoint validates loopback hosts, IPv6 brackets, casing, and schemes")
+    func loopbackEndpointValidation() {
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://127.0.0.1:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://127.0.0.1:11434/v1/"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("https://127.0.0.1:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://localhost:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://LOCALHOST:11434/v1/"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("http://[::1]:11434/v1"))
+        #expect(PrivacyGuard.isLoopbackEndpoint("  http://127.0.0.1:11434/v1  "))
+
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://192.0.2.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("https://api.openai.com/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://localhost.evil.com:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://localhost@192.0.2.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("http://0.0.0.0:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("ftp://127.0.0.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint("127.0.0.1:11434/v1"))
+        #expect(!PrivacyGuard.isLoopbackEndpoint(""))
+    }
+
+    @Test("AIProviderRouter and OpenAICompatibleProvider enforce loopback in strictLocal and HTTPS in hybridOptIn")
+    func routerAndProviderEnforceLoopbackAndHTTPS() async throws {
+        let router = AIProviderRouter()
+
+        // 1. Non-loopback ollamaBaseURL is omitted under .strictLocal
+        var strictNonLoopback = AISettings()
+        strictNonLoopback.privacyMode = .strictLocal
+        strictNonLoopback.providerPreference = .localOpenAICompatible
+        strictNonLoopback.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let strictChain = router.buildProviders(settings: strictNonLoopback, cloudAPIKey: nil)
+        #expect(!strictChain.contains(where: { $0.providerID == "local-openai" }))
+
+        var strictAuto = strictNonLoopback
+        strictAuto.providerPreference = .auto
+        let strictAutoChain = router.buildProviders(settings: strictAuto, cloudAPIKey: nil)
+        #expect(!strictAutoChain.contains(where: { $0.providerID == "local-openai" }))
+
+        // 2. Loopback URLs remain local (isCloud == false) under .strictLocal
+        for loopbackURL in ["http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://[::1]:11434/v1"] {
+            var strictLoopback = AISettings()
+            strictLoopback.privacyMode = .strictLocal
+            strictLoopback.providerPreference = .localOpenAICompatible
+            strictLoopback.ollamaBaseURL = loopbackURL
+            let chain = router.buildProviders(settings: strictLoopback, cloudAPIKey: nil)
+            let local = chain.first(where: { $0.providerID == "local-openai" })
+            #expect(local != nil)
+            #expect(local?.isCloud == false)
+        }
+
+        // 3. Non-loopback ollamaBaseURL is classified as cloud under .hybridOptIn and requires HTTPS
+        var hybridHTTP = AISettings()
+        hybridHTTP.privacyMode = .hybridOptIn
+        hybridHTTP.providerPreference = .localOpenAICompatible
+        hybridHTTP.ollamaBaseURL = "http://192.0.2.1:11434/v1"
+        let hybridHTTPChain = router.buildProviders(settings: hybridHTTP, cloudAPIKey: nil)
+        let promotedHTTP = hybridHTTPChain.first(where: { $0.providerID == "local-openai" })
+        #expect(promotedHTTP != nil)
+        #expect(promotedHTTP?.isCloud == true)
+        let httpAvail = await promotedHTTP!.availability()
+        #expect(!httpAvail.isAvailable)
+
+        var hybridHTTPS = hybridHTTP
+        hybridHTTPS.ollamaBaseURL = "https://192.0.2.1:11434/v1"
+        let hybridHTTPSChain = router.buildProviders(settings: hybridHTTPS, cloudAPIKey: nil)
+        let promotedHTTPS = hybridHTTPSChain.first(where: { $0.providerID == "local-openai" })
+        #expect(promotedHTTPS?.isCloud == true)
+        let httpsAvail = await promotedHTTPS!.availability()
+        #expect(httpsAvail.isAvailable)
+
+        // 4. OpenAICompatibleProvider directly refuses non-loopback when isCloud == false and HTTP when isCloud == true
+        let forgedLocal = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "本地模型",
+            isCloud: false,
+            baseURL: "http://192.0.2.1:11434/v1",
+            modelName: "qwen2.5:7b",
+            apiKey: nil
+        )
+        let forgedLocalAvail = await forgedLocal.availability()
+        #expect(!forgedLocalAvail.isAvailable)
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sampleReq = AIPlanningRequest(intent: "整理文件", targetDirectory: dir, files: [])
+
+        var localThrew = false
+        do {
+            _ = try await forgedLocal.proposeOrganizationPlan(sampleReq)
+        } catch {
+            localThrew = true
+        }
+        #expect(localThrew)
+
+        let insecureCloud = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "远程模型",
+            isCloud: true,
+            baseURL: "http://192.0.2.1:11434/v1",
+            modelName: "qwen2.5:7b",
+            apiKey: nil
+        )
+        var cloudThrew = false
+        do {
+            _ = try await insecureCloud.proposeOrganizationPlan(sampleReq)
+        } catch {
+            cloudThrew = true
+        }
+        #expect(cloudThrew)
+
+        // 5. Redirect guard blocks cross-host / non-loopback redirects for local providers and HTTP downgrades for cloud
+        #expect(OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "http://127.0.0.1:11434/v1/models"),
+            to: URL(string: "http://127.0.0.1:11434/api/tags"),
+            isCloud: false
+        ))
+        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "http://127.0.0.1:11434/v1/models"),
+            to: URL(string: "http://192.0.2.1:11434/v1/models"),
+            isCloud: false
+        ))
+        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "http://127.0.0.1:11434/v1/models"),
+            to: URL(string: "http://localhost:11434/v1/models"),
+            isCloud: false
+        ))
+        #expect(OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "https://api.openai.com/v1/chat/completions"),
+            to: URL(string: "https://api2.openai.com/v1/chat/completions"),
+            isCloud: true
+        ))
+        #expect(!OpenAICompatibleProvider.isAllowedRedirect(
+            from: URL(string: "https://api.openai.com/v1/chat/completions"),
+            to: URL(string: "http://api.openai.com/v1/chat/completions"),
+            isCloud: true
+        ))
+    }
+
+    @Test("PrivacyGuard blocks Gotoo support directory, macOS persistence paths, and shell startup files")
+    func privacyGuardHardenedSensitiveDenylist() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? home.appendingPathComponent("Library/Application Support", isDirectory: true)
+
+        let sensitiveURLs: [URL] = [
+            appSupport.appendingPathComponent("Gotoo/settings.json"),
+            home.appendingPathComponent("Library/Application Support/Gotoo/settings.json"),
+            home.appendingPathComponent("Library/LaunchAgents/com.test.plist"),
+            URL(fileURLWithPath: "/Library/LaunchDaemons/com.evil.daemon.plist"),
+            URL(fileURLWithPath: "/Library/StartupItems/Evil/Evil"),
+            home.appendingPathComponent("Library/Application Scripts/com.apple.mail/script.scpt"),
+            home.appendingPathComponent(".zshrc"),
+            home.appendingPathComponent(".zshenv"),
+            home.appendingPathComponent(".zprofile"),
+            home.appendingPathComponent(".zlogin"),
+            home.appendingPathComponent(".bashrc"),
+            home.appendingPathComponent(".bash_profile"),
+            home.appendingPathComponent(".bash_login"),
+            home.appendingPathComponent(".profile"),
+            home.appendingPathComponent(".gitconfig")
+        ]
+
+        for url in sensitiveURLs {
+            #expect(PrivacyGuard.isSensitive(url: url), "Expected sensitive path to be blocked: \(url.path)")
+        }
+
+        let safeDoc = home.appendingPathComponent("Documents/quarterly_report.pdf")
+        #expect(!PrivacyGuard.isSensitive(url: safeDoc))
+    }
+
+    @Test("PrivacyGuard.validatePlan enforces allowedRoots containment and same-directory rename")
+    func privacyGuardAllowedRootsAndRenameContainment() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rootA = dir.appendingPathComponent("RootA", isDirectory: true)
+        let rootB = dir.appendingPathComponent("RootB", isDirectory: true)
+        let subA = rootA.appendingPathComponent("Sub", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: subA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let fileA = rootA.appendingPathComponent("alpha.txt")
+        let fileB = rootB.appendingPathComponent("beta.txt")
+        let outsideFile = outside.appendingPathComponent("marker.txt")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        try Data("out".utf8).write(to: outsideFile)
+
+        let plan = AIActionPlan(
+            origin: .mcpAgent(clientName: "TestMCP"),
+            title: "Multi-root and rename validation",
+            summary: "test",
+            operations: [
+                AIFileOperation(kind: .rename, sourceURL: fileA, destinationURL: rootA.appendingPathComponent("alpha_renamed.txt"), rationale: "same-dir rename"),
+                AIFileOperation(kind: .rename, sourceURL: fileA, destinationURL: subA.appendingPathComponent("alpha_moved.txt"), rationale: "cross-dir rename must fail"),
+                AIFileOperation(kind: .move, sourceURL: fileB, destinationURL: rootA.appendingPathComponent("beta.txt"), rationale: "move between allowed roots"),
+                AIFileOperation(kind: .move, sourceURL: fileA, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "out of allowed roots"),
+                AIFileOperation(kind: .move, sourceURL: outsideFile, destinationURL: rootA.appendingPathComponent("imported.txt"), rationale: "source outside allowed roots")
+            ]
+        )
+
+        let validated = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoots: [rootA, rootB])
+        #expect(validated.operations.count == 2)
+        #expect(validated.operations[0].kind == .rename)
+        #expect(validated.operations[0].destinationURL?.lastPathComponent == "alpha_renamed.txt")
+        #expect(validated.operations[1].kind == .move)
+        #expect(validated.operations[1].sourceURL?.standardizedFileURL == fileB.standardizedFileURL)
+
+        // Empty allowedRoots must fail closed
+        let failClosed = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoots: [])
+        #expect(failClosed.operations.isEmpty)
+    }
+
+    @Test("MCPServerBridge enforces indexedRoots containment, fails closed when empty, and rejects sensitive targets")
+    func mcpServerBridgeEnforcesIndexedRootsAndFailsClosed() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let root = dir.appendingPathComponent("IndexedWorkspace", isDirectory: true)
+        let outside = dir.appendingPathComponent("outside_workspace", isDirectory: true)
+        let pendingDir = dir.appendingPathComponent("PendingPlans", isDirectory: true)
+        let ctxURL = dir.appendingPathComponent("workspace-context.json")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let validFile = root.appendingPathComponent("notes.txt")
+        let outsideFile = outside.appendingPathComponent("marker.txt")
+        try Data("ok".utf8).write(to: validFile)
+        try Data("outside".utf8).write(to: outsideFile)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("mcp-hardening.sqlite"))
+        let store = SemanticIndexStore(database: db)
+
+        // 1. Empty indexedRoots must fail closed even when workspace snapshot has open directories
+        let snap = MCPServerBridge.WorkspaceContextSnapshot(
+            activeDirectory: outside.path,
+            selectedPaths: [outsideFile.path],
+            stashPaths: [],
+            openDirectories: [root.path, outside.path]
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode(snap).write(to: ctxURL)
+
+        var emptySettings = AISettings()
+        emptySettings.indexedRoots = []
+        let closedBridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: emptySettings)
+        let emptyResp = await closedBridge.handleJSONLine("""
+        {"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ShouldFailClosed","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(root.path)/Archive/notes.txt","rationale":"blocked when indexedRoots empty"}]}}}
+        """)
+        #expect(emptyResp?.contains(#""isError":true"#) == true)
+
+        // 2. Non-empty indexedRoots rejects out-of-root paths, LaunchAgents, .zshrc, settings.json, and cross-dir rename
+        var scopedSettings = AISettings()
+        scopedSettings.indexedRoots = [root.path]
+        let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: scopedSettings)
+
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let proposeJSON = """
+        {"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"SecurityCheck","operations":[{"kind":"move","source_path":"\(validFile.path)","destination_path":"/tmp/outside_workspace/marker.txt","rationale":"outside root"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(root.path)/marker.txt","rationale":"source outside root"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/LaunchAgents/com.test.plist","rationale":"persistence"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/.zshrc","rationale":"shell rc"},{"kind":"move","source_path":"\(validFile.path)","destination_path":"\(home)/Library/Application Support/Gotoo/settings.json","rationale":"app config"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/Sub/notes_renamed.txt","rationale":"cross-dir rename"},{"kind":"rename","source_path":"\(validFile.path)","destination_path":"\(root.path)/notes_renamed.txt","rationale":"valid same-dir rename"}]}}}
+        """
+        let resp = await bridge.handleJSONLine(proposeJSON)
+        #expect(resp?.contains(#"\"accepted_operations\":1"#) == true)
+        #expect(resp?.contains(#"\"rejected_sensitive\":3"#) == true)
+        #expect(resp?.contains(#"\"rejected_out_of_scope\":2"#) == true)
     }
 }

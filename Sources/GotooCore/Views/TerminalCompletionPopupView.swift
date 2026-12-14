@@ -2,7 +2,7 @@ import AppKit
 
 /// 终端命令记忆与历史检索浮层：支持输入中轻量候选（不抢焦）和 `⌃R` 历史模糊搜索（获取焦点）。
 @MainActor
-public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
+public final class TerminalCompletionPopupView: NSView {
 
     public enum Mode: Equatable, Sendable {
         case inlineSuggestions
@@ -35,6 +35,7 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
     private let headerHairline = HairlineView(frame: .zero)
 
     private let listView = CompletionSuggestionListView(frame: .zero)
+    internal var suggestionListViewForTesting: CompletionSuggestionListView { listView }
     private let scrollView = GotooScrollView(frame: .zero)
 
     private let footerHairline = HairlineView(frame: .zero)
@@ -81,10 +82,12 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
         searchField.textField.font = DesignTokens.fontSmall(12)
         searchField.textField.maximumNumberOfLines = 1
         searchField.placeholderString = "搜索终端命令历史…"
-        searchField.textField.delegate = self
         searchField.onTextChanged = { [weak self] text in
             guard let self else { return }
             self.onQueryChanged?(text, self.limitToCurrentScope)
+        }
+        searchField.onCommandSelector = { [weak self] commandSelector in
+            self?.handleSearchCommandSelector(commandSelector) ?? false
         }
 
         scopeButton.font = DesignTokens.fontMicro(10)
@@ -109,6 +112,9 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
         listView.onDeleteRow = { [weak self] idx in
             guard let self, let item = self.suggestions[safe: idx] else { return }
             self.onDeleteSuggestion?(item)
+        }
+        listView.onMoveSelection = { [weak self] delta in
+            self?.moveSelection(delta: delta)
         }
 
         scrollView.hasVerticalScroller = true
@@ -311,13 +317,9 @@ public final class TerminalCompletionPopupView: NSView, NSTextFieldDelegate {
         footerView.frame = NSRect(x: 0, y: h - footerH, width: w, height: footerH)
     }
 
-    // MARK: - NSTextFieldDelegate (⌃R 搜索框键盘交互)
+    // MARK: - ⌃R 搜索框键盘交互
 
-    public func controlTextDidChange(_ obj: Notification) {
-        onQueryChanged?(searchField.stringValue, limitToCurrentScope)
-    }
-
-    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    private func handleSearchCommandSelector(_ commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.moveUp(_:)) {
             moveSelection(delta: -1)
             return true
@@ -471,20 +473,62 @@ private final class FlippedPopupContainerView: NSView {
 }
 
 @MainActor
-private final class CompletionSuggestionListView: NSView {
+internal final class CompletionSuggestionListView: GotooFocusableView {
 
     var mode: TerminalCompletionPopupView.Mode = .inlineSuggestions
-    var suggestions: [TerminalCommandSuggestion] = []
-    var selectedIndex: Int = 0
+    var suggestions: [TerminalCommandSuggestion] = [] {
+        didSet {
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
+    var selectedIndex: Int = 0 {
+        didSet {
+            if selectedIndex != oldValue {
+                NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+            }
+        }
+    }
     var typographyTier: TypographyTier = .standard
     var onSelectRow: ((Int) -> Void)?
     var onDeleteRow: ((Int) -> Void)?
+    var onMoveSelection: ((Int) -> Void)?
 
     private var hoveredRow: Int?
     private var hoveredDeleteRow: Int?
 
     let rowHeight: CGFloat = 24
     override var isFlipped: Bool { true }
+    override var isKeyboardFocusable: Bool { !suggestions.isEmpty }
+    override var focusRingCornerRadius: CGFloat { 5 }
+
+    override func keyDown(with event: NSEvent) {
+        guard !suggestions.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 125: // Down arrow
+            onMoveSelection?(1)
+            return
+        case 126: // Up arrow
+            onMoveSelection?(-1)
+            return
+        case 51, 117: // Delete / Forward Delete
+            if mode == .historySearch, suggestions.indices.contains(selectedIndex) {
+                onDeleteRow?(selectedIndex)
+                return
+            }
+            super.keyDown(with: event)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard suggestions.indices.contains(selectedIndex) else { return false }
+        onSelectRow?(selectedIndex)
+        return true
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -515,6 +559,7 @@ private final class CompletionSuggestionListView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         guard let idx = rowIndex(at: pt) else { return }
         if mode == .historySearch && deleteRect(forRow: idx).contains(pt) {
@@ -648,7 +693,59 @@ private final class CompletionSuggestionListView: NSView {
                     isFlipped: true
                 )
             }
+
+            if isSelected && isKeyboardFocused {
+                Self.drawFocusRing(in: rowRect, cornerRadius: 5)
+            }
         }
+    }
+
+    // MARK: - NSAccessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .list }
+    override func accessibilityLabel() -> String? {
+        mode == .historySearch ? "命令历史搜索建议" : "命令补全建议"
+    }
+
+    private func rowRect(forRow row: Int) -> NSRect {
+        let y = 3 + CGFloat(row) * rowHeight
+        return NSRect(x: 4, y: y, width: max(40, bounds.width - 8), height: rowHeight)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = []
+        for (idx, item) in suggestions.enumerated() {
+            let labelText = item.count > 1 ? "\(item.command)，使用 \(item.count) 次" : item.command
+            let rowProxy = GotooAccessibilityProxyElement(
+                hostView: self,
+                role: .row,
+                localFrame: { [weak self] in self?.rowRect(forRow: idx) ?? .zero },
+                label: { labelText },
+                value: { [weak self] in (self?.selectedIndex == idx) ? 1 : 0 },
+                isSelected: { [weak self] in self?.selectedIndex == idx },
+                onPress: { [weak self] in
+                    self?.onSelectRow?(idx)
+                    return true
+                }
+            )
+            children.append(rowProxy)
+
+            if mode == .historySearch {
+                let deleteProxy = GotooAccessibilityProxyElement(
+                    hostView: self,
+                    role: .button,
+                    localFrame: { [weak self] in self?.deleteRect(forRow: idx) ?? .zero },
+                    label: { "删除命令记忆：\(item.command)" },
+                    onPress: { [weak self] in
+                        self?.onDeleteRow?(idx)
+                        return true
+                    }
+                )
+                children.append(deleteProxy)
+            }
+        }
+        return children
     }
 }
 

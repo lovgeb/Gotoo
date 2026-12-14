@@ -2,7 +2,7 @@ import AppKit
 
 /// 增强归档浏览器窗口：免全盘解压即浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 虚拟目录树，实时预览文本与图像并支持单选/按需提取。
 @MainActor
-public final class ArchiveInspectorWindowController: NSWindowController {
+public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate {
 
     public var onExtracted: ((String) -> Void)?
 
@@ -11,6 +11,17 @@ public final class ArchiveInspectorWindowController: NSWindowController {
     private var displayedEntries: [ArchiveEntry] = []
     private var currentDirPath: String = ""
     private var searchQuery: String = ""
+
+    private var isLoadingEntries = false
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration: UInt64 = 0
+    private var pendingSelectEntryName: String?
+
+    private var previewTask: Task<Void, Never>?
+    private var previewGeneration: UInt64 = 0
+
+    private var extractTask: Task<Void, Never>?
+    private var isExtracting = false
 
     private let mainCard = GotooCardView(frame: .zero)
     private let upBtn = GotooPillButton(title: "上一级", symbol: "chevron.up", style: .neutral)
@@ -44,34 +55,93 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 700, height: 440)
         super.init(window: window)
+        window.delegate = self
         buildUI()
         loadArchive()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override func close() {
+        cancelReadOnlyTasks()
+        super.close()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        cancelReadOnlyTasks()
+    }
+
+    private func cancelReadOnlyTasks() {
+        loadTask?.cancel()
+        loadTask = nil
+        loadGeneration &+= 1
+        isLoadingEntries = false
+        previewTask?.cancel()
+        previewTask = nil
+        previewGeneration &+= 1
+    }
+
     public func loadArchive() {
-        switch ArchiveBrowseService.listEntries(in: archiveURL) {
-        case .success(let list):
-            allEntries = list
-            currentDirPath = ""
-            reloadDisplayedEntries()
-        case .failure(let err):
-            allEntries = []
-            displayedEntries = []
-            tableView.reloadData()
-            statsLabel.stringValue = err.message
-            showPreviewMessage(err.message)
+        loadTask?.cancel()
+        loadTask = nil
+        previewTask?.cancel()
+        previewTask = nil
+        previewGeneration &+= 1
+
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        isLoadingEntries = true
+        pendingSelectEntryName = nil
+        allEntries = []
+        displayedEntries = []
+        currentDirPath = ""
+        upBtn.isEnabled = false
+        pathLabel.stringValue = archiveURL.lastPathComponent
+        statsLabel.stringValue = "正在读取归档目录…"
+        tableView.reloadData()
+        updateActionButtons()
+        showPreviewMessage("正在读取归档目录…")
+
+        let url = archiveURL
+        loadTask = Task { [weak self] in
+            let result = await ArchiveBrowseService.listEntriesAsync(in: url)
+            guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
+            self.isLoadingEntries = false
+            self.loadTask = nil
+            switch result {
+            case .success(let list):
+                self.allEntries = list
+                self.currentDirPath = ""
+                self.reloadDisplayedEntries()
+                if let pending = self.pendingSelectEntryName {
+                    self.pendingSelectEntryName = nil
+                    _ = self.selectEntry(named: pending)
+                }
+            case .failure(let err):
+                self.allEntries = []
+                self.displayedEntries = []
+                self.pendingSelectEntryName = nil
+                self.tableView.reloadData()
+                self.updateActionButtons()
+                self.statsLabel.stringValue = err.message
+                self.showPreviewMessage(err.message)
+            }
         }
     }
 
     @discardableResult
     public func selectEntry(named name: String) -> Bool {
-        guard let idx = displayedEntries.firstIndex(where: { $0.name == name }) else { return false }
-        tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
-        tableView.scrollRowToVisible(idx)
-        updatePreviewForSelection()
-        return true
+        if let idx = displayedEntries.firstIndex(where: { $0.name == name }) {
+            pendingSelectEntryName = nil
+            tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+            tableView.scrollRowToVisible(idx)
+            updatePreviewForSelection()
+            return true
+        }
+        if isLoadingEntries {
+            pendingSelectEntryName = name
+        }
+        return false
     }
 
     private func reloadDisplayedEntries() {
@@ -289,13 +359,19 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             extractPrimaryBtn.symbolName = "archivebox"
         }
         extractPrimaryBtn.invalidateIntrinsicContentSize()
-        extractToBtn.isEnabled = hasSel
+        extractPrimaryBtn.isEnabled = hasSel ? !isExtracting : true
+        extractToBtn.isEnabled = hasSel && !isExtracting
         selectionSummaryLabel.stringValue = hasSel
             ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
             : "当前目录 \(displayedEntries.count) 项"
     }
 
     private func updatePreviewForSelection() {
+        previewTask?.cancel()
+        previewTask = nil
+        previewGeneration &+= 1
+        let generation = previewGeneration
+
         let sel = selectedArchiveEntries()
         guard let first = sel.first else {
             showPreviewMessage("单击文件即可免解压预览文本或图片，双击文件夹可深入浏览层级目录。")
@@ -308,29 +384,46 @@ public final class ArchiveInspectorWindowController: NSWindowController {
             return
         }
 
-        let ext = (first.name as NSString).pathExtension.lowercased()
+        let entryPath = first.path
+        let entryName = first.name
+        let entrySize = first.uncompressedSize
+        let entryModifiedText = first.modifiedText
+        let ext = (entryName as NSString).pathExtension.lowercased()
         let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tiff", "tif"]
-        guard let data = ArchiveBrowseService.previewData(for: first.path, in: archiveURL, maxBytes: 512 * 1024) else {
-            showPreviewMessage("无法读取预览数据（可能是加密归档或受限格式）。")
-            return
-        }
+        let url = archiveURL
 
-        if imageExts.contains(ext), let img = NSImage(data: data) {
-            previewImageView.image = img
-            previewImageView.isHidden = false
-            previewTextScroll.isHidden = true
-            return
-        }
+        showPreviewMessage("正在加载预览…")
+        previewTask = Task { [weak self] in
+            let data = await ArchiveBrowseService.previewDataAsync(for: entryPath, in: url, maxBytes: 512 * 1024)
+            guard let self,
+                  !Task.isCancelled,
+                  self.previewGeneration == generation,
+                  self.selectedArchiveEntries().first?.path == entryPath else {
+                return
+            }
+            self.previewTask = nil
+            guard let data else {
+                self.showPreviewMessage("无法读取预览数据（可能是加密归档或受限格式）。")
+                return
+            }
 
-        previewImageView.isHidden = true
-        previewTextScroll.isHidden = false
-        let isBinaryZero = data.prefix(2048).contains(0)
-        if !isBinaryZero, let txt = String(data: data, encoding: .utf8) {
-            let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
-            showPreviewMessage(txt + truncated)
-        } else {
-            let sizeStr = ByteCountFormatter.string(fromByteCount: first.uncompressedSize, countStyle: .file)
-            showPreviewMessage("二进制文件（\(ext.isEmpty ? "未知类型" : ext.uppercased())）\n大小：\(sizeStr)\n修改时间：\(first.modifiedText)\n路径：\(first.path)")
+            if imageExts.contains(ext), let img = NSImage(data: data) {
+                self.previewImageView.image = img
+                self.previewImageView.isHidden = false
+                self.previewTextScroll.isHidden = true
+                return
+            }
+
+            self.previewImageView.isHidden = true
+            self.previewTextScroll.isHidden = false
+            let isBinaryZero = data.prefix(2048).contains(0)
+            if !isBinaryZero, let txt = String(data: data, encoding: .utf8) {
+                let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
+                self.showPreviewMessage(txt + truncated)
+            } else {
+                let sizeStr = ByteCountFormatter.string(fromByteCount: entrySize, countStyle: .file)
+                self.showPreviewMessage("二进制文件（\(ext.isEmpty ? "未知类型" : ext.uppercased())）\n大小：\(sizeStr)\n修改时间：\(entryModifiedText)\n路径：\(entryPath)")
+            }
         }
     }
 
@@ -382,15 +475,28 @@ public final class ArchiveInspectorWindowController: NSWindowController {
     }
 
     private func performSelectiveExtract(to destination: URL) {
+        guard !isExtracting else { return }
         let paths = selectedArchiveEntries().map(\.path)
         guard !paths.isEmpty else { return }
-        switch ArchiveBrowseService.extractSelected(paths, from: archiveURL, to: destination) {
-        case .success(let count):
-            let msg = "已按需提取 \(count) 项至 \(destination.lastPathComponent)"
-            statsLabel.stringValue = msg
-            onExtracted?(msg)
-        case .failure(let err):
-            statsLabel.stringValue = err.message
+        isExtracting = true
+        updateActionButtons()
+        statsLabel.stringValue = "正在提取 \(paths.count) 项至 \(destination.lastPathComponent)…"
+
+        let url = archiveURL
+        extractTask = Task { [weak self] in
+            let result = await ArchiveBrowseService.extractSelectedAsync(paths, from: url, to: destination)
+            guard let self else { return }
+            self.isExtracting = false
+            self.extractTask = nil
+            self.updateActionButtons()
+            switch result {
+            case .success(let count):
+                let msg = "已按需提取 \(count) 项至 \(destination.lastPathComponent)"
+                self.statsLabel.stringValue = msg
+                self.onExtracted?(msg)
+            case .failure(let err):
+                self.statsLabel.stringValue = err.message
+            }
         }
     }
 
@@ -401,6 +507,32 @@ public final class ArchiveInspectorWindowController: NSWindowController {
         let msg = "已将全量解压加入任务队列"
         statsLabel.stringValue = msg
         onExtracted?(msg)
+    }
+
+    // MARK: - Testing Hooks
+
+    internal var isLoadingForTesting: Bool { isLoadingEntries }
+    internal var isExtractingForTesting: Bool { isExtracting }
+    internal var displayedEntryNamesForTesting: [String] { displayedEntries.map(\.name) }
+    internal var statsTextForTesting: String { statsLabel.stringValue }
+    internal var previewTextForTesting: String { previewTextLabel.stringValue }
+    internal var isExtractPrimaryEnabledForTesting: Bool { extractPrimaryBtn.isEnabled }
+    internal var isExtractToEnabledForTesting: Bool { extractToBtn.isEnabled }
+
+    internal func performSelectiveExtractForTesting(to destination: URL) {
+        performSelectiveExtract(to: destination)
+    }
+
+    internal func waitForLoadForTesting() async {
+        await loadTask?.value
+    }
+
+    internal func waitForPreviewForTesting() async {
+        await previewTask?.value
+    }
+
+    internal func waitForExtractForTesting() async {
+        await extractTask?.value
     }
 }
 

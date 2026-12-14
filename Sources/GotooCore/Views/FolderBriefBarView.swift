@@ -8,6 +8,8 @@ public final class FolderBriefBarView: NSView {
     public var onOrganizeClicked: (() -> Void)?
     public var onDedupeClicked: (() -> Void)?
     public var onDismissClicked: (() -> Void)?
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    private var lastAnnouncedBriefSignature: String?
 
     private let iconView = GotooCenteredSymbolView(
         symbol: "sparkles",
@@ -96,11 +98,32 @@ public final class FolderBriefBarView: NSView {
     public func update(brief: FolderBrief?) {
         guard let brief else {
             summaryLabel.stringValue = ""
+            lastAnnouncedBriefSignature = nil
             return
         }
         summaryLabel.stringValue = brief.summaryText
         dedupeBtn.isHidden = brief.visualDuplicateHintCount == 0
         needsLayout = true
+
+        let trimmed = brief.summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastAnnouncedBriefSignature = nil
+            return
+        }
+        let announcement: String
+        if !dedupeBtn.isHidden {
+            announcement = "\(trimmed)，发现 \(brief.visualDuplicateHintCount) 组重复项"
+        } else {
+            announcement = trimmed
+        }
+        guard announcement != lastAnnouncedBriefSignature else { return }
+        lastAnnouncedBriefSignature = announcement
+        announcementService.announce(
+            announcement,
+            priority: .low,
+            channel: .folderBrief,
+            element: window
+        )
     }
 
     public func applyTheme() {

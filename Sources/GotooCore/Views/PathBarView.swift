@@ -5,7 +5,7 @@ import AppKit
 /// - 点击路径段右侧小箭头弹出同级目录菜单
 /// - 点击空白处或按 ⌘L 切换为可编辑路径输入框（回车确认、Esc 退出）
 @MainActor
-public final class PathBarView: NSView, NSTextFieldDelegate {
+public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     public var onNavigate: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
@@ -16,9 +16,14 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     private var cloudProvider: CloudProviderKind?
     private var cloudBreadcrumbs: [CloudBreadcrumb] = []
     private var isEditing = false
+    private var isStartingEdit = false
+    internal var isEditingForTesting: Bool { isEditing }
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
     private var segmentViews: [NSView] = []
+    private var siblingMenuToken: UInt64 = 0
+    private var siblingMenuTask: Task<Void, Never>?
+    public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -40,7 +45,34 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { !isEditing }
+    public override var focusRingCornerRadius: CGFloat { 7.5 }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard !isEditing, cloudAccountID == nil, currentURL?.isFileURL != false else { return false }
+        beginEditing()
+        return true
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if !isEditing && mods.isEmpty && (event.keyCode == 124 || event.keyCode == 125) { // Right / Down arrow -> first visible segment
+            if let first = visibleSegmentButtonsForTesting.first {
+                window?.makeFirstResponder(first)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    internal var visibleSegmentButtonsForTesting: [SegmentButton] {
+        segmentViews.compactMap { v -> SegmentButton? in
+            guard !v.isHidden, let seg = v as? SegmentButton else { return nil }
+            return seg
+        }
+    }
 
     private func setup() {
         wantsLayer = true
@@ -50,12 +82,15 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         addSubview(scrollContainer)
 
         textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
+        textField.isEditable = true
+        textField.isSelectable = true
         textField.font = DesignTokens.fontSmall(12)
         textField.isBordered = false
         textField.drawsBackground = false
         textField.focusRingType = .none
         textField.isHidden = true
         textField.delegate = self
+        textField.setAccessibilityLabel("路径输入框")
         toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
         addSubview(textField)
     }
@@ -82,6 +117,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             path.lineWidth = DesignTokens.strokeHairline
             path.stroke()
         }
+        if !isEditing {
+            drawKeyboardFocusRingIfNeeded()
+        }
     }
 
     public var visibleSegmentTitles: [String] {
@@ -101,6 +139,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         cloudProvider: CloudProviderKind? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = []
     ) {
+        siblingMenuToken &+= 1
+        siblingMenuTask?.cancel()
+        siblingMenuTask = nil
         currentURL = url
         self.cloudAccountID = cloudAccountID
         self.cloudProvider = cloudProvider
@@ -111,6 +152,8 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     }
 
     public func beginEditing() {
+        isStartingEdit = true
+        defer { isStartingEdit = false }
         isEditing = true
         scrollContainer.isHidden = true
         textField.isHidden = false
@@ -123,6 +166,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         needsDisplay = true
         window?.makeFirstResponder(textField)
         textField.selectText(nil)
+        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     public func endEditing() {
@@ -131,9 +175,22 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         scrollContainer.isHidden = false
         needsDisplay = true
         rebuildSegments()
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    // MARK: - NSAccessibility
+
+    public override func isAccessibilityElement() -> Bool { !isEditing }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    public override func accessibilityLabel() -> String? { "路径栏" }
+    public override func accessibilityPerformPress() -> Bool {
+        guard !isEditing, cloudAccountID == nil, currentURL?.isFileURL != false else { return false }
+        beginEditing()
+        return true
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         if !isEditing {
             // 如果未点到具体路径段按钮，在本地路径下进入编辑态
@@ -186,7 +243,7 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
-        if isEditing {
+        if isEditing && !isStartingEdit {
             endEditing()
         }
     }
@@ -482,6 +539,8 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
         }
 
         var x = leftPad
+        let segH = DesignTokens.minPointerTarget
+        let segY = floor((bounds.height - segH) / 2)
         let orderedVisible = metrics.indices.filter { visibleIndices.contains($0) }
         for (pos, idx) in orderedVisible.enumerated() {
             let m = metrics[idx]
@@ -497,14 +556,15 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
                 m.view.frame = NSRect(x: x + 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
                 x += 20
             } else {
-                if (!isLast && remaining < 28) || remaining < 16 {
+                let minRequiredW = isLast ? DesignTokens.minPointerTarget : (DesignTokens.minPointerTarget * 2)
+                if remaining < minRequiredW {
                     m.view.isHidden = true
                     m.view.frame = .zero
                     continue
                 }
                 let clampedW = min(m.desiredWidth, remaining)
                 m.view.isHidden = false
-                m.view.frame = NSRect(x: x, y: (bounds.height - 20) / 2, width: clampedW, height: 20)
+                m.view.frame = NSRect(x: x, y: segY, width: clampedW, height: segH)
                 x += clampedW + 2
             }
         }
@@ -512,26 +572,90 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             metrics[idx].view.isHidden = true
             metrics[idx].view.frame = .zero
         }
+
+        let visibleSegments = visibleSegmentButtonsForTesting
+        for (idx, seg) in visibleSegments.enumerated() {
+            seg.onMoveFocus = { [weak self] delta in
+                self?.moveSegmentFocus(from: idx, delta: delta)
+            }
+        }
+        GotooKeyViewLoop.chain([self] + visibleSegments)
+    }
+
+    private func moveSegmentFocus(from index: Int, delta: Int) {
+        let visibleSegments = visibleSegmentButtonsForTesting
+        guard !visibleSegments.isEmpty else { return }
+        let nextIndex = (index + delta + visibleSegments.count) % visibleSegments.count
+        window?.makeFirstResponder(visibleSegments[nextIndex])
+    }
+
+    public func triggerSiblingMenuForTesting(for url: URL, anchor: NSView) {
+        showSiblingMenu(for: url, anchor: anchor)
+    }
+
+    public func waitForPendingSiblingMenuLoad() async {
+        while let task = siblingMenuTask {
+            await task.value
+            if siblingMenuTask == nil {
+                break
+            }
+        }
+    }
+
+    internal var visibleSegmentFramesForTesting: [NSRect] {
+        segmentViews.compactMap { ($0 as? SegmentButton).flatMap { $0.isHidden ? nil : $0.frame } }
+    }
+
+    internal var visibleChevronHitRectsForTesting: [(segmentFrame: NSRect, clickRect: NSRect, chevronRect: NSRect)] {
+        segmentViews.compactMap { v in
+            guard let seg = v as? SegmentButton, !seg.isHidden, !seg.chevronHitRect.isEmpty else { return nil }
+            return (seg.frame, seg.segmentClickRect, seg.chevronHitRect)
+        }
     }
 
     private func showSiblingMenu(for url: URL, anchor: NSView) {
         let parent = url.deletingLastPathComponent()
-        let siblings = FileService.loadEntries(at: parent, showHidden: AppState.shared.settings.showHiddenFiles)
-            .filter(\.isDirectory)
-        guard !siblings.isEmpty else { return }
-
-        let menu = NSMenu()
-        for entry in siblings.prefix(30) {
-            let item = NSMenuItem(title: entry.name, action: #selector(siblingPicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = entry.url
-            item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
-            if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
-                item.state = .on
+        let showHidden = AppState.shared.settings.showHiddenFiles
+        siblingMenuToken &+= 1
+        let token = siblingMenuToken
+        siblingMenuTask?.cancel()
+        siblingMenuTask = Task { @MainActor [weak self, weak anchor] in
+            let siblings = await FileService.loadSiblingDirectoriesAsync(
+                in: parent,
+                showHidden: showHidden,
+                limit: 30
+            )
+            guard let self else { return }
+            defer {
+                if self.siblingMenuToken == token {
+                    self.siblingMenuTask = nil
+                }
             }
-            menu.addItem(item)
+            guard !Task.isCancelled,
+                  self.siblingMenuToken == token,
+                  let anchor,
+                  anchor.window != nil,
+                  !siblings.isEmpty else {
+                return
+            }
+
+            let menu = NSMenu()
+            for entry in siblings {
+                let item = NSMenuItem(title: entry.name, action: #selector(self.siblingPicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = entry.url
+                item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
+                if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
+                    item.state = .on
+                }
+                menu.addItem(item)
+            }
+            if let presenter = self.onPresentSiblingMenuForTesting {
+                presenter(menu, anchor)
+            } else {
+                menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
+            }
         }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
     }
 
     @objc private func siblingPicked(_ sender: NSMenuItem) {
@@ -541,9 +665,9 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
 }
 
 @MainActor
-private final class SegmentButton: NSView {
+internal final class SegmentButton: GotooFocusableView {
     private let title: String
-    private let url: URL
+    internal let url: URL
     private let isLast: Bool
     private let hasSiblingMenu: Bool
     private var hovered = false
@@ -552,6 +676,7 @@ private final class SegmentButton: NSView {
     var onClick: ((URL) -> Void)?
     var onShowSiblings: ((URL, NSView) -> Void)?
     var onDropFiles: (([URL], URL, Bool) -> Void)?
+    var onMoveFocus: ((Int) -> Void)?
     var segmentTitle: String { title }
     var typographyTier: TypographyTier = .standard
 
@@ -568,6 +693,32 @@ private final class SegmentButton: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override var focusRingCornerRadius: CGFloat { 4 }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+            onMoveFocus?(-1)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+            onMoveFocus?(1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?(url)
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        guard !isLast && hasSiblingMenu else { return false }
+        onShowSiblings?(url, self)
+        return true
+    }
+
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? { title }
@@ -576,11 +727,25 @@ private final class SegmentButton: NSView {
         return true
     }
 
+    var chevronHitRect: NSRect {
+        guard !isLast && hasSiblingMenu else { return .zero }
+        let hitW = DesignTokens.minPointerTarget
+        return NSRect(x: max(0, bounds.width - hitW), y: 0, width: min(hitW, bounds.width), height: bounds.height)
+    }
+
+    var segmentClickRect: NSRect {
+        guard !isLast && hasSiblingMenu else { return bounds }
+        return NSRect(x: 0, y: 0, width: max(0, bounds.width - chevronHitRect.width), height: bounds.height)
+    }
+
     override var intrinsicContentSize: NSSize {
         let scale = DesignTokens.typography(for: typographyTier)
         let font = isLast ? scale.chromeTabMediumFont : scale.chromeTabRegularFont
         let w = (title as NSString).size(withAttributes: [.font: font]).width
-        return NSSize(width: min(140, ceil(w) + 12 + (isLast ? 0 : 14)), height: 20)
+        let minTarget = DesignTokens.minPointerTarget
+        let labelW = max(minTarget, ceil(w) + 12)
+        let trailingW: CGFloat = isLast ? 0 : (hasSiblingMenu ? minTarget : 14)
+        return NSSize(width: min(156, labelW + trailingW), height: minTarget)
     }
 
     override func updateTrackingAreas() {
@@ -593,8 +758,9 @@ private final class SegmentButton: NSView {
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
-        if !isLast && hasSiblingMenu && pt.x > bounds.width - 14 {
+        if !isLast && hasSiblingMenu && chevronHitRect.contains(pt) {
             onShowSiblings?(url, self)
         } else {
             onClick?(url)
@@ -603,7 +769,8 @@ private final class SegmentButton: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let textW = isLast ? bounds.width - 12 : bounds.width - 22
+        let trailingReserve: CGFloat = isLast ? 12 : (hasSiblingMenu ? DesignTokens.minPointerTarget + 6 : 22)
+        let textW = max(10, bounds.width - trailingReserve)
         if isDropHighlighted {
             theme.accent.withAlphaComponent(0.18).setFill()
             let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -614,8 +781,8 @@ private final class SegmentButton: NSView {
             p.stroke()
         } else if hovered {
             theme.controlHover.setFill()
-            let pillW = (isLast || !hasSiblingMenu) ? bounds.width : max(12, bounds.width - 12)
-            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(12, pillW), height: bounds.height), xRadius: 4, yRadius: 4).fill()
+            let pillRect = (isLast || !hasSiblingMenu) ? bounds : segmentClickRect
+            NSBezierPath(roundedRect: NSRect(x: pillRect.minX, y: 0, width: max(12, pillRect.width), height: bounds.height), xRadius: 4, yRadius: 4).fill()
         }
 
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
@@ -626,22 +793,31 @@ private final class SegmentButton: NSView {
         let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
             title,
             attributes: attrs,
-            in: NSRect(x: 6, y: 0, width: max(10, textW), height: bounds.height),
+            in: NSRect(x: 6, y: 0, width: textW, height: bounds.height),
             isFlipped: false,
             backingScale: scale
         )
 
         if !isLast {
+            let chevronBox = hasSiblingMenu
+                ? NSRect(x: chevronHitRect.minX, y: textMidY - bounds.height / 2, width: chevronHitRect.width, height: bounds.height)
+                : NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
             GotooSymbolMetrics.drawCenteredSymbol(
                 "chevron.right",
                 pointSize: 8.5,
                 weight: .semibold,
                 tint: theme.inkTertiary,
-                in: NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height),
+                in: chevronBox,
                 backingScale: scale,
                 isFlipped: false
             )
         }
+
+        let focusW = (isLast || !hasSiblingMenu) ? bounds.width : max(12, bounds.width - 12)
+        drawKeyboardFocusRingIfNeeded(
+            in: NSRect(x: 1, y: 1, width: max(2, focusW - 2), height: max(2, bounds.height - 2)),
+            cornerRadius: 4
+        )
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

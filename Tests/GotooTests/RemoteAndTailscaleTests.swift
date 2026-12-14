@@ -9,40 +9,40 @@ struct RemoteAndTailscaleTests {
     @Test("LocalHostIdentity distinguishes loopback, local hostnames, local NIC IPs, Tailscale self, colocated companion services, and remote hosts")
     func localVsRemoteClassification() {
         let identity = LocalMachineIdentitySnapshot(
-            hostNames: ["localhost", "henri3mbp", "henri3mbp.local", "henris-macbook"],
-            localDNSLabel: "henri3mbp",
-            interfaceIPs: ["127.0.0.1", "::1", "192.168.1.8", "100.118.55.110", "fd7a:115c:a1e0::8d01:37d5"],
+            hostNames: ["localhost", "devmbp", "devmbp.local", "testers-macbook"],
+            localDNSLabel: "devmbp",
+            interfaceIPs: ["127.0.0.1", "::1", "192.168.1.8", "100.64.0.10", "fd7a:115c:a1e0::1"],
             tailscaleSelfIDs: ["self-node-1"],
-            tailscaleSelfHostNames: ["henri3mbp"],
-            tailscaleSelfDNSNames: ["henri3mbp.tail2f2fd0.ts.net"],
-            tailscaleSelfIPs: ["100.118.55.110", "fd7a:115c:a1e0::8d01:37d5"],
-            magicDNSSuffix: "tail2f2fd0.ts.net"
+            tailscaleSelfHostNames: ["devmbp"],
+            tailscaleSelfDNSNames: ["devmbp.tail000000.ts.net"],
+            tailscaleSelfIPs: ["100.64.0.10", "fd7a:115c:a1e0::1"],
+            magicDNSSuffix: "tail000000.ts.net"
         )
 
         // 1. Loopback & local hostnames & NIC IPs & Tailscale Self
         #expect(identity.classifyHost("localhost").isLocal)
         #expect(identity.classifyHost("127.0.0.1").isLocal)
         #expect(identity.classifyHost("[::1]").isLocal)
-        #expect(identity.classifyHost("Henri3MBP.local").isLocal)
+        #expect(identity.classifyHost("DevMBP.local").isLocal)
         #expect(identity.classifyHost("192.168.1.8").isLocal)
-        #expect(identity.classifyHost("100.118.55.110") == .local(.tailscaleSelf))
-        #expect(identity.classifyHost("henri3mbp.tail2f2fd0.ts.net.") == .local(.tailscaleSelf))
+        #expect(identity.classifyHost("100.64.0.10") == .local(.tailscaleSelf))
+        #expect(identity.classifyHost("devmbp.tail000000.ts.net.") == .local(.tailscaleSelf))
 
         // 2. Co-located companion Tailscale services on the same Mac (e.g. Rex / Gotoo embedded tsnet)
-        #expect(identity.classifyHost("henri3mbp-rex.tail2f2fd0.ts.net").isLocal)
-        #expect(identity.classifyHost("henri3mbp-gotoo.tail2f2fd0.ts.net").isLocal)
+        #expect(identity.classifyHost("devmbp-rex.tail000000.ts.net").isLocal)
+        #expect(identity.classifyHost("devmbp-gotoo.tail000000.ts.net").isLocal)
 
         // 3. SSH port-forwarding tunnel on non-standard port & ProxyJump stay remote
         #expect(identity.classifyHost("localhost", port: 2222, defaultStandardPort: 22) == .remote)
-        #expect(identity.classifyHost("100.118.55.110", port: 22, defaultStandardPort: 22, proxyJump: "bastion") == .remote)
+        #expect(identity.classifyHost("100.64.0.10", port: 22, defaultStandardPort: 22, proxyJump: "bastion") == .remote)
 
         // 4. TailscaleNode classification
         let selfPeer = TailscaleNode(
             id: "self-node-1",
-            hostName: "Henri3MBP",
-            dnsName: "henri3mbp.tail2f2fd0.ts.net",
-            ipv4: "100.118.55.110",
-            ipv6: "fd7a:115c:a1e0::8d01:37d5",
+            hostName: "DevMBP",
+            dnsName: "devmbp.tail000000.ts.net",
+            ipv4: "100.64.0.10",
+            ipv6: "fd7a:115c:a1e0::1",
             os: "macOS",
             isOnline: true,
             isActive: true,
@@ -55,9 +55,9 @@ struct RemoteAndTailscaleTests {
 
         let colocatedRex = TailscaleNode(
             id: "nPVDCJh3SP11CNTRL",
-            hostName: "henri3mbp-rex",
-            dnsName: "henri3mbp-rex.tail2f2fd0.ts.net",
-            ipv4: "100.106.170.50",
+            hostName: "devmbp-rex",
+            dnsName: "devmbp-rex.tail000000.ts.net",
+            ipv4: "100.64.0.11",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -72,9 +72,9 @@ struct RemoteAndTailscaleTests {
 
         let remoteStudio = TailscaleNode(
             id: "nFW9WJZxU521CNTRL",
-            hostName: "Henri's Studio",
-            dnsName: "henris-studio.tail2f2fd0.ts.net",
-            ipv4: "100.114.12.67",
+            hostName: "Tester's Studio",
+            dnsName: "testers-studio.tail000000.ts.net",
+            ipv4: "100.64.0.12",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -83,14 +83,14 @@ struct RemoteAndTailscaleTests {
             supportsTailscaleSSH: false,
             tags: [],
             lastSeen: nil,
-            curAddr: "183.23.108.105:28856"
+            curAddr: "198.51.100.42:28856"
         )
         #expect(identity.classify(tailscaleNode: remoteStudio) == .remote)
 
         let remoteStudioRex = TailscaleNode(
             id: "nYzz3q1zQk11CNTRL",
-            hostName: "henris-studio-rex",
-            dnsName: "henris-studio-rex.tail2f2fd0.ts.net",
+            hostName: "testers-studio-rex",
+            dnsName: "testers-studio-rex.tail000000.ts.net",
             ipv4: "100.122.231.2",
             ipv6: nil,
             os: "macOS",
@@ -111,17 +111,17 @@ struct RemoteAndTailscaleTests {
         {
           "enabled": true,
           "backendState": "Running",
-          "hostname": "henri3mbp-gotoo",
+          "hostname": "devmbp-gotoo",
           "controlURL": "https://headscale.example.com",
           "outboundEnabled": true,
           "socksAddr": "127.0.0.1:51234",
           "httpProxyAddr": "127.0.0.1:51235",
           "tailnetName": "my-tailnet",
-          "magicDNSSuffix": "tail2f2fd0.ts.net",
+          "magicDNSSuffix": "tail000000.ts.net",
           "self": {
             "ID": "self-1",
-            "HostName": "henri3mbp-gotoo",
-            "DNSName": "henri3mbp-gotoo.tail2f2fd0.ts.net.",
+            "HostName": "devmbp-gotoo",
+            "DNSName": "devmbp-gotoo.tail000000.ts.net.",
             "TailscaleIPs": ["100.100.10.1"],
             "OS": "macOS",
             "Online": true,
@@ -131,8 +131,8 @@ struct RemoteAndTailscaleTests {
             {
               "ID": "p1",
               "HostName": "prod-box",
-              "DNSName": "prod-box.tail2f2fd0.ts.net.",
-              "TailscaleIPs": ["100.114.12.67"],
+              "DNSName": "prod-box.tail000000.ts.net.",
+              "TailscaleIPs": ["100.64.0.12"],
               "OS": "linux",
               "Online": true,
               "Active": true,
@@ -153,14 +153,14 @@ struct RemoteAndTailscaleTests {
         #expect(snap.peers.count == 1)
         #expect(snap.peers[0].curAddr == "198.51.100.10:41641")
 
-        let route = TailscaleService.resolveDialRoute(forHost: "100.114.12.67", snapshot: snap)
+        let route = TailscaleService.resolveDialRoute(forHost: "100.64.0.12", snapshot: snap)
         #expect(route != nil)
         #expect(route?.httpProxyHost == "127.0.0.1")
         #expect(route?.httpProxyPort == 51235)
         #expect(route?.socksProxyPort == 51234)
         #expect(route?.openSSHProxyCommand.contains("dial --socket") == true)
 
-        #expect(TailscaleService.resolveDialRoute(forHost: "prod-box.tail2f2fd0.ts.net", snapshot: snap) != nil)
+        #expect(TailscaleService.resolveDialRoute(forHost: "prod-box.tail000000.ts.net", snapshot: snap) != nil)
         #expect(TailscaleService.resolveDialRoute(forHost: "192.168.1.50", snapshot: snap) == nil)
         #expect(TailscaleService.resolveDialRoute(forHost: "100.130.0.1", snapshot: snap) == nil) // outside 100.64.0.0/10
 
@@ -192,9 +192,9 @@ struct RemoteAndTailscaleTests {
         let tsSaved = ServerConnectionConfig(
             name: "Studio TS",
             kind: .ssh,
-            host: "henris-studio.tail2f2fd0.ts.net",
+            host: "testers-studio.tail000000.ts.net",
             port: 22,
-            username: "henri",
+            username: "tester",
             basePath: "~",
             useTailscaleSSH: true
         )
@@ -209,7 +209,7 @@ struct RemoteAndTailscaleTests {
         }
         #expect(tsSpec.executable == "/usr/local/bin/tailscale")
         #expect(tsSpec.badgeText == "TS-SSH")
-        #expect(tsSpec.arguments == ["ssh", "henri@henris-studio.tail2f2fd0.ts.net"]) // "~" must not produce broken `cd '~'`
+        #expect(tsSpec.arguments == ["ssh", "tester@testers-studio.tail000000.ts.net"]) // "~" must not produce broken `cd '~'`
 
         let route = TailscaleDialRoute(
             helperPath: "/Applications/Gotoo.app/Contents/Helpers/gotoo-tsnet",
@@ -242,7 +242,7 @@ struct RemoteAndTailscaleTests {
         #expect(davURL?.absoluteString == "https://dav.example.com/files/")
 
         let route = TailscaleDialRoute(helperPath: "/tmp/gotoo-tsnet", socketPath: "/tmp/ts.sock")
-        let sftpCfg = ServerConnectionConfig(name: "Box", kind: .sftp, host: "100.114.12.67", port: 22, username: "alice", basePath: "~")
+        let sftpCfg = ServerConnectionConfig(name: "Box", kind: .sftp, host: "100.64.0.12", port: 22, username: "alice", basePath: "~")
         let pwdArgsRes = NetworkService.buildSFTPArguments(for: sftpCfg, usePasswordAuth: true, tailscaleRoute: route)
         guard case .success(let pwdArgs) = pwdArgsRes else {
             Issue.record("Expected SFTP args")
@@ -357,8 +357,8 @@ struct RemoteAndTailscaleTests {
         Host colima
           Hostname 127.0.0.1
           Port 49342
-          User henri
-          IdentityFile /Users/henri/.colima/_lima/_config/user
+          User tester
+          IdentityFile /Users/tester/.colima/_lima/_config/user
         """.write(to: colimaCfg, atomically: true, encoding: .utf8)
 
         let mainCfg = sshDir.appendingPathComponent("config")
@@ -366,8 +366,8 @@ struct RemoteAndTailscaleTests {
         Include \(colimaCfg.path)
 
         Host studio
-          HostName henris-studio.tail2f2fd0.ts.net
-          User henri
+          HostName testers-studio.tail000000.ts.net
+          User tester
 
         Host dev-tunnel
           HostName 127.0.0.1
@@ -377,7 +377,7 @@ struct RemoteAndTailscaleTests {
         Host local-self
           HostName 127.0.0.1
           Port 22
-          User henri
+          User tester
         """.write(to: mainCfg, atomically: true, encoding: .utf8)
 
         let parsed = SSHConfigParser.loadUserSSHConfig(sshDirectory: sshDir)
@@ -395,8 +395,8 @@ struct RemoteAndTailscaleTests {
         #expect(studio.isLocalManagedVM == false)
 
         let identity = LocalMachineIdentitySnapshot(
-            hostNames: ["localhost", "henri3mbp", "henri3mbp.local"],
-            localDNSLabel: "henri3mbp",
+            hostNames: ["localhost", "devmbp", "devmbp.local"],
+            localDNSLabel: "devmbp",
             interfaceIPs: ["127.0.0.1", "::1", "192.168.1.8"]
         )
         #expect(identity.shouldExcludeFromRemoteDiscovery(sshConfigHost: colima) == true)
@@ -426,8 +426,8 @@ struct RemoteAndTailscaleTests {
         let selfNode = TailscaleNode(
             id: "self-1",
             hostName: effectiveLabel,
-            dnsName: "\(effectiveLabel).tail2f2fd0.ts.net",
-            ipv4: "100.118.55.110",
+            dnsName: "\(effectiveLabel).tail000000.ts.net",
+            ipv4: "100.64.0.10",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -440,8 +440,8 @@ struct RemoteAndTailscaleTests {
         let colocatedPeer = TailscaleNode(
             id: "peer-colocated",
             hostName: "\(effectiveLabel)-rex",
-            dnsName: "\(effectiveLabel)-rex.tail2f2fd0.ts.net",
-            ipv4: "100.106.170.50",
+            dnsName: "\(effectiveLabel)-rex.tail000000.ts.net",
+            ipv4: "100.64.0.11",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -454,9 +454,9 @@ struct RemoteAndTailscaleTests {
         )
         let remotePeer = TailscaleNode(
             id: "peer-remote",
-            hostName: "Henri's Studio",
-            dnsName: "henris-studio.tail2f2fd0.ts.net",
-            ipv4: "100.114.12.67",
+            hostName: "Tester's Studio",
+            dnsName: "testers-studio.tail000000.ts.net",
+            ipv4: "100.64.0.12",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -465,22 +465,22 @@ struct RemoteAndTailscaleTests {
             supportsTailscaleSSH: true,
             tags: [],
             lastSeen: nil,
-            curAddr: "183.23.108.105:28856"
+            curAddr: "198.51.100.42:28856"
         )
 
         let sshHosts: [SSHConfigHostEntry] = [
             SSHConfigHostEntry(
                 alias: "colima",
                 hostName: "127.0.0.1",
-                user: "henri",
+                user: "tester",
                 port: 49342,
-                identityFile: "/Users/henri/.colima/_lima/_config/user",
-                sourceFilePath: "/Users/henri/.colima/ssh_config"
+                identityFile: "/Users/tester/.colima/_lima/_config/user",
+                sourceFilePath: "/Users/tester/.colima/ssh_config"
             ),
             SSHConfigHostEntry(
                 alias: "local-box",
                 hostName: "127.0.0.1",
-                user: "henri",
+                user: "tester",
                 port: 22
             ),
             SSHConfigHostEntry(
@@ -491,8 +491,8 @@ struct RemoteAndTailscaleTests {
             ),
             SSHConfigHostEntry(
                 alias: "studio",
-                hostName: "henris-studio.tail2f2fd0.ts.net",
-                user: "henri",
+                hostName: "testers-studio.tail000000.ts.net",
+                user: "tester",
                 port: 22
             ),
         ]
@@ -501,8 +501,8 @@ struct RemoteAndTailscaleTests {
             state: .running,
             source: .systemCLI,
             cliPath: "/usr/local/bin/tailscale",
-            tailnetName: "tail2f2fd0.ts.net",
-            magicDNSSuffix: "tail2f2fd0.ts.net",
+            tailnetName: "tail000000.ts.net",
+            magicDNSSuffix: "tail000000.ts.net",
             selfNode: selfNode,
             peers: [selfNode, colocatedPeer, remotePeer]
         )
@@ -516,15 +516,15 @@ struct RemoteAndTailscaleTests {
         #expect(srvTitles.contains("studio"))
 
         let tsSection = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" }))
-        #expect(tsSection.children.map(\.title) == ["Henri's Studio"])
+        #expect(tsSection.children.map(\.title) == ["Tester's Studio"])
 
         // When only local/colocated Tailscale nodes exist, show placeholder instead of local entries
         let snapshotLocalOnly = TailscaleStatusSnapshot(
             state: .running,
             source: .systemCLI,
             cliPath: "/usr/local/bin/tailscale",
-            tailnetName: "tail2f2fd0.ts.net",
-            magicDNSSuffix: "tail2f2fd0.ts.net",
+            tailnetName: "tail000000.ts.net",
+            magicDNSSuffix: "tail000000.ts.net",
             selfNode: selfNode,
             peers: [selfNode, colocatedPeer]
         )
@@ -606,8 +606,8 @@ struct RemoteAndTailscaleTests {
         let remotePeer = TailscaleNode(
             id: "peer-win-test",
             hostName: "Studio",
-            dnsName: "studio.tail2f2fd0.ts.net",
-            ipv4: "100.114.12.67",
+            dnsName: "studio.tail000000.ts.net",
+            ipv4: "100.64.0.12",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -619,7 +619,7 @@ struct RemoteAndTailscaleTests {
         )
         let nodes: [SidebarNode] = [
             SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: [
-                SidebarNode(id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", subtitle: "henri@studio.tail2f2fd0.ts.net", sshConfigAlias: "studio")
+                SidebarNode(id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", subtitle: "tester@studio.tail000000.ts.net", sshConfigAlias: "studio")
             ]),
             SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: [
                 SidebarNode(id: "ts-peer-win-test", kind: .tailscaleNode, title: remotePeer.hostName, tailscaleNodeID: remotePeer.id, isOnline: true, supportsTailscaleSSH: true)
@@ -747,13 +747,13 @@ struct RemoteAndTailscaleTests {
             monitorVolumes: false
         )
 
-        let sshKeep = SSHConfigHostEntry(alias: "studio", hostName: "henris-studio.tail2f2fd0.ts.net", user: "henri", port: 22)
-        let sshHide = SSHConfigHostEntry(alias: "legacy-ms", hostName: "100.92.11.25", user: "henri", port: 22)
+        let sshKeep = SSHConfigHostEntry(alias: "studio", hostName: "testers-studio.tail000000.ts.net", user: "tester", port: 22)
+        let sshHide = SSHConfigHostEntry(alias: "legacy-ms", hostName: "100.64.0.25", user: "tester", port: 22)
         let remotePeer = TailscaleNode(
             id: "peer-studio",
-            hostName: "Henri's Studio",
-            dnsName: "henris-studio.tail2f2fd0.ts.net",
-            ipv4: "100.114.12.67",
+            hostName: "Tester's Studio",
+            dnsName: "testers-studio.tail000000.ts.net",
+            ipv4: "100.64.0.12",
             ipv6: nil,
             os: "macOS",
             isOnline: true,
@@ -767,8 +767,8 @@ struct RemoteAndTailscaleTests {
             state: .running,
             source: .systemCLI,
             cliPath: "/usr/local/bin/tailscale",
-            tailnetName: "tail2f2fd0.ts.net",
-            magicDNSSuffix: "tail2f2fd0.ts.net",
+            tailnetName: "tail000000.ts.net",
+            magicDNSSuffix: "tail000000.ts.net",
             selfNode: nil,
             peers: [remotePeer]
         )
@@ -802,7 +802,7 @@ struct RemoteAndTailscaleTests {
         #expect(revealedSrv.hideableItemKey == SidebarNode.serverHideKey(id: savedSrv.id))
 
         let tsChildrenShown = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" })).children
-        let revealedPeer = try #require(tsChildrenShown.first(where: { $0.title == "Henri's Studio" }))
+        let revealedPeer = try #require(tsChildrenShown.first(where: { $0.title == "Tester's Studio" }))
         #expect(revealedPeer.isHiddenItem == true)
         #expect(revealedPeer.subtitle?.hasPrefix("已隐藏 · ") == true)
 
@@ -818,7 +818,7 @@ struct RemoteAndTailscaleTests {
         #expect(state.settings.hiddenSidebarItemIDs.isEmpty)
         #expect(state.settings.showHiddenSidebarItems == false)
         let afterRestoreAll = try #require(state.sidebarNodes.first(where: { $0.id == "sec-tailscale" })).children
-        #expect(afterRestoreAll.first?.title == "Henri's Studio")
+        #expect(afterRestoreAll.first?.title == "Tester's Studio")
         #expect(afterRestoreAll.first?.isHiddenItem == false)
 
         let restoredSrv = try #require(state.sidebarNodes.first(where: { $0.id == "sec-srv" }))
@@ -834,15 +834,15 @@ struct RemoteAndTailscaleTests {
             kind: .sshConfigHost,
             title: "studio",
             iconName: "terminal.fill",
-            subtitle: "henri@henris-studio.tail2f2fd0.ts.net",
+            subtitle: "tester@testers-studio.tail000000.ts.net",
             sshConfigAlias: "studio"
         )
         let tsNode = SidebarNode(
             id: "ts-peer-studio",
             kind: .tailscaleNode,
-            title: "Henri's Studio",
+            title: "Tester's Studio",
             iconName: "desktopcomputer",
-            subtitle: "100.114.12.67",
+            subtitle: "100.64.0.12",
             tailscaleNodeID: "peer-studio",
             isOnline: true
         )
@@ -896,7 +896,7 @@ struct RemoteAndTailscaleTests {
         #expect(cell.titleFrameForTesting.minY >= cell.subtitleFrameForTesting.maxY)
         #expect(cell.titleFrameForTesting.minX == cell.subtitleFrameForTesting.minX)
         #expect(cell.titleFrameForTesting.width == cell.subtitleFrameForTesting.width)
-        #expect(cell.toolTip == "studio\nhenri@henris-studio.tail2f2fd0.ts.net")
+        #expect(cell.toolTip == "studio\ntester@testers-studio.tail000000.ts.net")
 
         cell.frame = NSRect(x: 0, y: 0, width: 220, height: expandedTSHeight)
         cell.configure(node: tsNode, selected: false)
@@ -904,7 +904,7 @@ struct RemoteAndTailscaleTests {
         #expect(cell.usesStackedSubtitleLayoutForTesting == true)
         #expect(cell.titleFrameForTesting.minY >= cell.subtitleFrameForTesting.maxY)
         #expect(cell.subtitleAlignmentForTesting == .left)
-        #expect(cell.toolTip == "Henri's Studio\n100.114.12.67")
+        #expect(cell.toolTip == "Tester's Studio\n100.64.0.12")
 
         // Verify cell reuse resets stacked layout and tooltip for regular single-line nodes
         let wsHeight = sidebar.outlineView(sidebar.outlineView, heightOfRowByItem: wsNode)
@@ -920,5 +920,93 @@ struct RemoteAndTailscaleTests {
         let sideBySideMinW: CGFloat = 180 + 80
         #expect(preferredW <= 230)
         #expect(preferredW < sideBySideMinW)
+    }
+
+    @Test("TailscaleService.parseEmbeddedStatusJSON parses fractional and basic LastSeen timestamps safely under concurrency")
+    func embeddedTailscaleISO8601ParsingAndConcurrency() async throws {
+        let fractionalStr = "2026-12-10T10:30:00.500Z"
+        let basicStr = "2026-12-10T10:30:00Z"
+
+        let freshFrac = ISO8601DateFormatter()
+        freshFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let expectedFrac = try #require(freshFrac.date(from: fractionalStr))
+
+        let freshBasic = ISO8601DateFormatter()
+        freshBasic.formatOptions = [.withInternetDateTime]
+        let expectedBasic = try #require(freshBasic.date(from: basicStr))
+
+        var peersJSON: [String] = []
+        peersJSON.reserveCapacity(120)
+        for i in 0..<120 {
+            let lastSeenField: String
+            switch i % 3 {
+            case 0: lastSeenField = "\"LastSeen\": \"\(fractionalStr)\""
+            case 1: lastSeenField = "\"LastSeen\": \"\(basicStr)\""
+            default: lastSeenField = "\"LastSeen\": \"invalid\""
+            }
+            peersJSON.append("""
+            {
+              "ID": "emb-\(i)",
+              "HostName": "node-\(String(format: "%03d", i))",
+              "DNSName": "node-\(String(format: "%03d", i)).tail2f2fd0.ts.net.",
+              "TailscaleIPs": ["100.114.0.\(i + 1)"],
+              "OS": "linux",
+              "Online": true,
+              "Active": false,
+              \(lastSeenField)
+            }
+            """)
+        }
+
+        let embeddedJSON = """
+        {
+          "enabled": true,
+          "backendState": "Running",
+          "tailnetName": "my-tailnet",
+          "magicDNSSuffix": "tail2f2fd0.ts.net",
+          "peers": [\(peersJSON.joined(separator: ","))]
+        }
+        """
+        let embeddedData = Data(embeddedJSON.utf8)
+
+        let clock = ContinuousClock()
+        var firstSnap: TailscaleStatusSnapshot?
+        let elapsed = clock.measure {
+            firstSnap = TailscaleService.parseEmbeddedStatusJSON(
+                embeddedData,
+                helperPath: "/tmp/gotoo-tsnet",
+                socketPath: "/tmp/gotoo-ts.sock"
+            )
+        }
+        let snap = try #require(firstSnap)
+        #expect(snap.peers.count == 120)
+        #expect(snap.peers[0].lastSeen == expectedFrac)
+        #expect(snap.peers[1].lastSeen == expectedBasic)
+        #expect(snap.peers[2].lastSeen == nil)
+        #expect(snap.peers.compactMap(\.lastSeen).count == 80)
+        #expect(elapsed < .seconds(2), "120-peer embedded status parse took \(elapsed)")
+
+        let concurrentOK = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    let parsed = TailscaleService.parseEmbeddedStatusJSON(
+                        embeddedData,
+                        helperPath: "/tmp/gotoo-tsnet",
+                        socketPath: "/tmp/gotoo-ts.sock"
+                    )
+                    return parsed.peers.count == 120
+                        && parsed.peers[0].lastSeen == expectedFrac
+                        && parsed.peers[1].lastSeen == expectedBasic
+                        && parsed.peers[2].lastSeen == nil
+                        && parsed.peers.compactMap(\.lastSeen).count == 80
+                }
+            }
+            var ok = true
+            for await result in group {
+                ok = ok && result
+            }
+            return ok
+        }
+        #expect(concurrentOK)
     }
 }

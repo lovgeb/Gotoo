@@ -45,7 +45,7 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
 
     public var listRowHeight: CGFloat {
         switch self {
-        case .compact: return 22
+        case .compact: return DesignTokens.minPointerTarget
         case .comfortable: return 26
         case .spacious: return 30
         }
@@ -89,7 +89,7 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
         case .standard:
             return listRowHeight
         case .compact, .tight:
-            return max(20, listRowHeight - 2)
+            return max(DesignTokens.minPointerTarget, listRowHeight - 2)
         }
     }
 
@@ -98,7 +98,7 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
         case .standard:
             return sidebarRowHeight
         case .compact, .tight:
-            return max(22, sidebarRowHeight - 2)
+            return max(DesignTokens.minPointerTarget, sidebarRowHeight - 2)
         }
     }
 
@@ -109,6 +109,28 @@ public enum DensityMode: String, CaseIterable, Codable, Sendable {
         case .compact, .tight:
             return max(14, iconSize - 1)
         }
+    }
+
+    public func scaledListRowHeight(for textScale: CGFloat, tier: TypographyTier = .standard) -> CGFloat {
+        let base = effectiveListRowHeight(for: tier)
+        let s = DesignTokens.clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    public func scaledSidebarRowHeight(for textScale: CGFloat, tier: TypographyTier = .standard) -> CGFloat {
+        let base = effectiveSidebarRowHeight(for: tier)
+        let s = DesignTokens.clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    @MainActor
+    public func scaledListRowHeight(for tier: TypographyTier = .standard) -> CGFloat {
+        scaledListRowHeight(for: DesignTokens.activeTextScale, tier: tier)
+    }
+
+    @MainActor
+    public func scaledSidebarRowHeight(for tier: TypographyTier = .standard) -> CGFloat {
+        scaledSidebarRowHeight(for: DesignTokens.activeTextScale, tier: tier)
     }
 }
 
@@ -264,6 +286,36 @@ public enum DesignTokens {
     public static let paneCornerRadius: CGFloat = 10
     public static let paneGutter: CGFloat = 8
 
+    public static func clampedTextScale(_ scale: CGFloat) -> CGFloat {
+        guard scale.isFinite else { return 1.0 }
+        return min(2.0, max(1.0, scale))
+    }
+
+    public static func scaledTitleToolbarHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? titleToolbarHeight : ceil(titleToolbarHeight * (1.0 + (s - 1.0) * 0.5))
+    }
+
+    public static func scaledTabBarHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? tabBarHeight : ceil(tabBarHeight * s)
+    }
+
+    public static func scaledPaneHeaderHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? paneHeaderHeight : ceil(paneHeaderHeight * s)
+    }
+
+    public static func scaledStatusBarHeight(for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? statusBarHeight : ceil(statusBarHeight * s)
+    }
+
+    @MainActor public static var scaledTitleToolbarHeight: CGFloat { scaledTitleToolbarHeight(for: activeTextScale) }
+    @MainActor public static var scaledTabBarHeight: CGFloat { scaledTabBarHeight(for: activeTextScale) }
+    @MainActor public static var scaledPaneHeaderHeight: CGFloat { scaledPaneHeaderHeight(for: activeTextScale) }
+    @MainActor public static var scaledStatusBarHeight: CGFloat { scaledStatusBarHeight(for: activeTextScale) }
+
     public static let sidebarDefaultWidth: CGFloat = 224
     public static let sidebarMinWidth: CGFloat = 180
     public static let sidebarMaxWidth: CGFloat = 320
@@ -277,7 +329,77 @@ public enum DesignTokens {
     public static let centerMinWidth: CGFloat = 420
     public static let centerCompactMinWidth: CGFloat = 300
 
-    // MARK: - 4px 间距刻度
+    // MARK: - 无障碍非色彩视觉提示令牌（WCAG 2.2 SC 1.4.1）
+
+    public struct StatusSeverityCue: Equatable, Sendable {
+        public let symbolName: String
+        public let textPrefix: String
+        public let accessibilityLabel: String
+
+        public init(symbolName: String, textPrefix: String, accessibilityLabel: String) {
+            self.symbolName = symbolName
+            self.textPrefix = textPrefix
+            self.accessibilityLabel = accessibilityLabel
+        }
+    }
+
+    public struct TerminalStateCue: Equatable, Sendable {
+        public let symbolName: String
+        public let shortLabel: String
+        public let tooltip: String
+        public let accessibilityLabel: String
+
+        public init(symbolName: String, shortLabel: String, tooltip: String, accessibilityLabel: String) {
+            self.symbolName = symbolName
+            self.shortLabel = shortLabel
+            self.tooltip = tooltip
+            self.accessibilityLabel = accessibilityLabel
+        }
+    }
+
+    public static func statusCue(for severity: StatusSeverity) -> StatusSeverityCue {
+        switch severity {
+        case .info:
+            return StatusSeverityCue(
+                symbolName: "info.circle",
+                textPrefix: "提示：",
+                accessibilityLabel: "信息"
+            )
+        case .success:
+            return StatusSeverityCue(
+                symbolName: "checkmark.circle.fill",
+                textPrefix: "成功：",
+                accessibilityLabel: "成功"
+            )
+        case .error:
+            return StatusSeverityCue(
+                symbolName: "xmark.circle.fill",
+                textPrefix: "错误：",
+                accessibilityLabel: "错误"
+            )
+        }
+    }
+
+    public static func terminalStateCue(isRunning: Bool, isRemote: Bool = false) -> TerminalStateCue {
+        if isRunning {
+            let desc = isRemote ? "远程终端会话运行中" : "终端会话运行中"
+            return TerminalStateCue(
+                symbolName: "play.circle.fill",
+                shortLabel: "运行中",
+                tooltip: desc,
+                accessibilityLabel: desc
+            )
+        }
+        return TerminalStateCue(
+            symbolName: "stop.circle.fill",
+            shortLabel: "已结束",
+            tooltip: "终端会话已结束",
+            accessibilityLabel: "终端会话已结束"
+        )
+    }
+
+    // MARK: - 4px 间距刻度与可访问性最小点击目标
+    public static let minPointerTarget: CGFloat = 24
     public static let spacingXS: CGFloat = 4
     public static let spacingS: CGFloat = 8
     public static let spacingM: CGFloat = 12
@@ -311,6 +433,7 @@ public enum DesignTokens {
         case ui
         case uiMonoDigits
         case monospace
+        case terminal
     }
 
     private struct FontSpec: Hashable {
@@ -328,6 +451,7 @@ public enum DesignTokens {
 
     @MainActor public private(set) static var activeUIFontFamily: String = ""
     @MainActor public private(set) static var activeTerminalFontFamily: String = ""
+    @MainActor public private(set) static var activeTextScale: CGFloat = 1.0
     @MainActor private static var resolvedFontCache: [FontSpec: NSFont] = [:]
     @MainActor private static var vendedFontSpecs: [FontIdentityKey: FontSpec] = [:]
 
@@ -338,6 +462,14 @@ public enum DesignTokens {
         guard normUI != activeUIFontFamily || normTerm != activeTerminalFontFamily else { return }
         activeUIFontFamily = normUI
         activeTerminalFontFamily = normTerm
+        resolvedFontCache.removeAll(keepingCapacity: true)
+    }
+
+    @MainActor
+    public static func configureTextScale(_ scale: CGFloat) {
+        let clamped = clampedTextScale(scale)
+        guard abs(clamped - activeTextScale) > 0.0001 else { return }
+        activeTextScale = clamped
         resolvedFontCache.removeAll(keepingCapacity: true)
     }
 
@@ -365,12 +497,13 @@ public enum DesignTokens {
         if let hit = resolvedFontCache[spec] {
             return hit
         }
+        let effectiveSize = (role == .terminal) ? size : (size * activeTextScale)
         let font: NSFont
         switch role {
         case .ui:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeUIFontFamily,
-                size: size,
+                size: effectiveSize,
                 weight: weight,
                 monospacedFallback: false,
                 tabularDigits: false
@@ -378,15 +511,15 @@ public enum DesignTokens {
         case .uiMonoDigits:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeUIFontFamily,
-                size: size,
+                size: effectiveSize,
                 weight: weight,
                 monospacedFallback: false,
                 tabularDigits: true
             )
-        case .monospace:
+        case .monospace, .terminal:
             font = SystemFontCatalog.resolveFont(
                 familyName: activeTerminalFontFamily,
-                size: size,
+                size: effectiveSize,
                 weight: weight,
                 monospacedFallback: true,
                 tabularDigits: false
@@ -396,7 +529,7 @@ public enum DesignTokens {
             resolvedFontCache.removeAll(keepingCapacity: true)
         }
         resolvedFontCache[spec] = font
-        if vendedFontSpecs.count >= 1024 {
+        if vendedFontSpecs.count >= 4096 {
             vendedFontSpecs.removeAll(keepingCapacity: true)
         }
         vendedFontSpecs[fontIdentityKey(for: font)] = spec
@@ -445,7 +578,7 @@ public enum DesignTokens {
 
     @MainActor
     public static func fontTerminal(_ size: CGFloat = 12.0, weight: NSFont.Weight = .regular) -> NSFont {
-        vendedFont(role: .monospace, size: size, weight: weight)
+        vendedFont(role: .terminal, size: size, weight: weight)
     }
 
     @MainActor
@@ -609,6 +742,7 @@ public struct ResolvedTheme: Sendable {
     public let preset: ThemePreset
     public let isDark: Bool
     public let isIncreasedContrast: Bool
+    public let differentiateWithoutColor: Bool
 
     public let windowBackground: NSColor
     public let sidebarBackground: NSColor
@@ -663,6 +797,7 @@ public struct ResolvedTheme: Sendable {
         preset: ThemePreset,
         isDark: Bool,
         isIncreasedContrast: Bool = false,
+        differentiateWithoutColor: Bool = false,
         windowBackground: NSColor,
         sidebarBackground: NSColor,
         sidebarBackgroundInactive: NSColor,
@@ -704,6 +839,7 @@ public struct ResolvedTheme: Sendable {
         self.preset = preset
         self.isDark = isDark
         self.isIncreasedContrast = isIncreasedContrast
+        self.differentiateWithoutColor = differentiateWithoutColor
         self.windowBackground = windowBackground
         self.sidebarBackground = sidebarBackground
         self.sidebarBackgroundInactive = sidebarBackgroundInactive
@@ -747,10 +883,21 @@ public struct ResolvedTheme: Sendable {
     public static func resolve(preset: ThemePreset, appearanceMode: AppearanceMode) -> ResolvedTheme {
         let isDark = appearanceMode.effectiveIsDark()
         let increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        return resolve(preset: preset, isDark: isDark, increasedContrast: increasedContrast)
+        let differentiateWithoutColor = NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
+        return resolve(
+            preset: preset,
+            isDark: isDark,
+            increasedContrast: increasedContrast,
+            differentiateWithoutColor: differentiateWithoutColor
+        )
     }
 
-    public static func resolve(preset: ThemePreset, isDark: Bool, increasedContrast: Bool = false) -> ResolvedTheme {
+    public static func resolve(
+        preset: ThemePreset,
+        isDark: Bool,
+        increasedContrast: Bool = false,
+        differentiateWithoutColor: Bool = false
+    ) -> ResolvedTheme {
         let base: ResolvedTheme
         switch (preset, isDark) {
         case (.classic, false):
@@ -1193,10 +1340,59 @@ public struct ResolvedTheme: Sendable {
                 searchHit: NSColor(hex: 0xFFD60A, alpha: 0.28)
             )
         }
-        return increasedContrast ? base.withIncreasedContrast() : base
+        return base.applyingAccessibility(
+            increasedContrast: increasedContrast,
+            differentiateWithoutColor: differentiateWithoutColor
+        )
     }
 
-    private func withIncreasedContrast() -> ResolvedTheme {
+    private func applyingAccessibility(increasedContrast: Bool, differentiateWithoutColor: Bool) -> ResolvedTheme {
+        guard increasedContrast || differentiateWithoutColor else { return self }
+        if !increasedContrast {
+            return ResolvedTheme(
+                preset: preset,
+                isDark: isDark,
+                isIncreasedContrast: false,
+                differentiateWithoutColor: differentiateWithoutColor,
+                windowBackground: windowBackground,
+                sidebarBackground: sidebarBackground,
+                sidebarBackgroundInactive: sidebarBackgroundInactive,
+                canvasBackground: canvasBackground,
+                surfaceBackground: surfaceBackground,
+                surfaceRaised: surfaceRaised,
+                toolbarBackground: toolbarBackground,
+                tabBarBackground: tabBarBackground,
+                statusBarBackground: statusBarBackground,
+                hairline: hairline,
+                strokeStrong: strokeStrong,
+                sheetInnerStroke: sheetInnerStroke,
+                sheetOuterStroke: sheetOuterStroke,
+                paneInactiveDim: paneInactiveDim,
+                paneBorderOuter: paneBorderOuter,
+                paneInnerRim: paneInnerRim,
+                paneShadowOpacity: paneShadowOpacity,
+                tabTrackBackground: tabTrackBackground,
+                tabActiveBorder: tabActiveBorder,
+                inkPrimary: inkPrimary,
+                inkSecondary: inkSecondary,
+                inkTertiary: inkTertiary,
+                sidebarSectionTitle: sidebarSectionTitle,
+                accent: accent,
+                accentSoft: accentSoft,
+                accentForeground: accentForeground,
+                controlBg: controlBg,
+                controlHover: controlHover,
+                controlPressed: controlPressed,
+                rowHover: rowHover,
+                rowSelected: rowSelected,
+                rowSelectedUnfocused: rowSelectedUnfocused,
+                sidebarSelected: sidebarSelected,
+                danger: danger,
+                success: success,
+                warning: warning,
+                searchHit: searchHit
+            )
+        }
         let sharpSecondary = inkSecondary.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
         let sharpTertiary = inkTertiary.blended(withFraction: 0.50, of: inkPrimary) ?? inkPrimary
         let sharpSection = sidebarSectionTitle.blended(withFraction: 0.45, of: inkPrimary) ?? inkPrimary
@@ -1205,6 +1401,7 @@ public struct ResolvedTheme: Sendable {
             preset: preset,
             isDark: isDark,
             isIncreasedContrast: true,
+            differentiateWithoutColor: differentiateWithoutColor,
             windowBackground: windowBackground,
             sidebarBackground: sidebarBackground,
             sidebarBackgroundInactive: sidebarBackgroundInactive,
@@ -1214,7 +1411,7 @@ public struct ResolvedTheme: Sendable {
             toolbarBackground: toolbarBackground,
             tabBarBackground: tabBarBackground,
             statusBarBackground: statusBarBackground,
-            hairline: NSColor(white: borderWhite, alpha: isDark ? 0.36 : 0.30),
+            hairline: NSColor(white: borderWhite, alpha: isDark ? 0.42 : 0.44),
             strokeStrong: NSColor(white: borderWhite, alpha: isDark ? 0.56 : 0.48),
             sheetInnerStroke: NSColor(white: borderWhite, alpha: isDark ? 0.48 : 0.36),
             sheetOuterStroke: sheetOuterStroke,
@@ -1407,8 +1604,13 @@ public final class FloatingSurfaceView: NSView {
 /// 1.5pt 极细神经微光线：AI 后台分析或语义规划进行中平滑扫光，闲置完全隐藏。
 @MainActor
 public final class NeuralHairlinePulseView: NSView {
+    public static let flashSuppressionDelay: TimeInterval = 0.40
+
     private let barLayer = CALayer()
     public private(set) var isActive: Bool = false
+    public var announcementService: AccessibilityAnnouncementService = .shared
+    private var pendingStartWork: AccessibilityScheduledWork?
+    private var didAnnounceActiveStart: Bool = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1431,9 +1633,12 @@ public final class NeuralHairlinePulseView: NSView {
     }
 
     public func configure(active: Bool, theme: ResolvedTheme, motionSpeed: MotionSpeed) {
+        let wasActive = isActive
         isActive = active
         barLayer.backgroundColor = theme.accent.cgColor
         barLayer.removeAllAnimations()
+
+        updateActivityAnnouncements(wasActive: wasActive, isNowActive: active)
 
         guard active else {
             barLayer.opacity = 0
@@ -1458,5 +1663,37 @@ public final class NeuralHairlinePulseView: NSView {
         anim.repeatCount = .infinity
         anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         barLayer.add(anim, forKey: "neuralSweep")
+    }
+
+    private func updateActivityAnnouncements(wasActive: Bool, isNowActive: Bool) {
+        if !wasActive && isNowActive {
+            pendingStartWork?.cancel()
+            didAnnounceActiveStart = false
+            pendingStartWork = announcementService.schedule(after: Self.flashSuppressionDelay) { [weak self] in
+                guard let self, self.isActive else { return }
+                self.pendingStartWork = nil
+                self.didAnnounceActiveStart = true
+                self.announcementService.announce(
+                    "AI 后台分析已开始",
+                    priority: .low,
+                    channel: .aiActivity,
+                    debounceInterval: 0,
+                    element: self.window
+                )
+            }
+        } else if wasActive && !isNowActive {
+            pendingStartWork?.cancel()
+            pendingStartWork = nil
+            if didAnnounceActiveStart {
+                didAnnounceActiveStart = false
+                announcementService.announce(
+                    "AI 后台分析已完成",
+                    priority: .low,
+                    channel: .aiActivity,
+                    debounceInterval: 0,
+                    element: window
+                )
+            }
+        }
     }
 }

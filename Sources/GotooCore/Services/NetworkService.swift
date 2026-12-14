@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import GotooAI
 import Security
 
 /// 系统钥匙串凭据读写（远程服务器密码绝不写入 JSON）。
@@ -815,6 +816,10 @@ public enum NetworkService {
             onProcessCreated: onProcessCreated
         ).map { _ in () }
         if case .success = res {
+            let sourceURL = buildSFTPURL(config: config, remotePath: remotePath)
+            if case .failure(let quarantineError) = FileQuarantine.apply(to: localURL, sourceURL: sourceURL) {
+                return .failure(quarantineError)
+            }
             let finalSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
             onProgress?(1.0, finalSize, finalSize)
         }
@@ -1164,7 +1169,7 @@ public enum NetworkService {
     }
 }
 
-private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let host: String
     private let allowInsecureTLS: Bool
 
@@ -1193,15 +1198,16 @@ private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSess
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        var redirected = request
-        if let auth = task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
-           redirected.value(forHTTPHeaderField: "Authorization") == nil,
-           redirected.url?.host?.caseInsensitiveCompare(host) == .orderedSame {
-            redirected.setValue(auth, forHTTPHeaderField: "Authorization")
-        }
-        completionHandler(redirected)
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request,
+                preserveOriginalAuthorizationOnSameOrigin: true
+            )
+        )
     }
 }
 
@@ -1329,7 +1335,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
     }
 }
 
-private final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL?
     private let host: String
     private let allowInsecureTLS: Bool
@@ -1370,15 +1376,16 @@ private final class StreamingTransferDelegate: NSObject, URLSessionDownloadDeleg
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        var redirected = request
-        if let auth = task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
-           redirected.value(forHTTPHeaderField: "Authorization") == nil,
-           redirected.url?.host?.caseInsensitiveCompare(host) == .orderedSame {
-            redirected.setValue(auth, forHTTPHeaderField: "Authorization")
-        }
-        completionHandler(redirected)
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request,
+                preserveOriginalAuthorizationOnSameOrigin: true
+            )
+        )
     }
 
     func wait() -> OpResult {
@@ -1418,6 +1425,11 @@ private final class StreamingTransferDelegate: NSObject, URLSessionDownloadDeleg
                 _ = try fm.replaceItemAt(dest, withItemAt: location, backupItemName: nil, options: [])
             } else {
                 try fm.moveItem(at: location, to: dest)
+            }
+            let sourceURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url ?? downloadTask.originalRequest?.url
+            if case .failure(let quarantineError) = FileQuarantine.apply(to: dest, sourceURL: sourceURL) {
+                finish(.failure(quarantineError))
+                return
             }
             let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
             onProgress?(1.0, size, size)

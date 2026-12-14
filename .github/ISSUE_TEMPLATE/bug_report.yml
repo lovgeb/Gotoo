@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report a crash, bug, or visual regression in Gotoo
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS Version & Chip
+      placeholder: e.g. macOS 15.x / Apple Silicon M3
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: Gotoo Version or Commit Hash
+      placeholder: e.g. main (3aad5ce)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
