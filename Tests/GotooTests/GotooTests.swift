@@ -6101,7 +6101,7 @@ struct GotooTests {
         popup.searchField.controlTextDidEndEditing(
             Notification(name: NSControl.textDidEndEditingNotification, object: popup.searchField.textField)
         )
-        #expect(popup.searchField.bgView.borderWidth == expectedHairlineWidth)
+        #expect(popup.searchField.bgView.borderWidth == DesignTokens.strokeRegular)
 
         // 2. CommandPaletteView searchField focus border + dismiss reset
         let palette = CommandPaletteView()
@@ -6385,6 +6385,7 @@ struct GotooTests {
             controller.window?.orderOut(nil)
         }
         controller.bootstrap()
+        state.setActiveTabLayout(.single)
         let window = try #require(controller.window)
         window.setContentSize(DesignTokens.defaultWindowSize)
         window.layoutIfNeeded()
