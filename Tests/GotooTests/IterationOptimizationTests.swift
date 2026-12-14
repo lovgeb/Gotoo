@@ -149,6 +149,155 @@ struct IterationOptimizationTests {
         #expect(items.contains(where: { $0.relativePath == "beta.txt" && $0.action == .copyToLeft }))
     }
 
+    @Test("FolderSyncService rejects symlinked directories, target file symlinks, trash-through-symlink, and traversal relativePaths")
+    func folderSyncRejectsSymlinksAndTraversalPaths() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let left = dir.appendingPathComponent("Left", isDirectory: true)
+        let right = dir.appendingPathComponent("Right", isDirectory: true)
+        let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        try fm.createDirectory(at: left, withIntermediateDirectories: true)
+        try fm.createDirectory(at: right, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let outsideSecret = outside.appendingPathComponent("secret.txt")
+        let outsideCreated = outside.appendingPathComponent("injected.txt")
+        try Data("outside-original".utf8).write(to: outsideSecret)
+
+        // 1. Destination symlinked directory: Left has sub/secret.txt and sub/injected.txt, Right/sub -> Outside
+        let leftSub = left.appendingPathComponent("sub", isDirectory: true)
+        try fm.createDirectory(at: leftSub, withIntermediateDirectories: true)
+        try Data("attacker-overwrite".utf8).write(to: leftSub.appendingPathComponent("secret.txt"))
+        try Data("attacker-create".utf8).write(to: leftSub.appendingPathComponent("injected.txt"))
+        try fm.createSymbolicLink(at: right.appendingPathComponent("sub"), withDestinationURL: outside)
+
+        let scannedDirEscape = FolderSyncService.scan(
+            leftRoot: left,
+            rightRoot: right,
+            options: FolderSyncOptions(mode: .updateRight)
+        )
+        #expect(scannedDirEscape.count == 2)
+        let dirEscapeResult = FolderSyncService.execute(items: scannedDirEscape, leftRoot: left, rightRoot: right)
+        #expect(dirEscapeResult.succeeded == 0)
+        #expect(dirEscapeResult.failed == 2)
+        #expect(dirEscapeResult.errors.count == 2)
+        #expect(try String(contentsOf: outsideSecret, encoding: .utf8) == "outside-original")
+        #expect(!fm.fileExists(atPath: outsideCreated.path))
+
+        // 2. Target file symlink: Left has direct.txt, Right/direct.txt -> Outside/secret.txt
+        try Data("overwrite-via-file-link".utf8).write(to: left.appendingPathComponent("direct.txt"))
+        try fm.createSymbolicLink(at: right.appendingPathComponent("direct.txt"), withDestinationURL: outsideSecret)
+
+        let fileLinkItem = FolderSyncItem(
+            id: "direct.txt",
+            relativePath: "direct.txt",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 23,
+            rightSize: nil,
+            leftModified: Date(),
+            rightModified: nil
+        )
+        let fileLinkResult = FolderSyncService.execute(items: [fileLinkItem], leftRoot: left, rightRoot: right)
+        #expect(fileLinkResult.succeeded == 0)
+        #expect(fileLinkResult.failed == 1)
+        #expect(fileLinkResult.errors.count == 1)
+        #expect(try String(contentsOf: outsideSecret, encoding: .utf8) == "outside-original")
+
+        // 3. .trashRight and .trashLeft through symlinked directories must fail without trashing outside files
+        try fm.createSymbolicLink(at: left.appendingPathComponent("linkOut"), withDestinationURL: outside)
+        let trashRightItem = FolderSyncItem(
+            id: "sub/secret.txt",
+            relativePath: "sub/secret.txt",
+            status: .onlyRight,
+            action: .trashRight,
+            isIncluded: true,
+            leftSize: nil,
+            rightSize: 16,
+            leftModified: nil,
+            rightModified: Date()
+        )
+        let trashLeftItem = FolderSyncItem(
+            id: "linkOut/secret.txt",
+            relativePath: "linkOut/secret.txt",
+            status: .onlyLeft,
+            action: .trashLeft,
+            isIncluded: true,
+            leftSize: 16,
+            rightSize: nil,
+            leftModified: Date(),
+            rightModified: nil
+        )
+        let trashResult = FolderSyncService.execute(
+            items: [trashRightItem, trashLeftItem],
+            leftRoot: left,
+            rightRoot: right
+        )
+        #expect(trashResult.succeeded == 0)
+        #expect(trashResult.failed == 2)
+        #expect(trashResult.errors.count == 2)
+        #expect(fm.fileExists(atPath: outsideSecret.path))
+        #expect(try String(contentsOf: outsideSecret, encoding: .utf8) == "outside-original")
+
+        // 4. Invalid relativePath values ("..", ".", leading "/", empty, null byte) must be rejected
+        let badPaths: [(String, FolderSyncAction)] = [
+            ("../Outside/secret.txt", .copyToRight),
+            ("../Outside/secret.txt", .trashRight),
+            ("../Outside/secret.txt", .trashLeft),
+            ("sub/../secret.txt", .copyToRight),
+            ("./secret.txt", .copyToRight),
+            ("/etc/passwd", .copyToRight),
+            ("", .copyToRight),
+            ("bad\0name.txt", .copyToRight),
+        ]
+        let badItems = badPaths.enumerated().map { idx, pair in
+            FolderSyncItem(
+                id: "bad-\(idx)",
+                relativePath: pair.0,
+                status: .onlyLeft,
+                action: pair.1,
+                isIncluded: true,
+                leftSize: 10,
+                rightSize: nil,
+                leftModified: Date(),
+                rightModified: nil
+            )
+        }
+        let badPathResult = FolderSyncService.execute(items: badItems, leftRoot: left, rightRoot: right)
+        #expect(badPathResult.succeeded == 0)
+        #expect(badPathResult.failed == badItems.count)
+        #expect(badPathResult.errors.count == badItems.count)
+        #expect(try String(contentsOf: outsideSecret, encoding: .utf8) == "outside-original")
+
+        // 5. Sync roots themselves accessed via symlinks (like /var -> /private/var) still sync regular files
+        let leftAlias = dir.appendingPathComponent("LeftAlias")
+        let rightAlias = dir.appendingPathComponent("RightAlias")
+        try fm.createSymbolicLink(at: leftAlias, withDestinationURL: left)
+        try fm.createSymbolicLink(at: rightAlias, withDestinationURL: right)
+        let normalFile = left.appendingPathComponent("safe/hello.txt")
+        try fm.createDirectory(at: normalFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("hello-safe".utf8).write(to: normalFile)
+
+        let safeItem = FolderSyncItem(
+            id: "safe/hello.txt",
+            relativePath: "safe/hello.txt",
+            status: .onlyLeft,
+            action: .copyToRight,
+            isIncluded: true,
+            leftSize: 10,
+            rightSize: nil,
+            leftModified: Date(),
+            rightModified: nil
+        )
+        let safeResult = FolderSyncService.execute(items: [safeItem], leftRoot: leftAlias, rightRoot: rightAlias)
+        #expect(safeResult.succeeded == 1)
+        #expect(safeResult.failed == 0)
+        #expect(try String(contentsOf: right.appendingPathComponent("safe/hello.txt"), encoding: .utf8) == "hello-safe")
+    }
+
     // MARK: - Milestone 2.2: ArchiveBrowseService Pipe Safety, Nil Preview, Dash Paths & Hardlinks
 
     @Test("ArchiveBrowseService returns nil on missing/corrupt preview, guards leading-dash paths, and parses hardlinks and >120 tar entries without deadlock")

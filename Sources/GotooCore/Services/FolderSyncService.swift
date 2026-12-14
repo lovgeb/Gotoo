@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import GotooAI
 
@@ -196,6 +197,8 @@ public enum FolderSyncService {
         isCancelled: @Sendable () -> Bool = { false }
     ) -> FolderSyncExecutionResult {
         let fm = FileManager.default
+        let resolvedLeftRoot = leftRoot.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedRightRoot = rightRoot.resolvingSymlinksInPath().standardizedFileURL
         let active = items.filter { $0.isIncluded && $0.action != .skip }
         let txID = UUID()
         var ops: [TransactionOpRecord] = []
@@ -209,14 +212,42 @@ public enum FolderSyncService {
                 wasCancelled = true
                 break
             }
-            let leftURL = leftRoot.appendingPathComponent(item.relativePath)
-            let rightURL = rightRoot.appendingPathComponent(item.relativePath)
+            let segments: [String]
+            switch validatedRelativeSegments(for: item.relativePath) {
+            case .success(let parsed):
+                segments = parsed
+            case .failure(let err):
+                failed += 1
+                errors.append(err.message)
+                continue
+            }
 
             switch item.action {
             case .copyToRight:
+                let leftURL: URL
+                switch validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: item.relativePath) {
+                case .success(let url):
+                    leftURL = url
+                case .failure(let err):
+                    failed += 1
+                    errors.append(err.message)
+                    continue
+                }
+                let rightURL: URL
+                switch validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: item.relativePath) {
+                case .success(let url):
+                    rightURL = url
+                case .failure(let err):
+                    failed += 1
+                    errors.append(err.message)
+                    continue
+                }
                 switch copyWithOverwriteSafety(
                     from: leftURL,
+                    sourceRoot: resolvedLeftRoot,
                     to: rightURL,
+                    targetRoot: resolvedRightRoot,
+                    segments: segments,
                     relativePath: item.relativePath,
                     txID: txID,
                     ops: &ops,
@@ -231,9 +262,30 @@ public enum FolderSyncService {
                 }
 
             case .copyToLeft:
+                let rightURL: URL
+                switch validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: item.relativePath) {
+                case .success(let url):
+                    rightURL = url
+                case .failure(let err):
+                    failed += 1
+                    errors.append(err.message)
+                    continue
+                }
+                let leftURL: URL
+                switch validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: item.relativePath) {
+                case .success(let url):
+                    leftURL = url
+                case .failure(let err):
+                    failed += 1
+                    errors.append(err.message)
+                    continue
+                }
                 switch copyWithOverwriteSafety(
                     from: rightURL,
+                    sourceRoot: resolvedRightRoot,
                     to: leftURL,
+                    targetRoot: resolvedLeftRoot,
+                    segments: segments,
                     relativePath: item.relativePath,
                     txID: txID,
                     ops: &ops,
@@ -248,6 +300,15 @@ public enum FolderSyncService {
                 }
 
             case .trashRight:
+                let rightURL: URL
+                switch validateContainedPath(segments: segments, under: resolvedRightRoot, relativePath: item.relativePath) {
+                case .success(let url):
+                    rightURL = url
+                case .failure(let err):
+                    failed += 1
+                    errors.append(err.message)
+                    continue
+                }
                 do {
                     var trashedURL: NSURL?
                     try fm.trashItem(at: rightURL, resultingItemURL: &trashedURL)
@@ -268,6 +329,15 @@ public enum FolderSyncService {
                 }
 
             case .trashLeft:
+                let leftURL: URL
+                switch validateContainedPath(segments: segments, under: resolvedLeftRoot, relativePath: item.relativePath) {
+                case .success(let url):
+                    leftURL = url
+                case .failure(let err):
+                    failed += 1
+                    errors.append(err.message)
+                    continue
+                }
                 do {
                     var trashedURL: NSURL?
                     try fm.trashItem(at: leftURL, resultingItemURL: &trashedURL)
@@ -307,15 +377,85 @@ public enum FolderSyncService {
         return FolderSyncExecutionResult(succeeded: succeeded, failed: failed, cancelled: wasCancelled, errors: errors, transactionID: recordedID)
     }
 
+    private static func validatedRelativeSegments(for relativePath: String) -> Result<[String], FileOpError> {
+        guard !relativePath.isEmpty,
+              !relativePath.hasPrefix("/"),
+              !relativePath.utf8.contains(0) else {
+            return .failure(FileOpError(message: "\(relativePath): 非法相对路径"))
+        }
+        let segments = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !segments.isEmpty else {
+            return .failure(FileOpError(message: "\(relativePath): 非法相对路径"))
+        }
+        for segment in segments {
+            if segment.isEmpty || segment == "." || segment == ".." {
+                return .failure(FileOpError(message: "\(relativePath): 非法路径段"))
+            }
+        }
+        return .success(segments)
+    }
+
+    private static func validateContainedPath(
+        segments: [String],
+        under resolvedRoot: URL,
+        relativePath: String
+    ) -> Result<URL, FileOpError> {
+        let rootPath = resolvedRoot.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var current = resolvedRoot
+        var missingAncestorEncountered = false
+
+        for segment in segments {
+            current.appendPathComponent(segment, isDirectory: false)
+            if missingAncestorEncountered {
+                continue
+            }
+            var st = stat()
+            if lstat(current.path, &st) == 0 {
+                if (st.st_mode & S_IFMT) == S_IFLNK {
+                    return .failure(FileOpError(message: "\(relativePath): 检测到符号链接，已拒绝操作"))
+                }
+            } else {
+                let err = errno
+                if err == ENOENT {
+                    missingAncestorEncountered = true
+                } else {
+                    return .failure(FileOpError(message: "\(relativePath): 无法验证路径安全性 (\(String(cString: strerror(err))))"))
+                }
+            }
+        }
+
+        let resolvedParentPath = current.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolvedParentPath == rootPath || resolvedParentPath.hasPrefix(rootPrefix) else {
+            return .failure(FileOpError(message: "\(relativePath): 目标父目录超出同步根目录范围"))
+        }
+
+        let resolvedTargetPath = current.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolvedTargetPath.hasPrefix(rootPrefix) else {
+            return .failure(FileOpError(message: "\(relativePath): 目标路径超出同步根目录范围"))
+        }
+
+        return .success(current)
+    }
+
     private static func copyWithOverwriteSafety(
         from sourceURL: URL,
+        sourceRoot: URL,
         to targetURL: URL,
+        targetRoot: URL,
+        segments: [String],
         relativePath: String,
         txID: UUID,
         ops: inout [TransactionOpRecord],
         fm: FileManager,
         isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
+        if case .failure(let err) = validateContainedPath(segments: segments, under: sourceRoot, relativePath: relativePath) {
+            return .failure(err)
+        }
+        if case .failure(let err) = validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
+            return .failure(err)
+        }
         if FileService.isSameFile(sourceURL, targetURL) {
             return .success(())
         }
@@ -324,6 +464,13 @@ public enum FolderSyncService {
             try fm.createDirectory(at: targetParent, withIntermediateDirectories: true)
         } catch {
             return .failure(FileOpError(message: "\(relativePath): \(error.localizedDescription)"))
+        }
+
+        if case .failure(let err) = validateContainedPath(segments: segments, under: sourceRoot, relativePath: relativePath) {
+            return .failure(err)
+        }
+        if case .failure(let err) = validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
+            return .failure(err)
         }
 
         let stagingURL = targetParent.appendingPathComponent(".gotoo-sync-stage-\(UUID().uuidString)")
@@ -335,6 +482,11 @@ public enum FolderSyncService {
             return .failure(FileOpError(message: "\(relativePath): \(err.message)"))
         }
 
+        if case .failure(let err) = validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
+            try? fm.removeItem(at: stagingURL)
+            return .failure(err)
+        }
+
         let targetExists = FileService.itemExistsAtPath(targetURL.path, fm: fm)
         var trashedURL: NSURL?
         if targetExists {
@@ -343,6 +495,10 @@ public enum FolderSyncService {
             } catch {
                 try? fm.removeItem(at: stagingURL)
                 return .failure(FileOpError(message: "\(relativePath): \(error.localizedDescription)"))
+            }
+            if case .failure(let err) = validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
+                try? fm.removeItem(at: stagingURL)
+                return .failure(err)
             }
         }
 
