@@ -86,7 +86,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         if let snapshotPrefix = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] {
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
         } else {
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
     }
 
