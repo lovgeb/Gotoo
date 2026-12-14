@@ -1,11 +1,26 @@
 import AppKit
 import Foundation
 
+public struct CloudBatchOpResult: Sendable {
+    public let succeededIDs: [String]
+    public let lastError: FileOpError?
+
+    public init(succeededIDs: [String], lastError: FileOpError? = nil) {
+        self.succeededIDs = succeededIDs
+        self.lastError = lastError
+    }
+
+    public var succeededCount: Int { succeededIDs.count }
+    public var isFullSuccess: Bool { lastError == nil }
+}
+
 /// 云端存储统一服务门面（Google Drive 主平台 + 123云盘次平台 + 本地物化缓存 + TaskQueue 异步桥接）。
 @MainActor
 public final class CloudDriveService {
 
     public static let shared = CloudDriveService()
+    public static let googleBatchConcurrencyLimit = 6
+    public static let pan123BatchChunkSize = Pan123Client.maxBatchFileIDCount
 
     public let transport: any CloudHTTPTransport
     public let secretStore: any CloudSecretStore
@@ -150,61 +165,209 @@ public final class CloudDriveService {
         toParentID: String,
         currentParentIDs: [String]? = nil
     ) async -> OpResult {
-        do {
-            switch account.provider {
-            case .googleDrive:
-                _ = try await googleClient.move(
+        let result = await move(
+            account: account,
+            fileIDs: [fileID],
+            toParentID: toParentID,
+            currentParentIDs: currentParentIDs
+        )
+        if let err = result.lastError {
+            return .failure(err)
+        }
+        return .success(())
+    }
+
+    public func move(
+        account: CloudDriveAccount,
+        fileIDs: [String],
+        toParentID: String,
+        currentParentIDs: [String]? = nil
+    ) async -> CloudBatchOpResult {
+        guard !fileIDs.isEmpty else {
+            return CloudBatchOpResult(succeededIDs: [], lastError: nil)
+        }
+        switch account.provider {
+        case .googleDrive:
+            let gClient = googleClient
+            return await Self.runBoundedBatch(
+                fileIDs: fileIDs,
+                maxConcurrency: Self.googleBatchConcurrencyLimit
+            ) { fileID in
+                _ = try await gClient.move(
                     account: account,
                     fileID: fileID,
                     toParentID: toParentID,
                     currentParentIDs: currentParentIDs
                 )
-                return .success(())
-            case .cloud123:
-                try await pan123Client.move(account: account, fileID: fileID, toParentID: toParentID)
-                return .success(())
             }
-        } catch let err as FileOpError {
-            return .failure(err)
-        } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+        case .cloud123:
+            let pClient = pan123Client
+            return await Self.runPan123ChunkedBatch(
+                fileIDs: fileIDs,
+                chunkSize: Self.pan123BatchChunkSize
+            ) { chunk in
+                try await pClient.move(account: account, fileIDs: chunk, toParentID: toParentID)
+            }
         }
     }
 
     public func trash(account: CloudDriveAccount, fileID: String) async -> OpResult {
-        do {
-            switch account.provider {
-            case .googleDrive:
-                try await googleClient.trash(account: account, fileID: fileID)
-                return .success(())
-            case .cloud123:
-                try await pan123Client.trash(account: account, fileID: fileID)
-                return .success(())
-            }
-        } catch let err as FileOpError {
+        let result = await trash(account: account, fileIDs: [fileID])
+        if let err = result.lastError {
             return .failure(err)
-        } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+        }
+        return .success(())
+    }
+
+    public func trash(account: CloudDriveAccount, fileIDs: [String]) async -> CloudBatchOpResult {
+        guard !fileIDs.isEmpty else {
+            return CloudBatchOpResult(succeededIDs: [], lastError: nil)
+        }
+        switch account.provider {
+        case .googleDrive:
+            let gClient = googleClient
+            return await Self.runBoundedBatch(
+                fileIDs: fileIDs,
+                maxConcurrency: Self.googleBatchConcurrencyLimit
+            ) { fileID in
+                try await gClient.trash(account: account, fileID: fileID)
+            }
+        case .cloud123:
+            let pClient = pan123Client
+            return await Self.runPan123ChunkedBatch(
+                fileIDs: fileIDs,
+                chunkSize: Self.pan123BatchChunkSize
+            ) { chunk in
+                try await pClient.trash(account: account, fileIDs: chunk)
+            }
         }
     }
 
     public func deletePermanently(account: CloudDriveAccount, fileID: String) async -> OpResult {
-        do {
-            switch account.provider {
-            case .googleDrive:
-                try await googleClient.deletePermanently(account: account, fileID: fileID)
-                try? cacheManager.evict(accountID: account.id, remoteID: fileID)
-                return .success(())
-            case .cloud123:
-                try await pan123Client.deletePermanently(account: account, fileID: fileID)
-                try? cacheManager.evict(accountID: account.id, remoteID: fileID)
-                return .success(())
-            }
-        } catch let err as FileOpError {
+        let result = await deletePermanently(account: account, fileIDs: [fileID])
+        if let err = result.lastError {
             return .failure(err)
-        } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
         }
+        return .success(())
+    }
+
+    public func deletePermanently(account: CloudDriveAccount, fileIDs: [String]) async -> CloudBatchOpResult {
+        guard !fileIDs.isEmpty else {
+            return CloudBatchOpResult(succeededIDs: [], lastError: nil)
+        }
+        let result: CloudBatchOpResult
+        switch account.provider {
+        case .googleDrive:
+            let gClient = googleClient
+            result = await Self.runBoundedBatch(
+                fileIDs: fileIDs,
+                maxConcurrency: Self.googleBatchConcurrencyLimit
+            ) { fileID in
+                try await gClient.deletePermanently(account: account, fileID: fileID)
+            }
+        case .cloud123:
+            let pClient = pan123Client
+            result = await Self.runPan123ChunkedBatch(
+                fileIDs: fileIDs,
+                chunkSize: Self.pan123BatchChunkSize
+            ) { chunk in
+                try await pClient.deletePermanently(account: account, fileIDs: chunk)
+            }
+        }
+        for deletedID in result.succeededIDs {
+            try? cacheManager.evict(accountID: account.id, remoteID: deletedID)
+        }
+        return result
+    }
+
+    private nonisolated static func runBoundedBatch(
+        fileIDs: [String],
+        maxConcurrency: Int,
+        operation: @escaping @Sendable (String) async throws -> Void
+    ) async -> CloudBatchOpResult {
+        guard !fileIDs.isEmpty else {
+            return CloudBatchOpResult(succeededIDs: [], lastError: nil)
+        }
+        let cap = max(1, min(maxConcurrency, fileIDs.count))
+        return await withTaskGroup(of: (Int, String, FileOpError?).self) { group in
+            var nextIndex = 0
+            while nextIndex < cap {
+                let idx = nextIndex
+                let fileID = fileIDs[idx]
+                nextIndex += 1
+                group.addTask {
+                    do {
+                        try await operation(fileID)
+                        return (idx, fileID, nil)
+                    } catch let err as FileOpError {
+                        return (idx, fileID, err)
+                    } catch {
+                        return (idx, fileID, FileOpError(message: error.localizedDescription))
+                    }
+                }
+            }
+
+            var outcomes: [(Int, String, FileOpError?)] = []
+            outcomes.reserveCapacity(fileIDs.count)
+
+            while let outcome = await group.next() {
+                outcomes.append(outcome)
+                if nextIndex < fileIDs.count {
+                    let idx = nextIndex
+                    let fileID = fileIDs[idx]
+                    nextIndex += 1
+                    group.addTask {
+                        do {
+                            try await operation(fileID)
+                            return (idx, fileID, nil)
+                        } catch let err as FileOpError {
+                            return (idx, fileID, err)
+                        } catch {
+                            return (idx, fileID, FileOpError(message: error.localizedDescription))
+                        }
+                    }
+                }
+            }
+
+            outcomes.sort { $0.0 < $1.0 }
+            var succeededIDs: [String] = []
+            succeededIDs.reserveCapacity(outcomes.count)
+            var lastError: FileOpError?
+            for (_, fileID, err) in outcomes {
+                if let err {
+                    lastError = err
+                } else {
+                    succeededIDs.append(fileID)
+                }
+            }
+            return CloudBatchOpResult(succeededIDs: succeededIDs, lastError: lastError)
+        }
+    }
+
+    private nonisolated static func runPan123ChunkedBatch(
+        fileIDs: [String],
+        chunkSize: Int,
+        operation: @escaping @Sendable ([String]) async throws -> Void
+    ) async -> CloudBatchOpResult {
+        guard !fileIDs.isEmpty else {
+            return CloudBatchOpResult(succeededIDs: [], lastError: nil)
+        }
+        let step = max(1, chunkSize)
+        var succeededIDs: [String] = []
+        succeededIDs.reserveCapacity(fileIDs.count)
+        var lastError: FileOpError?
+        for start in stride(from: 0, to: fileIDs.count, by: step) {
+            let chunk = Array(fileIDs[start..<min(start + step, fileIDs.count)])
+            do {
+                try await operation(chunk)
+                succeededIDs.append(contentsOf: chunk)
+            } catch let err as FileOpError {
+                lastError = err
+            } catch {
+                lastError = FileOpError(message: error.localizedDescription)
+            }
+        }
+        return CloudBatchOpResult(succeededIDs: succeededIDs, lastError: lastError)
     }
 
     // MARK: - 下载 / 上传 / 本地物化缓存

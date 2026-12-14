@@ -694,8 +694,8 @@ struct CloudAndDrivesTests {
         #expect(emptyEntry.remoteID == "up-empty")
         #expect(uploadContentTypes.current.first?.hasPrefix("multipart/related; boundary=") == true)
 
-        // 2. Resumable upload (> 5 MiB: 5.5 MiB -> 3 chunks of 2 MiB, 2 MiB, 1.5 MiB)
-        let totalSize = 5 * 1024 * 1024 + 512 * 1024
+        // 2. Resumable upload (> 5 MiB: 16.5 MiB -> 3 chunks of 8 MiB, 8 MiB, 0.5 MiB)
+        let totalSize = 16 * 1024 * 1024 + 512 * 1024
         var payload = Data(count: totalSize)
         for i in stride(from: 0, to: totalSize, by: 4096) {
             payload[i] = UInt8((i / 4096) & 0xFF)
@@ -776,9 +776,9 @@ struct CloudAndDrivesTests {
         #expect(initHeaders.current["X-Upload-Content-Length"] == "\(totalSize)")
         #expect(initHeaders.current["X-Upload-Content-Type"] != nil)
         #expect(contentRanges.current == [
-            "bytes 0-2097151/\(totalSize)",
-            "bytes 2097152-4194303/\(totalSize)",
-            "bytes 4194304-\(totalSize - 1)/\(totalSize)",
+            "bytes 0-8388607/\(totalSize)",
+            "bytes 8388608-16777215/\(totalSize)",
+            "bytes 16777216-\(totalSize - 1)/\(totalSize)",
         ])
         #expect(reassembled.current == payload)
         #expect(progressValues.current.last == 1.0)
@@ -2484,10 +2484,13 @@ struct CloudAndDrivesTests {
         )
         client.saveToken(CloudOAuthToken(accessToken: "tok-308", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
 
-        let totalSize = 5_505_024
+        let totalSize = 21_495_808 // 20.5 MiB
         var originalData = Data(count: totalSize)
-        for i in 0..<totalSize {
-            originalData[i] = UInt8((i &* 31 + 7) & 0xFF)
+        originalData.withUnsafeMutableBytes { rawBuf in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            for i in stride(from: 0, to: totalSize, by: 4096) {
+                ptr[i] = UInt8(((i / 4096) &* 31 + 7) & 0xFF)
+            }
         }
         let fileURL = dir.appendingPathComponent("partial308.bin")
         try originalData.write(to: fileURL)
@@ -2519,12 +2522,12 @@ struct CloudAndDrivesTests {
 
             switch step {
             case 1:
-                // Server only commits first 1 MiB (1_048_576 bytes) of the 2 MiB chunk
-                uploadedBuffer.withLock { $0.append(chunk.prefix(1_048_576)) }
+                // Server only commits first 4 MiB (4_194_304 bytes) of the 8 MiB chunk
+                uploadedBuffer.withLock { $0.append(chunk.prefix(4_194_304)) }
                 let resp = MockCloudTransport.httpResponse(
                     url: request.url!,
                     statusCode: 308,
-                    headers: ["Range": "bytes=0-1048575"]
+                    headers: ["Range": "bytes=0-4194303"]
                 )
                 return .success((Data(), resp))
             case 2:
@@ -2532,7 +2535,7 @@ struct CloudAndDrivesTests {
                 let resp = MockCloudTransport.httpResponse(
                     url: request.url!,
                     statusCode: 308,
-                    headers: ["Range": "bytes=0-3145727"]
+                    headers: ["Range": "bytes=0-12582911"]
                 )
                 return .success((Data(), resp))
             case 3:
@@ -2562,10 +2565,10 @@ struct CloudAndDrivesTests {
         }
         #expect(entry.remoteID == "up-partial-ok")
         #expect(seenContentRanges.current == [
-            "bytes 0-2097151/5505024",
-            "bytes 1048576-3145727/5505024",
-            "bytes 3145728-5242879/5505024",
-            "bytes 5242880-5505023/5505024",
+            "bytes 0-8388607/21495808",
+            "bytes 4194304-12582911/21495808",
+            "bytes 12582912-20971519/21495808",
+            "bytes 20971520-21495807/21495808",
         ])
         #expect(uploadedBuffer.current.count == totalSize)
         #expect(uploadedBuffer.current == originalData)
@@ -3171,4 +3174,1864 @@ struct CloudAndDrivesTests {
         )
         #expect(try evaluateDownloadRedirect(delegate: restrictedDownloadDelegate, to: "https://evil.other.test/download") == nil)
     }
+
+    // MARK: - 9. M3 AppState, Sidebar Sections, Location Colors & Cloud Pane State
+
+    @MainActor
+    @Test("AppState location colors separate persistent volume-uuid vs session-only volume-session and omit startup disk")
+    func appStateLocationColorsAndKeys() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settingsURL = dir.appendingPathComponent("settings.json")
+        let appState = AppState(
+            settingsURL: settingsURL,
+            initialSettings: UserSettings(),
+            secretStore: InMemoryCloudSecretStore(),
+            transport: MockCloudTransport(),
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+
+        let startupVol = VolumeInfo(
+            id: "volume-uuid:STARTUP-UUID",
+            name: "Macintosh HD",
+            url: URL(fileURLWithPath: "/"),
+            volumeUUID: "STARTUP-UUID",
+            isStartupDisk: true,
+            isInternal: true,
+            isEjectable: false,
+            isRemovable: false,
+            isReadOnly: false,
+            fileSystem: "APFS",
+            totalBytes: 1_000_000,
+            availableBytes: 500_000
+        )
+        let extVol = VolumeInfo(
+            id: "volume-uuid:EXT-UUID-1",
+            name: "BackupSSD",
+            url: URL(fileURLWithPath: "/Volumes/BackupSSD"),
+            volumeUUID: "EXT-UUID-1",
+            isStartupDisk: false,
+            isInternal: false,
+            isEjectable: true,
+            isRemovable: true,
+            isReadOnly: false,
+            fileSystem: "APFS",
+            totalBytes: 2_000_000,
+            availableBytes: 1_000_000
+        )
+        appState.cachedVolumeInfos = [startupVol, extVol]
+
+        // Startup disk must return nil locationKey
+        let startupPane = PaneState(currentURL: URL(fileURLWithPath: "/Users"))
+        #expect(appState.locationKey(forPane: startupPane) == nil)
+
+        // External volume returns its volume-uuid key
+        let extPane = PaneState(currentURL: URL(fileURLWithPath: "/Volumes/BackupSSD/Projects"))
+        #expect(appState.locationKey(forPane: extPane) == "volume-uuid:EXT-UUID-1")
+
+        // Cloud and server panes return cloud:/server: keys
+        let cloudID = UUID()
+        let cloudPane = PaneState(
+            currentURL: CloudLocationURL.make(provider: .googleDrive, accountID: cloudID, remoteID: "root"),
+            activeCloudAccountID: cloudID,
+            cloudFolderID: "root"
+        )
+        #expect(appState.locationKey(forPane: cloudPane) == "cloud:\(cloudID.uuidString)")
+
+        let serverID = UUID()
+        let serverPane = PaneState(
+            currentURL: URL(fileURLWithPath: "/"),
+            activeServerID: serverID,
+            remotePath: "/"
+        )
+        #expect(appState.locationKey(forPane: serverPane) == "server:\(serverID.uuidString)")
+
+        // Persistent volume-uuid color saves to settings.locationColors & disk
+        appState.setLocationColor("#3B82F6", forLocationKey: "volume-uuid:EXT-UUID-1")
+        #expect(appState.settings.locationColors["volume-uuid:EXT-UUID-1"] == "#3B82F6")
+        #expect(appState.sessionLocationColors["volume-uuid:EXT-UUID-1"] == nil)
+        #expect(appState.locationColorHex(forLocationKey: "volume-uuid:EXT-UUID-1") == "#3B82F6")
+        let persisted = SettingsStore.load(from: settingsURL)
+        #expect(persisted.locationColors["volume-uuid:EXT-UUID-1"] == "#3B82F6")
+
+        // Session-only volume-session color stays only in sessionLocationColors
+        let sessionKey = "volume-session:/Volumes/NoUUIDDisk"
+        appState.setLocationColor("#E5484D", forLocationKey: sessionKey)
+        #expect(appState.sessionLocationColors[sessionKey] == "#E5484D")
+        #expect(appState.settings.locationColors[sessionKey] == nil)
+        #expect(appState.locationColorHex(forLocationKey: sessionKey) == "#E5484D")
+
+        appState.setLocationColor(nil, forLocationKey: sessionKey)
+        #expect(appState.locationColorHex(forLocationKey: sessionKey) == nil)
+    }
+
+    @MainActor
+    @Test("AppState.rebuildSidebarNodes separates sec-cloud, sec-vol, sec-srv and respects visibility toggles")
+    func appStateSidebarSectionsAndToggles() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appState = AppState(
+            settingsURL: dir.appendingPathComponent("settings.json"),
+            initialSettings: UserSettings(),
+            secretStore: InMemoryCloudSecretStore(),
+            transport: MockCloudTransport(),
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+
+        let cloudAcc = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "My Google Drive",
+            accountIdentifier: "user@example.com"
+        )
+        appState.saveCloudAccount(cloudAcc)
+        let serverCfg = ServerConnectionConfig(name: "Office NAS", kind: .webdav, host: "nas.local")
+        appState.updateSettings { $0.savedServers.append(serverCfg) }
+        appState.rebuildSidebarNodes()
+
+        let sectionIDs = appState.sidebarNodes.map(\.id)
+        #expect(sectionIDs.contains("sec-cloud"))
+        #expect(sectionIDs.contains("sec-vol"))
+        #expect(sectionIDs.contains("sec-srv"))
+
+        let cloudSection = appState.sidebarNodes.first(where: { $0.id == "sec-cloud" })
+        #expect(cloudSection?.children.contains(where: { $0.cloudAccountID == cloudAcc.id && $0.kind == .cloudAccount }) == true)
+        let volSection = appState.sidebarNodes.first(where: { $0.id == "sec-vol" })
+        #expect(volSection?.children.contains(where: { $0.kind == .volume && $0.volumeInfo?.isStartupDisk == true && $0.locationKey == nil }) == true)
+        let srvSection = appState.sidebarNodes.first(where: { $0.id == "sec-srv" })
+        #expect(srvSection?.children.contains(where: { $0.serverID == serverCfg.id && $0.kind == .server }) == true)
+
+        // Toggle visibility off one by one
+        appState.updateSettings { $0.showCloudLocations = false }
+        appState.rebuildSidebarNodes()
+        #expect(!appState.sidebarNodes.contains(where: { $0.id == "sec-cloud" }))
+        #expect(appState.sidebarNodes.contains(where: { $0.id == "sec-vol" }))
+        #expect(appState.sidebarNodes.contains(where: { $0.id == "sec-srv" }))
+
+        appState.updateSettings { $0.showVolumesSection = false }
+        appState.rebuildSidebarNodes()
+        #expect(!appState.sidebarNodes.contains(where: { $0.id == "sec-vol" }))
+
+        appState.updateSettings { $0.showRemoteLocations = false }
+        appState.rebuildSidebarNodes()
+        #expect(!appState.sidebarNodes.contains(where: { $0.id == "sec-srv" }))
+    }
+
+    @MainActor
+    @Test("AppState swapFirstTwoPanes, duplicateTab preserve cloud state and never write gotoo-cloud:// to lastPanePaths")
+    func appStateCloudPanePreservationAndLastPanePathsGuard() throws {
+        let dir = try makeTempDir()
+        let localA = dir.appendingPathComponent("LocalA", isDirectory: true)
+        let localB = dir.appendingPathComponent("LocalB", isDirectory: true)
+        try FileManager.default.createDirectory(at: localA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: localB, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var initial = UserSettings()
+        initial.lastPanePaths = [localA.path, localB.path]
+        let appState = AppState(
+            settingsURL: dir.appendingPathComponent("settings.json"),
+            initialSettings: initial,
+            secretStore: InMemoryCloudSecretStore(),
+            transport: MockCloudTransport(),
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
+            monitorVolumes: false
+        )
+
+        let tab = appState.addTab(url: localA, layout: .vertical, activate: true)
+        let pane0ID = tab.panes[0].id
+        let pane1ID = tab.panes[1].id
+
+        let cloudID = UUID()
+        let cloudURL = CloudLocationURL.make(provider: .googleDrive, accountID: cloudID, remoteID: "folder-42")
+        let crumbs = [
+            CloudBreadcrumb(id: "root", name: "我的云端硬盘"),
+            CloudBreadcrumb(id: "folder-42", name: "DesignAssets"),
+        ]
+
+        appState.updatePane(id: pane0ID) { pane in
+            pane.currentURL = cloudURL
+            pane.activeCloudAccountID = cloudID
+            pane.cloudFolderID = "folder-42"
+            pane.cloudBreadcrumbs = crumbs
+            pane.cloudErrorMessage = "rate limit"
+        }
+        appState.updatePane(id: pane1ID) { pane in
+            pane.currentURL = localB
+        }
+
+        // Updating a cloud pane must not pollute lastPanePaths with gotoo-cloud://
+        #expect(appState.settings.lastPanePaths.allSatisfy { !$0.hasPrefix("gotoo-cloud:") })
+        #expect(appState.settings.lastPanePaths[safe: 0] == localA.path)
+        #expect(appState.activeTab?.displayTitle == "DesignAssets")
+
+        // Swap first two panes preserves all cloud fields on the swapped pane
+        appState.swapFirstTwoPanes()
+        let swappedPane0 = appState.activeTab?.panes[safe: 0]
+        let swappedPane1 = appState.activeTab?.panes[safe: 1]
+        #expect(swappedPane0?.currentURL.path == localB.path)
+        #expect(swappedPane0?.activeCloudAccountID == nil)
+        #expect(swappedPane0?.cloudFolderID == nil)
+        #expect(swappedPane0?.cloudBreadcrumbs.isEmpty == true)
+        #expect(swappedPane0?.cloudErrorMessage == nil)
+
+        #expect(swappedPane1?.currentURL == cloudURL)
+        #expect(swappedPane1?.activeCloudAccountID == cloudID)
+        #expect(swappedPane1?.cloudFolderID == "folder-42")
+        #expect(swappedPane1?.cloudBreadcrumbs == crumbs)
+        #expect(swappedPane1?.cloudErrorMessage == "rate limit")
+        #expect(appState.settings.lastPanePaths.allSatisfy { !$0.hasPrefix("gotoo-cloud:") })
+
+        // Duplicate tab preserves cloud fields across panes
+        appState.duplicateTab(id: tab.id)
+        let dupTab = appState.activeTab
+        #expect(dupTab?.id != tab.id)
+        let dupPane1 = dupTab?.panes[safe: 1]
+        #expect(dupPane1?.currentURL == cloudURL)
+        #expect(dupPane1?.activeCloudAccountID == cloudID)
+        #expect(dupPane1?.cloudFolderID == "folder-42")
+        #expect(dupPane1?.cloudBreadcrumbs == crumbs)
+        #expect(dupPane1?.cloudErrorMessage == "rate limit")
+
+        // syncActiveFolderToOtherPane when active pane is cloud also avoids lastPanePaths pollution
+        appState.setActivePane(id: dupTab!.panes[1].id)
+        appState.syncActiveFolderToOtherPane()
+        #expect(appState.activeTab?.panes[safe: 0]?.activeCloudAccountID == cloudID)
+        #expect(appState.activeTab?.panes[safe: 0]?.cloudFolderID == "folder-42")
+        #expect(appState.settings.lastPanePaths.allSatisfy { !$0.hasPrefix("gotoo-cloud:") })
+    }
+
+    // MARK: - 6. M4/M5 CloudDriveService E2E & UI Acceptance Tests
+
+    @MainActor
+    private func findSubviews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        for sub in root.subviews {
+            if let match = sub as? T {
+                result.append(match)
+            }
+            result.append(contentsOf: findSubviews(ofType: type, in: sub))
+        }
+        return result
+    }
+
+    @MainActor
+    private func isEffectivelyVisible(_ view: NSView, within ancestor: NSView) -> Bool {
+        var cursor: NSView? = view
+        while let current = cursor {
+            if current.isHidden { return false }
+            if current === ancestor { return true }
+            cursor = current.superview
+        }
+        return false
+    }
+
+    private func contextActionTag(_ action: FileContextMenu.ContextAction) -> String {
+        switch action {
+        case .cloudDownloadNow: return "cloudDownloadNow"
+        case .cloudRemoveDownload: return "cloudRemoveDownload"
+        case .cloudUpload: return "cloudUpload"
+        case .cloudNewFolder: return "cloudNewFolder"
+        case .cloudRename: return "cloudRename"
+        case .cloudTrash: return "cloudTrash"
+        case .cloudDelete: return "cloudDelete"
+        case .open: return "open"
+        case .refresh: return "refresh"
+        default: return "other"
+        }
+    }
+
+    @MainActor
+    @Test("CloudDriveService end-to-end Google Drive and 123云盘 workflows with cache & TaskQueue")
+    func cloudDriveServiceEndToEndGoogleAndPan123() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let cache = CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache"))
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: cache,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 2, baseDelay: 0)
+        )
+        let queue = TaskQueue()
+
+        // --- Google Drive E2E ---
+        let gAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "E2E Google Drive",
+            customClientID: "g-cid",
+            customBaseURL: "https://drive.e2e.test"
+        )
+        #expect(service.saveGoogleDirectToken(account: gAccount, accessToken: "g-tok", refreshToken: "g-ref", clientSecret: "g-sec"))
+        #expect(service.hasCredentialsOrToken(for: gAccount))
+
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let method = request.httpMethod ?? "GET"
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value ?? ""
+
+            if url.path == "/drive/v3/drives" {
+                return try MockCloudTransport.jsonResponse(url: url, object: ["drives": []])
+            }
+            if url.path == "/drive/v3/files" && method == "GET" {
+                let item: [String: Any] = [
+                    "id": "g-file-1",
+                    "name": q.contains("name contains") ? "SearchHit.txt" : "Notes.txt",
+                    "mimeType": "text/plain",
+                    "size": "12",
+                ]
+                return try MockCloudTransport.jsonResponse(url: url, object: ["files": [item]])
+            }
+            if url.path == "/drive/v3/files" && method == "POST" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": "g-dir-1", "name": "NewFolder", "mimeType": "application/vnd.google-apps.folder"]
+                )
+            }
+            if url.path == "/drive/v3/files/g-file-1" && method == "PATCH" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": "g-file-1", "name": "NotesRenamed.txt", "mimeType": "text/plain"]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(url: url, object: [:])
+        }
+        transport.downloadHandler = { _, destination, onProgress in
+            let data = Data("google-bytes".utf8)
+            try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: destination)
+            onProgress(1.0, Int64(data.count), Int64(data.count))
+            return .success(())
+        }
+        transport.uploadHandler = { request, _, _, _, onProgress in
+            onProgress(1.0, 10, 10)
+            let (data, resp) = try! MockCloudTransport.jsonResponse(
+                url: request.url!,
+                object: ["id": "g-up-1", "name": "local.txt", "mimeType": "text/plain", "size": "10"]
+            )
+            return .success((data, resp))
+        }
+
+        let gList = await service.listDirectory(account: gAccount)
+        guard case .success(let gEntries) = gList, let gFirst = gEntries.first else {
+            Issue.record("Google listDirectory failed")
+            return
+        }
+        #expect(gFirst.name == "Notes.txt")
+        #expect(!service.isMaterialized(account: gAccount, entry: gFirst))
+
+        let gMatRes = await service.materializeToCache(account: gAccount, entry: gFirst)
+        guard case .success(let gCacheURL) = gMatRes else {
+            Issue.record("Google materializeToCache failed")
+            return
+        }
+        #expect(FileManager.default.fileExists(atPath: gCacheURL.path))
+        #expect(service.isMaterialized(account: gAccount, entry: gFirst))
+
+        // Listing again sees materialized state
+        if case .success(let refreshed) = await service.listDirectory(account: gAccount) {
+            #expect(refreshed.first?.cloudSyncState == .materialized)
+            #expect((refreshed.first?.sizeOnDisk ?? 0) > 0)
+        }
+
+        if case .failure(let err) = service.evictFromCache(accountID: gAccount.id, remoteID: "g-file-1") {
+            Issue.record("evictFromCache failed: \(err.message)")
+        }
+        #expect(!service.isMaterialized(account: gAccount, entry: gFirst))
+
+        if case .success(let hits) = await service.search(account: gAccount, query: "SearchHit") {
+            #expect(hits.first?.name == "SearchHit.txt")
+        } else {
+            Issue.record("Google search failed")
+        }
+        if case .success(let folder) = await service.createFolder(account: gAccount, parentFolderID: "root", name: "NewFolder") {
+            #expect(folder.remoteID == "g-dir-1")
+        } else {
+            Issue.record("Google createFolder failed")
+        }
+        if case .failure(let err) = await service.rename(account: gAccount, fileID: "g-file-1", newName: "NotesRenamed.txt") {
+            Issue.record("Google rename failed: \(err.message)")
+        }
+        if case .failure(let err) = await service.trash(account: gAccount, fileID: "g-file-1") {
+            Issue.record("Google trash failed: \(err.message)")
+        }
+
+        let gDownloadTarget = dir.appendingPathComponent("downloaded_notes.txt")
+        let dlTask = service.downloadWithTaskQueue(account: gAccount, entry: gFirst, to: gDownloadTarget, taskQueue: queue)
+        for _ in 0..<80 {
+            if !dlTask.state.isActive { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect((try? String(contentsOf: gDownloadTarget, encoding: .utf8)) == "google-bytes")
+
+        let localUploadFile = dir.appendingPathComponent("local.txt")
+        try Data("0123456789".utf8).write(to: localUploadFile)
+        let ulTask = service.uploadWithTaskQueue(account: gAccount, localURL: localUploadFile, parentFolderID: "root", taskQueue: queue)
+        for _ in 0..<80 {
+            if !ulTask.state.isActive { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        if case .finished = ulTask.state { } else {
+            Issue.record("Google uploadWithTaskQueue did not finish: \(ulTask.stateText)")
+        }
+
+        service.signOutAccount(gAccount)
+        #expect(!service.hasCredentialsOrToken(for: gAccount))
+
+        // --- 123云盘 E2E ---
+        let pAccount = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "E2E 123云盘",
+            customBaseURL: "https://pan123.e2e.test"
+        )
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            switch url.path {
+            case "/api/v1/access_token":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["accessToken": "p-tok", "expiredAt": "2030-01-01T00:00:00Z"]]
+                )
+            case "/api/v2/file/list":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": [
+                            "lastFileId": -1,
+                            "fileList": [
+                                ["fileId": 701, "filename": "PanDoc.txt", "type": 0, "size": 9, "trashed": 0],
+                            ],
+                        ],
+                    ]
+                )
+            case "/upload/v1/file/mkdir":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["dirID": 702]]
+                )
+            case "/api/v1/file/download_info":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["downloadUrl": "https://cdn.e2e.test/701"]]
+                )
+            case "/upload/v2/file/create":
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["code": 0, "message": "ok", "data": ["fileID": 703, "reuse": true]]
+                )
+            default:
+                return try MockCloudTransport.jsonResponse(url: url, object: ["code": 0, "message": "ok"])
+            }
+        }
+        transport.downloadHandler = { _, destination, onProgress in
+            let data = Data("pan-bytes".utf8)
+            try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: destination)
+            onProgress(1.0, Int64(data.count), Int64(data.count))
+            return .success(())
+        }
+
+        let authRes = await service.authenticatePan123(account: pAccount, clientID: "pid", clientSecret: "psec")
+        if case .failure(let err) = authRes {
+            Issue.record("authenticatePan123 failed: \(err.message)")
+        }
+        #expect(service.hasCredentialsOrToken(for: pAccount))
+
+        let pList = await service.listDirectory(account: pAccount)
+        guard case .success(let pEntries) = pList, let pFirst = pEntries.first else {
+            Issue.record("Pan123 listDirectory failed")
+            return
+        }
+        #expect(pFirst.remoteID == "701")
+
+        if case .success(let pCacheURL) = await service.materializeToCache(account: pAccount, entry: pFirst) {
+            #expect(FileManager.default.fileExists(atPath: pCacheURL.path))
+            #expect(service.isMaterialized(account: pAccount, entry: pFirst))
+        } else {
+            Issue.record("Pan123 materializeToCache failed")
+        }
+        _ = service.evictFromCache(accountID: pAccount.id, remoteID: "701")
+        #expect(!service.isMaterialized(account: pAccount, entry: pFirst))
+
+        let pDlDest = dir.appendingPathComponent("pan_dl.txt")
+        let pDlTask = service.downloadWithTaskQueue(account: pAccount, entry: pFirst, to: pDlDest, taskQueue: queue)
+        for _ in 0..<80 {
+            if !pDlTask.state.isActive { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect((try? String(contentsOf: pDlDest, encoding: .utf8)) == "pan-bytes")
+
+        let pUlTask = service.uploadWithTaskQueue(account: pAccount, localURL: localUploadFile, parentFolderID: "0", taskQueue: queue)
+        for _ in 0..<80 {
+            if !pUlTask.state.isActive { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        if case .finished = pUlTask.state { } else {
+            Issue.record("Pan123 uploadWithTaskQueue did not finish: \(pUlTask.stateText)")
+        }
+
+        if case .failure(let err) = await service.rename(account: pAccount, fileID: "701", newName: "PanDoc2.txt") {
+            Issue.record("Pan123 rename failed: \(err.message)")
+        }
+        if case .failure(let err) = await service.trash(account: pAccount, fileID: "701") {
+            Issue.record("Pan123 trash failed: \(err.message)")
+        }
+        service.signOutAccount(pAccount)
+        #expect(!service.hasCredentialsOrToken(for: pAccount))
+    }
+
+    @MainActor
+    @Test("FileContextMenu builds cloud actions and local FileProvider materialize/evict actions")
+    func fileContextMenuCloudAndFileProviderActions() {
+        let accountID = UUID()
+        let cloudDir = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "root")
+        let cloudOnlyEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "f1"),
+            name: "Deck.pptx",
+            isDirectory: false,
+            fileSize: 1024,
+            isRemote: true,
+            remoteID: "f1",
+            cloudSyncState: .cloudOnly,
+            sizeOnDisk: 0
+        )
+        let materializedCloudEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "f2"),
+            name: "Cached.pdf",
+            isDirectory: false,
+            fileSize: 2048,
+            isRemote: true,
+            remoteID: "f2",
+            cloudSyncState: .materialized,
+            sizeOnDisk: 4096
+        )
+
+        let ctxMenu = FileContextMenu()
+        var firedTags: [String] = []
+        ctxMenu.onAction = { action in
+            firedTags.append(contextActionTag(action))
+        }
+
+        // 1. Cloud directory with .cloudOnly item
+        let cloudOnlyMenu = ctxMenu.buildMenu(
+            for: [cloudOnlyEntry],
+            directory: cloudDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isCloudDirectory: true
+        )
+        for item in cloudOnlyMenu.items where !item.isSeparatorItem && !item.hasSubmenu && item.isEnabled && (item.target as AnyObject?) === ctxMenu {
+            if let action = item.action {
+                _ = ctxMenu.perform(action, with: item)
+            }
+        }
+        #expect(firedTags.contains("cloudDownloadNow"))
+        #expect(!firedTags.contains("cloudRemoveDownload"))
+        #expect(firedTags.contains("cloudRename"))
+        #expect(firedTags.contains("cloudTrash"))
+        #expect(firedTags.contains("cloudDelete"))
+        #expect(firedTags.contains("cloudUpload"))
+        #expect(firedTags.contains("cloudNewFolder"))
+
+        // 2. Cloud directory with .materialized item
+        firedTags.removeAll()
+        let materializedCloudMenu = ctxMenu.buildMenu(
+            for: [materializedCloudEntry],
+            directory: cloudDir,
+            hasClipboard: false,
+            hasOtherPane: false,
+            isCloudDirectory: true
+        )
+        for item in materializedCloudMenu.items where !item.isSeparatorItem && !item.hasSubmenu && item.isEnabled && (item.target as AnyObject?) === ctxMenu {
+            if let action = item.action {
+                _ = ctxMenu.perform(action, with: item)
+            }
+        }
+        #expect(firedTags.contains("cloudRemoveDownload"))
+        #expect(!firedTags.contains("cloudDownloadNow"))
+
+        // 3. Local FileProvider (.cloudOnly and .materialized)
+        let fpDir = URL(fileURLWithPath: "/tmp/CloudStorageMock", isDirectory: true)
+        let localCloudOnly = FileEntry(
+            url: fpDir.appendingPathComponent("iCloudDoc.txt"),
+            isDirectory: false,
+            fileSize: 512,
+            isRemote: false,
+            cloudSyncState: .cloudOnly,
+            sizeOnDisk: 0
+        )
+        let localMaterialized = FileEntry(
+            url: fpDir.appendingPathComponent("iCloudLocal.txt"),
+            isDirectory: false,
+            fileSize: 512,
+            isRemote: false,
+            cloudSyncState: .materialized,
+            sizeOnDisk: 4096
+        )
+
+        firedTags.removeAll()
+        let fpOnlyMenu = ctxMenu.buildMenu(for: [localCloudOnly], directory: fpDir, hasClipboard: false, hasOtherPane: false)
+        for item in fpOnlyMenu.items where item.title == "立即下载到本地" {
+            if let target = item.target as AnyObject?, let action = item.action {
+                _ = target.perform(action, with: item)
+            }
+        }
+        #expect(firedTags == ["cloudDownloadNow"])
+
+        firedTags.removeAll()
+        let fpMatMenu = ctxMenu.buildMenu(for: [localMaterialized], directory: fpDir, hasClipboard: false, hasOtherPane: false)
+        for item in fpMatMenu.items where item.title == "移除本地下载" {
+            if let target = item.target as AnyObject?, let action = item.action {
+                _ = target.perform(action, with: item)
+            }
+        }
+        #expect(firedTags == ["cloudRemoveDownload"])
+    }
+
+    @MainActor
+    @Test("FileListView, PreviewPanelView, ToolbarView, and PathBarView support cloud columns, lazy preview, and navigation")
+    func viewsCloudColumnsLazyPreviewAndToolbar() {
+        let savedSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(savedSettings) }
+
+        let accountID = UUID()
+        let smallCloudEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "f-small"),
+            name: "Summary.md",
+            isDirectory: false,
+            fileSize: 2048,
+            isRemote: true,
+            remoteID: "f-small",
+            cloudSyncState: .cloudOnly,
+            sizeOnDisk: 0
+        )
+        let largeCloudEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "f-large"),
+            name: "Archive.zip",
+            isDirectory: false,
+            fileSize: 20 * 1024 * 1024,
+            isRemote: true,
+            remoteID: "f-large",
+            cloudSyncState: .cloudOnly,
+            sizeOnDisk: 0
+        )
+
+        // 1. FileListView respects visibleListColumns ("availability", "sizeOnDisk") and renders cell values
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date", "availability", "sizeOnDisk"]
+            s.autoCloseListColumns = false
+        }
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 980, height: 360))
+        listView.syncColumnsFromSettings()
+        listView.setEntries([smallCloudEntry], sortKey: .name, ascending: true)
+        listView.layoutSubtreeIfNeeded()
+
+        guard let table = findSubviews(ofType: NSTableView.self, in: listView).first else {
+            Issue.record("Expected NSTableView inside FileListView")
+            return
+        }
+        let availCol = table.tableColumns.first(where: { $0.identifier.rawValue == "availability" })
+        let sizeDiskCol = table.tableColumns.first(where: { $0.identifier.rawValue == "sizeOnDisk" })
+        #expect(availCol != nil && availCol?.isHidden == false)
+        #expect(sizeDiskCol != nil && sizeDiskCol?.isHidden == false)
+
+        if let availCol, let cell = listView.tableView(table, viewFor: availCol, row: 0) {
+            let texts = findSubviews(ofType: NSTextField.self, in: cell).map(\.stringValue)
+            #expect(texts.contains("仅云端"))
+        } else {
+            Issue.record("Expected availability cell view")
+        }
+        if let sizeDiskCol, let cell = listView.tableView(table, viewFor: sizeDiskCol, row: 0) {
+            let texts = findSubviews(ofType: NSTextField.self, in: cell).map(\.stringValue)
+            #expect(texts.contains("0 字节"))
+        } else {
+            Issue.record("Expected sizeOnDisk cell view")
+        }
+
+        AppState.shared.updateSettings { s in
+            s.visibleListColumns = ["name", "size", "kind", "date"]
+        }
+        listView.syncColumnsFromSettings()
+        #expect(availCol?.isHidden == true)
+        #expect(sizeDiskCol?.isHidden == true)
+
+        // 2. PreviewPanelView lazy download-to-preview (<= 8 MB shown, > 8 MB hidden, zero auto-download)
+        let preview = PreviewPanelView(frame: NSRect(x: 0, y: 0, width: 280, height: 560))
+        preview.disableLiveQuickLookView = true
+        var downloadForPreviewCalls = 0
+        preview.onDownloadForPreview = { _ in downloadForPreviewCalls += 1 }
+
+        preview.setEntries([smallCloudEntry])
+        preview.layoutSubtreeIfNeeded()
+        #expect(downloadForPreviewCalls == 0)
+
+        let dlPreviewBtn = findSubviews(ofType: NSButton.self, in: preview)
+            .first(where: { $0.title == "下载并预览 (≤ 8 MB)" })
+        #expect(dlPreviewBtn != nil)
+        if let dlPreviewBtn {
+            #expect(isEffectivelyVisible(dlPreviewBtn, within: preview))
+            dlPreviewBtn.performClick(nil)
+            #expect(downloadForPreviewCalls == 1)
+        }
+
+        preview.setEntries([largeCloudEntry])
+        preview.layoutSubtreeIfNeeded()
+        #expect(dlPreviewBtn?.isHidden == true)
+        let largeHintVisible = findSubviews(ofType: NSTextField.self, in: preview)
+            .contains(where: { $0.stringValue.contains("文件较大") && isEffectivelyVisible($0, within: preview) })
+        #expect(largeHintVisible)
+
+        // 3. ToolbarView.sync disables upBtn at cloud root and enables in subfolders; PathBarView populates cloud breadcrumbs
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: 42))
+        let rootPane = PaneState(
+            currentURL: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "root"),
+            activeCloudAccountID: accountID,
+            cloudFolderID: "root",
+            cloudBreadcrumbs: [CloudBreadcrumb(id: "root", name: "我的云端硬盘")]
+        )
+        toolbar.sync(pane: rootPane, tab: nil, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 0)
+        #expect(toolbar.isUpButtonEnabled == false)
+
+        let subPane = PaneState(
+            currentURL: CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: "sub-1"),
+            activeCloudAccountID: accountID,
+            cloudFolderID: "sub-1",
+            cloudBreadcrumbs: [
+                CloudBreadcrumb(id: "root", name: "我的云端硬盘"),
+                CloudBreadcrumb(id: "sub-1", name: "Reports"),
+            ]
+        )
+        toolbar.sync(pane: subPane, tab: nil, sidebarVisible: true, previewVisible: true, stashVisible: false, stashCount: 0)
+        #expect(toolbar.isUpButtonEnabled == true)
+
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
+        var selectedCrumb: (UUID, String)?
+        pathBar.onSelectCloudFolder = { id, folder in
+            selectedCrumb = (id, folder)
+        }
+        pathBar.setLocation(
+            url: subPane.currentURL,
+            cloudAccountID: accountID,
+            cloudProvider: .googleDrive,
+            cloudBreadcrumbs: subPane.cloudBreadcrumbs
+        )
+        pathBar.layoutSubtreeIfNeeded()
+        #expect(pathBar.subviews.first?.subviews.count == 3) // icon + 2 breadcrumb segments
+        #expect(selectedCrumb == nil)
+
+        let paneView = PaneView(paneID: subPane.id)
+        paneView.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+        paneView.configure(
+            pane: subPane,
+            isActive: true,
+            showHeader: true,
+            isMultiPane: false,
+            isMaximized: false,
+            syncOn: false
+        )
+        paneView.layoutSubtreeIfNeeded()
+        #expect(paneView.header.isHidden == false)
+        #expect(paneView.header.currentDisplayPath == "我的云端硬盘 / Reports")
+    }
+
+    // MARK: - 7. Gate 2 Regression Tests
+
+    @MainActor
+    @Test("CloudDriveService.resolvedDownloadFilename sanitizes traversal and special path names")
+    func downloadFilenameSanitizationPreventsTraversal() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let service = CloudDriveService(
+            transport: MockCloudTransport(),
+            secretStore: InMemoryCloudSecretStore(),
+            cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache"))
+        )
+        let gAccount = CloudDriveAccount(provider: .googleDrive, displayName: "G")
+        let pAccount = CloudDriveAccount(provider: .cloud123, displayName: "P")
+
+        let maliciousNames = [
+            "../../escaped-pwned.txt",
+            "sub/dir\\file.txt",
+            "..",
+            ".",
+            "",
+            "   ",
+        ]
+
+        for rawName in maliciousNames {
+            for acc in [gAccount, pAccount] {
+                let entry = FileEntry(
+                    url: CloudLocationURL.make(provider: acc.provider, accountID: acc.id, remoteID: "id-1"),
+                    name: rawName,
+                    isDirectory: false,
+                    isRemote: true,
+                    remoteID: "id-1"
+                )
+                let safe = service.resolvedDownloadFilename(account: acc, entry: entry)
+                #expect(!safe.isEmpty)
+                #expect(safe != ".")
+                #expect(safe != "..")
+                #expect(!safe.contains("/"))
+                #expect(!safe.contains("\\"))
+                #expect(!safe.contains("\0"))
+
+                let resolved = FileService.uniqueTarget(dir, safe)
+                #expect(resolved.deletingLastPathComponent().standardizedFileURL.path == dir.standardizedFileURL.path)
+            }
+        }
+
+        // Google Workspace export on traversal-like name also remains sanitized
+        let docEntry = FileEntry(
+            url: CloudLocationURL.make(provider: .googleDrive, accountID: gAccount.id, remoteID: "doc-1"),
+            name: "../secret/report",
+            isDirectory: false,
+            isRemote: true,
+            remoteID: "doc-1",
+            mimeType: "application/vnd.google-apps.document"
+        )
+        let safeDoc = service.resolvedDownloadFilename(account: gAccount, entry: docEntry)
+        #expect(!safeDoc.contains("/"))
+        #expect(safeDoc.hasSuffix(".docx"))
+    }
+
+    @Test("Google Drive resumable upload handles partial 308 Range without skipping bytes")
+    func googleDriveResumablePartial308RangeNoByteSkip() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 2, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Partial 308",
+            customClientID: "cid",
+            customBaseURL: "https://drive.mock.test"
+        )
+        client.saveToken(CloudOAuthToken(accessToken: "tok-308", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
+
+        let totalSize = 21_495_808 // 20.5 MiB
+        var originalData = Data(count: totalSize)
+        originalData.withUnsafeMutableBytes { rawBuf in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            for i in stride(from: 0, to: totalSize, by: 4096) {
+                ptr[i] = UInt8(((i / 4096) &* 31 + 7) & 0xFF)
+            }
+        }
+        let fileURL = dir.appendingPathComponent("partial308.bin")
+        try originalData.write(to: fileURL)
+
+        let sessionURI = "https://upload.mock.test/resumable/partial-308"
+        transport.sendHandler = { request, _ in
+            let resp = MockCloudTransport.httpResponse(
+                url: request.url!,
+                statusCode: 200,
+                headers: ["Location": sessionURI]
+            )
+            return (Data(), resp)
+        }
+
+        let uploadedBuffer = LockedBox<Data>(Data())
+        let seenContentRanges = LockedBox<[String]>([])
+        let chunkStep = LockedBox<Int>(0)
+
+        transport.uploadHandler = { request, bodyData, _, _, onProgress in
+            let rangeHeader = request.value(forHTTPHeaderField: "Content-Range") ?? ""
+            seenContentRanges.withLock { $0.append(rangeHeader) }
+            let chunk = bodyData ?? Data()
+            onProgress(1.0, Int64(chunk.count), Int64(chunk.count))
+
+            let step = chunkStep.withLock { val -> Int in
+                val += 1
+                return val
+            }
+
+            switch step {
+            case 1:
+                // Server only commits first 4 MiB (4_194_304 bytes) of the 8 MiB chunk
+                uploadedBuffer.withLock { $0.append(chunk.prefix(4_194_304)) }
+                let resp = MockCloudTransport.httpResponse(
+                    url: request.url!,
+                    statusCode: 308,
+                    headers: ["Range": "bytes=0-4194303"]
+                )
+                return .success((Data(), resp))
+            case 2:
+                uploadedBuffer.withLock { $0.append(chunk) }
+                let resp = MockCloudTransport.httpResponse(
+                    url: request.url!,
+                    statusCode: 308,
+                    headers: ["Range": "bytes=0-12582911"]
+                )
+                return .success((Data(), resp))
+            case 3:
+                uploadedBuffer.withLock { $0.append(chunk) }
+                let resp = MockCloudTransport.httpResponse(url: request.url!, statusCode: 308)
+                return .success((Data(), resp))
+            default:
+                uploadedBuffer.withLock { $0.append(chunk) }
+                let (data, resp) = try! MockCloudTransport.jsonResponse(
+                    url: request.url!,
+                    statusCode: 200,
+                    object: [
+                        "id": "up-partial-ok",
+                        "name": "partial308.bin",
+                        "mimeType": "application/octet-stream",
+                        "size": "\(totalSize)",
+                    ]
+                )
+                return .success((data, resp))
+            }
+        }
+
+        let res = await client.uploadFile(account: account, localURL: fileURL, parentFolderID: "root")
+        guard case .success(let entry) = res else {
+            Issue.record("Resumable upload with partial 308 failed")
+            return
+        }
+        #expect(entry.remoteID == "up-partial-ok")
+        #expect(seenContentRanges.current == [
+            "bytes 0-8388607/21495808",
+            "bytes 4194304-12582911/21495808",
+            "bytes 12582912-20971519/21495808",
+            "bytes 20971520-21495807/21495808",
+        ])
+        #expect(uploadedBuffer.current.count == totalSize)
+        #expect(uploadedBuffer.current == originalData)
+    }
+
+    @Test("Google Drive performAuthorizedUpload refreshes on 401 even when maxAttempts is 1")
+    func googleDriveUpload401RefreshWithMaxAttempts1() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0),
+            tokenEndpoint: "https://token.mock.test/token"
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive MaxAttempts1",
+            customClientID: "cid-up-401",
+            customBaseURL: "https://drive.mock.test"
+        )
+        client.saveToken(
+            CloudOAuthToken(
+                accessToken: "stale-up-tok",
+                refreshToken: "ref-up-401",
+                expiresAt: Date().addingTimeInterval(3600)
+            ),
+            accountID: account.id
+        )
+
+        let smallFile = dir.appendingPathComponent("retry401.txt")
+        try Data("hello-401".utf8).write(to: smallFile)
+
+        transport.sendHandler = { request, _ in
+            #expect(request.url?.path == "/token")
+            return try MockCloudTransport.jsonResponse(
+                url: request.url!,
+                object: [
+                    "access_token": "fresh-up-tok",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                ]
+            )
+        }
+
+        let uploadAttempts = LockedBox<Int>(0)
+        transport.uploadHandler = { request, _, _, _, onProgress in
+            let count = uploadAttempts.withLock { v -> Int in v += 1; return v }
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if count == 1 {
+                #expect(auth == "Bearer stale-up-tok")
+                let (data, resp) = try! MockCloudTransport.jsonResponse(
+                    url: request.url!,
+                    statusCode: 401,
+                    object: ["error": ["code": 401, "message": "Invalid Credentials"]]
+                )
+                return .success((data, resp))
+            }
+            #expect(auth == "Bearer fresh-up-tok")
+            onProgress(1.0, 9, 9)
+            let (data, resp) = try! MockCloudTransport.jsonResponse(
+                url: request.url!,
+                statusCode: 200,
+                object: ["id": "up-after-401", "name": "retry401.txt", "mimeType": "text/plain", "size": "9"]
+            )
+            return .success((data, resp))
+        }
+
+        let res = await client.uploadFile(account: account, localURL: smallFile, parentFolderID: "root")
+        guard case .success(let entry) = res else {
+            Issue.record("Expected 401 refresh upload with maxAttempts=1 to succeed")
+            return
+        }
+        #expect(entry.remoteID == "up-after-401")
+        #expect(uploadAttempts.current == 2)
+        #expect(client.loadToken(accountID: account.id)?.accessToken == "fresh-up-tok")
+    }
+
+    @Test("Google Drive listDirectory breaks early on stuck or cyclic nextPageToken")
+    func googleDriveListDirectoryStuckPageTokenBreaksEarly() async throws {
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 2, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Stuck Cursor",
+            customClientID: "cid",
+            customBaseURL: "https://drive.mock.test"
+        )
+        client.saveToken(CloudOAuthToken(accessToken: "tok-stuck", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
+
+        let filesFetchCount = LockedBox<Int>(0)
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.path == "/drive/v3/drives" {
+                return try MockCloudTransport.jsonResponse(url: url, object: ["drives": []])
+            }
+            if url.path == "/drive/v3/files" {
+                filesFetchCount.withLock { $0 += 1 }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "nextPageToken": "stuck-cursor",
+                        "files": [
+                            ["id": "only-1", "name": "Single.txt", "mimeType": "text/plain", "size": "42"],
+                        ],
+                    ]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+        }
+
+        let entries = try await client.listDirectory(account: account, folderID: "root")
+        #expect(filesFetchCount.current == 2)
+        #expect(entries.first?.remoteID == "only-1")
+
+        // Also test 2-token cycle: A -> B -> A stops after 2 fetches
+        filesFetchCount.withLock { $0 = 0 }
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.path == "/drive/v3/drives" {
+                return try MockCloudTransport.jsonResponse(url: url, object: ["drives": []])
+            }
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let tokenParam = comps?.queryItems?.first(where: { $0.name == "pageToken" })?.value
+            let n = filesFetchCount.withLock { v -> Int in v += 1; return v }
+            let nextTok = (tokenParam == nil) ? "tok-a" : ((tokenParam == "tok-a") ? "tok-b" : "tok-a")
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "nextPageToken": nextTok,
+                    "files": [
+                        ["id": "item-\(n)", "name": "Item\(n).txt", "mimeType": "text/plain"],
+                    ],
+                ]
+            )
+        }
+
+        let cyclicEntries = try await client.listDirectory(account: account, folderID: "root")
+        #expect(filesFetchCount.current == 3) // initial(nil)->tok-a, tok-a->tok-b, tok-b->tok-a (seen!)
+        #expect(cyclicEntries.count == 3)
+    }
+
+    @MainActor
+    @Test("PaneView.applyTheme refreshes live locationIndicationMode and border/glow appearance")
+    func paneViewApplyThemeRefreshesLocationIndicationMode() {
+        let savedSettings = AppState.shared.settings
+        defer { AppState.shared.replaceSettings(savedSettings) }
+
+        AppState.shared.updateSettings { $0.locationIndicationMode = .outline }
+        let paneView = PaneView(paneID: UUID())
+        paneView.frame = NSRect(x: 0, y: 0, width: 420, height: 320)
+        paneView.updateLocationAppearance(colorHex: "#3B82F6", mode: .outline, isExternalOrRemote: true)
+        #expect(paneView.locationIndicationMode == .outline)
+        #expect(paneView.layer?.borderWidth == 1.5)
+        #expect(paneView.layer?.shadowOpacity == 0)
+
+        AppState.shared.updateSettings { $0.locationIndicationMode = .off }
+        paneView.applyTheme(isMultiPane: true)
+        #expect(paneView.locationIndicationMode == .off)
+        #expect(paneView.layer?.borderWidth == 0)
+
+        AppState.shared.updateSettings { $0.locationIndicationMode = .softGlow }
+        paneView.applyTheme(isMultiPane: true)
+        #expect(paneView.locationIndicationMode == .softGlow)
+        #expect(paneView.layer?.borderWidth == 1.5)
+        #expect((paneView.layer?.shadowOpacity ?? 0) > 0)
+    }
+
+    // MARK: - 5. Shared Transfer Sessions, Batch Cloud APIs, Single-Flight Refresh & Benchmarks
+
+    @Test("URLSessionCloudTransport reuses shared transfer URLSession, suppresses 308 redirects, replaces downloads, and cancels cleanly")
+    func urlSessionCloudTransportReusesSharedSessionSuppresses308AndCancels() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SharedTransferMockURLProtocol.self]
+
+        let requestPaths = LockedBox<[String]>([])
+        SharedTransferMockURLProtocol.setHandler { request in
+            let path = request.url?.path ?? ""
+            requestPaths.withLock { $0.append(path) }
+            switch path {
+            case "/upload/chunk-308":
+                return .response(
+                    statusCode: 308,
+                    headers: ["Range": "bytes=0-1023", "Location": "https://transfer.mock.test/should-not-follow"],
+                    body: Data()
+                )
+            case "/upload/final":
+                return .response(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data("{\"id\":\"ok-1\"}".utf8)
+                )
+            case "/download/v1":
+                return .response(statusCode: 200, headers: [:], body: Data("first-version".utf8))
+            case "/download/v2":
+                return .response(statusCode: 200, headers: [:], body: Data("second-version-replaced".utf8))
+            case "/upload/hang":
+                return .hangUntilCancelled
+            default:
+                return .response(statusCode: 404, headers: [:], body: Data())
+            }
+        }
+        defer { SharedTransferMockURLProtocol.setHandler(nil) }
+
+        let transport = URLSessionCloudTransport(configuration: config)
+        let initialSessionID = ObjectIdentifier(transport.sharedTransferSession)
+
+        // 1. Sequential uploads share one URLSession and preserve HTTP 308 without following redirect
+        var req308 = URLRequest(url: URL(string: "https://transfer.mock.test/upload/chunk-308")!)
+        req308.httpMethod = "PUT"
+        let res308 = await transport.upload(
+            req308,
+            bodyData: Data(repeating: 0xAA, count: 1024),
+            fromFile: nil,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        guard case .success(let (_, http308)) = res308 else {
+            Issue.record("Expected 308 upload chunk to succeed without following redirect")
+            return
+        }
+        #expect(http308.statusCode == 308)
+        #expect(http308.value(forHTTPHeaderField: "Range") == "bytes=0-1023")
+        #expect(ObjectIdentifier(transport.sharedTransferSession) == initialSessionID)
+        #expect(!requestPaths.current.contains("/should-not-follow"))
+
+        var reqFinal = URLRequest(url: URL(string: "https://transfer.mock.test/upload/final")!)
+        reqFinal.httpMethod = "PUT"
+        let resFinal = await transport.upload(
+            reqFinal,
+            bodyData: Data(repeating: 0xBB, count: 512),
+            fromFile: nil,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        guard case .success(let (finalBody, httpFinal)) = resFinal else {
+            Issue.record("Expected final upload chunk to succeed")
+            return
+        }
+        #expect(httpFinal.statusCode == 200)
+        #expect(String(data: finalBody, encoding: .utf8) == "{\"id\":\"ok-1\"}")
+        #expect(ObjectIdentifier(transport.sharedTransferSession) == initialSessionID)
+
+        // 2. Sequential downloads reuse the same session and replace existing destination files
+        let destURL = dir.appendingPathComponent("downloaded.txt")
+        let dl1 = await transport.download(
+            URLRequest(url: URL(string: "https://transfer.mock.test/download/v1")!),
+            to: destURL,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        guard case .success = dl1 else {
+            Issue.record("First download failed")
+            return
+        }
+        #expect((try? String(contentsOf: destURL, encoding: .utf8)) == "first-version")
+
+        let dl2 = await transport.download(
+            URLRequest(url: URL(string: "https://transfer.mock.test/download/v2")!),
+            to: destURL,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        guard case .success = dl2 else {
+            Issue.record("Second download replacement failed")
+            return
+        }
+        #expect((try? String(contentsOf: destURL, encoding: .utf8)) == "second-version-replaced")
+        #expect(ObjectIdentifier(transport.sharedTransferSession) == initialSessionID)
+        #expect(transport.activeTransferHandlerCount == 0)
+
+        // 3. Direct verification of CloudUploadTransferDelegate 308 redirect suppression vs 302 redirect
+        let uploadDelegate = CloudUploadTransferDelegate(onProgress: { _, _, _ in }, completion: { _ in })
+        let dummyURL = URL(string: "https://transfer.mock.test/upload/chunk")!
+        let redirectTarget = URLRequest(url: URL(string: "https://transfer.mock.test/redirected")!)
+        let dummyTask = transport.sharedTransferSession.dataTask(with: dummyURL)
+
+        let suppressed308 = LockedBox<Bool>(false)
+        uploadDelegate.urlSession(
+            transport.sharedTransferSession,
+            task: dummyTask,
+            willPerformHTTPRedirection: MockCloudTransport.httpResponse(url: dummyURL, statusCode: 308),
+            newRequest: redirectTarget
+        ) { nextReq in
+            suppressed308.withLock { $0 = (nextReq == nil) }
+        }
+        #expect(suppressed308.current == true)
+
+        let followed302 = LockedBox<Bool>(false)
+        uploadDelegate.urlSession(
+            transport.sharedTransferSession,
+            task: dummyTask,
+            willPerformHTTPRedirection: MockCloudTransport.httpResponse(url: dummyURL, statusCode: 302),
+            newRequest: redirectTarget
+        ) { nextReq in
+            followed302.withLock { $0 = (nextReq?.url == redirectTarget.url) }
+        }
+        #expect(followed302.current == true)
+
+        // 4. Task.cancel() cancels an active transfer immediately and maps NSURLErrorCancelled
+        let taskCreated = LockedBox<Bool>(false)
+        let cancelTask = Task {
+            var hangReq = URLRequest(url: URL(string: "https://transfer.mock.test/upload/hang")!)
+            hangReq.httpMethod = "PUT"
+            return await transport.upload(
+                hangReq,
+                bodyData: Data(repeating: 0xCC, count: 256),
+                fromFile: nil,
+                onProgress: { _, _, _ in },
+                onTaskCreated: { _ in taskCreated.withLock { $0 = true } }
+            )
+        }
+        for _ in 0..<100 where !taskCreated.current {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        cancelTask.cancel()
+        let cancelOutcome = await cancelTask.value
+        guard case .failure(let cancelErr) = cancelOutcome else {
+            Issue.record("Expected cancelled upload to fail")
+            return
+        }
+        #expect(cancelErr.message == "任务已取消")
+        #expect(transport.activeTransferHandlerCount == 0)
+    }
+
+    @MainActor
+    @Test("123Pan bulk move, trash, and deletePermanently issue 1 request per <=100 items, chunk >100, and evict cache for all deleted IDs")
+    func pan123BatchActionsChunkAt100AndEvictCache() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let cache = CloudCacheManager(rootDirectory: dir)
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: cache,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "123 Batch",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        service.pan123Client.saveToken(
+            CloudOAuthToken(accessToken: "pan-batch-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let recordedBatches = LockedBox<[(String, Int)]>([])
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            let json = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any]
+            let ids = (json?["fileIDs"] as? [Any]) ?? []
+            recordedBatches.withLock { $0.append((url.path, ids.count)) }
+            return try MockCloudTransport.jsonResponse(url: url, object: ["code": 0, "message": "ok", "data": NSNull()])
+        }
+
+        let ids20 = (1...20).map(String.init)
+        for id in ids20 {
+            try cache.storeMaterializedData(Data("cached-\(id)".utf8), accountID: account.id, remoteID: id, filename: "f\(id).txt")
+            #expect(cache.isMaterialized(accountID: account.id, remoteID: id, filename: "f\(id).txt"))
+        }
+
+        let moveRes = await service.move(account: account, fileIDs: ids20, toParentID: "999")
+        #expect(moveRes.isFullSuccess)
+        #expect(moveRes.succeededCount == 20)
+
+        let trashRes = await service.trash(account: account, fileIDs: ids20)
+        #expect(trashRes.isFullSuccess)
+        #expect(trashRes.succeededCount == 20)
+
+        let delRes = await service.deletePermanently(account: account, fileIDs: ids20)
+        #expect(delRes.isFullSuccess)
+        #expect(delRes.succeededCount == 20)
+        for id in ids20 {
+            #expect(!cache.isMaterialized(accountID: account.id, remoteID: id, filename: "f\(id).txt"))
+        }
+
+        // Verify 1 HTTP request each for 20-item move, trash, and delete
+        #expect(recordedBatches.current.count == 3)
+        #expect(recordedBatches.current[0].0 == "/api/v1/file/move" && recordedBatches.current[0].1 == 20)
+        #expect(recordedBatches.current[1].0 == "/api/v1/file/trash" && recordedBatches.current[1].1 == 20)
+        #expect(recordedBatches.current[2].0 == "/api/v1/file/delete" && recordedBatches.current[2].1 == 20)
+
+        // Verify >100 items split into chunks of at most 100 (105 -> 100 + 5)
+        recordedBatches.withLock { $0.removeAll() }
+        let ids105 = (1...105).map(String.init)
+        let bigTrash = await service.trash(account: account, fileIDs: ids105)
+        #expect(bigTrash.isFullSuccess)
+        #expect(bigTrash.succeededCount == 105)
+        #expect(recordedBatches.current.count == 2)
+        #expect(recordedBatches.current[0].1 == 100)
+        #expect(recordedBatches.current[1].1 == 5)
+    }
+
+    @MainActor
+    @Test("Google Drive bulk actions bound concurrency to 6, skip GET parents when currentParentIDs provided, and report partial failures")
+    func googleDriveBatchActionsBoundConcurrencySkipParentsAndPartialFailure() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let cache = CloudCacheManager(rootDirectory: dir)
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: cache,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Batch",
+            customClientID: "cid-batch",
+            customBaseURL: "https://drive.mock.test"
+        )
+        service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "gd-batch-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let inFlight = LockedBox<Int>(0)
+        let maxInFlight = LockedBox<Int>(0)
+        let getParentsCount = LockedBox<Int>(0)
+        let seenRemoveParents = LockedBox<[String]>([])
+
+        transport.sendHandler = { request, _ in
+            let current = inFlight.withLock { v -> Int in
+                v += 1
+                return v
+            }
+            maxInFlight.withLock { $0 = max($0, current) }
+            defer {
+                inFlight.withLock { $0 -= 1 }
+            }
+            try? await Task.sleep(nanoseconds: 15_000_000)
+
+            let url = request.url!
+            let method = request.httpMethod ?? ""
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let qItems = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).compactMap { item in
+                item.value.map { (item.name, $0) }
+            })
+
+            if method == "GET" && qItems["fields"] == "parents" {
+                getParentsCount.withLock { $0 += 1 }
+                return try MockCloudTransport.jsonResponse(url: url, object: ["parents": ["fetched-parent"]])
+            }
+            if method == "PATCH" {
+                if let rm = qItems["removeParents"] {
+                    seenRemoveParents.withLock { $0.append(rm) }
+                }
+                let id = url.lastPathComponent
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["id": id, "name": "\(id).txt", "mimeType": "text/plain"]
+                )
+            }
+            if method == "DELETE" {
+                let id = url.lastPathComponent
+                if id == "f-2" || id == "f-4" {
+                    return try MockCloudTransport.jsonResponse(
+                        url: url,
+                        statusCode: 403,
+                        object: ["error": ["code": 403, "message": "Forbidden \(id)"]]
+                    )
+                }
+                return (Data(), MockCloudTransport.httpResponse(url: url, statusCode: 204))
+            }
+            return try MockCloudTransport.jsonResponse(url: url, statusCode: 404, object: [:])
+        }
+
+        // 1. 20-item move with currentParentIDs bounds concurrency to 6 and skips GET parents
+        let moveIDs = (1...20).map { "m-\($0)" }
+        let moveRes = await service.move(
+            account: account,
+            fileIDs: moveIDs,
+            toParentID: "dst-folder",
+            currentParentIDs: ["src-folder"]
+        )
+        #expect(moveRes.isFullSuccess)
+        #expect(moveRes.succeededCount == 20)
+        #expect(getParentsCount.current == 0)
+        #expect(seenRemoveParents.current.count == 20)
+        #expect(seenRemoveParents.current.allSatisfy { $0 == "src-folder" })
+        #expect(maxInFlight.current <= CloudDriveService.googleBatchConcurrencyLimit)
+        #expect(maxInFlight.current > 1)
+
+        // 2. Partial failure reporting & selective cache eviction on deletePermanently
+        let deleteIDs = ["f-1", "f-2", "f-3", "f-4", "f-5"]
+        for id in deleteIDs {
+            try cache.storeMaterializedData(Data("body-\(id)".utf8), accountID: account.id, remoteID: id, filename: "\(id).txt")
+        }
+        let delRes = await service.deletePermanently(account: account, fileIDs: deleteIDs)
+        #expect(!delRes.isFullSuccess)
+        #expect(delRes.succeededIDs == ["f-1", "f-3", "f-5"])
+        #expect(delRes.lastError?.message.contains("Forbidden f-4") == true)
+        #expect(!cache.isMaterialized(accountID: account.id, remoteID: "f-1", filename: "f-1.txt"))
+        #expect(cache.isMaterialized(accountID: account.id, remoteID: "f-2", filename: "f-2.txt"))
+        #expect(!cache.isMaterialized(accountID: account.id, remoteID: "f-3", filename: "f-3.txt"))
+        #expect(cache.isMaterialized(accountID: account.id, remoteID: "f-4", filename: "f-4.txt"))
+        #expect(!cache.isMaterialized(accountID: account.id, remoteID: "f-5", filename: "f-5.txt"))
+    }
+
+    @Test("GoogleDriveClient and Pan123Client coalesce concurrent 401 token refreshes into 1 refresh request")
+    func singleFlightTokenRefreshCoalescesConcurrent401s() async throws {
+        // 1. Google Drive concurrent 401 refresh coalescing
+        let gTransport = MockCloudTransport()
+        let gSecrets = InMemoryCloudSecretStore()
+        let gClient = GoogleDriveClient(
+            transport: gTransport,
+            secretStore: gSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0),
+            tokenEndpoint: "https://token.mock.test/token"
+        )
+        let gAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive SingleFlight",
+            customClientID: "cid-sf",
+            customBaseURL: "https://drive.mock.test"
+        )
+        gClient.saveToken(
+            CloudOAuthToken(accessToken: "stale-g-tok", refreshToken: "ref-g-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: gAccount.id
+        )
+
+        let gRefreshCalls = LockedBox<Int>(0)
+        gTransport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.path == "/token" {
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                let n = gRefreshCalls.withLock { v -> Int in v += 1; return v }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: ["access_token": "fresh-g-tok-\(n)", "expires_in": 3600, "token_type": "Bearer"]
+                )
+            }
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if auth == "Bearer stale-g-tok" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    statusCode: 401,
+                    object: ["error": ["code": 401, "message": "Invalid Credentials"]]
+                )
+            }
+            #expect(auth == "Bearer fresh-g-tok-1")
+            return (Data(), MockCloudTransport.httpResponse(url: url, statusCode: 204))
+        }
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 1...12 {
+                group.addTask {
+                    try await gClient.deletePermanently(account: gAccount, fileID: "gd-\(i)")
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(gRefreshCalls.current == 1)
+        #expect(gClient.loadToken(accountID: gAccount.id)?.accessToken == "fresh-g-tok-1")
+
+        // 2. 123Pan concurrent 401 refresh coalescing
+        let pTransport = MockCloudTransport()
+        let pSecrets = InMemoryCloudSecretStore()
+        let pClient = Pan123Client(
+            transport: pTransport,
+            secretStore: pSecrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let pAccount = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 SingleFlight",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        pClient.saveCredentials(clientID: "p-id", clientSecret: "p-sec", accountID: pAccount.id)
+        pClient.saveToken(
+            CloudOAuthToken(accessToken: "stale-p-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: pAccount.id
+        )
+
+        let pRefreshCalls = LockedBox<Int>(0)
+        pTransport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.path == "/api/v1/access_token" {
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                let n = pRefreshCalls.withLock { v -> Int in v += 1; return v }
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "code": 0,
+                        "message": "ok",
+                        "data": ["accessToken": "fresh-p-tok-\(n)", "expiredAt": "2030-01-01T00:00:00Z"],
+                    ]
+                )
+            }
+            let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if auth == "Bearer stale-p-tok" {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    statusCode: 401,
+                    object: ["code": 401, "message": "token expired"]
+                )
+            }
+            #expect(auth == "Bearer fresh-p-tok-1")
+            return try MockCloudTransport.jsonResponse(url: url, object: ["code": 0, "message": "ok", "data": NSNull()])
+        }
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 1...12 {
+                group.addTask {
+                    try await pClient.trash(account: pAccount, fileID: "\(i)")
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(pRefreshCalls.current == 1)
+        #expect(pClient.loadToken(accountID: pAccount.id)?.accessToken == "fresh-p-tok-1")
+    }
+
+    @MainActor
+    @Test("Monotonic upload progress callbacks and immediate cancellation via TaskQueue.TaskItem.cancelHook")
+    func monotonicUploadProgressAndTaskQueueCancelHook() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Verify monotonic upload progress across 3 chunks (17 MiB)
+        let totalSize = 17 * 1024 * 1024
+        let fileURL = dir.appendingPathComponent("monotonic.bin")
+        try Data(count: totalSize).write(to: fileURL)
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Monotonic",
+            customClientID: "cid-mono",
+            customBaseURL: "https://drive.mock.test"
+        )
+        client.saveToken(
+            CloudOAuthToken(accessToken: "mono-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        transport.sendHandler = { request, _ in
+            let resp = MockCloudTransport.httpResponse(
+                url: request.url!,
+                statusCode: 200,
+                headers: ["Location": "https://upload.mock.test/resumable/mono"]
+            )
+            return (Data(), resp)
+        }
+        let chunkIdx = LockedBox<Int>(0)
+        transport.uploadHandler = { request, bodyData, _, _, onProgress in
+            let len = Int64(bodyData?.count ?? 0)
+            onProgress(0.25, len / 4, len)
+            onProgress(0.75, (len * 3) / 4, len)
+            onProgress(1.0, len, len)
+            let idx = chunkIdx.withLock { v -> Int in v += 1; return v }
+            if idx < 3 {
+                return .success((Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 308)))
+            }
+            let (data, resp) = try! MockCloudTransport.jsonResponse(
+                url: request.url!,
+                object: ["id": "mono-ok", "name": "monotonic.bin", "mimeType": "application/octet-stream", "size": "\(totalSize)"]
+            )
+            return .success((data, resp))
+        }
+
+        let progressSamples = LockedBox<[Double]>([])
+        let res = await client.uploadFile(
+            account: account,
+            localURL: fileURL,
+            parentFolderID: "root",
+            onProgress: { ratio, _, _ in
+                progressSamples.withLock { $0.append(ratio) }
+            }
+        )
+        guard case .success = res else {
+            Issue.record("Expected monotonic upload to succeed")
+            return
+        }
+        let samples = progressSamples.current
+        #expect(samples.count >= 6)
+        #expect(samples.last == 1.0)
+        for i in 1..<samples.count {
+            #expect(samples[i] >= samples[i - 1])
+        }
+
+        // 2. Verify TaskQueue.TaskItem.cancelHook immediately cancels active URLSessionTask on shared transfer session
+        let smallFile = dir.appendingPathComponent("cancel-hook.txt")
+        try Data("cancel-me".utf8).write(to: smallFile)
+
+        let cancelConfig = URLSessionConfiguration.ephemeral
+        cancelConfig.protocolClasses = [CancelHookMockURLProtocol.self]
+        let realTransport = URLSessionCloudTransport(configuration: cancelConfig)
+        let service = CloudDriveService(
+            transport: realTransport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: dir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "cancel-tok", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
+        )
+
+        let queue = TaskQueue()
+        let taskItem = service.uploadWithTaskQueue(
+            account: account,
+            localURL: smallFile,
+            parentFolderID: "root",
+            taskQueue: queue
+        )
+        for _ in 0..<100 where realTransport.activeTransferHandlerCount == 0 && taskItem.state.isActive {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        queue.cancel(taskItem)
+        for _ in 0..<100 where taskItem.state.isActive {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        if case .cancelled = taskItem.state {
+            #expect(taskItem.isCancelled)
+        } else {
+            Issue.record("Expected TaskQueue upload to be cancelled, got \(taskItem.stateText)")
+        }
+        #expect(realTransport.activeTransferHandlerCount == 0)
+    }
+
+    @MainActor
+    @Test("Benchmark: 50 ms RTT 20-item bulk cloud actions and 32 MiB upload latency and request counts")
+    func benchmarkBulkCloudActionsAnd32MiBUpload() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rttNs: UInt64 = 50_000_000 // 50 ms simulated RTT
+        let ids20 = (1...20).map(String.init)
+
+        // 1. 123Pan 20-item bulk move: serial baseline (20 requests) vs batch API (1 request)
+        let pTransport = MockCloudTransport()
+        let pService = CloudDriveService(
+            transport: pTransport,
+            secretStore: InMemoryCloudSecretStore(),
+            cacheManager: CloudCacheManager(rootDirectory: dir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let pAccount = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "Pan123 Bench",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        pService.pan123Client.saveToken(
+            CloudOAuthToken(accessToken: "p-bench", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: pAccount.id
+        )
+        pTransport.sendHandler = { request, _ in
+            try? await Task.sleep(nanoseconds: rttNs)
+            return try MockCloudTransport.jsonResponse(url: request.url!, object: ["code": 0, "message": "ok", "data": NSNull()])
+        }
+
+        let pSerialStart = Date()
+        for id in ids20 {
+            _ = await pService.move(account: pAccount, fileID: id, toParentID: "100")
+        }
+        let pSerialElapsed = Date().timeIntervalSince(pSerialStart)
+        let pSerialRequests = pTransport.recordedRequests.count
+
+        let pBatchStart = Date()
+        let pBatchRes = await pService.move(account: pAccount, fileIDs: ids20, toParentID: "100")
+        let pBatchElapsed = Date().timeIntervalSince(pBatchStart)
+        let pBatchRequests = pTransport.recordedRequests.count - pSerialRequests
+
+        #expect(pBatchRes.isFullSuccess)
+        #expect(pSerialRequests == 20)
+        #expect(pBatchRequests == 1)
+        #expect(pBatchElapsed < pSerialElapsed / 4.0)
+
+        // 2. Google Drive 20-item bulk trash: serial baseline vs bounded parallel batch (cap 6)
+        let gTransport = MockCloudTransport()
+        let gService = CloudDriveService(
+            transport: gTransport,
+            secretStore: InMemoryCloudSecretStore(),
+            cacheManager: CloudCacheManager(rootDirectory: dir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let gAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "GDrive Bench",
+            customClientID: "cid-bench",
+            customBaseURL: "https://drive.mock.test"
+        )
+        gService.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "g-bench", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: gAccount.id
+        )
+        gTransport.sendHandler = { request, _ in
+            try? await Task.sleep(nanoseconds: rttNs)
+            return (Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 200))
+        }
+
+        let gSerialStart = Date()
+        for id in ids20 {
+            _ = await gService.trash(account: gAccount, fileID: id)
+        }
+        let gSerialElapsed = Date().timeIntervalSince(gSerialStart)
+
+        let gBatchStart = Date()
+        let gBatchRes = await gService.trash(account: gAccount, fileIDs: ids20)
+        let gBatchElapsed = Date().timeIntervalSince(gBatchStart)
+
+        #expect(gBatchRes.isFullSuccess)
+        #expect(gBatchElapsed < gSerialElapsed / 3.0)
+
+        // 3. 32 MiB Google Drive resumable upload: 8 MiB chunks -> 4 chunk PUTs (4x fewer than 2 MiB -> 16)
+        #expect(GoogleDriveClient.resumableChunkSize == 8 * 1024 * 1024)
+        let file32MiB = dir.appendingPathComponent("bench32.bin")
+        try Data(count: 32 * 1024 * 1024).write(to: file32MiB)
+
+        let uTransport = MockCloudTransport()
+        let uClient = GoogleDriveClient(
+            transport: uTransport,
+            secretStore: InMemoryCloudSecretStore(),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        uClient.saveToken(
+            CloudOAuthToken(accessToken: "u-bench", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: gAccount.id
+        )
+        uTransport.sendHandler = { request, _ in
+            try? await Task.sleep(nanoseconds: rttNs)
+            return (Data(), MockCloudTransport.httpResponse(
+                url: request.url!,
+                statusCode: 200,
+                headers: ["Location": "https://upload.mock.test/resumable/bench32"]
+            ))
+        }
+        let chunkPuts = LockedBox<Int>(0)
+        uTransport.uploadHandler = { request, _, _, _, _ in
+            try? await Task.sleep(nanoseconds: rttNs)
+            let count = chunkPuts.withLock { v -> Int in v += 1; return v }
+            if count < 4 {
+                return .success((Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 308)))
+            }
+            let (data, resp) = try! MockCloudTransport.jsonResponse(
+                url: request.url!,
+                object: ["id": "bench-32", "name": "bench32.bin", "mimeType": "application/octet-stream", "size": "33554432"]
+            )
+            return .success((data, resp))
+        }
+
+        let uploadRes = await uClient.uploadFile(account: gAccount, localURL: file32MiB, parentFolderID: "root")
+        guard case .success = uploadRes else {
+            Issue.record("32 MiB benchmark upload failed")
+            return
+        }
+        #expect(chunkPuts.current == 4)
+    }
+}
+
+private final class SharedTransferMockURLProtocol: URLProtocol, @unchecked Sendable {
+    enum Action: Sendable {
+        case response(statusCode: Int, headers: [String: String], body: Data)
+        case hangUntilCancelled
+    }
+
+    private static let handlerBox = LockedBox<(@Sendable (URLRequest) -> Action)?>(nil)
+
+    static func setHandler(_ handler: (@Sendable (URLRequest) -> Action)?) {
+        handlerBox.withLock { $0 = handler }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let action = Self.handlerBox.current?(request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        switch action {
+        case .response(let statusCode, let headers, let body):
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: statusCode,
+                httpVersion: "HTTP/1.1",
+                headerFields: headers
+            )!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            if !body.isEmpty {
+                client?.urlProtocol(self, didLoad: body)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        case .hangUntilCancelled:
+            break
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private final class CancelHookMockURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        // Intentionally hang until TaskQueue.TaskItem.cancelHook cancels the active URLSessionTask
+    }
+
+    override func stopLoading() {}
 }

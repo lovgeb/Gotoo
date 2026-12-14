@@ -294,18 +294,21 @@ public protocol CloudHTTPTransport: Sendable {
 public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Sendable {
 
     private let session: URLSession
-    private let transferConfiguration: URLSessionConfiguration
     private let allowLoopbackForTesting: Bool
+    private let transferSession: URLSession
+    private let transferDelegate: CloudTransferDelegateMultiplexer
+    private let transferQueue: OperationQueue
 
     internal var sessionDelegate: URLSessionDelegate? {
         session.delegate
     }
+    internal var sharedTransferSession: URLSession { transferSession }
+    internal var activeTransferHandlerCount: Int { transferDelegate.activeHandlerCount }
 
     public init(
         configuration: URLSessionConfiguration = .ephemeral,
         allowLoopbackForTesting: Bool = false
     ) {
-        self.transferConfiguration = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         self.allowLoopbackForTesting = allowLoopbackForTesting
         let redirectDelegate = HTTPRedirectPolicyDelegate { sourceURL, responseURL, request in
             switch CloudURLValidator.validateRedirect(
@@ -321,10 +324,23 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
             }
         }
         self.session = URLSession(configuration: configuration, delegate: redirectDelegate, delegateQueue: nil)
+        let transferConfig = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        let queue = OperationQueue()
+        queue.name = "com.gotoo.cloud.transfer.delegate"
+        queue.maxConcurrentOperationCount = 1
+        let delegate = CloudTransferDelegateMultiplexer()
+        self.transferQueue = queue
+        self.transferDelegate = delegate
+        self.transferSession = URLSession(
+            configuration: transferConfig,
+            delegate: delegate,
+            delegateQueue: queue
+        )
     }
 
     deinit {
         session.finishTasksAndInvalidate()
+        transferSession.finishTasksAndInvalidate()
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -369,11 +385,8 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 ) { result in
                     continuation.resume(returning: result)
                 }
-                let queue = OperationQueue()
-                queue.maxConcurrentOperationCount = 1
-                let transferSession = URLSession(configuration: transferConfiguration, delegate: delegate, delegateQueue: queue)
-                delegate.attachSession(transferSession)
                 let task = transferSession.downloadTask(with: request)
+                transferDelegate.registerDownload(delegate, for: task.taskIdentifier)
                 taskBox.set(task)
                 onTaskCreated(task)
                 if Task.isCancelled {
@@ -419,16 +432,13 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 ) { result in
                     continuation.resume(returning: result)
                 }
-                let queue = OperationQueue()
-                queue.maxConcurrentOperationCount = 1
-                let transferSession = URLSession(configuration: transferConfiguration, delegate: delegate, delegateQueue: queue)
-                delegate.attachSession(transferSession)
                 let task: URLSessionUploadTask
                 if let fileURL {
                     task = transferSession.uploadTask(with: request, fromFile: fileURL)
                 } else {
                     task = transferSession.uploadTask(with: request, from: bodyData ?? Data())
                 }
+                transferDelegate.registerUpload(delegate, for: task.taskIdentifier)
                 taskBox.set(task)
                 onTaskCreated(task)
                 if Task.isCancelled {
@@ -439,6 +449,156 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         } onCancel: {
             taskBox.cancel()
         }
+    }
+}
+
+private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownloadDelegate, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var downloadHandlers: [Int: CloudDownloadTransferDelegate] = [:]
+    private var uploadHandlers: [Int: CloudUploadTransferDelegate] = [:]
+
+    var activeHandlerCount: Int {
+        lock.withLock { downloadHandlers.count + uploadHandlers.count }
+    }
+
+    func registerDownload(_ handler: CloudDownloadTransferDelegate, for taskIdentifier: Int) {
+        lock.withLock {
+            downloadHandlers[taskIdentifier] = handler
+        }
+    }
+
+    func registerUpload(_ handler: CloudUploadTransferDelegate, for taskIdentifier: Int) {
+        lock.withLock {
+            uploadHandlers[taskIdentifier] = handler
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let handler = lock.withLock { downloadHandlers[downloadTask.taskIdentifier] }
+        handler?.urlSession(
+            session,
+            downloadTask: downloadTask,
+            didWriteData: bytesWritten,
+            totalBytesWritten: totalBytesWritten,
+            totalBytesExpectedToWrite: totalBytesExpectedToWrite
+        )
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        let handler = lock.withLock { downloadHandlers[downloadTask.taskIdentifier] }
+        handler?.urlSession(session, downloadTask: downloadTask, didFinishDownloadingTo: location)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let (downloadHandler, uploadHandler) = lock.withLock {
+            (downloadHandlers[task.taskIdentifier], uploadHandlers[task.taskIdentifier])
+        }
+        if let downloadHandler {
+            downloadHandler.urlSession(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: completionHandler
+            )
+            return
+        }
+        if let uploadHandler {
+            uploadHandler.urlSession(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: completionHandler
+            )
+            return
+        }
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request
+            )
+        )
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        let handler = lock.withLock { uploadHandlers[task.taskIdentifier] }
+        handler?.urlSession(
+            session,
+            task: task,
+            didSendBodyData: bytesSent,
+            totalBytesSent: totalBytesSent,
+            totalBytesExpectedToSend: totalBytesExpectedToSend
+        )
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let handler = lock.withLock { uploadHandlers[dataTask.taskIdentifier] }
+        handler?.urlSession(session, dataTask: dataTask, didReceive: data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let (downloadHandler, uploadHandler) = lock.withLock {
+            (
+                downloadHandlers.removeValue(forKey: task.taskIdentifier),
+                uploadHandlers.removeValue(forKey: task.taskIdentifier)
+            )
+        }
+        downloadHandler?.urlSession(session, task: task, didCompleteWithError: error)
+        uploadHandler?.urlSession(session, task: task, didCompleteWithError: error)
+    }
+}
+
+internal actor CloudTokenRefreshCoordinator {
+    private var inFlight: [UUID: Task<CloudOAuthToken, Error>] = [:]
+
+    func refresh(
+        accountID: UUID,
+        failedAccessToken: String? = nil,
+        currentToken: @Sendable () -> CloudOAuthToken?,
+        isStillValid: @Sendable (CloudOAuthToken) -> Bool,
+        operation: @escaping @Sendable () async throws -> CloudOAuthToken
+    ) async throws -> CloudOAuthToken {
+        if let existing = inFlight[accountID] {
+            return try await existing.value
+        }
+        if let failedAccessToken,
+           let stored = currentToken(),
+           stored.accessToken != failedAccessToken,
+           isStillValid(stored) {
+            return stored
+        }
+        let task = Task<CloudOAuthToken, Error> {
+            try await operation()
+        }
+        inFlight[accountID] = task
+        defer {
+            inFlight.removeValue(forKey: accountID)
+        }
+        return try await task.value
     }
 }
 
@@ -476,7 +636,6 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
     private let lock = NSLock()
     private var hasCompleted = false
     private var redirectRejectionError: FileOpError?
-    private weak var session: URLSession?
 
     public init(
         destinationURL: URL,
@@ -494,10 +653,6 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
         self.completion = completion
     }
 
-    func attachSession(_ session: URLSession) {
-        lock.withLock { self.session = session }
-    }
-
     private func finish(_ result: OpResult) {
         let shouldInvoke: Bool = lock.withLock {
             if hasCompleted { return false }
@@ -505,8 +660,6 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
             return true
         }
         guard shouldInvoke else { return }
-        let activeSession = lock.withLock { session }
-        activeSession?.finishTasksAndInvalidate()
         completion(result)
     }
 
@@ -616,7 +769,6 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
     private var accumulatedData = Data()
     private var hasCompleted = false
     private var redirectRejectionError: FileOpError?
-    private weak var session: URLSession?
 
     public init(
         allowedRedirectHosts: Set<String> = [],
@@ -632,10 +784,6 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         self.completion = completion
     }
 
-    func attachSession(_ session: URLSession) {
-        lock.withLock { self.session = session }
-    }
-
     private func finish(_ result: Result<(Data, HTTPURLResponse), FileOpError>) {
         let shouldInvoke: Bool = lock.withLock {
             if hasCompleted { return false }
@@ -643,8 +791,6 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
             return true
         }
         guard shouldInvoke else { return }
-        let activeSession = lock.withLock { session }
-        activeSession?.finishTasksAndInvalidate()
         completion(result)
     }
 

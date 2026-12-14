@@ -3888,7 +3888,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
             if src.activeCloudAccountID == dstCloudID, isMove {
-                moveCloudEntries(entries, toAccount: dstAccount, folderID: dstFolderID, paneID: dst.id, sourcePaneID: src.id)
+                let sourceParentIDs: [String]? = {
+                    guard let srcFolder = src.cloudFolderID,
+                          !srcFolder.isEmpty,
+                          srcFolder != GoogleDriveClient.sharedDrivesVirtualID else {
+                        return nil
+                    }
+                    return [srcFolder]
+                }()
+                moveCloudEntries(
+                    entries,
+                    toAccount: dstAccount,
+                    folderID: dstFolderID,
+                    paneID: dst.id,
+                    sourcePaneID: src.id,
+                    currentParentIDs: sourceParentIDs
+                )
                 return
             }
             state.setStatus("暂不支持跨云端账号直接传输，请先下载到本地", severity: .info)
@@ -7217,29 +7232,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toAccount account: CloudDriveAccount,
         folderID: String,
         paneID: UUID,
-        sourcePaneID: UUID?
+        sourcePaneID: UUID?,
+        currentParentIDs: [String]? = nil
     ) {
         let targets = entries.compactMap { entry -> String? in
             entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID
         }
         guard !targets.isEmpty else { return }
+        let resolvedParentIDs: [String]? = currentParentIDs ?? sourcePaneID.flatMap { id in
+            guard let folder = state.tabs.flatMap(\.panes).first(where: { $0.id == id })?.cloudFolderID,
+                  !folder.isEmpty,
+                  folder != GoogleDriveClient.sharedDrivesVirtualID else {
+                return nil
+            }
+            return [folder]
+        }
         state.setStatus("正在云端移动 \(targets.count) 项…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
-            var moved = 0
-            var lastError: String?
-            for fileID in targets {
-                let res = await self.state.cloudDriveService.move(account: account, fileID: fileID, toParentID: folderID)
-                switch res {
-                case .success: moved += 1
-                case .failure(let err): lastError = err.message
-                }
-            }
+            let result = await self.state.cloudDriveService.move(
+                account: account,
+                fileIDs: targets,
+                toParentID: folderID,
+                currentParentIDs: resolvedParentIDs
+            )
             await MainActor.run {
-                if let lastError {
-                    self.state.setStatus("云端移动失败：\(lastError)", severity: .error)
+                if let lastError = result.lastError {
+                    self.state.setStatus("云端移动失败：\(lastError.message)", severity: .error)
                 } else {
-                    self.state.setStatus("云端已移动 \(moved) 项", severity: .success)
+                    self.state.setStatus("云端已移动 \(result.succeededCount) 项", severity: .success)
                 }
                 self.reloadPane(paneID)
                 if let sourcePaneID, sourcePaneID != paneID {
@@ -7302,19 +7323,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在移到云端废纸篓…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
-            var ok = 0
-            var lastError: String?
-            for fileID in ids {
-                switch await self.state.cloudDriveService.trash(account: account, fileID: fileID) {
-                case .success: ok += 1
-                case .failure(let err): lastError = err.message
-                }
-            }
+            let result = await self.state.cloudDriveService.trash(account: account, fileIDs: ids)
             await MainActor.run {
-                if let lastError {
-                    self.state.setStatus("移到云端废纸篓失败：\(lastError)", severity: .error)
+                if let lastError = result.lastError {
+                    self.state.setStatus("移到云端废纸篓失败：\(lastError.message)", severity: .error)
                 } else {
-                    self.state.setStatus("已移到云端废纸篓：\(ok) 项", severity: .success)
+                    self.state.setStatus("已移到云端废纸篓：\(result.succeededCount) 项", severity: .success)
                 }
                 self.reloadPane(paneID)
             }
@@ -7335,19 +7349,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在永久删除云端项目…", severity: .info)
         Task { [weak self] in
             guard let self else { return }
-            var ok = 0
-            var lastError: String?
-            for fileID in ids {
-                switch await self.state.cloudDriveService.deletePermanently(account: account, fileID: fileID) {
-                case .success: ok += 1
-                case .failure(let err): lastError = err.message
-                }
-            }
+            let result = await self.state.cloudDriveService.deletePermanently(account: account, fileIDs: ids)
             await MainActor.run {
-                if let lastError {
-                    self.state.setStatus("永久删除失败：\(lastError)", severity: .error)
+                if let lastError = result.lastError {
+                    self.state.setStatus("永久删除失败：\(lastError.message)", severity: .error)
                 } else {
-                    self.state.setStatus("已永久删除云端项目：\(ok) 项", severity: .success)
+                    self.state.setStatus("已永久删除云端项目：\(result.succeededCount) 项", severity: .success)
                 }
                 self.reloadPane(paneID)
             }

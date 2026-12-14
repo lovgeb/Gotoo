@@ -275,7 +275,7 @@ public final class GoogleDriveClient: Sendable {
     public static let defaultScope = "https://www.googleapis.com/auth/drive"
     public static let sharedDrivesVirtualID = "__shared_drives__"
     public static let resumableThresholdBytes: Int64 = 5 * 1024 * 1024
-    public static let resumableChunkSize: Int = 2 * 1024 * 1024 // 8 * 256 KiB
+    public static let resumableChunkSize: Int = 8 * 1024 * 1024 // 32 * 256 KiB
     private static let maxPaginationPages = 50
 
     public let transport: any CloudHTTPTransport
@@ -283,6 +283,7 @@ public final class GoogleDriveClient: Sendable {
     public let retryPolicy: CloudRetryPolicy
     public let authEndpoint: String
     public let tokenEndpoint: String
+    private let tokenRefreshCoordinator = CloudTokenRefreshCoordinator()
 
     public init(
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
@@ -473,6 +474,39 @@ public final class GoogleDriveClient: Sendable {
         clientID: String? = nil,
         clientSecret: String? = nil
     ) async throws -> CloudOAuthToken {
+        try await refreshAccessTokenSingleFlight(
+            account: account,
+            clientID: clientID,
+            clientSecret: clientSecret,
+            failedAccessToken: nil
+        )
+    }
+
+    private func refreshAccessTokenSingleFlight(
+        account: CloudDriveAccount,
+        clientID: String? = nil,
+        clientSecret: String? = nil,
+        failedAccessToken: String?
+    ) async throws -> CloudOAuthToken {
+        try await tokenRefreshCoordinator.refresh(
+            accountID: account.id,
+            failedAccessToken: failedAccessToken,
+            currentToken: { self.loadToken(accountID: account.id) },
+            isStillValid: { !$0.isExpiringSoon(within: 60) }
+        ) {
+            try await self.performTokenRefreshRequest(
+                account: account,
+                clientID: clientID,
+                clientSecret: clientSecret
+            )
+        }
+    }
+
+    private func performTokenRefreshRequest(
+        account: CloudDriveAccount,
+        clientID: String? = nil,
+        clientSecret: String? = nil
+    ) async throws -> CloudOAuthToken {
         guard let existing = loadToken(accountID: account.id),
               let refreshToken = existing.refreshToken,
               !refreshToken.isEmpty else {
@@ -542,7 +576,10 @@ public final class GoogleDriveClient: Sendable {
         if http.statusCode == 401,
            let refresh = token.refreshToken, !refresh.isEmpty,
            !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            token = try await refreshAccessToken(account: account)
+            token = try await refreshAccessTokenSingleFlight(
+                account: account,
+                failedAccessToken: token.accessToken
+            )
             var retryReq = try buildRequest(token)
             retryReq.setValue("\(token.tokenType) \(token.accessToken)", forHTTPHeaderField: "Authorization")
             let immutableRetryReq = retryReq
@@ -560,7 +597,10 @@ public final class GoogleDriveClient: Sendable {
         if token.isExpiringSoon(within: 60),
            let refresh = token.refreshToken, !refresh.isEmpty,
            !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            token = try await refreshAccessToken(account: account)
+            token = try await refreshAccessTokenSingleFlight(
+                account: account,
+                failedAccessToken: token.accessToken
+            )
         }
         return token
     }
@@ -836,7 +876,10 @@ public final class GoogleDriveClient: Sendable {
                err.message.contains("HTTP 401"),
                let refresh = token.refreshToken, !refresh.isEmpty,
                !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                token = try await refreshAccessToken(account: account)
+                token = try await refreshAccessTokenSingleFlight(
+                    account: account,
+                    failedAccessToken: token.accessToken
+                )
                 request.setValue("\(token.tokenType) \(token.accessToken)", forHTTPHeaderField: "Authorization")
                 return await transport.download(request, to: destination, onProgress: onProgress, onTaskCreated: onTaskCreated)
             }
@@ -1117,7 +1160,10 @@ public final class GoogleDriveClient: Sendable {
                    let refresh = token.refreshToken, !refresh.isEmpty,
                    !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     refreshedOnUnauthorized = true
-                    token = try await refreshAccessToken(account: account)
+                    token = try await refreshAccessTokenSingleFlight(
+                        account: account,
+                        failedAccessToken: token.accessToken
+                    )
                     continue
                 }
                 if retryPolicy.shouldRetry(statusCode: http.statusCode), attempt + 1 < retryPolicy.maxAttempts {
