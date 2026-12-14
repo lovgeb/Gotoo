@@ -99,7 +99,7 @@ internal final class SidebarFilterTextField: NSTextField {
 
 /// 侧栏筛选轻量柔和清除/关闭按钮：默认使用低对比 `inkTertiary`，悬停/按下时呈现柔和圆角胶囊反馈。
 @MainActor
-internal final class SidebarFilterClearButton: NSView {
+internal final class SidebarFilterClearButton: GotooFocusableView {
 
     var onClick: (() -> Void)?
     var symbolName: String {
@@ -133,7 +133,6 @@ internal final class SidebarFilterClearButton: NSView {
 
     private var hovered = false
     private var pressed = false
-    private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     override var toolTip: String? {
@@ -159,6 +158,15 @@ internal final class SidebarFilterClearButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isKeyboardFocusable: Bool { isEnabled }
+    override var focusRingCornerRadius: CGFloat { min(bounds.width, bounds.height) / 2 }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
@@ -204,32 +212,23 @@ internal final class SidebarFilterClearButton: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        showsKeyboardFocusRing = false
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
         needsDisplay = true
     }
 
-    override var acceptsFirstResponder: Bool {
-        isEnabled && !isCurrentEventMouseClick()
-    }
-
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         guard ok else { return false }
-        let isKeyboardFocus = !isCurrentEventMouseClick()
-        showsKeyboardFocusRing = isKeyboardFocus
-        needsDisplay = true
-        if isKeyboardFocus {
+        if !isCurrentEventMouseClick() {
             GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
         }
         return true
     }
 
     override func resignFirstResponder() -> Bool {
-        showsKeyboardFocusRing = false
-        needsDisplay = true
         GotooTooltipController.shared.hideForFocus(for: self)
         return super.resignFirstResponder()
     }
@@ -301,12 +300,7 @@ internal final class SidebarFilterClearButton: NSView {
             isFlipped: false
         )
 
-        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
-            theme.accent.setStroke()
-            focusPath.lineWidth = 1.75
-            focusPath.stroke()
-        }
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 

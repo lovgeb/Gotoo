@@ -457,6 +457,8 @@ public final class StashShelfView: NSView {
         }
     }
 
+    internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
+
     private func isPointerCurrentlyInsideShelf() -> Bool {
         if isMouseInsideShelf { return true }
         guard let win = window, win.isVisible else { return false }
@@ -1157,7 +1159,7 @@ private final class StashCountdownBadgeView: NSView {
 // MARK: - 缩略图堆叠 +「最新文件名 + 等」视图（支持悬停展开清单、整叠拖拽）
 
 @MainActor
-final class StashStackSummaryView: NSView, NSDraggingSource {
+internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource {
 
     var onClick: ((NSView) -> Void)?
     var onDragStarted: (() -> Void)?
@@ -1182,6 +1184,10 @@ final class StashStackSummaryView: NSView, NSDraggingSource {
         return items.count > 1 ? "\(latest.entry.name) 等" : latest.entry.name
     }
 
+    override var isKeyboardFocusable: Bool { !items.isEmpty }
+    override var focusRingCornerRadius: CGFloat { 7 }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 0.5, dy: 2.5) }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -1190,6 +1196,26 @@ final class StashStackSummaryView: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 125 { // Down arrow opens stack popover
+            guard !items.isEmpty else { return }
+            onClick?(self)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() {
+        guard !items.isEmpty else { return }
+        onClick?(self)
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityLabel() -> String? {
+        items.isEmpty ? "暂存架" : "暂存架 \(summaryTitleForTesting)，共 \(items.count) 项"
+    }
 
     func setItems(_ newItems: [StashItem]) {
         items = newItems
@@ -1353,9 +1379,12 @@ final class StashStackSummaryView: NSView, NSDraggingSource {
             borderPath.lineWidth = 1.2
             borderPath.stroke()
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         mouseDownPoint = convert(event.locationInWindow, from: nil)
         didStartDrag = false
     }

@@ -3,7 +3,7 @@ import AppKit
 /// 顶部交通灯右侧「工作区」切换按钮：
 /// 默认无边框幽灵态与三颗交通灯和谐共存，悬停/展开时浮现柔和胶囊底色，展示图标 + 名称 + 变动圆点 + 下拉箭头。
 @MainActor
-public final class WorkspaceSwitcherButton: NSView {
+public final class WorkspaceSwitcherButton: GotooFocusableView {
 
     public var onClick: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
@@ -51,7 +51,6 @@ public final class WorkspaceSwitcherButton: NSView {
 
     private var hovered = false
     private var pressed = false
-    private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
     public private(set) var typographyTier: TypographyTier = .standard
 
@@ -77,7 +76,19 @@ public final class WorkspaceSwitcherButton: NSView {
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var focusRingCornerRadius: CGFloat { 6.5 }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        onClick?()
+        return true
+    }
 
     private func setup() {
         wantsLayer = true
@@ -225,31 +236,22 @@ public final class WorkspaceSwitcherButton: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        showsKeyboardFocusRing = false
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         pressed = true
         needsDisplay = true
     }
 
-    public override var acceptsFirstResponder: Bool {
-        !isCurrentEventMouseClick()
-    }
-
     public override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         guard ok else { return false }
-        let isKeyboardFocus = !isCurrentEventMouseClick()
-        showsKeyboardFocusRing = isKeyboardFocus
-        needsDisplay = true
-        if isKeyboardFocus && !suppressesHoverTooltip {
+        if !isCurrentEventMouseClick() && !suppressesHoverTooltip {
             GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
         }
         return true
     }
 
     public override func resignFirstResponder() -> Bool {
-        showsKeyboardFocusRing = false
-        needsDisplay = true
         GotooTooltipController.shared.hideForFocus(for: self)
         return super.resignFirstResponder()
     }
@@ -327,12 +329,7 @@ public final class WorkspaceSwitcherButton: NSView {
             }
         }
 
-        if showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5.5, yRadius: 5.5)
-            theme.accent.setStroke()
-            focusPath.lineWidth = 1.75
-            focusPath.stroke()
-        }
+        drawKeyboardFocusRingIfNeeded()
     }
 }
 

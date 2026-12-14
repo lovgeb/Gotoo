@@ -44,6 +44,9 @@ public final class TerminalSessionTabBarView: NSView {
     private var tabButtons: [TerminalTabChipView] = []
     public private(set) var typographyTier: TypographyTier = .standard
 
+    internal var tabChipsForTesting: [TerminalTabChipView] { tabButtons }
+    internal var addButtonForTesting: IconToolButton { addButton }
+
     public override var isFlipped: Bool { true }
 
     public override init(frame frameRect: NSRect) {
@@ -116,7 +119,7 @@ public final class TerminalSessionTabBarView: NSView {
         tabButtons.removeAll()
 
         let canClose = items.count > 1
-        for item in items {
+        for (idx, item) in items.enumerated() {
             let chip = TerminalTabChipView(
                 item: item,
                 isActive: item.id == activeSessionID,
@@ -127,9 +130,20 @@ public final class TerminalSessionTabBarView: NSView {
             chip.onClose = { [weak self] id in self?.onCloseSession?(id) }
             chip.onCloseOthers = { [weak self] id in self?.onCloseOtherSessions?(id) }
             chip.onNewLocal = { [weak self] in self?.onNewLocalSession?() }
+            chip.onMoveFocus = { [weak self] delta in
+                self?.moveChipFocus(from: idx, delta: delta)
+            }
             addSubview(chip)
             tabButtons.append(chip)
         }
+        GotooKeyViewLoop.chain(tabButtons + [addButton])
+    }
+
+    private func moveChipFocus(from index: Int, delta: Int) {
+        let targets: [NSView] = tabButtons + [addButton]
+        guard !targets.isEmpty else { return }
+        let nextIndex = (index + delta + targets.count) % targets.count
+        window?.makeFirstResponder(targets[nextIndex])
     }
 
     public override func layout() {
@@ -167,7 +181,7 @@ public final class TerminalSessionTabBarView: NSView {
 }
 
 @MainActor
-final class TerminalTabChipView: NSView {
+internal final class TerminalTabChipView: GotooFocusableView {
 
     let item: TerminalSessionTabItem
     let isActive: Bool
@@ -177,6 +191,7 @@ final class TerminalTabChipView: NSView {
     var onClose: ((UUID) -> Void)?
     var onCloseOthers: ((UUID) -> Void)?
     var onNewLocal: (() -> Void)?
+    var onMoveFocus: ((Int) -> Void)?
 
     private var isHovered = false
     private var isCloseHovered = false
@@ -207,6 +222,10 @@ final class TerminalTabChipView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        buildContextMenu()
+    }
+
+    private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -255,6 +274,43 @@ final class TerminalTabChipView: NSView {
         )
     }
 
+    override var focusRingCornerRadius: CGFloat { 6 }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    override func accessibilityLabel() -> String? { item.title }
+    override func accessibilityValue() -> Any? { isActive ? 1 : 0 }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+            onMoveFocus?(-1)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+            onMoveFocus?(1)
+            return
+        }
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) { // Delete / Forward Delete
+            if canClose {
+                onClose?(item.id)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onSelect?(item.id)
+        return true
+    }
+
+    override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        let menu = buildContextMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height + 2), in: self)
+        return true
+    }
+
     private var closeRect: NSRect {
         let side: CGFloat = 14
         let hit = closeHitRect
@@ -298,6 +354,7 @@ final class TerminalTabChipView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         let pt = convert(event.locationInWindow, from: nil)
         if canClose && closeHitRect.contains(pt) {
             onClose?(item.id)
@@ -380,6 +437,8 @@ final class TerminalTabChipView: NSView {
                 isFlipped: true
             )
         }
+
+        drawKeyboardFocusRingIfNeeded()
     }
 
     // MARK: - NSAccessibility

@@ -286,6 +286,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         previewBtn.onClick = { [weak self] in self?.onTogglePreview?() }
 
+        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, overflowBtn] {
+            btn.onKeyboardOpenMenu = { [weak btn] in
+                btn?.onClick?()
+            }
+        }
         for btn in [viewModeCompactBtn, sortBtn, layoutBtn, appearanceBtn, overflowBtn, terminalBtn] {
             btn.tracksHoverWhenInactive = true
             hoverCoordinator.registerTriggerView(btn)
@@ -1440,9 +1445,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
 /// 极简图标工具栏按钮（悬停/按下/激活态严格遵循前景色低 alpha 规则）。
 @MainActor
-public final class IconToolButton: NSView {
+public final class IconToolButton: GotooFocusableView {
     public var onClick: (() -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
+    public var onKeyboardOpenMenu: (() -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
     public var onFocusChanged: ((Bool) -> Void)?
     public var suppressesHoverTooltip: Bool = false
@@ -1488,7 +1494,6 @@ public final class IconToolButton: NSView {
 
     private var hovered = false
     private var pressed = false
-    private var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     public override var toolTip: String? {
@@ -1506,19 +1511,34 @@ public final class IconToolButton: NSView {
         self.toolTip = tooltip
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    public override var acceptsFirstResponder: Bool {
-        acceptsKeyboardFocus && isEnabled && !isHidden && !isCurrentEventMouseClick()
+    public override var isKeyboardFocusable: Bool { acceptsKeyboardFocus && isEnabled }
+    public override var focusRingCornerRadius: CGFloat { cornerRadius }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard isEnabled else { return false }
+        onClick?()
+        return true
+    }
+
+    public override func handleKeyboardSecondaryAction(event: NSEvent) -> Bool {
+        guard isEnabled else { return false }
+        if let onKeyboardOpenMenu {
+            onKeyboardOpenMenu()
+            return true
+        }
+        if let onRightClick {
+            onRightClick(event)
+            return true
+        }
+        return false
     }
 
     public override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted {
-            let isKeyboardFocus = !isCurrentEventMouseClick()
-            showsKeyboardFocusRing = isKeyboardFocus
-            needsDisplay = true
-            if isKeyboardFocus && !suppressesHoverTooltip {
+            if !isCurrentEventMouseClick() && !suppressesHoverTooltip {
                 GotooTooltipController.shared.showForFocus(text: customTooltipText, for: self, anchorRect: bounds)
             }
             onFocusChanged?(true)
@@ -1529,8 +1549,6 @@ public final class IconToolButton: NSView {
     public override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned {
-            showsKeyboardFocusRing = false
-            needsDisplay = true
             GotooTooltipController.shared.hideForFocus(for: self)
             onFocusChanged?(false)
         }
@@ -1595,7 +1613,7 @@ public final class IconToolButton: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        showsKeyboardFocusRing = false
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         guard isEnabled else { return }
         pressed = true
@@ -1677,17 +1695,6 @@ public final class IconToolButton: NSView {
             )
         }
 
-        if showsKeyboardFocusRing && isEnabled {
-            let ring = NSBezierPath(
-                roundedRect: bounds.insetBy(dx: 1, dy: 1),
-                xRadius: max(2, cornerRadius - 0.5),
-                yRadius: max(2, cornerRadius - 0.5)
-            )
-            theme.accent.withAlphaComponent(0.85).setStroke()
-            ring.lineWidth = 1.5
-            ring.stroke()
-        }
-
         if badgeCount > 0 {
             let badgeText = "\(min(99, badgeCount))" as NSString
             let bSize: CGFloat = 13
@@ -1702,11 +1709,6 @@ public final class IconToolButton: NSView {
             badgeText.draw(at: NSPoint(x: bRect.midX - ts.width / 2, y: bRect.midY - ts.height / 2), withAttributes: attrs)
         }
 
-        if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(1, cornerRadius - 1), yRadius: max(1, cornerRadius - 1))
-            theme.accent.setStroke()
-            focusPath.lineWidth = 1.75
-            focusPath.stroke()
-        }
+        drawKeyboardFocusRingIfNeeded()
     }
 }

@@ -271,6 +271,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         workspaceGrid.frame = workspaceContainer.bounds
         workspaceGrid.autoresizingMask = [.width, .height]
+        workspaceGrid.onLayoutTreeDidRebuild = { [weak self] in
+            self?.rebuildKeyViewLoop()
+        }
         workspaceContainer.addSubview(workspaceGrid)
 
         contentSplitView.addArrangedSubview(workspaceContainer)
@@ -336,6 +339,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         isApplyingRightPanelLayout = false
         syncBarColumnSplitMetrics()
         syncWorkspaceSwitcher()
+        rebuildKeyViewLoop()
+    }
+
+    /// 按确定性逻辑阅读顺序重建主窗口键视图循环（侧栏开关 → 工作区切换 → 侧栏 → 工具栏 → 标签栏 → 工作区窗格 → 右侧栏 → 暂存架 → 底部 AI 面板 → 状态栏）。
+    public func rebuildKeyViewLoop() {
+        guard let window else { return }
+        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [
+            sidebarZoomButton,
+            workspaceSwitcher,
+            sidebarView,
+            toolbarView,
+            tabBarView,
+            workspaceGrid,
+            rightPanelContainer,
+            stashShelf,
+            bottomAIPanel,
+            statusBar,
+        ])
     }
 
     public func windowDidResize(_ notification: Notification) {
@@ -616,8 +637,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let contentBottomGap: CGFloat = stashVisible ? 4 : (showingAI ? aiTopGap : 0)
 
         toolbarView.frame = NSRect(x: 0, y: h - toolH, width: w, height: toolH)
+        let wasTabBarHidden = tabBarView.isHidden
         tabBarView.isHidden = !showTabs
         tabBarView.frame = NSRect(x: 0, y: h - toolH - tabH, width: w, height: tabH)
+        if tabBarView.isHidden != wasTabBarHidden {
+            rebuildKeyViewLoop()
+        }
         statusBar.frame = NSRect(x: 0, y: 0, width: w, height: statusH + 2)
         bottomAIPanel.isHidden = !showingAI
         bottomAIPanel.hasSidebar = sidebarVisible
@@ -2961,6 +2986,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         window?.invalidateCursorRects(for: mainSplitView)
+        rebuildKeyViewLoop()
     }
 
     public func toggleSidebarOptimalWidth() {
@@ -3055,6 +3081,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
         syncToolbarAndStatus()
+        rebuildKeyViewLoop()
     }
 
     @discardableResult
@@ -3243,6 +3270,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             stashShelf.refreshHoverTrackingAfterReveal()
         }
         syncToolbarAndStatus()
+        rebuildKeyViewLoop()
     }
 
     // MARK: - 搜索
@@ -5985,6 +6013,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let activePV = workspaceGrid.activePaneView(for: state.activeTab) {
             window?.makeFirstResponder(activePV.browserView)
         }
+        rebuildKeyViewLoop()
     }
 
     public func toggleBottomAIPanelExpanded() {
@@ -6058,6 +6087,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         syncStatusBarOnly()
         syncBottomAIPanelDirectoryContext()
+        rebuildKeyViewLoop()
     }
 
     private func updateBottomAIExpandedFlag(for height: CGFloat, maxH: CGFloat) {

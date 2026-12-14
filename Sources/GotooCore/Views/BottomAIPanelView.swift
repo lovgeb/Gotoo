@@ -40,19 +40,22 @@ public enum BottomAIPanelMode: Int, CaseIterable, Codable, Sendable {
     }
 }
 
-/// 顶部无痕拖拽调整高度热区（遵循 macOS 原生风格，不显示视觉横线，支持边缘上下拖拽改高度、下拉过阈值预览收起、双击恢复默认高度）。
+/// 顶部无痕拖拽调整高度热区（遵循 macOS 原生风格，不显示视觉横线，支持边缘上下拖拽改高度、下拉过阈值预览收起、双击恢复默认高度，以及键盘上下箭头调高与回车/空格重置）。
 @MainActor
-final class BottomPanelResizeBar: NSView {
+internal final class BottomPanelResizeBar: GotooFocusableView {
     var onDragBegan: (() -> Void)?
     var onDragDeltaY: ((CGFloat) -> Void)?
     var onDragEnded: ((CGFloat) -> Void)?
     var onDoubleClick: (() -> Void)?
     var currentHeightProvider: (() -> CGFloat)?
     var onAccessibilityStepHeight: ((CGFloat) -> Void)?
+    var onKeyboardResizeDelta: ((CGFloat) -> Void)?
 
     private var dragStartScreenY: CGFloat = 0
     private var lastDeltaY: CGFloat = 0
     private var isDragging = false
+
+    override var focusRingCornerRadius: CGFloat { 2 }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .splitter }
@@ -97,7 +100,24 @@ final class BottomPanelResizeBar: NSView {
         addCursorRect(bounds, cursor: .resizeUpDown)
     }
 
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        if mods.isEmpty && (event.keyCode == 126 || event.keyCode == 125) {
+            let step: CGFloat = event.modifierFlags.contains(.shift) ? 48 : 16
+            let delta: CGFloat = (event.keyCode == 126) ? step : -step
+            onKeyboardResizeDelta?(delta)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onDoubleClick?()
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         if event.clickCount >= 2 {
             onDoubleClick?()
             return
@@ -122,6 +142,18 @@ final class BottomPanelResizeBar: NSView {
         let finalDelta = lastDeltaY
         lastDeltaY = 0
         onDragEnded?(finalDelta)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if isKeyboardFocused {
+            let rect = bounds.insetBy(dx: 1, dy: 0.5)
+            guard rect.width > 2, rect.height > 1 else { return }
+            let theme = AppState.shared.resolvedTheme
+            let path = NSBezierPath(roundedRect: rect, xRadius: max(1, rect.height / 2), yRadius: max(1, rect.height / 2))
+            theme.accent.setFill()
+            path.fill()
+        }
     }
 }
 
@@ -159,6 +191,7 @@ public final class BottomAIPanelView: NSView {
     public var hasVisibleResizeGrabber: Bool { !resizeBar.subviews.isEmpty }
     public var hasModeSwitcherInHeader: Bool { false }
     public var headerBarViewForTesting: NSView { headerBar }
+    internal var resizeBarForTesting: BottomPanelResizeBar { resizeBar }
 
     private let shadowHost = ShadowCardHostView(frame: .zero)
     private let cardContainer = InnerRimCardView(frame: .zero)
@@ -233,6 +266,11 @@ public final class BottomAIPanelView: NSView {
             guard let self else { return }
             let next = max(Self.minHeight, self.bounds.height + delta)
             self.onHeightChanged?(next, true)
+        }
+        resizeBar.onKeyboardResizeDelta = { [weak self] delta in
+            guard let self else { return }
+            let base = max(Self.minHeight, self.bounds.height)
+            self.onHeightChanged?(base + delta, true)
         }
 
         headerBar.translatesAutoresizingMaskIntoConstraints = false

@@ -592,6 +592,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             presetInstallerBtn.leadingAnchor.constraint(equalTo: presetInvoiceBtn.trailingAnchor, constant: 6),
             presetInstallerBtn.trailingAnchor.constraint(equalTo: emptyRulesBox.trailingAnchor),
         ])
+        rebuildKeyViewLoop()
+    }
+
+    public func rebuildKeyViewLoop() {
+        guard !isEmbedded, let window else { return }
+        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [rootView])
     }
 
     public func applyTheme() {
@@ -664,6 +670,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         statusTrailingPendingConstraint?.isActive = (idx == 0)
         statusTrailingRulesConstraint?.isActive = (idx != 0)
         syncEmbeddedHeaderActions()
+        rebuildKeyViewLoop()
     }
 
     public func reloadData() {
@@ -683,6 +690,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             dismissAllBtn.isEnabled = !pendingItems.isEmpty
             statusLabel.stringValue = "共 \(rules.count) 条监控规则 · \(pendingItems.count) 项待审批"
         }
+        rebuildKeyViewLoop()
     }
 
     public override func cancelOperation(_ sender: Any?) {

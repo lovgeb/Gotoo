@@ -4,7 +4,7 @@ import QuartzCore
 
 /// 单个文件浏览窗格：激活指示条 + 窗格微顶栏 + 全视图 FileBrowserView + 目录监听。
 @MainActor
-public final class PaneView: NSView {
+public final class PaneView: GotooFocusableView {
 
     public let paneID: UUID
 
@@ -50,6 +50,7 @@ public final class PaneView: NSView {
 
     private var headerVisible = false
     private var isActivePane = true
+    private var firstResponderObservation: NSKeyValueObservation?
     public private(set) var locationColorHex: String?
     public private(set) var locationIndicationMode: LocationIndicationMode = .outline
     public private(set) var isExternalOrRemoteLocation: Bool = false
@@ -60,7 +61,66 @@ public final class PaneView: NSView {
         setup()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var focusRingCornerRadius: CGFloat { DesignTokens.paneCornerRadius }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            firstResponderObservation?.invalidate()
+            firstResponderObservation = nil
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        firstResponderObservation?.invalidate()
+        firstResponderObservation = nil
+        guard let window else { return }
+        firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.handleWindowFirstResponderChanged()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.handleWindowFirstResponderChanged()
+                }
+            }
+        }
+    }
+
+    private func handleWindowFirstResponderChanged() {
+        guard let responder = window?.firstResponder as? NSView else { return }
+        if responder === self || responder.isDescendant(of: self) {
+            if !isActivePane {
+                onActivated?(paneID)
+            }
+        }
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onActivated?(paneID)
+        }
+        return accepted
+    }
+
+    public override func handleKeyboardPrimaryAction() {
+        onActivated?(paneID)
+        browserView.focusContentView()
+    }
+
+    public override func accessibilityRole() -> NSAccessibility.Role? { .group }
+
+    public override func accessibilityLabel() -> String? { "文件浏览窗格" }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        drawKeyboardFocusRingIfNeeded()
+    }
 
     private func setup() {
         wantsLayer = true
@@ -369,6 +429,7 @@ public final class PaneView: NSView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         onActivated?(paneID)
         super.mouseDown(with: event)
     }
@@ -390,7 +451,7 @@ public final class PaneView: NSView {
 
 /// 中栏底部实时路径状态栏与多窗格控制条（支持点击或 ⌘L 原地编辑路径、Tab 补全、拖拽目录直达）。
 @MainActor
-public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
+public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
 
     public var onBack: (() -> Void)?
     public var onForward: (() -> Void)?
@@ -486,7 +547,35 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         refreshShortcutTooltips()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override var isKeyboardFocusable: Bool { !isEditingPath }
+    public override var focusRingCornerRadius: CGFloat { 6 }
+    public override var focusRingRect: NSRect {
+        if pathInteractiveRect.width > 2 && pathInteractiveRect.height > 2 {
+            return pathInteractiveRect.insetBy(dx: 0.5, dy: 0.5)
+        }
+        return bounds.insetBy(dx: 1, dy: 1)
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onActivatePane?()
+        }
+        return accepted
+    }
+
+    public override func handleKeyboardPrimaryAction() -> Bool {
+        guard !isEditingPath else { return false }
+        onActivatePane?()
+        beginPathEditing()
+        return true
+    }
+
+    public override func isAccessibilityElement() -> Bool { !isEditingPath }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    public override func accessibilityLabel() -> String? { "编辑当前路径：\(pathLabel.stringValue)" }
 
     public func refreshShortcutTooltips() {
         backBtn.toolTip = GotooTooltipController.tooltipText("窗格后退", action: .goBack)
@@ -752,6 +841,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
         GotooTooltipController.shared.hide(for: self)
         onActivatePane?()
         if !isEditingPath {
@@ -995,6 +1085,10 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
 
         theme.hairline.setFill()
         NSRect(x: 0, y: max(0, bounds.height - 0.5), width: bounds.width, height: 0.5).fill()
+
+        if !isEditingPath {
+            drawKeyboardFocusRingIfNeeded()
+        }
     }
 }
 
@@ -1003,6 +1097,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
 public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
 
     public var paneActionProxy: PaneViewActionProxy?
+    public var onLayoutTreeDidRebuild: (() -> Void)?
     public private(set) var paneViews: [UUID: PaneView] = [:]
     public private(set) var maximizedPaneID: UUID?
 
@@ -1251,6 +1346,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         if sig != layoutSignature {
             layoutSignature = sig
             rebuildLayoutTree(layout: tab.layout, orderedViews: orderedViews)
+            onLayoutTreeDidRebuild?()
         }
 
         for (pv, pane) in zip(orderedViews, activePanes) {
