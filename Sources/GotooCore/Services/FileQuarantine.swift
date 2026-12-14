@@ -215,8 +215,23 @@ public enum FileQuarantine {
         var mutableURL = url
         do {
             try mutableURL.setResourceValues(resourceValues)
-            if hasQuarantineAttribute(at: url) {
-                return .success(())
+            if let existing = readQuarantineAttribute(at: url) {
+                if existing.contains(agentName) {
+                    return .success(())
+                }
+                var parts = existing.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+                if parts.count >= 3, parts[2].isEmpty {
+                    parts[2] = agentName
+                    let patched = parts.joined(separator: ";")
+                    let patchedData = Data(patched.utf8)
+                    let rc = patchedData.withUnsafeBytes { ptr -> Int32 in
+                        guard let base = ptr.baseAddress else { return -1 }
+                        return setxattr(url.path, attributeName, base, patchedData.count, 0, XATTR_NOFOLLOW)
+                    }
+                    if rc == 0 {
+                        return .success(())
+                    }
+                }
             }
         } catch {
             // 回退至 setxattr（XATTR_NOFOLLOW）直接写入 com.apple.quarantine

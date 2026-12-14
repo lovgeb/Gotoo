@@ -294,6 +294,7 @@ public protocol CloudHTTPTransport: Sendable {
 public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Sendable {
 
     private let session: URLSession
+    private let transferConfiguration: URLSessionConfiguration
     private let allowLoopbackForTesting: Bool
 
     internal var sessionDelegate: URLSessionDelegate? {
@@ -304,6 +305,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         configuration: URLSessionConfiguration = .ephemeral,
         allowLoopbackForTesting: Bool = false
     ) {
+        self.transferConfiguration = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         self.allowLoopbackForTesting = allowLoopbackForTesting
         let redirectDelegate = HTTPRedirectPolicyDelegate { sourceURL, responseURL, request in
             switch CloudURLValidator.validateRedirect(
@@ -369,7 +371,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 }
                 let queue = OperationQueue()
                 queue.maxConcurrentOperationCount = 1
-                let transferSession = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: queue)
+                let transferSession = URLSession(configuration: transferConfiguration, delegate: delegate, delegateQueue: queue)
                 delegate.attachSession(transferSession)
                 let task = transferSession.downloadTask(with: request)
                 taskBox.set(task)
@@ -419,7 +421,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 }
                 let queue = OperationQueue()
                 queue.maxConcurrentOperationCount = 1
-                let transferSession = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: queue)
+                let transferSession = URLSession(configuration: transferConfiguration, delegate: delegate, delegateQueue: queue)
                 delegate.attachSession(transferSession)
                 let task: URLSessionUploadTask
                 if let fileURL {
@@ -436,45 +438,6 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
             }
         } onCancel: {
             taskBox.cancel()
-        }
-    }
-}
-
-private final class CloudSessionRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let allowedRedirectHosts: Set<String>
-    private let allowedRedirectDomainSuffixes: [String]
-    private let allowLoopbackForTesting: Bool
-
-    init(
-        allowedRedirectHosts: Set<String> = [],
-        allowedRedirectDomainSuffixes: [String] = [],
-        allowLoopbackForTesting: Bool = false
-    ) {
-        self.allowedRedirectHosts = allowedRedirectHosts
-        self.allowedRedirectDomainSuffixes = allowedRedirectDomainSuffixes
-        self.allowLoopbackForTesting = allowLoopbackForTesting
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
-        switch CloudURLValidator.validateRedirect(
-            from: sourceURL,
-            responseURL: response.url,
-            to: request,
-            allowedHosts: allowedRedirectHosts,
-            allowedDomainSuffixes: allowedRedirectDomainSuffixes,
-            allowLoopbackForTesting: allowLoopbackForTesting
-        ) {
-        case .success(let sanitized):
-            completionHandler(sanitized)
-        case .failure:
-            completionHandler(nil)
         }
     }
 }
@@ -574,7 +537,7 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
         }
     }
 
-    func urlSession(
+    public func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didWriteData bytesWritten: Int64,

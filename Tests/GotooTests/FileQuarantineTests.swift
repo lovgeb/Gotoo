@@ -91,6 +91,26 @@ private final class LoopbackHTTPFileServer: @unchecked Sendable {
     }
 }
 
+private final class MockCloudDownloadProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let payload = Data("cloud-payload".utf8)
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Length": "\(payload.count)"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 @Suite("FileQuarantine & Remote/Cloud Download Quarantine")
 struct FileQuarantineTests {
 
@@ -275,12 +295,10 @@ struct FileQuarantineTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let server = LoopbackHTTPFileServer(payload: Data("cloud-payload".utf8))
-        let port = try await server.start()
-        defer { server.stop() }
-
-        let transport = URLSessionCloudTransport()
-        let url = URL(string: "http://127.0.0.1:\(port)/cloud-file.bin?auth_key=secret-token")!
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockCloudDownloadProtocol.self]
+        let transport = URLSessionCloudTransport(configuration: config)
+        let url = URL(string: "https://cdn.example.com/cloud-file.bin?auth_key=secret-token")!
         let request = URLRequest(url: url, timeoutInterval: 10)
         let dest = dir.appendingPathComponent("downloaded-cloud.bin")
 
