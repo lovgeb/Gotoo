@@ -1,0 +1,31 @@
+excluded:
+  - .build
+  - .swiftpm
+  - DerivedData
+  - dist
+  - Tools
+
+disabled_rules:
+  - control_statement
+  - cyclomatic_complexity
+  - file_length
+  - for_where
+  - function_body_length
+  - function_parameter_count
+  - identifier_name
+  - implicit_optional_initialization
+  - inclusive_language
+  - large_tuple
+  - line_length
+  - multiple_closures_with_trailing_closure
+  - nesting
+  - opening_brace
+  - optional_data_string_conversion
+  - static_over_final_class
+  - syntactic_sugar
+  - trailing_comma
+  - type_body_length
+  - unneeded_synthesized_initializer
+  - unused_setter_value
+
+reporter: xcode

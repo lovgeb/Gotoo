@@ -409,12 +409,20 @@ func (d *Daemon) startAndWatch(ts *tsnet.Server, tags []string, enableOutbound b
 	d.mu.Unlock()
 
 	if len(tags) > 0 {
-		_, _ = lc.EditPrefs(watchCtx, &ipn.MaskedPrefs{
+		if _, err := lc.EditPrefs(watchCtx, &ipn.MaskedPrefs{
 			Prefs: ipn.Prefs{
 				AdvertiseTags: tags,
 			},
 			AdvertiseTagsSet: true,
-		})
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "update advertise tags: %v\n", err)
+			d.mu.Lock()
+			if d.server == ts {
+				d.lastError = err.Error()
+				d.signalChangeLocked()
+			}
+			d.mu.Unlock()
+		}
 	}
 
 	watcher, err := lc.WatchIPNBus(watchCtx, ipn.NotifyInitialState|ipn.NotifyInitialNetMap)
@@ -428,7 +436,11 @@ func (d *Daemon) startAndWatch(ts *tsnet.Server, tags []string, enableOutbound b
 		d.mu.Unlock()
 		return
 	}
-	defer watcher.Close()
+	defer func() {
+		if closeErr := watcher.Close(); closeErr != nil {
+			fmt.Fprintf(os.Stderr, "close IPN watcher: %v\n", closeErr)
+		}
+	}()
 
 	for {
 		n, err := watcher.Next()
@@ -504,7 +516,9 @@ func (d *Daemon) Logout(ctx context.Context) (StatusResponse, error) {
 
 	if lc != nil {
 		callCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		_ = lc.Logout(callCtx)
+		if err := lc.Logout(callCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "tailscale logout: %v\n", err)
+		}
 		cancel()
 	}
 
@@ -513,7 +527,9 @@ func (d *Daemon) Logout(ctx context.Context) (StatusResponse, error) {
 	d.mu.Unlock()
 
 	profileDir := stateDirForControlURL(d.stateRoot, controlURL)
-	_ = os.RemoveAll(profileDir)
+	if err := os.RemoveAll(profileDir); err != nil {
+		return d.Status(ctx), fmt.Errorf("remove state dir: %w", err)
+	}
 	return d.Status(ctx), nil
 }
 
@@ -611,9 +627,6 @@ func (d *Daemon) Status(ctx context.Context) StatusResponse {
 		resp.TailnetName = st.CurrentTailnet.Name
 		resp.MagicDNSSuffix = strings.Trim(st.CurrentTailnet.MagicDNSSuffix, ".")
 	}
-	if resp.MagicDNSSuffix == "" && st.MagicDNSSuffix != "" {
-		resp.MagicDNSSuffix = strings.Trim(st.MagicDNSSuffix, ".")
-	}
 	if st.Self != nil {
 		self := convertPeerStatus(st.Self)
 		resp.Self = &self
@@ -646,9 +659,7 @@ func convertPeerStatus(p *ipnstate.PeerStatus) NodeSnapshot {
 	var sshKeys []string
 	if len(p.SSH_HostKeys) > 0 {
 		sshKeys = make([]string, 0, len(p.SSH_HostKeys))
-		for _, k := range p.SSH_HostKeys {
-			sshKeys = append(sshKeys, k)
-		}
+		sshKeys = append(sshKeys, p.SSH_HostKeys...)
 	}
 	var tags []string
 	if p.Tags != nil && p.Tags.Len() > 0 {
@@ -860,7 +871,11 @@ func serveSOCKS5(ln net.Listener, ts *tsnet.Server) {
 }
 
 func handleSOCKS5Conn(c net.Conn, ts *tsnet.Server) {
-	defer c.Close()
+	defer func() {
+		if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			fmt.Fprintf(os.Stderr, "close socks5 conn: %v\n", err)
+		}
+	}()
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 
 	var hdr [2]byte
@@ -947,6 +962,7 @@ func handleSOCKS5Conn(c net.Conn, ts *tsnet.Server) {
 
 func serveHTTPProxy(ln net.Listener, ts *tsnet.Server) {
 	srv := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodConnect {
 				handleHTTPConnect(w, r, ts)
@@ -955,7 +971,9 @@ func serveHTTPProxy(ln net.Listener, ts *tsnet.Server) {
 			handleHTTPForward(w, r, ts)
 		}),
 	}
-	_ = srv.Serve(ln)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		fmt.Fprintf(os.Stderr, "http proxy serve: %v\n", err)
+	}
 }
 
 func handleHTTPConnect(w http.ResponseWriter, r *http.Request, ts *tsnet.Server) {
@@ -1005,7 +1023,11 @@ func handleHTTPForward(w http.ResponseWriter, r *http.Request, ts *tsnet.Server)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			fmt.Fprintf(os.Stderr, "close proxy response body: %v\n", closeErr)
+		}
+	}()
 	for k, vals := range resp.Header {
 		for _, v := range vals {
 			w.Header().Add(k, v)
@@ -1018,7 +1040,9 @@ func handleHTTPForward(w http.ResponseWriter, r *http.Request, ts *tsnet.Server)
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		fmt.Fprintf(os.Stderr, "encode json response: %v\n", err)
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
@@ -1064,10 +1088,17 @@ func runDaemon(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	_ = os.Chmod(*sockPath, 0o600)
+	if err := os.Chmod(*sockPath, 0o600); err != nil {
+		_ = ln.Close()
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 
 	daemon := NewDaemon(*sockPath, *stateRoot)
-	srv := &http.Server{Handler: daemon.handleHTTP()}
+	srv := &http.Server{
+		Handler:           daemon.handleHTTP(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -1119,7 +1150,11 @@ func runDial(args []string) int {
 		fmt.Fprintf(os.Stderr, "connect gotoo-tsnet daemon: %v\n", err)
 		return 1
 	}
-	defer conn.Close()
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			fmt.Fprintf(os.Stderr, "close dial conn: %v\n", closeErr)
+		}
+	}()
 
 	reqStr := fmt.Sprintf(
 		"POST /v1/dial?host=%s&port=%d HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: gotoo-dial-v1\r\n\r\n",

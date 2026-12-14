@@ -23,6 +23,20 @@ swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/us
 GOTOO_SNAPSHOT=/tmp/gotoo-verify/s ./dist/Gotoo.app/Contents/MacOS/Gotoo
 ```
 
+### 代码规范与 Pre-commit 检查
+
+提交前建议启用 `pre-commit`（需本机已安装 `pre-commit`、`swiftlint`、`go`、`golangci-lint`、`shellcheck`）：
+
+```bash
+# 安装 Git pre-commit 钩子
+pre-commit install
+
+# 全仓库运行所有格式与静态检查（与 CI `.github/workflows/lint.yml` 一致）
+pre-commit run --all-files
+```
+
+完整分语言 lint 命令见 [AGENTS.md](AGENTS.md)。
+
 ---
 
 ## 核心特性
