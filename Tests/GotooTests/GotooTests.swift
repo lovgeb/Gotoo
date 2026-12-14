@@ -329,6 +329,352 @@ struct GotooTests {
         #expect(!qOr.matches(thumb, now: now))
     }
 
+    @Test("SearchQuery.requiredResourceKeys requests minimal keys per term type")
+    func searchQueryRequiredResourceKeysMinimalPerTerm() {
+        let baseKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey]
+
+        // Empty queries prefetch standardResourceKeys to avoid a second lookup for matched items.
+        #expect(SearchQuery(rawQuery: "").requiredResourceKeys == FileService.standardResourceKeys)
+        #expect(SearchQuery(rawQuery: "   ").requiredResourceKeys == FileService.standardResourceKeys)
+        #expect(SearchQuery(rawQuery: "OR").requiredResourceKeys == FileService.standardResourceKeys)
+
+        // Purely name/extension/folder structured queries prefetch only the 2 traversal keys.
+        for raw in [
+            "ext:swift",
+            "-ext:tmp",
+            "kind:image",
+            "kind:folder",
+            "kind:video",
+            "kind:audio",
+            "kind:document",
+            "kind:code",
+            "kind:archive",
+            "/photo_\\d+/",
+            "ext:png -kind:folder /img_\\d+/",
+        ] {
+            let keys = SearchQuery(rawQuery: raw).requiredResourceKeys
+            #expect(keys.count == 2)
+            #expect(Set(keys) == baseKeys)
+        }
+
+        // .text adds only .localizedTypeDescriptionKey.
+        let textKeys = SearchQuery(rawQuery: "文稿").requiredResourceKeys
+        #expect(Set(textKeys) == baseKeys.union([.localizedTypeDescriptionKey]))
+        #expect(textKeys.count == 3)
+
+        let negTextKeys = SearchQuery(rawQuery: "-thumb").requiredResourceKeys
+        #expect(Set(negTextKeys) == baseKeys.union([.localizedTypeDescriptionKey]))
+
+        // .size adds only .fileSizeKey and .totalFileSizeKey.
+        let sizeKeys = SearchQuery(rawQuery: "size:>1MB").requiredResourceKeys
+        #expect(Set(sizeKeys) == baseKeys.union([.fileSizeKey, .totalFileSizeKey]))
+        #expect(sizeKeys.count == 4)
+
+        // .modifiedWithinDays adds only .contentModificationDateKey.
+        let modKeys = SearchQuery(rawQuery: "modified:7d").requiredResourceKeys
+        #expect(Set(modKeys) == baseKeys.union([.contentModificationDateKey]))
+        #expect(modKeys.count == 3)
+
+        // .tag adds only .tagNamesKey.
+        let tagKeys = SearchQuery(rawQuery: "tag:工作").requiredResourceKeys
+        #expect(Set(tagKeys) == baseKeys.union([.tagNamesKey]))
+        #expect(tagKeys.count == 3)
+
+        // Combined query unions only needed keys with no duplicates and excludes unused standard keys.
+        let combined = SearchQuery(rawQuery: "ext:png -thumb size:>1MB OR modified:7d tag:工作").requiredResourceKeys
+        let expectedCombined: Set<URLResourceKey> = [
+            .isDirectoryKey,
+            .isPackageKey,
+            .localizedTypeDescriptionKey,
+            .fileSizeKey,
+            .totalFileSizeKey,
+            .contentModificationDateKey,
+            .tagNamesKey,
+        ]
+        #expect(Set(combined) == expectedCombined)
+        #expect(combined.count == expectedCombined.count)
+        #expect(!combined.contains(.isSymbolicLinkKey))
+        #expect(!combined.contains(.isHiddenKey))
+        #expect(!combined.contains(.creationDateKey))
+        #expect(!combined.contains(.addedToDirectoryDateKey))
+        #expect(!combined.contains(.isExecutableKey))
+        #expect(!combined.contains(.fileAllocatedSizeKey))
+        #expect(!combined.contains(.totalFileAllocatedSizeKey))
+    }
+
+    private func referenceFullHydrationSearch(
+        at root: URL,
+        query: SearchQuery,
+        showHidden: Bool,
+        maxDepth: Int = 5,
+        limit: Int = 400
+    ) -> [FileEntry] {
+        struct DirIdentity: Hashable {
+            let dev: dev_t
+            let ino: ino_t
+        }
+        func dirIdentity(for url: URL) -> DirIdentity? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return DirIdentity(dev: st.st_dev, ino: st.st_ino)
+        }
+
+        let fm = FileManager.default
+        var results: [FileEntry] = []
+        let keys = Set(FileService.standardResourceKeys)
+        let searchNow = Date()
+        var visitedDirs = Set<DirIdentity>()
+        if let rootID = dirIdentity(for: root) {
+            visitedDirs.insert(rootID)
+        }
+
+        func walk(_ dir: URL, depth: Int) {
+            if results.count >= limit { return }
+            let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
+            guard let children = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: FileService.standardResourceKeys,
+                options: options
+            ) else { return }
+
+            var subdirs: [URL] = []
+            for item in children {
+                if results.count >= limit { return }
+                let entry = FileService.makeEntry(for: item, keys: keys)
+                if query.matches(entry, now: searchNow) {
+                    results.append(entry)
+                }
+                if entry.isDirectory && !entry.isPackage && !entry.isSymlink && depth < maxDepth {
+                    if let id = dirIdentity(for: item) {
+                        if visitedDirs.insert(id).inserted {
+                            subdirs.append(item)
+                        }
+                    } else {
+                        subdirs.append(item)
+                    }
+                }
+            }
+            for sub in subdirs {
+                if results.count >= limit { return }
+                walk(sub, depth: depth + 1)
+            }
+        }
+
+        walk(root, depth: 0)
+        return results
+    }
+
+    @Test("SearchService deferred hydration matches full hydration across all query terms")
+    func searchDirectoryDeferredHydrationMatchesFullHydration() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let oldDate = Date().addingTimeInterval(-60 * 86400)
+
+        let sub = dir.appendingPathComponent("sub", isDirectory: true)
+        let nested = sub.appendingPathComponent("nested", isDirectory: true)
+        let hiddenDir = dir.appendingPathComponent(".hidden_dir", isDirectory: true)
+        let packageDir = dir.appendingPathComponent("Notes.rtfd", isDirectory: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: hiddenDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: packageDir, withIntermediateDirectories: true)
+
+        // Regular files covering all kinds, sizes, dates, tags, hidden, and localizedKind fallbacks.
+        let swiftFile = nested.appendingPathComponent("AppModel.swift")
+        let imgFile = dir.appendingPathComponent("PHOTO_01.JPG")
+        let archiveFile = sub.appendingPathComponent("backup.zip")
+        let videoFile = sub.appendingPathComponent("clip.mp4")
+        let audioFile = sub.appendingPathComponent("song.mp3")
+        let pdfFile = dir.appendingPathComponent("spec.pdf")
+        let noExtFile = dir.appendingPathComponent("README")
+        let customExtFile = dir.appendingPathComponent("memo.xyz123")
+        let hiddenFile = dir.appendingPathComponent(".secret.swift")
+        let hiddenNestedFile = hiddenDir.appendingPathComponent("inside.swift")
+        let packageInnerFile = packageDir.appendingPathComponent("TXT.rtf")
+
+        try Data("struct AppModel {}".utf8).write(to: swiftFile)
+        try Data(repeating: 0xAB, count: 2 * 1024 * 1024).write(to: imgFile)
+        try Data(repeating: 0x01, count: 2048).write(to: archiveFile)
+        try Data(repeating: 0x02, count: 4096).write(to: videoFile)
+        try Data(repeating: 0x03, count: 1024).write(to: audioFile)
+        try Data("%PDF-1.4".utf8).write(to: pdfFile)
+        try Data("plain text".utf8).write(to: noExtFile)
+        try Data("custom".utf8).write(to: customExtFile)
+        try Data("hidden".utf8).write(to: hiddenFile)
+        try Data("inside hidden".utf8).write(to: hiddenNestedFile)
+        try Data("rtf inside package".utf8).write(to: packageInnerFile)
+
+        // Symlink loop back to root.
+        let loopLink = sub.appendingPathComponent("loop")
+        try fm.createSymbolicLink(at: loopLink, withDestinationURL: dir)
+
+        // Set older modification dates on a subset of files and Finder tags on another subset.
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: archiveFile.path)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: pdfFile.path)
+        try (swiftFile as NSURL).setResourceValue(["工作", "Swift"], forKey: .tagNamesKey)
+        try (imgFile as NSURL).setResourceValue(["摄影"], forKey: .tagNamesKey)
+
+        // Verify Candidate localizedKind fallback matches FileEntry when localizedTypeDescription is absent.
+        let folderValues = try sub.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        let folderFallback = SearchQuery.Candidate(url: sub, resourceValues: folderValues)
+        let docFallback = SearchQuery.Candidate(url: noExtFile, resourceValues: nil)
+        let extFallback = SearchQuery.Candidate(url: customExtFile, resourceValues: nil)
+        #expect(folderFallback.localizedKind == "文件夹")
+        #expect(folderFallback.localizedKind == FileEntry(url: sub, isDirectory: true).localizedKind)
+        #expect(docFallback.localizedKind == "文稿")
+        #expect(docFallback.localizedKind == FileEntry(url: noExtFile, isDirectory: false).localizedKind)
+        #expect(extFallback.localizedKind == "XYZ123 文件")
+        #expect(extFallback.localizedKind == FileEntry(url: customExtFile, isDirectory: false).localizedKind)
+
+        let queries = [
+            "ext:swift",
+            "-ext:swift",
+            "kind:folder",
+            "kind:image",
+            "kind:video",
+            "kind:audio",
+            "kind:document",
+            "kind:code",
+            "kind:archive",
+            "-kind:folder",
+            "/PHOTO_\\d+/",
+            "-/PHOTO_\\d+/",
+            "size:>1MB",
+            "size:<100B",
+            "-size:>1MB",
+            "modified:7d",
+            "-modified:7d",
+            "tag:工作",
+            "-tag:工作",
+            "文稿",
+            "文件夹",
+            "PDF",
+            "XYZ123",
+            "-secret",
+            "ext:jpg size:>1MB OR kind:archive",
+            "ext:swift -secret modified:7d tag:工作",
+            "",
+        ]
+
+        for showHidden in [false, true] {
+            for raw in queries {
+                let query = SearchQuery(rawQuery: raw)
+                let baseline = referenceFullHydrationSearch(
+                    at: dir, query: query, showHidden: showHidden, maxDepth: 5, limit: 400
+                )
+                let optimized = SearchService.searchDirectoryInternal(
+                    at: dir, query: query, showHidden: showHidden, maxDepth: 5, limit: 400
+                ) { false }
+
+                #expect(optimized.entries == baseline)
+                #expect(optimized.diagnostics.prefetchedKeys == query.requiredResourceKeys)
+                #expect(optimized.diagnostics.hydratedEntryCount == optimized.entries.count)
+                if !query.isEmpty {
+                    #expect(optimized.diagnostics.prefetchedKeys.count < FileService.standardResourceKeys.count)
+                }
+            }
+        }
+
+        // Verify limit cap equivalence.
+        let limitQuery = SearchQuery(rawQuery: "-kind:folder")
+        let limitedBaseline = referenceFullHydrationSearch(at: dir, query: limitQuery, showHidden: false, limit: 3)
+        let limitedOptimized = SearchService.searchDirectoryInternal(at: dir, query: limitQuery, showHidden: false, limit: 3) { false }
+        #expect(limitedOptimized.entries == limitedBaseline)
+        #expect(limitedOptimized.entries.count == 3)
+        #expect(limitedOptimized.diagnostics.hydratedEntryCount == 3)
+    }
+
+    @Test("SearchService benchmark on 5,000-file tree verifies minimal prefetch and deferred hydration")
+    func searchDirectoryBenchmark5000Files() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let oldDate = Date().addingTimeInterval(-60 * 86400)
+        let smallPayload = Data(repeating: 0x20, count: 32)
+        let largePayload = Data(repeating: 0x41, count: 24 * 1024)
+
+        // Build a 5,000-file tree (depth 4: root -> L1 (5) -> L2 (5) -> L3 (4) = 100 leaf dirs * 50 files = 5,000 files)
+        // with exactly 20 files matching ext:swift, size:>10KB, modified:7d, tag:BenchTag, and text "target_match".
+        var createdDirs: [URL] = []
+        var totalFiles = 0
+        var targetCount = 0
+
+        for i in 0..<5 {
+            let l1 = dir.appendingPathComponent("d1_\(i)", isDirectory: true)
+            createdDirs.append(l1)
+            for j in 0..<5 {
+                let l2 = l1.appendingPathComponent("d2_\(j)", isDirectory: true)
+                createdDirs.append(l2)
+                for k in 0..<4 {
+                    let l3 = l2.appendingPathComponent("d3_\(k)", isDirectory: true)
+                    try fm.createDirectory(at: l3, withIntermediateDirectories: true)
+                    createdDirs.append(l3)
+
+                    for f in 0..<50 {
+                        let isMatch = (totalFiles % 250 == 0) && targetCount < 20
+                        let fileURL: URL
+                        if isMatch {
+                            fileURL = l3.appendingPathComponent("target_match_\(targetCount).swift")
+                            try largePayload.write(to: fileURL)
+                            try (fileURL as NSURL).setResourceValue(["BenchTag"], forKey: .tagNamesKey)
+                            targetCount += 1
+                        } else {
+                            fileURL = l3.appendingPathComponent("noise_\(totalFiles).dat")
+                            fm.createFile(atPath: fileURL.path, contents: smallPayload)
+                            try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: fileURL.path)
+                        }
+                        totalFiles += 1
+                    }
+                }
+            }
+        }
+
+        // Backdate created directories bottom-up so modified:7d matches only the 20 target files.
+        for folder in createdDirs.reversed() {
+            try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: folder.path)
+        }
+
+        #expect(totalFiles == 5000)
+        #expect(targetCount == 20)
+
+        let benchmarkQueries: [(label: String, raw: String, expectedKeyCount: Int)] = [
+            ("ext", "ext:swift", 2),
+            ("size", "size:>10KB", 4),
+            ("modified", "modified:7d", 3),
+            ("tag", "tag:BenchTag", 3),
+            ("text", "target_match", 3),
+        ]
+
+        for item in benchmarkQueries {
+            let query = SearchQuery(rawQuery: item.raw)
+
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let baseline = referenceFullHydrationSearch(
+                at: dir, query: query, showHidden: false, maxDepth: 5, limit: 400
+            )
+            let baselineElapsed = CFAbsoluteTimeGetCurrent() - t0
+
+            let t1 = CFAbsoluteTimeGetCurrent()
+            let optimized = SearchService.searchDirectoryInternal(
+                at: dir, query: query, showHidden: false, maxDepth: 5, limit: 400
+            ) { false }
+            let optimizedElapsed = CFAbsoluteTimeGetCurrent() - t1
+
+            #expect(optimized.entries == baseline)
+            #expect(optimized.entries.count == 20)
+            #expect(optimized.diagnostics.prefetchedKeys.count == item.expectedKeyCount)
+            #expect(optimized.diagnostics.prefetchedKeys == query.requiredResourceKeys)
+            #expect(optimized.diagnostics.visitedItemCount >= 5000)
+            #expect(optimized.diagnostics.hydratedEntryCount == 20)
+
+            let baselineKeyRequests = optimized.diagnostics.visitedItemCount * FileService.standardResourceKeys.count
+            #expect(optimized.diagnostics.totalPrefetchKeyRequests < baselineKeyRequests)
+            #expect(baselineElapsed >= 0 && optimizedElapsed >= 0)
+        }
+    }
+
     // MARK: - 5. UndoService & SyncCompareService
 
     @Test("UndoService undo and redo file rename")
