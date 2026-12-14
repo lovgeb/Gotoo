@@ -1828,6 +1828,50 @@ public enum FileService {
         return colorNames.contains(lower)
     }
 
+    /// 为标准 Finder 标签提供与色相独立的几何 SF Symbol 形状（满足 WCAG 2.2 SC 1.4.1）。
+    public static func finderTagSymbolName(for tagName: String) -> String {
+        switch tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "红色", "red":
+            return "circle.fill"
+        case "橙色", "orange":
+            return "triangle.fill"
+        case "黄色", "yellow":
+            return "star.fill"
+        case "绿色", "green":
+            return "square.fill"
+        case "蓝色", "blue":
+            return "diamond.fill"
+        case "紫色", "purple":
+            return "hexagon.fill"
+        case "灰色", "gray", "grey":
+            return "capsule.fill"
+        default:
+            return "tag.fill"
+        }
+    }
+
+    /// 为紧凑控件（如检查器标签按钮）在「不单靠颜色区分」模式下提供简短文字提示。
+    public static func finderTagShortLabel(for tagName: String) -> String {
+        let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed.lowercased() {
+        case "红色", "red": return "红"
+        case "橙色", "orange": return "橙"
+        case "黄色", "yellow": return "黄"
+        case "绿色", "green": return "绿"
+        case "蓝色", "blue": return "蓝"
+        case "紫色", "purple": return "紫"
+        case "灰色", "gray", "grey": return "灰"
+        default:
+            return String(trimmed.prefix(2))
+        }
+    }
+
+    /// VoiceOver 朗读标签的统一无障碍文案。
+    public static func finderTagAccessibilityLabel(for tagName: String) -> String {
+        let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "标签" : "标签：\(trimmed)"
+    }
+
     public static func finderTagColor(for tagName: String) -> NSColor {
         let lower = tagName.lowercased()
         if lower.contains("红") || lower.contains("red") || lower.contains("urgent") || lower.contains("重要") {

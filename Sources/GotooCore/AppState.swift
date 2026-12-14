@@ -762,7 +762,9 @@ public final class AppState {
         guard settings.appearanceMode == .system else { return }
         NSApp?.appearance = nil
         let next = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: .system)
-        guard next.isDark != resolvedTheme.isDark else { return }
+        guard next.isDark != resolvedTheme.isDark
+            || next.isIncreasedContrast != resolvedTheme.isIncreasedContrast
+            || next.differentiateWithoutColor != resolvedTheme.differentiateWithoutColor else { return }
         resolvedTheme = next
         for window in NSApp?.windows ?? [] {
             window.appearance = resolvedTheme.appearance
@@ -772,6 +774,11 @@ public final class AppState {
 
     public func refreshAccessibilityAppearanceIfNeeded() {
         resolvedTheme = ResolvedTheme.resolve(preset: settings.themePreset, appearanceMode: settings.appearanceMode)
+        emit(.theme)
+    }
+
+    public func setResolvedThemeForTesting(_ theme: ResolvedTheme) {
+        resolvedTheme = theme
         emit(.theme)
     }
 
@@ -2148,7 +2155,7 @@ public final class AppState {
                 id: "tag-\(pair.name)",
                 kind: .tag,
                 title: pair.name,
-                iconName: "circle.fill",
+                iconName: FileService.finderTagSymbolName(for: pair.name),
                 tagColor: pair.color
             )
         }
