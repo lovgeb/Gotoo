@@ -10,6 +10,14 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
     public let modelName: String
     public let apiKey: String?
 
+    internal static let httpSession: URLSession = {
+        URLSession(
+            configuration: .ephemeral,
+            delegate: HTTPRedirectPolicyDelegate(),
+            delegateQueue: nil
+        )
+    }()
+
     public init(
         providerID: String,
         displayName: String,
@@ -49,7 +57,7 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
             var req = URLRequest(url: probeURL)
             req.timeoutInterval = 0.8
             do {
-                let (_, resp) = try await URLSession.shared.data(for: req)
+                let (_, resp) = try await Self.httpSession.data(for: req)
                 if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
                     return AIProviderAvailability(isAvailable: true, displayName: displayName, reason: "本地模型服务在线 (\(modelName))")
                 }
@@ -144,7 +152,7 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
                 payload["response_format"] = ["type": "json_object"]
             }
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await Self.httpSession.data(for: req)
             return (data, resp as? HTTPURLResponse)
         }
 

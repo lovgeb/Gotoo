@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import GotooAI
 import Security
 
 /// 系统钥匙串凭据读写（远程服务器密码绝不写入 JSON）。
@@ -1164,7 +1165,7 @@ public enum NetworkService {
     }
 }
 
-private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let host: String
     private let allowInsecureTLS: Bool
 
@@ -1193,15 +1194,16 @@ private final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSess
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        var redirected = request
-        if let auth = task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
-           redirected.value(forHTTPHeaderField: "Authorization") == nil,
-           redirected.url?.host?.caseInsensitiveCompare(host) == .orderedSame {
-            redirected.setValue(auth, forHTTPHeaderField: "Authorization")
-        }
-        completionHandler(redirected)
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request,
+                preserveOriginalAuthorizationOnSameOrigin: true
+            )
+        )
     }
 }
 
@@ -1329,7 +1331,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
     }
 }
 
-private final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL?
     private let host: String
     private let allowInsecureTLS: Bool
@@ -1370,15 +1372,16 @@ private final class StreamingTransferDelegate: NSObject, URLSessionDownloadDeleg
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        var redirected = request
-        if let auth = task.originalRequest?.value(forHTTPHeaderField: "Authorization"),
-           redirected.value(forHTTPHeaderField: "Authorization") == nil,
-           redirected.url?.host?.caseInsensitiveCompare(host) == .orderedSame {
-            redirected.setValue(auth, forHTTPHeaderField: "Authorization")
-        }
-        completionHandler(redirected)
+        completionHandler(
+            HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request,
+                preserveOriginalAuthorizationOnSameOrigin: true
+            )
+        )
     }
 
     func wait() -> OpResult {
