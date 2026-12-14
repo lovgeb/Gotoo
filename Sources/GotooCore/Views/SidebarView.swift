@@ -2028,11 +2028,32 @@ extension SidebarView: NSMenuDelegate {
             menu.addItem(emptyItem)
 
         case .location, .cloud, .recent:
+            if node.kind == .location {
+                let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+                openItem.target = self
+                openItem.representedObject = node
+                menu.addItem(openItem)
+
+                let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+                openTabItem.target = self
+                openTabItem.representedObject = node
+                menu.addItem(openTabItem)
+
+                menu.addItem(.separator())
+            }
             if let path = node.path {
                 let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
                 reveal.target = self
                 reveal.representedObject = path
                 menu.addItem(reveal)
+            }
+            if node.kind == .location, let toggleItem = makeHideOrUnhideItemMenuItem(for: node) {
+                menu.addItem(.separator())
+                menu.addItem(toggleItem)
+                menu.addItem(makeShowHiddenItemsMenuItem())
+                if let restoreAll = makeUnhideAllMenuItem() {
+                    menu.addItem(restoreAll)
+                }
             }
             if node.kind == .cloud {
                 menu.addItem(.separator())

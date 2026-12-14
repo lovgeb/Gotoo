@@ -180,11 +180,14 @@ public struct UserSettings: Codable, Sendable {
     public var uiFontFamily: String = ""
     public var terminalFontFamily: String = ""
 
+    public static let currentSortDefaultsVersion: Int = 2
+
     public var showHiddenFiles: Bool = false
-    public var defaultSortKey: SortKey = .name
-    public var defaultSortAscending: Bool = true
-    public var defaultGroupBy: GroupByKey = .none
-    public var folderPlacement: FolderPlacement = .top
+    public var defaultSortKey: SortKey = .dateAdded
+    public var defaultSortAscending: Bool = false
+    public var defaultGroupBy: GroupByKey = .date
+    public var folderPlacement: FolderPlacement = .mixed
+    public var sortDefaultsVersion: Int = UserSettings.currentSortDefaultsVersion
     public var rememberFolderSort: Bool = true
     public var folderSortPreferences: [String: FolderSortPreference] = [:]
     public var showFileExtensions: Bool = true
@@ -276,7 +279,7 @@ public struct UserSettings: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
-        case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, rememberFolderSort, folderSortPreferences
+        case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, sortDefaultsVersion, rememberFolderSort, folderSortPreferences
         case showFileExtensions, confirmDelete, sameVolumeMove
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
@@ -324,17 +327,30 @@ public struct UserSettings: Codable, Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         showHiddenFiles = try c.decodeIfPresent(Bool.self, forKey: .showHiddenFiles) ?? false
-        let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .name
-        defaultSortKey = decodedSortKey
-        defaultSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
-        defaultGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .none
-        if let fp = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement) {
-            folderPlacement = fp
-        } else if let legacy = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop) {
-            folderPlacement = legacy ? .top : .mixed
+        let decodedSortDefaultsVersion = try c.decodeIfPresent(Int.self, forKey: .sortDefaultsVersion) ?? 1
+        let decodedSortKey = try c.decodeIfPresent(SortKey.self, forKey: .defaultSortKey) ?? .dateAdded
+        let decodedSortAscending = try c.decodeIfPresent(Bool.self, forKey: .defaultSortAscending) ?? decodedSortKey.defaultAscending
+        let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .date
+        let explicitFolderPlacement = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement)
+        let legacyFoldersOnTop = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop)
+        let decodedFolderPlacement: FolderPlacement = explicitFolderPlacement
+            ?? (legacyFoldersOnTop.map { $0 ? .top : .mixed } ?? .mixed)
+
+        if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
+            && decodedSortKey == .name
+            && decodedSortAscending == true
+            && decodedGroupBy == .none {
+            defaultSortKey = .dateAdded
+            defaultSortAscending = false
+            defaultGroupBy = .date
+            folderPlacement = (legacyFoldersOnTop == nil && decodedFolderPlacement == .top) ? .mixed : decodedFolderPlacement
         } else {
-            folderPlacement = .top
+            defaultSortKey = decodedSortKey
+            defaultSortAscending = decodedSortAscending
+            defaultGroupBy = decodedGroupBy
+            folderPlacement = decodedFolderPlacement
         }
+        sortDefaultsVersion = Self.currentSortDefaultsVersion
         rememberFolderSort = try c.decodeIfPresent(Bool.self, forKey: .rememberFolderSort) ?? true
         folderSortPreferences = try c.decodeIfPresent([String: FolderSortPreference].self, forKey: .folderSortPreferences) ?? [:]
         showFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .showFileExtensions) ?? true

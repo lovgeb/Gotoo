@@ -154,6 +154,7 @@ public final class AppState {
     public private(set) var tailscaleStatus: TailscaleStatusSnapshot = .empty
     public private(set) var isRefreshingTailscale = false
     public private(set) var sshConfigHosts: [SSHConfigHostEntry] = []
+    public private(set) var cachedFinderFavorites: [FinderFavoriteEntry] = []
     private var lastTailscaleRefresh: Date?
     private var tailscalePollTask: Task<Void, Never>?
 
@@ -180,9 +181,13 @@ public final class AppState {
     private var lastVolumesRefresh: Date?
     private var cachedPathExists: [String: Bool] = [:]
     private var isRefreshingVolumes = false
+    private var isRefreshingFinderFavorites = false
+    private var lastFinderFavoritesModDate: Date?
+    private var lastFinderFavoritesRefresh: Date?
     private var recentSidebarRebuildScheduled = false
     private var deferredSettingsSaveWork: DispatchWorkItem?
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
+    nonisolated(unsafe) private var appActiveObserver: (any NSObjectProtocol)?
 
     private static let compactByteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -255,6 +260,16 @@ public final class AppState {
         workspaceObservers.append(a11yToken)
         if monitorVolumes {
             refreshVolumesAndCloudsAsync(force: true)
+            if !Self.isRunningUnitTests {
+                refreshFinderFavoritesAsync(force: true)
+                appActiveObserver = NotificationCenter.default.addObserver(
+                    forName: NSApplication.didBecomeActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in self?.refreshFinderFavoritesAsync(force: false) }
+                }
+            }
             let isTestEnv = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
                 || ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
             if !isTestEnv && loaded.tailscaleEmbeddedEnabled && loaded.tailscaleConnectionMode != .systemApp {
@@ -299,6 +314,9 @@ public final class AppState {
         for token in workspaceObservers {
             center.removeObserver(token)
         }
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+        }
     }
 
     public static func configureCloudSecretStoreForTesting(
@@ -329,6 +347,44 @@ public final class AppState {
         self.sshConfigHosts = sshConfigHosts
         rebuildSidebarNodes()
         emit(.tailscale)
+    }
+
+    public func setFinderFavoritesForTesting(_ items: [FinderFavoriteEntry]) {
+        self.cachedFinderFavorites = items
+        rebuildSidebarNodes()
+    }
+
+    public func refreshFinderFavoritesAsync(force: Bool = false) {
+        if !force, let last = lastFinderFavoritesRefresh, Date().timeIntervalSince(last) < 15 { return }
+        guard !isRefreshingFinderFavorites else { return }
+        isRefreshingFinderFavorites = true
+        let previousModDate = lastFinderFavoritesModDate
+        let hasExistingRefresh = (lastFinderFavoritesRefresh != nil)
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let currentModDate = FinderFavoritesService.fileModificationDate()
+            if !force && hasExistingRefresh && currentModDate == previousModDate {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.lastFinderFavoritesRefresh = Date()
+                    self.isRefreshingFinderFavorites = false
+                }
+                return
+            }
+
+            let items = FinderFavoritesService.loadFinderFavorites()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let changed = self.cachedFinderFavorites != items
+                self.cachedFinderFavorites = items
+                self.lastFinderFavoritesModDate = currentModDate
+                self.lastFinderFavoritesRefresh = Date()
+                self.isRefreshingFinderFavorites = false
+                if changed {
+                    self.rebuildSidebarNodes()
+                }
+            }
+        }
     }
 
     public func isSidebarSectionVisible(_ section: SidebarToggleableSection) -> Bool {
@@ -1920,15 +1976,63 @@ public final class AppState {
             filter.isEmpty || text.localizedCaseInsensitiveContains(filter)
         }
 
-        // 1. 收藏与常用位置
+        let hiddenItemSet = Set(settings.hiddenSidebarItemIDs)
+        let showHiddenItems = settings.showHiddenSidebarItems
+
+        // 1. 收藏与常用位置（含 Finder 常用目录、同步的 Finder 自定义收藏与用户书签）
+        let desktopURL = home.appendingPathComponent("Desktop")
+        let docsURL = home.appendingPathComponent("Documents")
+        let downloadsURL = home.appendingPathComponent("Downloads")
+        let appsURL = URL(fileURLWithPath: "/Applications")
+        let picturesURL = home.appendingPathComponent("Pictures")
+        let moviesURL = home.appendingPathComponent("Movies")
+        let musicURL = home.appendingPathComponent("Music")
+        let trashURL = home.appendingPathComponent(".Trash")
+
         var favChildren: [SidebarNode] = [
             SidebarNode(id: "loc-home", kind: .location, title: "主目录", iconName: "house.fill", path: home.path),
-            SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: home.appendingPathComponent("Desktop").path),
-            SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: home.appendingPathComponent("Documents").path),
-            SidebarNode(id: "loc-downloads", kind: .location, title: "下载", iconName: "arrow.down.circle.fill", path: home.appendingPathComponent("Downloads").path),
-            SidebarNode(id: "loc-apps", kind: .location, title: "应用程序", iconName: "square.grid.2x2.fill", path: "/Applications"),
-            SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: home.appendingPathComponent(".Trash").path),
+            SidebarNode(id: "loc-desktop", kind: .location, title: "桌面", iconName: "menubar.dock.rectangle", path: desktopURL.path),
+            SidebarNode(id: "loc-docs", kind: .location, title: "文稿", iconName: "doc.fill", path: docsURL.path),
+            SidebarNode(id: "loc-downloads", kind: .location, title: "下载", iconName: "arrow.down.circle.fill", path: downloadsURL.path),
+            SidebarNode(id: "loc-apps", kind: .location, title: "应用程序", iconName: "square.grid.2x2.fill", path: appsURL.path),
+            SidebarNode(id: "loc-pictures", kind: .location, title: "图片", iconName: "photo.fill", path: picturesURL.path),
+            SidebarNode(id: "loc-movies", kind: .location, title: "影片", iconName: "film.fill", path: moviesURL.path),
+            SidebarNode(id: "loc-music", kind: .location, title: "音乐", iconName: "music.note", path: musicURL.path),
         ]
+
+        var seenFavPaths = Set<String>([
+            home.standardizedFileURL.path,
+            desktopURL.standardizedFileURL.path,
+            docsURL.standardizedFileURL.path,
+            downloadsURL.standardizedFileURL.path,
+            appsURL.standardizedFileURL.path,
+            picturesURL.standardizedFileURL.path,
+            moviesURL.standardizedFileURL.path,
+            musicURL.standardizedFileURL.path,
+            trashURL.standardizedFileURL.path,
+        ])
+        for bm in settings.bookmarks {
+            seenFavPaths.insert(URL(fileURLWithPath: bm.path).standardizedFileURL.path)
+        }
+
+        for fav in cachedFinderFavorites {
+            let stdPath = URL(fileURLWithPath: fav.path).standardizedFileURL.path
+            guard seenFavPaths.insert(stdPath).inserted else { continue }
+            let hideKey = SidebarNode.finderFavoriteHideKey(path: stdPath)
+            let isHidden = hiddenItemSet.contains(hideKey)
+            if isHidden && !showHiddenItems { continue }
+            favChildren.append(SidebarNode(
+                id: "finder-fav-\(stdPath)",
+                kind: .location,
+                title: fav.title,
+                iconName: fav.iconName,
+                path: stdPath,
+                subtitle: isHidden ? "已隐藏" : nil,
+                isUnavailable: !pathExists(stdPath),
+                isHiddenItem: isHidden
+            ))
+        }
+
         for bm in settings.bookmarks {
             let exists = pathExists(bm.path)
             favChildren.append(SidebarNode(
@@ -1941,6 +2045,7 @@ public final class AppState {
                 isUnavailable: !exists
             ))
         }
+        favChildren.append(SidebarNode(id: "loc-trash", kind: .trash, title: "废纸篓", iconName: "trash.fill", path: trashURL.path))
         favChildren = favChildren.filter {
             matches($0.title)
                 || ($0.path.map { matches(URL(fileURLWithPath: $0).lastPathComponent) } ?? false)
@@ -1963,9 +2068,6 @@ public final class AppState {
         if monitorVolumes {
             refreshVolumesAndCloudsAsync(force: false)
         }
-
-        let hiddenItemSet = Set(settings.hiddenSidebarItemIDs)
-        let showHiddenItems = settings.showHiddenSidebarItems
 
         var cloudChildren: [SidebarNode] = []
         if settings.showCloudLocations {

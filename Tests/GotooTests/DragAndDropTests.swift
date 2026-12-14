@@ -146,7 +146,7 @@ struct DragAndDropTests {
         // 1. FileListView
         let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
         listView.currentDirectory = dirA
-        listView.setEntries(entriesA, sortKey: .name, ascending: true)
+        listView.setEntries(entriesA, sortKey: .name, ascending: true, folderPlacement: .top)
         listView.layoutSubtreeIfNeeded()
         var listDrop: ([URL], URL, Bool)?
         listView.onDropURLs = { urls, dest, isCopy in listDrop = (urls, dest, isCopy) }
@@ -168,7 +168,7 @@ struct DragAndDropTests {
         // 2. FileIconsView
         let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
         iconsView.currentDirectory = dirA
-        iconsView.setEntries(entriesA, sortKey: .name, ascending: true)
+        iconsView.setEntries(entriesA, sortKey: .name, ascending: true, folderPlacement: .top)
         iconsView.layoutSubtreeIfNeeded()
         var iconsDrop: ([URL], URL, Bool)?
         iconsView.onDropURLs = { urls, dest, isCopy in iconsDrop = (urls, dest, isCopy) }

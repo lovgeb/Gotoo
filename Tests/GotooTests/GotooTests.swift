@@ -2848,7 +2848,9 @@ struct GotooTests {
         let decoded = try JSONDecoder().decode(UserSettings.self, from: Data(legacyJSON.utf8))
         #expect(decoded.folderPlacement == .mixed)
         #expect(decoded.foldersOnTop == false)
-        #expect(decoded.defaultSortKey == .name)
+        #expect(decoded.defaultSortKey == .dateAdded)
+        #expect(decoded.defaultSortAscending == false)
+        #expect(decoded.defaultGroupBy == .date)
         #expect(decoded.rememberFolderSort == true)
 
         var settings = UserSettings()
@@ -8415,7 +8417,7 @@ struct GotooTests {
         let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 760, height: 320))
         colView.currentDirectory = dir
         let rootEntries = FileService.loadEntries(at: dir)
-        colView.setEntries(rootEntries)
+        colView.setEntries(rootEntries, folderPlacement: .top)
         colView.layoutSubtreeIfNeeded()
 
         colView.selectURLs([folderA])
@@ -9035,5 +9037,160 @@ struct GotooTests {
         state.resetTextScale()
         #expect(state.settings.textScale == 1.0)
         #expect(abs(DesignTokens.activeTextScale - 1.0) < 0.001)
+    }
+
+    @Test("App default sort is dateAdded descending grouped by date with mixed folders and v1->v2 migration preserves explicit choices")
+    func defaultSortAndMigrationTests() throws {
+        let defaults = UserSettings()
+        #expect(defaults.defaultSortKey == .dateAdded)
+        #expect(defaults.defaultSortAscending == false)
+        #expect(defaults.defaultGroupBy == .date)
+        #expect(defaults.folderPlacement == .mixed)
+        #expect(defaults.sortDefaultsVersion == 2)
+
+        let pref = FolderSortPreference()
+        #expect(pref.sortKey == .dateAdded)
+        #expect(pref.sortAscending == false)
+        #expect(pref.groupBy == .date)
+
+        let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
+        #expect(pane.sortKey == .dateAdded)
+        #expect(pane.sortAscending == false)
+        #expect(pane.groupBy == .date)
+
+        // 1. v1 settings.json with untouched v1 defaults migrates to v2 defaults
+        let v1UntouchedJSON = """
+        {
+            "defaultSortKey": "名称",
+            "defaultSortAscending": true,
+            "defaultGroupBy": "不分组",
+            "folderPlacement": "文件夹置顶"
+        }
+        """
+        let migrated = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
+        #expect(migrated.defaultSortKey == .dateAdded)
+        #expect(migrated.defaultSortAscending == false)
+        #expect(migrated.defaultGroupBy == .date)
+        #expect(migrated.folderPlacement == .mixed)
+        #expect(migrated.sortDefaultsVersion == 2)
+
+        // 2. v2 settings.json with explicit name/asc/none/top choice is preserved
+        let v2ExplicitJSON = """
+        {
+            "sortDefaultsVersion": 2,
+            "defaultSortKey": "名称",
+            "defaultSortAscending": true,
+            "defaultGroupBy": "不分组",
+            "folderPlacement": "文件夹置顶"
+        }
+        """
+        let preservedV2 = try JSONDecoder().decode(UserSettings.self, from: Data(v2ExplicitJSON.utf8))
+        #expect(preservedV2.defaultSortKey == .name)
+        #expect(preservedV2.defaultSortAscending == true)
+        #expect(preservedV2.defaultGroupBy == .none)
+        #expect(preservedV2.folderPlacement == .top)
+        #expect(preservedV2.sortDefaultsVersion == 2)
+
+        // 3. v1 settings.json with custom sort key is preserved
+        let v1CustomJSON = """
+        {
+            "defaultSortKey": "大小",
+            "defaultSortAscending": false,
+            "defaultGroupBy": "类型",
+            "folderPlacement": "文件夹置顶"
+        }
+        """
+        let preservedCustom = try JSONDecoder().decode(UserSettings.self, from: Data(v1CustomJSON.utf8))
+        #expect(preservedCustom.defaultSortKey == .size)
+        #expect(preservedCustom.defaultSortAscending == false)
+        #expect(preservedCustom.defaultGroupBy == .kind)
+        #expect(preservedCustom.folderPlacement == .top)
+        #expect(preservedCustom.sortDefaultsVersion == 2)
+    }
+
+    @Test("FinderFavoritesService parses SFL bookmarks, skips hidden and non-directory entries, and deduplicates paths")
+    func finderFavoritesServiceParsingTests() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let folderA = dir.appendingPathComponent("Projects", isDirectory: true)
+        let folderB = dir.appendingPathComponent("HiddenFolder", isDirectory: true)
+        let fileC = dir.appendingPathComponent("notes.txt", isDirectory: false)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: fileC)
+
+        let bmA = try folderA.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bmB = try folderB.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let bmC = try fileC.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+
+        let payload: [String: Any] = [
+            "items": [
+                ["Name": "Projects", "visibility": 0, "Bookmark": bmA],
+                ["Name": "ProjectsDup", "visibility": 0, "Bookmark": bmA],
+                ["Name": "Hidden", "visibility": 1, "Bookmark": bmB],
+                ["Name": "FileItem", "visibility": 0, "Bookmark": bmC],
+            ]
+        ]
+        let sflData = try NSKeyedArchiver.archivedData(withRootObject: payload, requiringSecureCoding: false)
+        let parsed = FinderFavoritesService.parseSFLData(sflData)
+        #expect(parsed.count == 1)
+        #expect(parsed[0].title == "Projects")
+        #expect(parsed[0].path == folderA.standardizedFileURL.path)
+        #expect(parsed[0].iconName == "folder.fill")
+    }
+
+    @MainActor
+    @Test("Left sidebar favorites include Finder standard folders, synced custom favorites, deduplication, and hide/unhide")
+    func sidebarFinderFavoritesIntegrationTests() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settingsFile = dir.appendingPathComponent("settings.json")
+        let customDir = dir.appendingPathComponent("MyFinderFav", isDirectory: true)
+        let bookmarkedDir = dir.appendingPathComponent("MyBookmark", isDirectory: true)
+        try FileManager.default.createDirectory(at: customDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bookmarkedDir, withIntermediateDirectories: true)
+
+        let state = AppState(settingsURL: settingsFile, initialSettings: UserSettings(), monitorVolumes: false)
+        let favSec = try #require(state.sidebarNodes.first { $0.id == "sec-fav" })
+        let favIDs = Set(favSec.children.map(\.id))
+        for expectedID in ["loc-home", "loc-desktop", "loc-docs", "loc-downloads", "loc-apps", "loc-pictures", "loc-movies", "loc-music", "loc-trash"] {
+            #expect(favIDs.contains(expectedID), "Missing standard favorite \(expectedID)")
+        }
+
+        // Filter matching on Chinese and English names for newly added standard folders
+        state.sidebarFilter = "图片"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-pictures" }))
+        state.sidebarFilter = "Movies"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-movies" }))
+        state.sidebarFilter = "音乐"
+        #expect(state.sidebarNodes.flatMap(\.children).contains(where: { $0.id == "loc-music" }))
+        state.sidebarFilter = ""
+
+        // Bookmarks and built-ins are deduplicated against synced Finder favorites
+        state.addBookmark(url: bookmarkedDir)
+        let homeDownloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").standardizedFileURL.path
+        state.setFinderFavoritesForTesting([
+            FinderFavoriteEntry(title: "下载重复", path: homeDownloads, iconName: "arrow.down.circle.fill"),
+            FinderFavoriteEntry(title: "书签重复", path: bookmarkedDir.standardizedFileURL.path, iconName: "folder.fill"),
+            FinderFavoriteEntry(title: "MyFinderFav", path: customDir.standardizedFileURL.path, iconName: "folder.fill"),
+        ])
+
+        let updatedFavs = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
+        let customNodeID = "finder-fav-\(customDir.standardizedFileURL.path)"
+        #expect(updatedFavs.contains(where: { $0.id == customNodeID && $0.title == "MyFinderFav" }))
+        #expect(!updatedFavs.contains(where: { $0.title == "下载重复" }))
+        #expect(!updatedFavs.contains(where: { $0.title == "书签重复" }))
+
+        // Hide and unhide synced Finder favorite
+        let hideKey = SidebarNode.finderFavoriteHideKey(path: customDir.standardizedFileURL.path)
+        state.hideSidebarItem(key: hideKey)
+        let afterHide = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
+        #expect(!afterHide.contains(where: { $0.id == customNodeID }))
+
+        state.unhideSidebarItem(key: hideKey)
+        let afterUnhide = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
+        #expect(afterUnhide.contains(where: { $0.id == customNodeID }))
     }
 }

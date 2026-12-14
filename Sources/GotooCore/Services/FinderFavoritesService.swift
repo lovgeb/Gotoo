@@ -1,0 +1,146 @@
+import Foundation
+
+public struct FinderFavoriteEntry: Equatable, Hashable, Sendable {
+    public let title: String
+    public let path: String
+    public let iconName: String
+
+    public init(title: String, path: String, iconName: String) {
+        self.title = title
+        self.path = path
+        self.iconName = iconName
+    }
+}
+
+/// 读取 macOS Finder 侧边栏「个人收藏」(`com.apple.LSSharedFileList.FavoriteItems.sfl*`)，
+/// 为左栏个人收藏提供与系统一致的常用位置与自定义收藏目录同步。
+public enum FinderFavoritesService {
+
+    public static var defaultSharedFileListDirectory: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("com.apple.sharedfilelist", isDirectory: true)
+    }
+
+    private static let candidateFileNames = [
+        "com.apple.LSSharedFileList.FavoriteItems.sfl4",
+        "com.apple.LSSharedFileList.FavoriteItems.sfl3",
+        "com.apple.LSSharedFileList.FavoriteItems.sfl2",
+    ]
+
+    public static func latestFavoritesFileURL(in directory: URL = defaultSharedFileListDirectory) -> URL? {
+        let fm = FileManager.default
+        var best: (url: URL, modDate: Date, versionRank: Int)?
+
+        for (index, name) in candidateFileNames.enumerated() {
+            let url = directory.appendingPathComponent(name, isDirectory: false)
+            guard fm.fileExists(atPath: url.path) else { continue }
+            let attrs = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+            let modDate = attrs?.contentModificationDate ?? .distantPast
+            let versionRank = candidateFileNames.count - index
+            if let current = best {
+                if modDate > current.modDate || (modDate == current.modDate && versionRank > current.versionRank) {
+                    best = (url, modDate, versionRank)
+                }
+            } else {
+                best = (url, modDate, versionRank)
+            }
+        }
+        return best?.url
+    }
+
+    public static func fileModificationDate(in directory: URL = defaultSharedFileListDirectory) -> Date? {
+        guard let url = latestFavoritesFileURL(in: directory) else { return nil }
+        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    public static func loadFinderFavorites(in directory: URL = defaultSharedFileListDirectory) -> [FinderFavoriteEntry] {
+        guard let url = latestFavoritesFileURL(in: directory),
+              let data = try? Data(contentsOf: url) else {
+            return []
+        }
+        return parseSFLData(data)
+    }
+
+    public static func parseSFLData(_ data: Data) -> [FinderFavoriteEntry] {
+        guard let root = try? NSKeyedUnarchiver.unarchivedObject(
+            ofClasses: [
+                NSDictionary.self,
+                NSArray.self,
+                NSString.self,
+                NSData.self,
+                NSNumber.self,
+                NSUUID.self,
+                NSURL.self,
+            ],
+            from: data
+        ) as? [String: Any],
+        let items = root["items"] as? [[String: Any]] else {
+            return []
+        }
+
+        let fm = FileManager.default
+        var seenPaths = Set<String>()
+        var result: [FinderFavoriteEntry] = []
+
+        for item in items {
+            // macOS LSSharedFileList 中 visibility == 0 表示可见，非 0 表示隐藏/系统占位
+            let visibility = (item["visibility"] as? NSNumber)?.intValue ?? 0
+            guard visibility == 0 else { continue }
+            guard let bookmark = item["Bookmark"] as? Data else { continue }
+
+            var isStale = false
+            guard let resolvedURL = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [.withoutUI, .withoutMounting],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ), resolvedURL.isFileURL else {
+                continue
+            }
+
+            let ext = resolvedURL.pathExtension.lowercased()
+            if ext == "cannedsearch" || ext == "app" {
+                continue
+            }
+
+            let stdPath = resolvedURL.standardizedFileURL.path
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: stdPath, isDirectory: &isDir), isDir.boolValue else {
+                continue
+            }
+            guard seenPaths.insert(stdPath).inserted else { continue }
+
+            let rawName = (item["Name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let displayName = fm.displayName(atPath: stdPath).trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = resolvedURL.lastPathComponent
+            let title = !rawName.isEmpty ? rawName : (!displayName.isEmpty ? displayName : fallbackName)
+
+            result.append(FinderFavoriteEntry(
+                title: title,
+                path: stdPath,
+                iconName: symbolName(forPath: stdPath)
+            ))
+        }
+
+        return result
+    }
+
+    public static func symbolName(forPath path: String) -> String {
+        let stdPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+
+        if stdPath == home { return "house.fill" }
+        if stdPath == "\(home)/Desktop" { return "menubar.dock.rectangle" }
+        if stdPath == "\(home)/Documents" { return "doc.fill" }
+        if stdPath == "\(home)/Downloads" { return "arrow.down.circle.fill" }
+        if stdPath == "/Applications" { return "square.grid.2x2.fill" }
+        if stdPath == "\(home)/Pictures" { return "photo.fill" }
+        if stdPath == "\(home)/Movies" { return "film.fill" }
+        if stdPath == "\(home)/Music" { return "music.note" }
+        if stdPath.contains("Mobile Documents/com~apple~CloudDocs") || stdPath.contains("iCloud") {
+            return "icloud.fill"
+        }
+        return "folder.fill"
+    }
+}

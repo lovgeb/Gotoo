@@ -3359,8 +3359,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                         let sorted = FileService.sortEntries(
                             items,
-                            by: activeP?.sortKey ?? .name,
-                            ascending: activeP?.sortAscending ?? true,
+                            by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                            ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                             folderPlacement: self.state.settings.folderPlacement
                         )
                         self.state.updatePane(id: pid) { p in
@@ -3388,8 +3388,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
                     results,
-                    by: activeP?.sortKey ?? .name,
-                    ascending: activeP?.sortAscending ?? true,
+                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
                 self.state.updatePane(id: pid) { $0.entries = sorted }
@@ -3442,8 +3442,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                     let sorted = FileService.sortEntries(
                         hits,
-                        by: activeP?.sortKey ?? .name,
-                        ascending: activeP?.sortAscending ?? true,
+                        by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                        ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
                     )
                     self.state.updatePane(id: pid) { $0.entries = sorted }
@@ -4386,8 +4386,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
                     results,
-                    by: activeP?.sortKey ?? .name,
-                    ascending: activeP?.sortAscending ?? true,
+                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
                     folderPlacement: self.state.settings.folderPlacement
                 )
                 self.state.updatePane(id: pid) { p in
@@ -6966,8 +6966,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     let pane = self.state.activeTab?.panes.first(where: { $0.id == paneID })
                     let sorted = FileService.sortEntries(
                         items,
-                        by: pane?.sortKey ?? .name,
-                        ascending: pane?.sortAscending ?? true,
+                        by: pane?.sortKey ?? self.state.settings.defaultSortKey,
+                        ascending: pane?.sortAscending ?? self.state.settings.defaultSortAscending,
                         folderPlacement: self.state.settings.folderPlacement
                     )
                     self.state.updatePane(id: paneID) { p in

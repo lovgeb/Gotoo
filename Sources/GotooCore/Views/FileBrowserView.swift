@@ -320,10 +320,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         quickFilterCount.stringValue = q.isEmpty ? "\(unfilteredEntries.count) 项" : "\(displayed.count)/\(unfilteredEntries.count)"
 
-        let sortKey = lastPane?.sortKey ?? .name
-        let asc = lastPane?.sortAscending ?? true
-        let groupBy = lastPane?.groupBy ?? .none
-        let placement = AppState.shared.settings.folderPlacement
+        let settings = AppState.shared.settings
+        let sortKey = lastPane?.sortKey ?? settings.defaultSortKey
+        let asc = lastPane?.sortAscending ?? settings.defaultSortAscending
+        let groupBy = lastPane?.groupBy ?? settings.defaultGroupBy
+        let placement = settings.folderPlacement
 
         switch currentMode {
         case .list:
