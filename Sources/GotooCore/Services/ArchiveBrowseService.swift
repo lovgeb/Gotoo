@@ -826,8 +826,8 @@ public enum ArchiveBrowseService {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        let outBox = ArchiveLockedDataBox()
-        let errBox = ArchiveLockedDataBox()
+        let outBox = LockedDataBuffer()
+        let errBox = LockedDataBuffer()
         let outHandle = outPipe.fileHandleForReading
         let errHandle = errPipe.fileHandleForReading
         let drainGroup = DispatchGroup()
@@ -929,28 +929,5 @@ private final class ArchiveLockedProcessBox: @unchecked Sendable {
         if let current, current.isRunning {
             current.terminate()
         }
-    }
-}
-
-private final class ArchiveLockedDataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    private var finished = false
-
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
-    }
-
-    func finishOnce() -> Bool {
-        lock.withLock {
-            if finished { return false }
-            finished = true
-            return true
-        }
-    }
-
-    func snapshot() -> Data {
-        lock.withLock { data }
     }
 }

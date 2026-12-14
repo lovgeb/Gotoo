@@ -2002,7 +2002,7 @@ public enum FileService {
 
         let errPipe = Pipe()
         process.standardError = errPipe
-        let errBox = LockedDataBox()
+        let errBox = LockedDataBuffer()
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
@@ -2070,7 +2070,7 @@ public enum FileService {
 
         let errPipe = Pipe()
         process.standardError = errPipe
-        let errBox = LockedDataBox()
+        let errBox = LockedDataBuffer()
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
@@ -2524,18 +2524,6 @@ private final class GlobRegexCache: @unchecked Sendable {
             }
         }
         return compiled
-    }
-}
-
-private final class LockedDataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
-    }
-    func snapshot() -> Data {
-        lock.withLock { data }
     }
 }
 

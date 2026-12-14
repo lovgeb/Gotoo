@@ -636,8 +636,8 @@ public enum NetworkService {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        let outBox = LockedStreamBuffer()
-        let errBox = LockedStreamBuffer()
+        let outBox = LockedDataBuffer()
+        let errBox = LockedDataBuffer()
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
@@ -1208,18 +1208,6 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
                 preserveOriginalAuthorizationOnSameOrigin: true
             )
         )
-    }
-}
-
-private final class LockedStreamBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
-    }
-    func snapshot() -> Data {
-        lock.withLock { data }
     }
 }
 
