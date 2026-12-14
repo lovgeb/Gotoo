@@ -1169,20 +1169,11 @@ public enum NetworkService {
     }
 }
 
-internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    private let host: String
-    private let allowInsecureTLS: Bool
+internal struct WebDAVSessionPolicy: Sendable {
+    let host: String
+    let allowInsecureTLS: Bool
 
-    init(host: String, allowInsecureTLS: Bool) {
-        self.host = host
-        self.allowInsecureTLS = allowInsecureTLS
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
+    func handleAuthenticationChallenge(_ challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
            allowInsecureTLS,
            challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
@@ -1193,21 +1184,24 @@ internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSes
         completionHandler(.performDefaultHandling, nil)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(
-            HTTPRedirectPolicy.sanitizedRedirectRequest(
-                originalRequest: task.originalRequest,
-                responseURL: response.url,
-                newRequest: request,
-                preserveOriginalAuthorizationOnSameOrigin: true
-            )
-        )
+    func handleRedirect(task: URLSessionTask, response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(HTTPRedirectPolicy.sanitizedRedirectRequest(originalRequest: task.originalRequest, responseURL: response.url, newRequest: request, preserveOriginalAuthorizationOnSameOrigin: true))
+    }
+}
+
+internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let policy: WebDAVSessionPolicy
+
+    init(host: String, allowInsecureTLS: Bool) {
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        policy.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
     }
 }
 
@@ -1337,8 +1331,7 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
 
 internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL?
-    private let host: String
-    private let allowInsecureTLS: Bool
+    private let policy: WebDAVSessionPolicy
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
@@ -1351,41 +1344,16 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     ) {
         self.destinationURL = destinationURL
-        self.host = host
-        self.allowInsecureTLS = allowInsecureTLS
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
         self.onProgress = onProgress
     }
 
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           allowInsecureTLS,
-           challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
-           let trust = challenge.protectionSpace.serverTrust {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-            return
-        }
-        completionHandler(.performDefaultHandling, nil)
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(
-            HTTPRedirectPolicy.sanitizedRedirectRequest(
-                originalRequest: task.originalRequest,
-                responseURL: response.url,
-                newRequest: request,
-                preserveOriginalAuthorizationOnSameOrigin: true
-            )
-        )
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        policy.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
     }
 
     func wait() -> OpResult {
@@ -1398,56 +1366,26 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
         semaphore.signal()
     }
 
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let ratio = totalBytesExpectedToWrite > 0 ? min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) : 0
-        onProgress?(ratio, totalBytesWritten, max(0, totalBytesExpectedToWrite))
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesWritten, expectedBytes: totalBytesExpectedToWrite, to: onProgress)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            finish(.failure(FileOpError(message: "下载失败：HTTP \(http.statusCode)")))
-            return
-        }
         guard let dest = destinationURL else {
-            finish(.success(()))
+            finish(TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(()))
             return
         }
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: dest.path) {
-                _ = try fm.replaceItemAt(dest, withItemAt: location, backupItemName: nil, options: [])
-            } else {
-                try fm.moveItem(at: location, to: dest)
-            }
-            let sourceURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url ?? downloadTask.originalRequest?.url
-            if case .failure(let quarantineError) = FileQuarantine.apply(to: dest, sourceURL: sourceURL) {
-                finish(.failure(quarantineError))
-                return
-            }
-            let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
+        switch TransferDelegateHelpers.finalizeDownload(from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest, originalRequest: downloadTask.originalRequest) {
+        case .success(let size):
             onProgress?(1.0, size, size)
             finish(.success(()))
-        } catch {
-            finish(.failure(FileOpError(message: error.localizedDescription)))
+        case .failure(let err):
+            finish(.failure(err))
         }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        let ratio = totalBytesExpectedToSend > 0 ? min(0.99, Double(totalBytesSent) / Double(totalBytesExpectedToSend)) : 0
-        onProgress?(ratio, totalBytesSent, max(0, totalBytesExpectedToSend))
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: onProgress)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

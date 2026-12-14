@@ -626,16 +626,72 @@ private final class LockedTaskBox: @unchecked Sendable {
     }
 }
 
-public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    private let destinationURL: URL
+internal final class CloudTransferGuard<Value>: @unchecked Sendable {
     private let allowedRedirectHosts: Set<String>
     private let allowedRedirectDomainSuffixes: [String]
     private let allowLoopbackForTesting: Bool
-    private let onProgress: @Sendable (Double, Int64, Int64) -> Void
-    private let completion: @Sendable (OpResult) -> Void
+    private let suppressHTTP308: Bool
+    private let completion: @Sendable (Result<Value, FileOpError>) -> Void
     private let lock = NSLock()
     private var hasCompleted = false
     private var redirectRejectionError: FileOpError?
+
+    init(allowedRedirectHosts: Set<String>, allowedRedirectDomainSuffixes: [String], allowLoopbackForTesting: Bool, suppressHTTP308: Bool = false, completion: @escaping @Sendable (Result<Value, FileOpError>) -> Void) {
+        self.allowedRedirectHosts = allowedRedirectHosts
+        self.allowedRedirectDomainSuffixes = allowedRedirectDomainSuffixes
+        self.allowLoopbackForTesting = allowLoopbackForTesting
+        self.suppressHTTP308 = suppressHTTP308
+        self.completion = completion
+    }
+
+    var currentRedirectRejectionError: FileOpError? { lock.withLock { redirectRejectionError } }
+
+    func finish(_ result: Result<Value, FileOpError>) {
+        let shouldInvoke: Bool = lock.withLock {
+            if hasCompleted { return false }
+            hasCompleted = true
+            return true
+        }
+        if shouldInvoke { completion(result) }
+    }
+
+    func handleRedirect(task: URLSessionTask, response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        // Google Drive Resumable Upload 分块上传返回 308 Resume Incomplete，禁止 URLSession 自动跟随重定向。
+        if suppressHTTP308, response.statusCode == 308 {
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
+        switch CloudURLValidator.validateRedirect(
+            from: sourceURL,
+            responseURL: response.url,
+            to: request,
+            allowedHosts: allowedRedirectHosts,
+            allowedDomainSuffixes: allowedRedirectDomainSuffixes,
+            allowLoopbackForTesting: allowLoopbackForTesting
+        ) {
+        case .success(let sanitized):
+            completionHandler(sanitized)
+        case .failure(let err):
+            lock.withLock { redirectRejectionError = err }
+            task.cancel()
+            completionHandler(nil)
+        }
+    }
+
+    func mappedCompletionError(_ error: Error?) -> FileOpError? {
+        if let redirectErr = currentRedirectRejectionError { return redirectErr }
+        guard let error else { return nil }
+        return (error as NSError).code == NSURLErrorCancelled
+            ? FileOpError(message: "任务已取消")
+            : FileOpError(message: error.localizedDescription)
+    }
+}
+
+public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let destinationURL: URL
+    private let onProgress: @Sendable (Double, Int64, Int64) -> Void
+    private let guardState: CloudTransferGuard<Void>
 
     public init(
         destinationURL: URL,
@@ -646,129 +702,42 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
         completion: @escaping @Sendable (OpResult) -> Void
     ) {
         self.destinationURL = destinationURL
-        self.allowedRedirectHosts = allowedRedirectHosts
-        self.allowedRedirectDomainSuffixes = allowedRedirectDomainSuffixes
-        self.allowLoopbackForTesting = allowLoopbackForTesting
         self.onProgress = onProgress
-        self.completion = completion
+        self.guardState = CloudTransferGuard(allowedRedirectHosts: allowedRedirectHosts, allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes, allowLoopbackForTesting: allowLoopbackForTesting, completion: completion)
     }
 
-    private func finish(_ result: OpResult) {
-        let shouldInvoke: Bool = lock.withLock {
-            if hasCompleted { return false }
-            hasCompleted = true
-            return true
-        }
-        guard shouldInvoke else { return }
-        completion(result)
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guardState.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
     }
 
-    public func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
-        switch CloudURLValidator.validateRedirect(
-            from: sourceURL,
-            responseURL: response.url,
-            to: request,
-            allowedHosts: allowedRedirectHosts,
-            allowedDomainSuffixes: allowedRedirectDomainSuffixes,
-            allowLoopbackForTesting: allowLoopbackForTesting
-        ) {
-        case .success(let sanitized):
-            completionHandler(sanitized)
-        case .failure(let err):
-            lock.withLock {
-                redirectRejectionError = err
-            }
-            task.cancel()
-            completionHandler(nil)
-        }
-    }
-
-    public func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let ratio = totalBytesExpectedToWrite > 0
-            ? min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
-            : 0
-        onProgress(ratio, totalBytesWritten, max(0, totalBytesExpectedToWrite))
+    public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesWritten, expectedBytes: totalBytesExpectedToWrite, to: onProgress)
     }
 
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let redirectErr = lock.withLock({ redirectRejectionError }) {
-            finish(.failure(redirectErr))
+        if let redirectErr = guardState.currentRedirectRejectionError {
+            guardState.finish(.failure(redirectErr))
             return
         }
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let errSnippet = (try? Data(contentsOf: location)).flatMap { data -> String? in
-                let trimmed = String(data: data.prefix(512), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                return (trimmed?.isEmpty == false) ? trimmed : nil
-            }
-            if let errSnippet {
-                finish(.failure(FileOpError(message: "下载失败：HTTP \(http.statusCode) · \(errSnippet)")))
-            } else {
-                finish(.failure(FileOpError(message: "下载失败：HTTP \(http.statusCode)")))
-            }
-            return
-        }
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: destinationURL.path) {
-                _ = try fm.replaceItemAt(destinationURL, withItemAt: location, backupItemName: nil, options: [])
-            } else {
-                try fm.moveItem(at: location, to: destinationURL)
-            }
-            let sourceURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url ?? downloadTask.originalRequest?.url
-            if case .failure(let quarantineError) = FileQuarantine.apply(to: destinationURL, sourceURL: sourceURL) {
-                finish(.failure(quarantineError))
-                return
-            }
-            let finalSize = (try? fm.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
+        switch TransferDelegateHelpers.finalizeDownload(from: location, to: destinationURL, response: downloadTask.response, currentRequest: downloadTask.currentRequest, originalRequest: downloadTask.originalRequest, includeErrorBodySnippet: true) {
+        case .success(let finalSize):
             onProgress(1.0, finalSize, finalSize)
-            finish(.success(()))
-        } catch {
-            finish(.failure(FileOpError(message: error.localizedDescription)))
+            guardState.finish(.success(()))
+        case .failure(let err):
+            guardState.finish(.failure(err))
         }
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let redirectErr = lock.withLock({ redirectRejectionError }) {
-            finish(.failure(redirectErr))
-            return
-        }
-        guard let error else {
-            finish(.success(()))
-            return
-        }
-        let nsError = error as NSError
-        if nsError.code == NSURLErrorCancelled {
-            finish(.failure(FileOpError(message: "任务已取消")))
-        } else {
-            finish(.failure(FileOpError(message: error.localizedDescription)))
-        }
+        guardState.finish(guardState.mappedCompletionError(error).map(OpResult.failure) ?? .success(()))
     }
 }
 
 public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    private let allowedRedirectHosts: Set<String>
-    private let allowedRedirectDomainSuffixes: [String]
-    private let allowLoopbackForTesting: Bool
     private let onProgress: @Sendable (Double, Int64, Int64) -> Void
-    private let completion: @Sendable (Result<(Data, HTTPURLResponse), FileOpError>) -> Void
-    private let lock = NSLock()
+    private let guardState: CloudTransferGuard<(Data, HTTPURLResponse)>
+    private let dataLock = NSLock()
     private var accumulatedData = Data()
-    private var hasCompleted = false
-    private var redirectRejectionError: FileOpError?
 
     public init(
         allowedRedirectHosts: Set<String> = [],
@@ -777,94 +746,32 @@ public final class CloudUploadTransferDelegate: NSObject, URLSessionDataDelegate
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         completion: @escaping @Sendable (Result<(Data, HTTPURLResponse), FileOpError>) -> Void
     ) {
-        self.allowedRedirectHosts = allowedRedirectHosts
-        self.allowedRedirectDomainSuffixes = allowedRedirectDomainSuffixes
-        self.allowLoopbackForTesting = allowLoopbackForTesting
         self.onProgress = onProgress
-        self.completion = completion
+        self.guardState = CloudTransferGuard(allowedRedirectHosts: allowedRedirectHosts, allowedRedirectDomainSuffixes: allowedRedirectDomainSuffixes, allowLoopbackForTesting: allowLoopbackForTesting, suppressHTTP308: true, completion: completion)
     }
 
-    private func finish(_ result: Result<(Data, HTTPURLResponse), FileOpError>) {
-        let shouldInvoke: Bool = lock.withLock {
-            if hasCompleted { return false }
-            hasCompleted = true
-            return true
-        }
-        guard shouldInvoke else { return }
-        completion(result)
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guardState.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
     }
 
-    public func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        // Google Drive Resumable Upload 分块上传返回 308 Resume Incomplete，禁止 URLSession 自动跟随重定向。
-        if response.statusCode == 308 {
-            completionHandler(nil)
-            return
-        }
-        let sourceURL = task.originalRequest?.url ?? task.currentRequest?.url ?? response.url
-        switch CloudURLValidator.validateRedirect(
-            from: sourceURL,
-            responseURL: response.url,
-            to: request,
-            allowedHosts: allowedRedirectHosts,
-            allowedDomainSuffixes: allowedRedirectDomainSuffixes,
-            allowLoopbackForTesting: allowLoopbackForTesting
-        ) {
-        case .success(let sanitized):
-            completionHandler(sanitized)
-        case .failure(let err):
-            lock.withLock {
-                redirectRejectionError = err
-            }
-            task.cancel()
-            completionHandler(nil)
-        }
-    }
-
-    public func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        let ratio = totalBytesExpectedToSend > 0
-            ? min(0.99, Double(totalBytesSent) / Double(totalBytesExpectedToSend))
-            : 0
-        onProgress(ratio, totalBytesSent, max(0, totalBytesExpectedToSend))
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: onProgress)
     }
 
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.withLock {
-            accumulatedData.append(data)
-        }
+        dataLock.withLock { accumulatedData.append(data) }
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let redirectErr = lock.withLock({ redirectRejectionError }) {
-            finish(.failure(redirectErr))
-            return
-        }
-        if let error {
-            let nsError = error as NSError
-            if nsError.code == NSURLErrorCancelled {
-                finish(.failure(FileOpError(message: "任务已取消")))
-            } else {
-                finish(.failure(FileOpError(message: error.localizedDescription)))
-            }
+        if let err = guardState.mappedCompletionError(error) {
+            guardState.finish(.failure(err))
             return
         }
         guard let http = task.response as? HTTPURLResponse else {
-            finish(.failure(FileOpError(message: "无效的 HTTP 上传响应")))
+            guardState.finish(.failure(FileOpError(message: "无效的 HTTP 上传响应")))
             return
         }
-        let body = lock.withLock { accumulatedData }
-        finish(.success((body, http)))
+        guardState.finish(.success((dataLock.withLock { accumulatedData }, http)))
     }
 }
 
