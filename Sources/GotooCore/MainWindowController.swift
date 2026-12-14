@@ -256,10 +256,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         mainSplitView.onCollapsedLeadingEdgeDoubleClick = { [weak self] in
             self?.expandSidebarToOptimalWidth(animated: true)
         }
+        mainSplitView.onProgrammaticDividerDidChange = { [weak self] _ in
+            guard let self else { return }
+            self.handleProgrammaticSplitResize(self.mainSplitView)
+        }
 
         contentSplitView.isVertical = true
         contentSplitView.dividerStyle = .thin
         contentSplitView.delegate = self
+        contentSplitView.onProgrammaticDividerDidChange = { [weak self] _ in
+            guard let self else { return }
+            self.handleProgrammaticSplitResize(self.contentSplitView)
+        }
 
         workspaceGrid.frame = workspaceContainer.bounds
         workspaceGrid.autoresizingMask = [.width, .height]
@@ -736,6 +744,35 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        scheduleSplitSettingsPersistence(for: resizedSplit)
+    }
+
+    private func handleProgrammaticSplitResize(_ splitView: GotooCanvasSplitView) {
+        if splitView === mainSplitView {
+            let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
+            let effectiveVisible = !isCollapsed
+            if effectiveVisible != sidebarVisible {
+                sidebarVisible = effectiveVisible
+                toolbarView.setSidebarVisible(sidebarVisible)
+                syncWorkspace()
+                window?.invalidateCursorRects(for: mainSplitView)
+            }
+            if sidebarVisible && !sidebarView.isHidden && sidebarView.bounds.width > 0 {
+                let shouldBeCompactRail = sidebarView.bounds.width < DesignTokens.sidebarCompactRailSwitchThreshold
+                sidebarView.setCompactRail(shouldBeCompactRail)
+            }
+            layoutWorkspaceSwitcher()
+            toolbarView.setTrafficLightsLeadingInset(effectiveToolbarLeadingInset)
+            layoutRightColumn()
+            syncSidebarZoomButton()
+        }
+        if splitView === mainSplitView || splitView === contentSplitView {
+            syncBarColumnSplitMetrics()
+        }
+        scheduleSplitSettingsPersistence(for: splitView)
+    }
+
+    private func scheduleSplitSettingsPersistence(for resizedSplit: NSSplitView?) {
         let newShowSidebar: Bool? = (!isApplyingResponsiveLayout && !isApplyingWorkspaceLayout && resizedSplit === mainSplitView && sidebarVisible != state.settings.showSidebar)
             ? sidebarVisible : nil
         let newSidebarW: Double? = (sidebarVisible && !isCompactWindowMode && !sidebarView.isCompactRail && sidebarView.bounds.width >= DesignTokens.sidebarMinWidth)

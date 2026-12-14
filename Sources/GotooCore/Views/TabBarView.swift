@@ -22,6 +22,10 @@ public final class TabBarView: NSView {
         case newTab
     }
 
+    private enum TabReorderAction {
+        case move(from: Int, to: Int)
+    }
+
     private var tabs: [WindowTab] = []
     private var activeID: UUID?
     private var tabRects: [(id: UUID, rect: NSRect)] = []
@@ -31,7 +35,24 @@ public final class TabBarView: NSView {
     private var dragStartIndex: Int?
     private var dropTargetTabID: UUID?
     public private(set) var focusedActionTarget: KeyboardFocusTarget?
+    private let activeTabReorderBtn = IconToolButton(symbol: "ellipsis", tooltip: "调整当前标签页顺序")
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public var activeTabReorderButtonForTesting: IconToolButton { activeTabReorderBtn }
+
+    public static func allowedMoveRange(forIndex index: Int, in tabs: [WindowTab]) -> ClosedRange<Int>? {
+        guard tabs.indices.contains(index) else { return nil }
+        let pinned = tabs[index].isPinned
+        var lower = index
+        while lower > 0 && tabs[lower - 1].isPinned == pinned {
+            lower -= 1
+        }
+        var upper = index
+        while upper + 1 < tabs.count && tabs[upper + 1].isPinned == pinned {
+            upper += 1
+        }
+        return lower...upper
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -44,6 +65,16 @@ public final class TabBarView: NSView {
         wantsLayer = true
         clipsToBounds = true
         registerForDraggedTypes([.fileURL])
+
+        activeTabReorderBtn.symbolPointSize = 10
+        activeTabReorderBtn.cornerRadius = 4
+        activeTabReorderBtn.acceptsKeyboardFocus = true
+        activeTabReorderBtn.setAccessibilityLabel("调整当前标签页顺序")
+        activeTabReorderBtn.isHidden = true
+        activeTabReorderBtn.onClick = { [weak self] in
+            self?.presentActiveTabReorderMenu()
+        }
+        addSubview(activeTabReorderBtn)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -81,6 +112,35 @@ public final class TabBarView: NSView {
             x += w + 4
         }
         plusRect = NSRect(x: min(trackRight - 25, x + 2), y: (bounds.height - 20) / 2, width: 20, height: 20)
+        layoutActiveTabReorderButton()
+    }
+
+    private func layoutActiveTabReorderButton() {
+        guard tabs.count > 1,
+              let activeID,
+              let activeIndex = tabs.firstIndex(where: { $0.id == activeID }),
+              let item = tabRects[safe: activeIndex],
+              let tab = tabs[safe: activeIndex],
+              item.rect.width >= 68 else {
+            if !activeTabReorderBtn.isHidden {
+                activeTabReorderBtn.isHidden = true
+            }
+            if activeTabReorderBtn.frame != .zero {
+                activeTabReorderBtn.frame = .zero
+            }
+            return
+        }
+        let showClose = !tab.isPinned && tabs.count > 1
+        let btnSize: CGFloat = 16
+        let btnX = showClose ? (item.rect.maxX - 38) : (item.rect.maxX - 20)
+        let btnY = round(item.rect.midY - btnSize / 2)
+        let targetFrame = NSRect(x: btnX, y: btnY, width: btnSize, height: btnSize)
+        if activeTabReorderBtn.frame != targetFrame {
+            activeTabReorderBtn.frame = targetFrame
+        }
+        if activeTabReorderBtn.isHidden {
+            activeTabReorderBtn.isHidden = false
+        }
     }
 
     public override func updateTrackingAreas() {
@@ -317,7 +377,11 @@ public final class TabBarView: NSView {
             }
 
             let showClose = (isActive || isHovered) && !tab.isPinned && tabs.count > 1
-            let textEndX = showClose ? (rect.maxX - 22) : (rect.maxX - 8)
+            let showInlineReorder = isActive && !activeTabReorderBtn.isHidden
+            let trailingReserve: CGFloat = showClose
+                ? (showInlineReorder ? 40 : 22)
+                : (showInlineReorder ? 22 : 8)
+            let textEndX = rect.maxX - trailingReserve
             let typeScale = DesignTokens.typography(for: typographyTier)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: isActive ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont,
@@ -512,11 +576,16 @@ public final class TabBarView: NSView {
         }
 
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.addItem(makeItem("新建标签页", #selector(actNewTab), targetID: nil, actionID: .newTab))
         if let tab = targetTab {
             menu.addItem(.separator())
             menu.addItem(makeItem("复制标签页", #selector(actDuplicate(_:)), targetID: tab.id))
             menu.addItem(makeItem(tab.isPinned ? "取消固定标签页" : "固定标签页", #selector(actPin(_:)), targetID: tab.id))
+            if let tabIndex = tabs.firstIndex(where: { $0.id == tab.id }) {
+                menu.addItem(.separator())
+                addReorderMenuItems(to: menu, forTabAt: tabIndex)
+            }
             menu.addItem(.separator())
             menu.addItem(makeItem("关闭标签页", #selector(actClose(_:)), targetID: tab.id, actionID: .closeTab))
             menu.addItem(makeItem("关闭其他标签页", #selector(actCloseOthers(_:)), targetID: tab.id))
@@ -548,6 +617,68 @@ public final class TabBarView: NSView {
             item.applyShortcut(actionID)
         }
         return item
+    }
+
+    public func reorderMenu(forTabAt index: Int) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        addReorderMenuItems(to: menu, forTabAt: index)
+        return menu
+    }
+
+    private func addReorderMenuItems(to menu: NSMenu, forTabAt index: Int) {
+        let range = Self.allowedMoveRange(forIndex: index, in: tabs) ?? index...index
+        let canMoveLeft = index > range.lowerBound
+        let canMoveRight = index < range.upperBound
+
+        menu.addItem(makeReorderItem(
+            "向左移动标签页",
+            from: index,
+            to: max(range.lowerBound, index - 1),
+            enabled: canMoveLeft
+        ))
+        menu.addItem(makeReorderItem(
+            "向右移动标签页",
+            from: index,
+            to: min(range.upperBound, index + 1),
+            enabled: canMoveRight
+        ))
+        menu.addItem(makeReorderItem(
+            "移至最前",
+            from: index,
+            to: range.lowerBound,
+            enabled: canMoveLeft
+        ))
+        menu.addItem(makeReorderItem(
+            "移至最后",
+            from: index,
+            to: range.upperBound,
+            enabled: canMoveRight
+        ))
+    }
+
+    private func makeReorderItem(_ title: String, from: Int, to: Int, enabled: Bool) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(actMoveTab(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = TabReorderAction.move(from: from, to: to)
+        item.isEnabled = enabled
+        item.toolTip = title
+        return item
+    }
+
+    private func presentActiveTabReorderMenu() {
+        guard let activeID,
+              let index = tabs.firstIndex(where: { $0.id == activeID }) else { return }
+        let menu = reorderMenu(forTabAt: index)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: activeTabReorderBtn.bounds.height + 2), in: activeTabReorderBtn)
+    }
+
+    @objc private func actMoveTab(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? TabReorderAction else { return }
+        switch action {
+        case .move(let from, let to):
+            onMoveTab?(from, to)
+        }
     }
 
     @objc private func actNewTab() { onNewTab?() }

@@ -2666,8 +2666,14 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     }
 }
 
-/// Gotoo 透明画布间隙分割视图：提供顺滑可拖拽分栏热区而不绘制生硬分隔黑线。
+/// Gotoo 透明画布间隙分割视图：提供顺滑可拖拽分栏热区、单指点击分栏菜单与步进/比例调节而不绘制生硬分隔黑线。
 public final class GotooCanvasSplitView: NSSplitView {
+    private enum DividerMenuAction {
+        case step(dividerIndex: Int, delta: CGFloat)
+        case ratio(dividerIndex: Int, ratio: CGFloat)
+        case equalize
+    }
+
     private let customThickness: CGFloat
 
     /// 当首栏（如左侧边栏）被折叠/隐藏时，用于提供左边缘拉出拖拽热区的区域计算回调（坐标在当前 splitView 坐标系中）。
@@ -2678,20 +2684,375 @@ public final class GotooCanvasSplitView: NSSplitView {
     public var onInteractiveDragDidEnd: ((Int) -> Void)?
     /// 在折叠状态下的左边缘热区双击时的回调。
     public var onCollapsedLeadingEdgeDoubleClick: (() -> Void)?
+    /// 通过单点控制方法（步进、预设比例、均分）调整分栏位置后的回调。
+    public var onProgrammaticDividerDidChange: ((Int) -> Void)?
+    /// 单步调节的增量（默认 40pt）。
+    public var stepIncrement: CGFloat = 40
+    /// 是否在可见分栏线上显示悬停/聚焦单点操作手柄按钮。
+    public var showsDividerActionHandle: Bool = true {
+        didSet {
+            if showsDividerActionHandle != oldValue {
+                syncDividerHandles()
+            }
+        }
+    }
+
+    private var dividerHandleButtons: [IconToolButton] = []
+    private var hoveredDividerIndex: Int?
+    private var focusedDividerIndex: Int?
+    private var dividerTrackingAreas: [NSTrackingArea] = []
+
+    public var dividerHandleButtonsForTesting: [IconToolButton] { dividerHandleButtons }
 
     public init(frame frameRect: NSRect = .zero, dividerThickness: CGFloat = DesignTokens.paneGutter) {
         self.customThickness = dividerThickness
         super.init(frame: frameRect)
+        arrangesAllSubviews = false
     }
 
     required init?(coder: NSCoder) {
         self.customThickness = DesignTokens.paneGutter
         super.init(coder: coder)
+        arrangesAllSubviews = false
     }
 
     public override var dividerThickness: CGFloat { customThickness }
     public override var dividerColor: NSColor { .clear }
     public override func drawDivider(in rect: NSRect) {}
+
+    public override func addArrangedSubview(_ view: NSView) {
+        super.addArrangedSubview(view)
+        syncDividerHandles()
+    }
+
+    public override func removeArrangedSubview(_ view: NSView) {
+        super.removeArrangedSubview(view)
+        syncDividerHandles()
+    }
+
+    public override func layout() {
+        super.layout()
+        layoutDividerHandles()
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in dividerTrackingAreas {
+            removeTrackingArea(area)
+        }
+        dividerTrackingAreas.removeAll()
+
+        guard showsDividerActionHandle, arrangedSubviews.count >= 2 else { return }
+        for idx in 0..<(arrangedSubviews.count - 1) {
+            let hitBand = dividerHitBandRect(at: idx)
+            guard hitBand.width > 0 && hitBand.height > 0 else { continue }
+            let area = NSTrackingArea(
+                rect: hitBand,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: ["dividerIndex": idx]
+            )
+            addTrackingArea(area)
+            dividerTrackingAreas.append(area)
+        }
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        if let idx = event.trackingArea?.userInfo?["dividerIndex"] as? Int {
+            hoveredDividerIndex = idx
+            updateDividerHandleAppearance()
+            return
+        }
+        super.mouseEntered(with: event)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if let idx = event.trackingArea?.userInfo?["dividerIndex"] as? Int, hoveredDividerIndex == idx {
+            hoveredDividerIndex = nil
+            updateDividerHandleAppearance()
+            return
+        }
+        super.mouseExited(with: event)
+    }
+
+    private func syncDividerHandles() {
+        let needed = showsDividerActionHandle ? max(0, arrangedSubviews.count - 1) : 0
+        while dividerHandleButtons.count > needed {
+            dividerHandleButtons.removeLast().removeFromSuperview()
+        }
+        while dividerHandleButtons.count < needed {
+            let idx = dividerHandleButtons.count
+            let btn = IconToolButton(
+                symbol: "ellipsis",
+                tooltip: isVertical ? "调整左右分栏宽度" : "调整上下分栏高度"
+            )
+            btn.symbolPointSize = 10
+            btn.cornerRadius = 6
+            btn.acceptsKeyboardFocus = true
+            btn.setAccessibilityLabel(isVertical ? "调整左右分栏宽度" : "调整上下分栏高度")
+            btn.onClick = { [weak self, weak btn] in
+                guard let self, let btn else { return }
+                self.presentDividerActionMenu(forDividerAt: idx, anchorView: btn)
+            }
+            btn.onHoverChanged = { [weak self] hovering in
+                guard let self else { return }
+                if hovering {
+                    self.hoveredDividerIndex = idx
+                } else if self.hoveredDividerIndex == idx {
+                    self.hoveredDividerIndex = nil
+                }
+                self.updateDividerHandleAppearance()
+            }
+            btn.onFocusChanged = { [weak self] focused in
+                guard let self else { return }
+                if focused {
+                    self.focusedDividerIndex = idx
+                } else if self.focusedDividerIndex == idx {
+                    self.focusedDividerIndex = nil
+                }
+                self.updateDividerHandleAppearance()
+            }
+            addSubview(btn)
+            dividerHandleButtons.append(btn)
+        }
+        layoutDividerHandles()
+        updateTrackingAreas()
+    }
+
+    private func layoutDividerHandles() {
+        guard !dividerHandleButtons.isEmpty else { return }
+        for (idx, btn) in dividerHandleButtons.enumerated() {
+            let frame = dividerHandleFrame(at: idx)
+            let visible = showsDividerActionHandle && frame.width > 0 && frame.height > 0
+            btn.isHidden = !visible
+            if visible {
+                btn.frame = frame
+                let label = isVertical ? "调整左右分栏宽度" : "调整上下分栏高度"
+                btn.toolTip = label
+                btn.setAccessibilityLabel(label)
+            }
+        }
+        updateDividerHandleAppearance()
+    }
+
+    private func updateDividerHandleAppearance() {
+        for (idx, btn) in dividerHandleButtons.enumerated() {
+            let emphasized = (hoveredDividerIndex == idx) || (focusedDividerIndex == idx)
+            btn.alphaValue = emphasized ? 1.0 : 0.24
+            btn.needsDisplay = true
+        }
+    }
+
+    public func dividerRect(at dividerIndex: Int) -> NSRect {
+        guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return .zero }
+        let leading = arrangedSubviews[dividerIndex]
+        let trailing = arrangedSubviews[dividerIndex + 1]
+        guard !leading.isHidden,
+              !trailing.isHidden,
+              !isSubviewCollapsed(leading),
+              !isSubviewCollapsed(trailing),
+              bounds.width > 0,
+              bounds.height > 0 else {
+            return .zero
+        }
+        if isVertical {
+            return NSRect(x: leading.frame.maxX, y: 0, width: max(1, dividerThickness), height: bounds.height)
+        } else {
+            return NSRect(x: 0, y: leading.frame.maxY, width: bounds.width, height: max(1, dividerThickness))
+        }
+    }
+
+    private func dividerHitBandRect(at dividerIndex: Int) -> NSRect {
+        let dRect = dividerRect(at: dividerIndex)
+        guard dRect.width > 0 && dRect.height > 0 else { return .zero }
+        let minBand: CGFloat = 16
+        if isVertical {
+            let w = max(dRect.width, minBand)
+            return NSRect(x: dRect.midX - w / 2, y: 0, width: w, height: dRect.height)
+        } else {
+            let h = max(dRect.height, minBand)
+            return NSRect(x: 0, y: dRect.midY - h / 2, width: dRect.width, height: h)
+        }
+    }
+
+    public func dividerHandleFrame(at dividerIndex: Int) -> NSRect {
+        let dRect = dividerRect(at: dividerIndex)
+        guard dRect.width > 0 && dRect.height > 0 else { return .zero }
+        if isVertical {
+            let w: CGFloat = 16
+            let h: CGFloat = min(24, max(16, floor(dRect.height * 0.14)))
+            let x = min(max(0, round(dRect.midX - w / 2)), max(0, bounds.width - w))
+            let y = round(dRect.midY - h / 2)
+            return NSRect(x: x, y: y, width: w, height: h)
+        } else {
+            let w: CGFloat = min(24, max(16, floor(dRect.width * 0.14)))
+            let h: CGFloat = 16
+            let x = round(dRect.midX - w / 2)
+            let y = min(max(0, round(dRect.midY - h / 2)), max(0, bounds.height - h))
+            return NSRect(x: x, y: y, width: w, height: h)
+        }
+    }
+
+    public func dividerPosition(at dividerIndex: Int) -> CGFloat? {
+        guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return nil }
+        let leading = arrangedSubviews[dividerIndex]
+        return isVertical ? leading.frame.maxX : leading.frame.maxY
+    }
+
+    public func clampedDividerPosition(_ proposed: CGFloat, at dividerIndex: Int) -> CGFloat? {
+        guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return nil }
+        let total = isVertical ? bounds.width : bounds.height
+        guard total > 0 else { return nil }
+        let leading = arrangedSubviews[dividerIndex]
+        let trailing = arrangedSubviews[dividerIndex + 1]
+        let minBase: CGFloat = dividerIndex == 0
+            ? 0
+            : (isVertical ? leading.frame.minX : leading.frame.minY)
+        let trailingMax = isVertical ? trailing.frame.maxX : trailing.frame.maxY
+        let maxBase = trailingMax > minBase + dividerThickness
+            ? (trailingMax - dividerThickness)
+            : max(minBase, total - dividerThickness)
+        let minCoord = delegate?.splitView?(self, constrainMinCoordinate: minBase, ofSubviewAt: dividerIndex) ?? minBase
+        let maxCoord = delegate?.splitView?(self, constrainMaxCoordinate: maxBase, ofSubviewAt: dividerIndex) ?? maxBase
+        let low = min(minCoord, maxCoord)
+        let high = max(minCoord, maxCoord)
+        return min(high, max(low, proposed))
+    }
+
+    @discardableResult
+    public func stepDivider(at dividerIndex: Int = 0, delta: CGFloat) -> CGFloat? {
+        guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return nil }
+        let leading = arrangedSubviews[dividerIndex]
+        let minBase: CGFloat = dividerIndex == 0
+            ? 0
+            : (isVertical ? leading.frame.minX : leading.frame.minY)
+        let current: CGFloat
+        if leading.isHidden || isSubviewCollapsed(leading) {
+            current = minBase
+        } else {
+            current = isVertical ? leading.frame.maxX : leading.frame.maxY
+        }
+        guard let clamped = clampedDividerPosition(current + delta, at: dividerIndex) else { return nil }
+        if (leading.isHidden || isSubviewCollapsed(leading)) && clamped > minBase {
+            leading.isHidden = false
+        }
+        setPosition(clamped, ofDividerAt: dividerIndex)
+        layoutSubtreeIfNeeded()
+        layoutDividerHandles()
+        onProgrammaticDividerDidChange?(dividerIndex)
+        return clamped
+    }
+
+    @discardableResult
+    public func setDividerRatio(_ ratio: CGFloat, at dividerIndex: Int = 0) -> CGFloat? {
+        guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return nil }
+        let total = isVertical ? bounds.width : bounds.height
+        guard total > 0 else { return nil }
+        let clampedRatio = min(1.0, max(0.0, ratio))
+        let leading = arrangedSubviews[dividerIndex]
+        let trailing = arrangedSubviews[dividerIndex + 1]
+        let minBase: CGFloat = dividerIndex == 0
+            ? 0
+            : (isVertical ? leading.frame.minX : leading.frame.minY)
+        let trailingMax = isVertical ? trailing.frame.maxX : trailing.frame.maxY
+        let maxBase = trailingMax > minBase + dividerThickness
+            ? (trailingMax - dividerThickness)
+            : max(minBase, total - dividerThickness)
+        let proposed = minBase + round((maxBase - minBase) * clampedRatio)
+        guard let clamped = clampedDividerPosition(proposed, at: dividerIndex) else { return nil }
+        if (leading.isHidden || isSubviewCollapsed(leading)) && clamped > minBase {
+            leading.isHidden = false
+        }
+        setPosition(clamped, ofDividerAt: dividerIndex)
+        layoutSubtreeIfNeeded()
+        layoutDividerHandles()
+        onProgrammaticDividerDidChange?(dividerIndex)
+        return clamped
+    }
+
+    public func equalizeDividers() {
+        let count = arrangedSubviews.count
+        guard count >= 2 else { return }
+        let total = isVertical ? bounds.width : bounds.height
+        guard total > 0 else { return }
+        let usable = max(0, total - dividerThickness * CGFloat(count - 1))
+        let each = floor(usable / CGFloat(count))
+        for idx in 0..<(count - 1) {
+            let proposed = each * CGFloat(idx + 1) + dividerThickness * CGFloat(idx)
+            if let clamped = clampedDividerPosition(proposed, at: idx) {
+                setPosition(clamped, ofDividerAt: idx)
+            }
+        }
+        layoutSubtreeIfNeeded()
+        layoutDividerHandles()
+        for idx in 0..<(count - 1) {
+            onProgrammaticDividerDidChange?(idx)
+        }
+    }
+
+    public func dividerActionMenu(forDividerAt dividerIndex: Int) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let step = Int(stepIncrement.rounded())
+        let shrinkTitle = isVertical ? "向左收窄 (\(step)pt)" : "向上收窄 (\(step)pt)"
+        let growTitle = isVertical ? "向右加宽 (\(step)pt)" : "向下加宽 (\(step)pt)"
+
+        let shrinkItem = NSMenuItem(title: shrinkTitle, action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
+        shrinkItem.target = self
+        shrinkItem.representedObject = DividerMenuAction.step(dividerIndex: dividerIndex, delta: -stepIncrement)
+        shrinkItem.toolTip = shrinkTitle
+        menu.addItem(shrinkItem)
+
+        let growItem = NSMenuItem(title: growTitle, action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
+        growItem.target = self
+        growItem.representedObject = DividerMenuAction.step(dividerIndex: dividerIndex, delta: stepIncrement)
+        growItem.toolTip = growTitle
+        menu.addItem(growItem)
+
+        menu.addItem(.separator())
+
+        let presets: [(String, CGFloat)] = [
+            ("25% / 75%", 0.25),
+            ("33% / 67%", 1.0 / 3.0),
+            ("50% / 50%（均分）", 0.5),
+            ("67% / 33%", 2.0 / 3.0),
+            ("75% / 25%", 0.75),
+        ]
+        for (title, ratio) in presets {
+            let item = NSMenuItem(title: title, action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = DividerMenuAction.ratio(dividerIndex: dividerIndex, ratio: ratio)
+            item.toolTip = "将分栏比例设为 \(title)"
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        let eqItem = NSMenuItem(title: "重置均分", action: #selector(handleDividerMenuAction(_:)), keyEquivalent: "")
+        eqItem.target = self
+        eqItem.representedObject = DividerMenuAction.equalize
+        eqItem.toolTip = "均分当前所有分栏区域"
+        menu.addItem(eqItem)
+
+        return menu
+    }
+
+    private func presentDividerActionMenu(forDividerAt dividerIndex: Int, anchorView: NSView) {
+        let menu = dividerActionMenu(forDividerAt: dividerIndex)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchorView.bounds.height + 2), in: anchorView)
+    }
+
+    @objc private func handleDividerMenuAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? DividerMenuAction else { return }
+        switch action {
+        case .step(let dividerIndex, let delta):
+            stepDivider(at: dividerIndex, delta: delta)
+        case .ratio(let dividerIndex, let ratio):
+            setDividerRatio(ratio, at: dividerIndex)
+        case .equalize:
+            equalizeDividers()
+        }
+    }
 
     public var collapsedLeadingEdgeDragRect: NSRect {
         guard isVertical,
@@ -2715,14 +3076,29 @@ public final class GotooCanvasSplitView: NSSplitView {
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        if showsDividerActionHandle {
+            for btn in dividerHandleButtons where !btn.isHidden && btn.frame.contains(localPoint) {
+                return btn
+            }
+        }
         let rect = collapsedLeadingEdgeDragRect
         if rect.width > 0 && rect.height > 0 {
-            let localPoint = convert(point, from: superview)
             if rect.contains(localPoint) {
                 return self
             }
         }
         return super.hitTest(point)
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        for idx in 0..<max(0, arrangedSubviews.count - 1) {
+            if dividerHitBandRect(at: idx).contains(localPoint) {
+                return dividerActionMenu(forDividerAt: idx)
+            }
+        }
+        return super.menu(for: event)
     }
 
     public func applyCollapsedLeadingEdgeDrag(toX x: CGFloat) {

@@ -1436,7 +1436,9 @@ public final class IconToolButton: NSView {
     public var onClick: (() -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
     public var onHoverChanged: ((Bool) -> Void)?
+    public var onFocusChanged: ((Bool) -> Void)?
     public var suppressesHoverTooltip: Bool = false
+    public var acceptsKeyboardFocus: Bool = false
     public var tracksHoverWhenInactive: Bool = false {
         didSet {
             if tracksHoverWhenInactive != oldValue {
@@ -1448,6 +1450,12 @@ public final class IconToolButton: NSView {
         didSet { needsDisplay = true }
     }
     public var symbolPointSize: CGFloat = 13 {
+        didSet { needsDisplay = true }
+    }
+    public var title: String? = nil {
+        didSet { needsDisplay = true }
+    }
+    public var titleFont: NSFont? = nil {
         didSet { needsDisplay = true }
     }
     public var isEnabled: Bool = true {
@@ -1492,12 +1500,50 @@ public final class IconToolButton: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override var acceptsFirstResponder: Bool {
+        acceptsKeyboardFocus && isEnabled && !isHidden
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            showsKeyboardFocusRing = true
+            needsDisplay = true
+            onFocusChanged?(true)
+        }
+        return accepted
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            showsKeyboardFocusRing = false
+            needsDisplay = true
+            onFocusChanged?(false)
+        }
+        return resigned
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if isEnabled && (event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76) {
+            onClick?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func accessibilityLabel() -> String? {
+        if let explicit = super.accessibilityLabel(), !explicit.isEmpty {
+            return explicit
+        }
         if let custom = customTooltipText {
             let parsed = GotooTooltipController.parseTooltipLine(custom).label
             if !parsed.isEmpty { return parsed }
+        }
+        if let title, !title.isEmpty {
+            return title
         }
         return symbolName
     }
@@ -1624,16 +1670,41 @@ public final class IconToolButton: NSView {
             ? theme.inkTertiary
             : ((isToggledOn || isHoverMenuOpen) ? theme.accent : theme.inkPrimary)
 
-        GotooSymbolMetrics.drawCenteredSymbol(
-            symbolName,
-            pointSize: symbolPointSize,
-            weight: .medium,
-            tint: tint,
-            in: bounds,
-            accessibilityDescription: toolTip,
-            backingScale: window?.backingScaleFactor ?? 2.0,
-            isFlipped: false
-        )
+        if let title, !title.isEmpty, symbolName.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: titleFont ?? DesignTokens.fontMonoDigits(10.5),
+                .foregroundColor: tint,
+            ]
+            let nsTitle = title as NSString
+            let size = nsTitle.size(withAttributes: attrs)
+            let origin = NSPoint(
+                x: round((bounds.width - size.width) / 2),
+                y: round((bounds.height - size.height) / 2)
+            )
+            nsTitle.draw(at: origin, withAttributes: attrs)
+        } else if !symbolName.isEmpty {
+            GotooSymbolMetrics.drawCenteredSymbol(
+                symbolName,
+                pointSize: symbolPointSize,
+                weight: .medium,
+                tint: tint,
+                in: bounds,
+                accessibilityDescription: toolTip,
+                backingScale: window?.backingScaleFactor ?? 2.0,
+                isFlipped: false
+            )
+        }
+
+        if showsKeyboardFocusRing && isEnabled {
+            let ring = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1, dy: 1),
+                xRadius: max(2, cornerRadius - 0.5),
+                yRadius: max(2, cornerRadius - 0.5)
+            )
+            theme.accent.withAlphaComponent(0.85).setStroke()
+            ring.lineWidth = 1.5
+            ring.stroke()
+        }
 
         if badgeCount > 0 {
             let badgeText = "\(min(99, badgeCount))" as NSString

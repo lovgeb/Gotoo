@@ -30,6 +30,7 @@ public final class PaneView: NSView {
     public var onCopyToOtherPane: ((UUID) -> Void)?
     public var onMoveToOtherPane: ((UUID) -> Void)?
     public var onToggleMaximize: ((UUID) -> Void)?
+    public var onRequestSplitLayoutMenu: ((UUID) -> NSMenu?)?
     public var onDirectoryChangedExternally: ((UUID) -> Void)?
     public var onOrganizeFolder: ((UUID) -> Void)?
     public var onDedupeFolder: ((UUID) -> Void)?
@@ -83,6 +84,7 @@ public final class PaneView: NSView {
         header.onCopyOther = { [weak self] in guard let self else { return }; self.onCopyToOtherPane?(self.paneID) }
         header.onMoveOther = { [weak self] in guard let self else { return }; self.onMoveToOtherPane?(self.paneID) }
         header.onToggleMaximize = { [weak self] in guard let self else { return }; self.onToggleMaximize?(self.paneID) }
+        header.onRequestSplitLayoutMenu = { [weak self] in guard let self else { return nil }; return self.onRequestSplitLayoutMenu?(self.paneID) }
         header.onNavigate = { [weak self] url in guard let self else { return }; self.onNavigate?(self.paneID, url) }
         header.onActivatePane = { [weak self] in guard let self else { return }; self.onActivated?(self.paneID) }
         header.onPathEditingEnded = { [weak self] in self?.browserView.focusContentView() }
@@ -380,6 +382,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     public var onCopyOther: (() -> Void)?
     public var onMoveOther: (() -> Void)?
     public var onToggleMaximize: (() -> Void)?
+    public var onRequestSplitLayoutMenu: (() -> NSMenu?)?
     public var onNavigate: ((URL) -> Void)?
     public var onActivatePane: (() -> Void)?
     public var onPathEditingEnded: (() -> Void)?
@@ -394,6 +397,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
+    private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
     private let maxBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "最大化/还原窗格 (⇧⌘M)")
 
     private var currentURL: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -416,6 +420,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     public var pathEditorText: String { pathEditor.stringValue }
     public var shortcutHintText: String { shortcutHintLabel.stringValue }
     public var pathTextFieldForTesting: NSTextField { pathEditor }
+    public var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -428,6 +433,13 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         upBtn.onClick = { [weak self] in self?.onUp?() }
         copyOtherBtn.onClick = { [weak self] in self?.onCopyOther?() }
         moveOtherBtn.onClick = { [weak self] in self?.onMoveOther?() }
+        splitLayoutBtn.acceptsKeyboardFocus = true
+        splitLayoutBtn.symbolPointSize = 11.5
+        splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
+        splitLayoutBtn.onClick = { [weak self] in
+            guard let self, let menu = self.onRequestSplitLayoutMenu?() else { return }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: self.splitLayoutBtn.bounds.height + 2), in: self.splitLayoutBtn)
+        }
         maxBtn.onClick = { [weak self] in self?.onToggleMaximize?() }
 
         pathLabel.lineBreakMode = .byTruncatingMiddle
@@ -449,7 +461,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         syncBadge.font = DesignTokens.fontMicro(10)
         syncBadge.isHidden = true
 
-        for v: NSView in [backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, syncBadge, copyOtherBtn, moveOtherBtn, maxBtn] {
+        for v: NSView in [backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, syncBadge, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn] {
             addSubview(v)
         }
         refreshShortcutTooltips()
@@ -468,7 +480,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
     }
 
     public func applyTheme() {
-        for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, maxBtn] {
+        for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn] {
             btn.needsDisplay = true
         }
         let theme = AppState.shared.resolvedTheme
@@ -551,6 +563,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
         moveOtherBtn.isEnabled = hasSelection
+        splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
         for b in [backBtn, fwdBtn, upBtn] {
@@ -558,7 +571,7 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         }
         maxBtn.symbolName = isMaximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         let ctrlAlpha: CGFloat = isActive ? 1.0 : 0.55
-        for b in [backBtn, fwdBtn, upBtn, maxBtn] {
+        for b in [backBtn, fwdBtn, upBtn, splitLayoutBtn, maxBtn] {
             b.alphaValue = ctrlAlpha
         }
         needsLayout = true
@@ -807,6 +820,12 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
         if isMultiPane {
             rx -= 22
             maxBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
+            if !splitLayoutBtn.isHidden {
+                rx -= 22
+                splitLayoutBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
+            } else {
+                splitLayoutBtn.frame = .zero
+            }
             if isActive {
                 rx -= 24
                 moveOtherBtn.frame = NSRect(x: rx, y: btnY, width: 20, height: 20)
@@ -817,6 +836,8 @@ public final class PaneHeaderBar: NSView, NSTextFieldDelegate {
                 rx -= 30
                 syncBadge.frame = NSRect(x: rx, y: 0, width: 26, height: h)
             }
+        } else {
+            splitLayoutBtn.frame = .zero
         }
 
         let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
@@ -911,8 +932,16 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     public private(set) var paneViews: [UUID: PaneView] = [:]
     public private(set) var maximizedPaneID: UUID?
 
-    private var rootSplit: NSSplitView?
-    private var secondarySplits: [NSSplitView] = []
+    private enum GridSplitMenuAction {
+        case step(paneID: UUID, vertical: Bool, delta: CGFloat)
+        case ratio(paneID: UUID, vertical: Bool, ratio: CGFloat)
+        case balanceAll
+    }
+
+    private var rootSplit: GotooCanvasSplitView?
+    private var secondarySplits: [GotooCanvasSplitView] = []
+    internal var rootSplitForTesting: GotooCanvasSplitView? { rootSplit }
+    internal var secondarySplitsForTesting: [GotooCanvasSplitView] { secondarySplits }
     private var layoutSignature: String = ""
     private var needsInitialDividerBalance = false
     private var hasSidebar = true
@@ -960,18 +989,131 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         }
     }
 
-    private func balanceSplitDividers() {
-        let gridFrame = contentInsetFrame
+    public func balanceSplitDividers() {
         if let rootSplit {
             rootSplit.adjustSubviews()
-            let total = rootSplit.isVertical ? gridFrame.width : gridFrame.height
-            let pos = floor((total - rootSplit.dividerThickness) / 2)
-            rootSplit.setPosition(pos, ofDividerAt: 0)
+            rootSplit.equalizeDividers()
         }
         for subSplit in secondarySplits {
             subSplit.adjustSubviews()
-            let total = subSplit.isVertical ? gridFrame.width : gridFrame.height
-            subSplit.setPosition(floor((total - subSplit.dividerThickness) / 2), ofDividerAt: 0)
+            subSplit.equalizeDividers()
+        }
+    }
+
+    private func ancestorSplit(for paneID: UUID, vertical: Bool) -> (split: GotooCanvasSplitView, isLeading: Bool)? {
+        guard let paneView = paneViews[paneID] else { return nil }
+        var current: NSView? = paneView
+        while let view = current, view !== self {
+            if let split = view.superview as? GotooCanvasSplitView, split.isVertical == vertical {
+                if let idx = split.arrangedSubviews.firstIndex(where: { $0 === view }) {
+                    return (split, idx == 0)
+                }
+            }
+            current = view.superview
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func stepSplit(for paneID: UUID, vertical: Bool, delta: CGFloat) -> CGFloat? {
+        guard let target = ancestorSplit(for: paneID, vertical: vertical) else { return nil }
+        let signedDelta = target.isLeading ? delta : -delta
+        return target.split.stepDivider(at: 0, delta: signedDelta)
+    }
+
+    @discardableResult
+    public func setSplitRatio(for paneID: UUID, vertical: Bool, ratio: CGFloat) -> CGFloat? {
+        guard let target = ancestorSplit(for: paneID, vertical: vertical) else { return nil }
+        let targetRatio = target.isLeading ? ratio : (1.0 - ratio)
+        return target.split.setDividerRatio(targetRatio, at: 0)
+    }
+
+    public func splitLayoutMenu(for paneID: UUID) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let step: CGFloat = 40
+        let hasHorizontalSplit = ancestorSplit(for: paneID, vertical: true) != nil
+        let hasVerticalSplit = ancestorSplit(for: paneID, vertical: false) != nil
+
+        if hasHorizontalSplit {
+            let widen = NSMenuItem(title: "加宽当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            widen.target = self
+            widen.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: true, delta: step)
+            widen.toolTip = "将当前窗格加宽 40pt"
+            menu.addItem(widen)
+
+            let narrow = NSMenuItem(title: "收窄当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            narrow.target = self
+            narrow.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: true, delta: -step)
+            narrow.toolTip = "将当前窗格收窄 40pt"
+            menu.addItem(narrow)
+
+            let ratioItems: [(String, CGFloat)] = [
+                ("宽度设为 33%", 1.0 / 3.0),
+                ("宽度设为 50%", 0.5),
+                ("宽度设为 67%", 2.0 / 3.0),
+            ]
+            for (title, ratio) in ratioItems {
+                let item = NSMenuItem(title: title, action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = GridSplitMenuAction.ratio(paneID: paneID, vertical: true, ratio: ratio)
+                item.toolTip = title
+                menu.addItem(item)
+            }
+        }
+
+        if hasHorizontalSplit && hasVerticalSplit {
+            menu.addItem(.separator())
+        }
+
+        if hasVerticalSplit {
+            let taller = NSMenuItem(title: "增高当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            taller.target = self
+            taller.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: false, delta: step)
+            taller.toolTip = "将当前窗格增高 40pt"
+            menu.addItem(taller)
+
+            let shorter = NSMenuItem(title: "减低当前窗格 (40pt)", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+            shorter.target = self
+            shorter.representedObject = GridSplitMenuAction.step(paneID: paneID, vertical: false, delta: -step)
+            shorter.toolTip = "将当前窗格减低 40pt"
+            menu.addItem(shorter)
+
+            let ratioItems: [(String, CGFloat)] = [
+                ("高度设为 33%", 1.0 / 3.0),
+                ("高度设为 50%", 0.5),
+                ("高度设为 67%", 2.0 / 3.0),
+            ]
+            for (title, ratio) in ratioItems {
+                let item = NSMenuItem(title: title, action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = GridSplitMenuAction.ratio(paneID: paneID, vertical: false, ratio: ratio)
+                item.toolTip = title
+                menu.addItem(item)
+            }
+        }
+
+        if !menu.items.isEmpty {
+            menu.addItem(.separator())
+        }
+        let balance = NSMenuItem(title: "均分所有窗格", action: #selector(handleGridSplitMenuAction(_:)), keyEquivalent: "")
+        balance.target = self
+        balance.representedObject = GridSplitMenuAction.balanceAll
+        balance.toolTip = "将当前多窗格布局恢复为均分比例"
+        menu.addItem(balance)
+
+        return menu
+    }
+
+    @objc private func handleGridSplitMenuAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? GridSplitMenuAction else { return }
+        switch action {
+        case .step(let paneID, let vertical, let delta):
+            stepSplit(for: paneID, vertical: vertical, delta: delta)
+        case .ratio(let paneID, let vertical, let ratio):
+            setSplitRatio(for: paneID, vertical: vertical, ratio: ratio)
+        case .balanceAll:
+            balanceSplitDividers()
         }
     }
 
@@ -1326,6 +1468,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onCopyToOtherPane = { [weak self] pid in self?.paneActionProxy?.onCopyToOtherPane?(pid) }
         pv.onMoveToOtherPane = { [weak self] pid in self?.paneActionProxy?.onMoveToOtherPane?(pid) }
         pv.onToggleMaximize = { [weak self] pid in self?.paneActionProxy?.onToggleMaximize?(pid) }
+        pv.onRequestSplitLayoutMenu = { [weak self] pid in self?.splitLayoutMenu(for: pid) }
         pv.onDirectoryChangedExternally = { [weak self] pid in self?.paneActionProxy?.onDirectoryChangedExternally?(pid) }
         pv.onOrganizeFolder = { [weak self] pid in self?.paneActionProxy?.onOrganizeFolder?(pid) }
         pv.onDedupeFolder = { [weak self] pid in self?.paneActionProxy?.onDedupeFolder?(pid) }
