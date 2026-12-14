@@ -612,6 +612,11 @@ public final class CloudDownloadTransferDelegate: NSObject, URLSessionDownloadDe
             } else {
                 try fm.moveItem(at: location, to: destinationURL)
             }
+            let sourceURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url ?? downloadTask.originalRequest?.url
+            if case .failure(let quarantineError) = FileQuarantine.apply(to: destinationURL, sourceURL: sourceURL) {
+                finish(.failure(quarantineError))
+                return
+            }
             let finalSize = (try? fm.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
             onProgress(1.0, finalSize, finalSize)
             finish(.success(()))

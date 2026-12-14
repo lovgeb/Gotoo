@@ -816,6 +816,10 @@ public enum NetworkService {
             onProcessCreated: onProcessCreated
         ).map { _ in () }
         if case .success = res {
+            let sourceURL = buildSFTPURL(config: config, remotePath: remotePath)
+            if case .failure(let quarantineError) = FileQuarantine.apply(to: localURL, sourceURL: sourceURL) {
+                return .failure(quarantineError)
+            }
             let finalSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
             onProgress?(1.0, finalSize, finalSize)
         }
@@ -1421,6 +1425,11 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
                 _ = try fm.replaceItemAt(dest, withItemAt: location, backupItemName: nil, options: [])
             } else {
                 try fm.moveItem(at: location, to: dest)
+            }
+            let sourceURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url ?? downloadTask.originalRequest?.url
+            if case .failure(let quarantineError) = FileQuarantine.apply(to: dest, sourceURL: sourceURL) {
+                finish(.failure(quarantineError))
+                return
             }
             let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
             onProgress?(1.0, size, size)
