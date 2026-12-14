@@ -391,14 +391,38 @@ public enum ArchiveBrowseService {
     }
 
     public static func listEntries(in archiveURL: URL) -> Result<[ArchiveEntry], FileOpError> {
+        listEntries(in: archiveURL, processBox: nil)
+    }
+
+    public static func listEntriesAsync(in archiveURL: URL) async -> Result<[ArchiveEntry], FileOpError> {
+        if Task.isCancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        let processBox = ArchiveLockedProcessBox()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                listEntries(in: archiveURL, processBox: processBox)
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
+    }
+
+    private static func listEntries(
+        in archiveURL: URL,
+        processBox: ArchiveLockedProcessBox?
+    ) -> Result<[ArchiveEntry], FileOpError> {
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         guard FileManager.default.fileExists(atPath: archiveURL.path) else {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
         }
         let lower = archiveURL.lastPathComponent.lowercased()
         if lower.hasSuffix(".zip") {
-            return listZipEntries(in: archiveURL)
+            return listZipEntries(in: archiveURL, processBox: processBox)
         }
-        return listTarEntries(in: archiveURL)
+        return listTarEntries(in: archiveURL, processBox: processBox)
     }
 
     public static func children(of directoryPath: String, in allEntries: [ArchiveEntry]) -> [ArchiveEntry] {
@@ -418,6 +442,36 @@ public enum ArchiveBrowseService {
         from archiveURL: URL,
         to destination: URL
     ) -> Result<Int, FileOpError> {
+        extractSelected(paths, from: archiveURL, to: destination, processBox: nil)
+    }
+
+    public static func extractSelectedAsync(
+        _ paths: [String],
+        from archiveURL: URL,
+        to destination: URL
+    ) async -> Result<Int, FileOpError> {
+        if Task.isCancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        let processBox = ArchiveLockedProcessBox()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                extractSelected(paths, from: archiveURL, to: destination, processBox: processBox)
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
+    }
+
+    private static func extractSelected(
+        _ paths: [String],
+        from archiveURL: URL,
+        to destination: URL,
+        processBox: ArchiveLockedProcessBox?
+    ) -> Result<Int, FileOpError> {
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         let safePaths = paths.compactMap(sanitizeRelativePath)
         guard !safePaths.isEmpty else {
             return .failure(FileOpError(message: "未选中有效归档条目"))
@@ -460,7 +514,10 @@ public enum ArchiveBrowseService {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
             process.arguments = ["-xf", archiveURL.path, "-C", stagingDir.path, "--"] + escapedPaths
         }
-        let res = runAndCapture(process)
+        let res = runAndCapture(process, processBox: processBox)
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         if res.status != 0 {
             let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(FileOpError(message: msg.isEmpty ? "提取归档条目失败" : msg))
@@ -480,6 +537,34 @@ public enum ArchiveBrowseService {
     }
 
     public static func previewData(for entryPath: String, in archiveURL: URL, maxBytes: Int = 256 * 1024) -> Data? {
+        previewData(for: entryPath, in: archiveURL, maxBytes: maxBytes, processBox: nil)
+    }
+
+    public static func previewDataAsync(
+        for entryPath: String,
+        in archiveURL: URL,
+        maxBytes: Int = 256 * 1024
+    ) async -> Data? {
+        if Task.isCancelled {
+            return nil
+        }
+        let processBox = ArchiveLockedProcessBox()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                previewData(for: entryPath, in: archiveURL, maxBytes: maxBytes, processBox: processBox)
+            }.value
+        } onCancel: {
+            processBox.cancel()
+        }
+    }
+
+    private static func previewData(
+        for entryPath: String,
+        in archiveURL: URL,
+        maxBytes: Int,
+        processBox: ArchiveLockedProcessBox?
+    ) -> Data? {
+        if processBox?.isCancelled == true { return nil }
         guard let safe = sanitizeRelativePath(entryPath), maxBytes > 0 else { return nil }
         let lower = archiveURL.lastPathComponent.lowercased()
         let process = Process()
@@ -496,25 +581,34 @@ public enum ArchiveBrowseService {
         process.standardOutput = outPipe
         process.standardError = FileHandle.nullDevice
         do {
+            if processBox?.isCancelled == true { return nil }
             try process.run()
+            processBox?.attach(process)
             var collected = Data()
             let handle = outPipe.fileHandleForReading
             while collected.count < maxBytes {
+                if processBox?.isCancelled == true { break }
                 let remaining = maxBytes - collected.count
                 let chunk = handle.readData(ofLength: min(32 * 1024, remaining))
                 if chunk.isEmpty { break }
                 collected.append(chunk)
             }
+            let cancelled = processBox?.isCancelled == true
             let truncatedByLimit = collected.count >= maxBytes
             if process.isRunning {
                 process.terminate()
             }
             process.waitUntilExit()
+            processBox?.clear()
+            if cancelled {
+                return nil
+            }
             if process.terminationStatus != 0 && (collected.isEmpty || !truncatedByLimit) {
                 return nil
             }
             return collected
         } catch {
+            processBox?.clear()
             return nil
         }
     }
@@ -544,16 +638,28 @@ public enum ArchiveBrowseService {
         return escaped
     }
 
-    private static func listZipEntries(in url: URL) -> Result<[ArchiveEntry], FileOpError> {
+    private static func listZipEntries(
+        in url: URL,
+        processBox: ArchiveLockedProcessBox? = nil
+    ) -> Result<[ArchiveEntry], FileOpError> {
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         // bsdtar (`LC_ALL=en_US.UTF-8`) preserves UTF-8 filenames in ZIPs without zipinfo's `?` replacement.
-        if case .success(let entries) = listTarEntries(in: url, ignoreMacOSJunk: true) {
+        if case .success(let entries) = listTarEntries(in: url, ignoreMacOSJunk: true, processBox: processBox) {
             return .success(entries)
+        }
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
         }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
         process.arguments = ["-l", "-T", url.path]
-        let res = runAndCapture(process)
+        let res = runAndCapture(process, processBox: processBox)
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         if res.status != 0 && res.status != 1 { // zipinfo returns 1 on empty/warnings
             let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
@@ -588,7 +694,14 @@ public enum ArchiveBrowseService {
         return .success(synthesizeAncestors(rawEntries))
     }
 
-    private static func listTarEntries(in url: URL, ignoreMacOSJunk: Bool = false) -> Result<[ArchiveEntry], FileOpError> {
+    private static func listTarEntries(
+        in url: URL,
+        ignoreMacOSJunk: Bool = false,
+        processBox: ArchiveLockedProcessBox? = nil
+    ) -> Result<[ArchiveEntry], FileOpError> {
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
         process.arguments = ["-tvf", url.path]
@@ -596,7 +709,10 @@ public enum ArchiveBrowseService {
         env["LC_ALL"] = "en_US.UTF-8"
         process.environment = env
 
-        let res = runAndCapture(process)
+        let res = runAndCapture(process, processBox: processBox)
+        if processBox?.isCancelled == true {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
         if res.status != 0 {
             let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(FileOpError(message: msg.isEmpty ? "读取 TAR 归档失败" : msg))
@@ -698,7 +814,13 @@ public enum ArchiveBrowseService {
         return "\(yyyy)-\(mm)-\(dd) \(hh):\(mi)"
     }
 
-    private static func runAndCapture(_ process: Process) -> (status: Int32, stdout: Data, stderr: Data) {
+    private static func runAndCapture(
+        _ process: Process,
+        processBox: ArchiveLockedProcessBox? = nil
+    ) -> (status: Int32, stdout: Data, stderr: Data) {
+        if processBox?.isCancelled == true {
+            return (-1, Data(), Data("任务已取消".utf8))
+        }
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe
@@ -737,8 +859,24 @@ public enum ArchiveBrowseService {
         }
 
         do {
+            if processBox?.isCancelled == true {
+                outHandle.readabilityHandler = nil
+                errHandle.readabilityHandler = nil
+                if outBox.finishOnce() { drainGroup.leave() }
+                if errBox.finishOnce() { drainGroup.leave() }
+                return (-1, Data(), Data("任务已取消".utf8))
+            }
             try process.run()
+            processBox?.attach(process)
             process.waitUntilExit()
+            processBox?.clear()
+            if processBox?.isCancelled == true {
+                outHandle.readabilityHandler = nil
+                errHandle.readabilityHandler = nil
+                if outBox.finishOnce() { drainGroup.leave() }
+                if errBox.finishOnce() { drainGroup.leave() }
+                return (-1, Data(), Data("任务已取消".utf8))
+            }
             _ = drainGroup.wait(timeout: .now() + 2.0)
             outHandle.readabilityHandler = nil
             errHandle.readabilityHandler = nil
@@ -746,11 +884,50 @@ public enum ArchiveBrowseService {
             if errBox.finishOnce() { drainGroup.leave() }
             return (process.terminationStatus, outBox.snapshot(), errBox.snapshot())
         } catch {
+            processBox?.clear()
             outHandle.readabilityHandler = nil
             errHandle.readabilityHandler = nil
             if outBox.finishOnce() { drainGroup.leave() }
             if errBox.finishOnce() { drainGroup.leave() }
             return (-1, Data(), Data(error.localizedDescription.utf8))
+        }
+    }
+}
+
+private final class ArchiveLockedProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func attach(_ process: Process) {
+        let shouldTerminate: Bool = lock.withLock {
+            self.process = process
+            return cancelled
+        }
+        if shouldTerminate, process.isRunning {
+            process.terminate()
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            self.process = nil
+        }
+    }
+
+    func cancel() {
+        let current: Process? = lock.withLock {
+            cancelled = true
+            let proc = process
+            process = nil
+            return proc
+        }
+        if let current, current.isRunning {
+            current.terminate()
         }
     }
 }

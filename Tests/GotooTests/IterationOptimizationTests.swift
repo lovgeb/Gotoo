@@ -36,10 +36,21 @@ struct IterationOptimizationTests {
     }
 
     @discardableResult
-    private func runTool(_ executable: String, args: [String]) throws -> (status: Int32, stdout: Data, stderr: Data) {
+    private func runTool(
+        _ executable: String,
+        args: [String],
+        environment: [String: String]? = nil
+    ) throws -> (status: Int32, stdout: Data, stderr: Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
+        if let environment {
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in environment {
+                env[k] = v
+            }
+            process.environment = env
+        }
         let out = Pipe()
         let err = Pipe()
         process.standardOutput = out
@@ -1054,5 +1065,267 @@ struct IterationOptimizationTests {
         let minPos = grid.splitView(split, constrainMinCoordinate: 0, ofSubviewAt: 0)
         let maxPos = grid.splitView(split, constrainMaxCoordinate: 240, ofSubviewAt: 0)
         #expect(minPos <= maxPos)
+    }
+
+    // MARK: - Milestone 5: Async Archive Subprocesses & Non-Blocking Inspector
+
+    @Test("ArchiveBrowseService async APIs match synchronous listing, preview, and selective extraction on ZIP and TAR.GZ")
+    func archiveBrowseServiceAsyncParityAndCancellation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src = dir.appendingPathComponent("AsyncSrc", isDirectory: true)
+        let nested = src.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+
+        let readmeURL = src.appendingPathComponent("README.md")
+        let nestedURL = nested.appendingPathComponent("data.txt")
+        let utf8URL = src.appendingPathComponent("报告 2026 🚀.txt")
+        let bracketURL = src.appendingPathComponent("file[1].txt")
+        try Data("# Async Archive Parity\n".utf8).write(to: readmeURL)
+        try Data("nested-payload".utf8).write(to: nestedURL)
+        try Data("中文异步校验 🚀".utf8).write(to: utf8URL)
+        try Data("bracket-async".utf8).write(to: bracketURL)
+
+        let entries = [readmeURL, nested, utf8URL, bracketURL].map { FileService.makeEntry(for: $0) }
+        let zipURL = dir.appendingPathComponent("async_parity.zip")
+        let tgzURL = dir.appendingPathComponent("async_parity.tar.gz")
+        #expect((try? FileService.compress(entries, to: zipURL, format: .zip).get()) != nil)
+        #expect((try? FileService.compress(entries, to: tgzURL, format: .tarGz).get()) != nil)
+
+        for archive in [zipURL, tgzURL] {
+            let syncEntries = try ArchiveBrowseService.listEntries(in: archive).get()
+            let asyncEntries = try await ArchiveBrowseService.listEntriesAsync(in: archive).get()
+            #expect(Set(asyncEntries) == Set(syncEntries))
+
+            for member in ["README.md", "nested/data.txt", "报告 2026 🚀.txt", "file[1].txt", "missing.txt"] {
+                let syncPreview = ArchiveBrowseService.previewData(for: member, in: archive)
+                let asyncPreview = await ArchiveBrowseService.previewDataAsync(for: member, in: archive)
+                #expect(asyncPreview == syncPreview)
+            }
+
+            let syncOut = dir.appendingPathComponent("SyncOut-\(archive.lastPathComponent)", isDirectory: true)
+            let asyncOut = dir.appendingPathComponent("AsyncOut-\(archive.lastPathComponent)", isDirectory: true)
+            let targets = ["nested/data.txt", "报告 2026 🚀.txt"]
+            let syncCount = try ArchiveBrowseService.extractSelected(targets, from: archive, to: syncOut).get()
+            let asyncCount = try await ArchiveBrowseService.extractSelectedAsync(targets, from: archive, to: asyncOut).get()
+            #expect(asyncCount == syncCount)
+
+            for rel in targets {
+                let syncData = try Data(contentsOf: syncOut.appendingPathComponent(rel))
+                let asyncData = try Data(contentsOf: asyncOut.appendingPathComponent(rel))
+                #expect(asyncData == syncData)
+            }
+        }
+
+        // Pre-cancelled tasks return immediately without running subprocess work
+        let cancelledListTask = Task { () -> Result<[ArchiveEntry], FileOpError> in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ArchiveBrowseService.listEntriesAsync(in: tgzURL)
+        }
+        if case .success = await cancelledListTask.value {
+            Issue.record("Expected pre-cancelled listEntriesAsync to fail")
+        }
+
+        let cancelledPreviewTask = Task { () -> Data? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ArchiveBrowseService.previewDataAsync(for: "README.md", in: tgzURL)
+        }
+        #expect(await cancelledPreviewTask.value == nil)
+
+        let cancelledExtractDest = dir.appendingPathComponent("CancelledOut", isDirectory: true)
+        let cancelledExtractTask = Task { () -> Result<Int, FileOpError> in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ArchiveBrowseService.extractSelectedAsync(["README.md"], from: tgzURL, to: cancelledExtractDest)
+        }
+        if case .success = await cancelledExtractTask.value {
+            Issue.record("Expected pre-cancelled extractSelectedAsync to fail")
+        }
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController loads, previews, and extracts asynchronously with stale cancellation, pending selection, and error display")
+    func archiveInspectorAsyncLifecycleAndCancellation() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src = dir.appendingPathComponent("InspectorSrc", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let readmeURL = src.appendingPathComponent("README.md")
+        let alphaURL = src.appendingPathComponent("alpha.txt")
+        let betaURL = src.appendingPathComponent("beta.txt")
+        try Data("readme-body".utf8).write(to: readmeURL)
+        try Data("alpha-body".utf8).write(to: alphaURL)
+        try Data("beta-body".utf8).write(to: betaURL)
+
+        let zipURL = dir.appendingPathComponent("inspector.zip")
+        let entries = [readmeURL, alphaURL, betaURL].map { FileService.makeEntry(for: $0) }
+        #expect((try? FileService.compress(entries, to: zipURL, format: .zip).get()) != nil)
+
+        // 1. Non-blocking startup + pendingSelectEntryName (DebugCapture pattern)
+        let ctrl = ArchiveInspectorWindowController(archiveURL: zipURL)
+        #expect(ctrl.isLoadingForTesting == true)
+        #expect(ctrl.statsTextForTesting.contains("正在读取"))
+        #expect(ctrl.selectEntry(named: "README.md") == false)
+
+        await ctrl.waitForLoadForTesting()
+        await ctrl.waitForPreviewForTesting()
+        #expect(ctrl.isLoadingForTesting == false)
+        #expect(ctrl.displayedEntryNamesForTesting.contains("README.md"))
+        #expect(ctrl.previewTextForTesting == "readme-body")
+
+        // 2. Rapid selection switches cancel older preview tasks and settle on the latest selection
+        #expect(ctrl.selectEntry(named: "alpha.txt") == true)
+        #expect(ctrl.selectEntry(named: "beta.txt") == true)
+        #expect(ctrl.selectEntry(named: "README.md") == true)
+        #expect(ctrl.selectEntry(named: "beta.txt") == true)
+        await ctrl.waitForPreviewForTesting()
+        #expect(ctrl.previewTextForTesting == "beta-body")
+
+        // 3. Selective extraction disables buttons while running and finishes even if window closes
+        #expect(ctrl.selectEntry(named: "alpha.txt") == true)
+        var extractedMsg: String?
+        ctrl.onExtracted = { extractedMsg = $0 }
+        let extractDest = dir.appendingPathComponent("SelectiveOut", isDirectory: true)
+        ctrl.performSelectiveExtractForTesting(to: extractDest)
+        #expect(ctrl.isExtractingForTesting == true)
+        #expect(ctrl.isExtractPrimaryEnabledForTesting == false)
+        #expect(ctrl.isExtractToEnabledForTesting == false)
+
+        ctrl.close()
+        await ctrl.waitForExtractForTesting()
+        #expect(ctrl.isExtractingForTesting == false)
+        #expect(ctrl.isExtractPrimaryEnabledForTesting == true)
+        #expect(ctrl.isExtractToEnabledForTesting == true)
+        #expect(extractedMsg?.contains("已按需提取 1 项") == true)
+        #expect(try String(contentsOf: extractDest.appendingPathComponent("alpha.txt"), encoding: .utf8) == "alpha-body")
+
+        // 4. Error display in statsLabel for missing archive
+        let missingURL = dir.appendingPathComponent("missing-archive.tar.gz")
+        let errCtrl = ArchiveInspectorWindowController(archiveURL: missingURL)
+        defer { errCtrl.close() }
+        await errCtrl.waitForLoadForTesting()
+        #expect(errCtrl.isLoadingForTesting == false)
+        #expect(errCtrl.statsTextForTesting.contains("找不到归档文件"))
+        #expect(errCtrl.previewTextForTesting.contains("找不到归档文件"))
+    }
+
+    @MainActor
+    @Test("ArchiveInspectorWindowController keeps @MainActor dispatch under 5 ms on a 50 MB compressed TAR.GZ with 2,000 entries and a 2 MB trailing file")
+    func archiveInspectorMainActorDispatchBenchmark() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Build a ~50 MB compressed TAR.GZ with 2,000 entries and a 2 MB trailing file
+        let srcDir = dir.appendingPathComponent("BenchSrc", isDirectory: true)
+        let entriesDir = srcDir.appendingPathComponent("entries", isDirectory: true)
+        try FileManager.default.createDirectory(at: entriesDir, withIntermediateDirectories: true)
+
+        var randomData = Data(count: 50 * 1024 * 1024)
+        randomData.withUnsafeMutableBytes { rawBuf in
+            let u64Buf = rawBuf.bindMemory(to: UInt64.self)
+            var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+            for i in 0..<u64Buf.count {
+                state ^= state >> 12
+                state ^= state << 25
+                state ^= state >> 27
+                u64Buf[i] = state &* 2_685_821_657_736_338_717
+            }
+        }
+        try randomData.write(to: srcDir.appendingPathComponent("payload_50mb.bin"))
+
+        let smallPayload = Data("entry-payload\n".utf8)
+        for i in 0..<1_998 {
+            let fileURL = entriesDir.appendingPathComponent(String(format: "item_%04d.txt", i))
+            try smallPayload.write(to: fileURL)
+        }
+
+        let line = "trailing-preview-line-0123456789abcdef\n"
+        let repeatCount = (2 * 1024 * 1024) / line.utf8.count + 1
+        let trailingText = String(repeating: line, count: repeatCount)
+        let trailingData = Data(trailingText.utf8.prefix(2 * 1024 * 1024))
+        try trailingData.write(to: srcDir.appendingPathComponent("z_trailing_2mb.txt"))
+
+        let largeTar = dir.appendingPathComponent("bench_50mb.tar.gz")
+        let tarRes = try runTool(
+            "/usr/bin/tar",
+            args: ["-czf", largeTar.path, "-C", srcDir.path, "payload_50mb.bin", "entries", "z_trailing_2mb.txt"],
+            environment: ["GZIP": "-1"]
+        )
+        #expect(tarRes.status == 0)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: largeTar.path)
+        let archiveSize = (attrs[.size] as? Int64) ?? 0
+        #expect(archiveSize >= 48 * 1024 * 1024)
+
+        // Warm up AppKit window creation once so cold framework initialization does not skew dispatch timing
+        let warmupFile = dir.appendingPathComponent("warmup.txt")
+        try Data("warmup".utf8).write(to: warmupFile)
+        let warmupTar = dir.appendingPathComponent("warmup.tar.gz")
+        let warmupRes = try runTool("/usr/bin/tar", args: ["-czf", warmupTar.path, "-C", dir.path, "warmup.txt"])
+        #expect(warmupRes.status == 0)
+        let warmupCtrl = ArchiveInspectorWindowController(archiveURL: warmupTar)
+        await warmupCtrl.waitForLoadForTesting()
+        warmupCtrl.close()
+
+        let clock = ContinuousClock()
+
+        // Baseline synchronous blocking durations
+        var syncListedCount = 0
+        let baselineListDuration = try clock.measure {
+            syncListedCount = try ArchiveBrowseService.listEntries(in: largeTar).get().count
+        }
+        var syncPreviewBytes = 0
+        let baselinePreviewDuration = clock.measure {
+            syncPreviewBytes = ArchiveBrowseService.previewData(for: "z_trailing_2mb.txt", in: largeTar, maxBytes: 512 * 1024)?.count ?? 0
+        }
+        let syncExtractDir = dir.appendingPathComponent("SyncBenchOut", isDirectory: true)
+        let baselineExtractDuration = try clock.measure {
+            _ = try ArchiveBrowseService.extractSelected(["z_trailing_2mb.txt"], from: largeTar, to: syncExtractDir).get()
+        }
+        #expect(syncListedCount >= 2_000)
+        #expect(syncPreviewBytes == 512 * 1024)
+
+        // Post-fix @MainActor dispatch durations
+        var createdCtrl: ArchiveInspectorWindowController?
+        let initDispatchDuration = clock.measure {
+            createdCtrl = ArchiveInspectorWindowController(archiveURL: largeTar)
+        }
+        let inspector = try #require(createdCtrl)
+        defer { inspector.close() }
+        #expect(
+            initDispatchDuration < .milliseconds(5),
+            "Expected sub-5 ms window init dispatch, got \(initDispatchDuration) vs baseline \(baselineListDuration)"
+        )
+        #expect(initDispatchDuration < baselineListDuration)
+
+        await inspector.waitForLoadForTesting()
+
+        var selectedOK = false
+        let previewDispatchDuration = clock.measure {
+            selectedOK = inspector.selectEntry(named: "z_trailing_2mb.txt")
+        }
+        #expect(selectedOK)
+        #expect(
+            previewDispatchDuration < .milliseconds(5),
+            "Expected sub-5 ms preview dispatch, got \(previewDispatchDuration) vs baseline \(baselinePreviewDuration)"
+        )
+        #expect(previewDispatchDuration < baselinePreviewDuration)
+        await inspector.waitForPreviewForTesting()
+        #expect(inspector.previewTextForTesting.contains("仅显示前 512 KB 预览"))
+
+        let asyncExtractDir = dir.appendingPathComponent("AsyncBenchOut", isDirectory: true)
+        let extractDispatchDuration = clock.measure {
+            inspector.performSelectiveExtractForTesting(to: asyncExtractDir)
+        }
+        #expect(
+            extractDispatchDuration < .milliseconds(5),
+            "Expected sub-5 ms selective extraction dispatch, got \(extractDispatchDuration) vs baseline \(baselineExtractDuration)"
+        )
+        #expect(extractDispatchDuration < baselineExtractDuration)
+        await inspector.waitForExtractForTesting()
+        #expect(FileManager.default.fileExists(atPath: asyncExtractDir.appendingPathComponent("z_trailing_2mb.txt").path))
     }
 }
