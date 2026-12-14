@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// 隐私、路径边界与 Reach Test 硬护栏：
 /// 1. 永远屏蔽系统关键凭证目录（.ssh、.gnupg、钥匙串、.env*、*.pem 等）与 .gotooignore；
@@ -24,10 +25,111 @@ public enum PrivacyGuard {
         "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml"
     ]
 
+    /// 规范化文件路径：沿父目录向上寻找最深的已存在文件系统节点（`lstat`），
+    /// 对该祖先节点执行 `realpath` 解析所有符号链接，再按顺序重新拼接尚未创建的尾部组件。
+    /// 若遇到断裂符号链接、符号链接循环或无法解析的祖先节点，返回 `nil`（fail-closed）。
+    public static func canonicalFileURL(_ url: URL) -> URL? {
+        guard url.isFileURL else { return nil }
+        let rawPath = url.absoluteURL.path
+        let components = rawPath
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." }
+
+        for existingCount in stride(from: components.count, through: 0, by: -1) {
+            let prefixPath = existingCount == 0
+                ? "/"
+                : "/" + components[0..<existingCount].joined(separator: "/")
+
+            var st = stat()
+            if lstat(prefixPath, &st) == 0 {
+                guard let resolvedAncestor = resolveRealpath(prefixPath) else {
+                    // 已存在节点无法被 realpath 解析（断裂符号链接、循环链接或权限受限）-> fail-closed
+                    return nil
+                }
+                var resolvedURL = URL(fileURLWithPath: resolvedAncestor)
+                if existingCount < components.count {
+                    for component in components[existingCount...] {
+                        resolvedURL.appendPathComponent(component)
+                    }
+                }
+                return resolvedURL.standardizedFileURL
+            }
+
+            let err = errno
+            if err == ENOENT || err == ENOTDIR {
+                continue
+            }
+            // ELOOP、EACCES、ENAMETOOLONG 等均按不可解析处理 -> fail-closed
+            return nil
+        }
+
+        return nil
+    }
+
+    /// 在真正落盘（`createDirectory` / `moveItem`）前对单个路径进行即刻二次规范化与安全校验，
+    /// 缩小 TOCTOU 窗口。校验通过返回规范化 URL，不通过返回 `nil`。
+    public static func validatedCanonicalURL(
+        _ url: URL,
+        settings: AISettings = AISettings(),
+        allowedRoot: URL? = nil
+    ) -> URL? {
+        guard url.isFileURL else { return nil }
+        guard let canonical = canonicalFileURL(url) else { return nil }
+        let ignore = loadGotooIgnorePatterns(for: url, canonicalURL: canonical)
+        if isSensitive(url: url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+            return nil
+        }
+        if let allowedRoot {
+            guard allowedRoot.isFileURL,
+                  let canonicalRoot = canonicalFileURL(allowedRoot) else {
+                return nil
+            }
+            if !isPath(canonical.path.lowercased(), withinNormalizedRoot: canonicalRoot.path.lowercased()) {
+                return nil
+            }
+        }
+        return canonical
+    }
+
+    private static func resolveRealpath(_ path: String) -> String? {
+        guard let resolvedCString = path.withCString({ realpath($0, nil) }) else {
+            return nil
+        }
+        defer { free(resolvedCString) }
+        return FileManager.default.string(
+            withFileSystemRepresentation: resolvedCString,
+            length: strlen(resolvedCString)
+        )
+    }
+
+    private static func isPath(_ pathLower: String, withinNormalizedRoot rootLower: String) -> Bool {
+        let normalizedRoot: String
+        if rootLower.count > 1 && rootLower.hasSuffix("/") {
+            normalizedRoot = String(rootLower.dropLast())
+        } else {
+            normalizedRoot = rootLower
+        }
+        let prefix = normalizedRoot.hasSuffix("/") ? normalizedRoot : normalizedRoot + "/"
+        return pathLower == normalizedRoot || pathLower.hasPrefix(prefix)
+    }
+
+    private static func loadGotooIgnorePatterns(for url: URL, canonicalURL: URL) -> [String] {
+        let lexicalDir = url.standardizedFileURL.deletingLastPathComponent()
+        let canonicalDir = canonicalURL.deletingLastPathComponent().standardizedFileURL
+        var patterns = loadGotooIgnore(around: lexicalDir)
+        if canonicalDir.path != lexicalDir.path {
+            patterns.append(contentsOf: loadGotooIgnore(around: canonicalDir))
+        }
+        return patterns
+    }
+
     public static func isSensitive(url: URL, customPatterns: [String] = [], ignorePatterns: [String] = []) -> Bool {
         guard url.isFileURL else { return false }
         let std = url.standardizedFileURL
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard let resolved = canonicalFileURL(url) else {
+            return true
+        }
         let urlsToCheck = (std.path == resolved.path) ? [std] : [std, resolved]
         let allPatterns = (customPatterns + ignorePatterns)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -82,7 +184,9 @@ public enum PrivacyGuard {
     public static func shouldSkipDirectory(_ url: URL) -> Bool {
         guard url.isFileURL else { return true }
         let std = url.standardizedFileURL
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        guard let resolved = canonicalFileURL(url) else {
+            return true
+        }
         for candidate in (std.path == resolved.path ? [std] : [std, resolved]) {
             let lower = candidate.lastPathComponent.lowercased()
             if builtinExcludedDirectories.contains(lower) || sensitiveDirectoryNames.contains(lower) {
@@ -98,25 +202,26 @@ public enum PrivacyGuard {
     public static func shouldIndex(url: URL, settings: AISettings) -> Bool {
         guard url.isFileURL else { return false }
         let std = url.standardizedFileURL
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-        if shouldSkipDirectory(std) { return false }
-        let ignore = loadGotooIgnore(around: std.deletingLastPathComponent())
-            + (resolved.path != std.path ? loadGotooIgnore(around: resolved.deletingLastPathComponent()) : [])
-        if isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+        guard let resolved = canonicalFileURL(url) else { return false }
+        if shouldSkipDirectory(url) { return false }
+        let ignore = loadGotooIgnorePatterns(for: url, canonicalURL: resolved)
+        if isSensitive(url: url, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
             return false
         }
-        let roots = settings.indexedRoots.map {
-            URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        guard !settings.indexedRoots.isEmpty else { return true }
+        let canonicalRoots = settings.indexedRoots.compactMap {
+            canonicalFileURL(URL(fileURLWithPath: $0))?.path.lowercased()
         }
-        guard !roots.isEmpty else { return true }
+        let lexicalRoots = settings.indexedRoots.map {
+            URL(fileURLWithPath: $0).standardizedFileURL.path.lowercased()
+        }
+        guard !canonicalRoots.isEmpty else { return false }
         let resolvedLower = resolved.path.lowercased()
         let stdLower = std.path.lowercased()
-        let matchesRoot: (String) -> Bool = { pathLower in
-            roots.contains { root in
-                pathLower == root || pathLower.hasPrefix(root.hasSuffix("/") ? root : root + "/")
-            }
-        }
-        return matchesRoot(resolvedLower) && matchesRoot(stdLower)
+        let resolvedInRoot = canonicalRoots.contains { isPath(resolvedLower, withinNormalizedRoot: $0) }
+        let lexicalInRoot = lexicalRoots.contains { isPath(stdLower, withinNormalizedRoot: $0) }
+            || canonicalRoots.contains { isPath(stdLower, withinNormalizedRoot: $0) }
+        return resolvedInRoot && lexicalInRoot
     }
 
     public static func isLoopbackEndpoint(_ urlString: String) -> Bool {
@@ -140,11 +245,11 @@ public enum PrivacyGuard {
         guard settings.privacyMode == .hybridOptIn else { return false }
         for u in urls {
             guard u.isFileURL else { continue }
-            let std = u.standardizedFileURL
-            let resolved = u.resolvingSymlinksInPath().standardizedFileURL
-            let ignore = loadGotooIgnore(around: std.deletingLastPathComponent())
-                + (resolved.path != std.path ? loadGotooIgnore(around: resolved.deletingLastPathComponent()) : [])
-            if isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+            guard let resolved = canonicalFileURL(u) else {
+                return false
+            }
+            let ignore = loadGotooIgnorePatterns(for: u, canonicalURL: resolved)
+            if isSensitive(url: u, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
                 return false
             }
         }
@@ -164,13 +269,22 @@ public enum PrivacyGuard {
         var reservedDestinations = Set<String>()
         var plannedCreatedDirs = Set<String>()
         var cleanOps: [AIFileOperation] = []
-        let resolvedRootLower = allowedRoot?.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+
+        let resolvedRootLower: String?
+        if let allowedRoot {
+            guard allowedRoot.isFileURL, let canonicalRoot = canonicalFileURL(allowedRoot) else {
+                validated.operations = []
+                return validated
+            }
+            resolvedRootLower = canonicalRoot.path.lowercased()
+        } else {
+            resolvedRootLower = nil
+        }
 
         func isWithinAllowedRoot(_ url: URL) -> Bool {
             guard let root = resolvedRootLower else { return true }
-            let resolvedPath = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-            let prefix = root.hasSuffix("/") ? root : root + "/"
-            return resolvedPath == root || resolvedPath.hasPrefix(prefix)
+            guard let canonical = canonicalFileURL(url) else { return false }
+            return Self.isPath(canonical.path.lowercased(), withinNormalizedRoot: root)
         }
 
         for var op in plan.operations {
@@ -184,41 +298,42 @@ public enum PrivacyGuard {
                 guard op.sourceURL != nil else { continue }
             }
 
+            var canonicalSrcURL: URL?
             if let src = op.sourceURL {
                 guard src.isFileURL else { continue }
+                guard let resSrc = canonicalFileURL(src) else { continue }
                 let stdSrc = src.standardizedFileURL
-                let resSrc = src.resolvingSymlinksInPath().standardizedFileURL
-                let ignore = loadGotooIgnore(around: stdSrc.deletingLastPathComponent())
-                    + (resSrc.path != stdSrc.path ? loadGotooIgnore(around: resSrc.deletingLastPathComponent()) : [])
+                let ignore = loadGotooIgnorePatterns(for: src, canonicalURL: resSrc)
                 if isSensitive(url: src, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
                     continue
                 }
                 if !isWithinAllowedRoot(src) {
                     continue
                 }
-                let srcLower = stdSrc.path.lowercased()
-                let isPlannedNewDir = (op.kind == .updateFinderTags || op.kind == .updateFinderComment) && plannedCreatedDirs.contains(srcLower)
-                if op.kind != .createDirectory && !isPlannedNewDir && !fm.fileExists(atPath: src.path) {
+                let resSrcLower = resSrc.path.lowercased()
+                let stdSrcLower = stdSrc.path.lowercased()
+                let isPlannedNewDir = (op.kind == .updateFinderTags || op.kind == .updateFinderComment)
+                    && (plannedCreatedDirs.contains(resSrcLower) || plannedCreatedDirs.contains(stdSrcLower))
+                if op.kind != .createDirectory && !isPlannedNewDir && !fm.fileExists(atPath: resSrc.path) {
                     continue
                 }
+                canonicalSrcURL = resSrc
             }
             if let dst = op.destinationURL {
                 guard dst.isFileURL else { continue }
-                let stdDstURL = dst.standardizedFileURL
-                let resDstURL = dst.resolvingSymlinksInPath().standardizedFileURL
-                let ignore = loadGotooIgnore(around: stdDstURL.deletingLastPathComponent())
-                    + (resDstURL.path != stdDstURL.path ? loadGotooIgnore(around: resDstURL.deletingLastPathComponent()) : [])
+                guard let resDstURL = canonicalFileURL(dst) else { continue }
+                let ignore = loadGotooIgnorePatterns(for: dst, canonicalURL: resDstURL)
                 if isSensitive(url: dst, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
                     continue
                 }
                 if !isWithinAllowedRoot(dst) {
                     continue
                 }
-                let stdDst = stdDstURL.path
-                let stdDstLower = stdDst.lowercased()
-                let srcLower = op.sourceURL?.standardizedFileURL.path.lowercased()
-                let alreadyOnDisk = (op.kind != .createDirectory) && fm.fileExists(atPath: stdDst) && (srcLower != stdDstLower)
-                let duplicateInPlan = !reservedDestinations.insert(stdDstLower).inserted && (op.kind == .move || op.kind == .rename)
+                let resDstPath = resDstURL.path
+                let resDstLower = resDstPath.lowercased()
+                let srcLower = canonicalSrcURL?.path.lowercased()
+                let alreadyOnDisk = (op.kind != .createDirectory) && fm.fileExists(atPath: resDstPath) && (srcLower != resDstLower)
+                let duplicateInPlan = !reservedDestinations.insert(resDstLower).inserted && (op.kind == .move || op.kind == .rename)
                 if alreadyOnDisk || duplicateInPlan {
                     op.hasConflict = true
                     op.isApproved = false
@@ -226,6 +341,9 @@ public enum PrivacyGuard {
             }
             if op.kind == .createDirectory, let dst = op.destinationURL {
                 plannedCreatedDirs.insert(dst.standardizedFileURL.path.lowercased())
+                if let resDst = canonicalFileURL(dst) {
+                    plannedCreatedDirs.insert(resDst.path.lowercased())
+                }
             }
             cleanOps.append(op)
         }

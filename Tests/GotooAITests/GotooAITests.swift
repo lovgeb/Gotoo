@@ -534,31 +534,114 @@ struct GotooAITests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let root = dir.appendingPathComponent("SafeRoot", isDirectory: true)
+        let siblingRoot = dir.appendingPathComponent("SafeRoot2", isDirectory: true)
         let outside = dir.appendingPathComponent("Outside", isDirectory: true)
+        let fakeSSH = dir.appendingPathComponent(".ssh", isDirectory: true)
+        let ignoredBase = root.appendingPathComponent("Protected", isDirectory: true)
+        let ignoredSub = ignoredBase.appendingPathComponent("sub", isDirectory: true)
+        let internalSub = root.appendingPathComponent("InternalTarget", isDirectory: true)
+
         let secret = outside.appendingPathComponent(".env")
         let linkInside = root.appendingPathComponent("escape_env")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let escapeDirLink = root.appendingPathComponent("escape_link")
+        let sshDirLink = root.appendingPathComponent("ssh_link")
+        let ignoredDirLink = root.appendingPathComponent("ignored_link")
+        let internalDirLink = root.appendingPathComponent("internal_link")
+        let brokenLink = root.appendingPathComponent("broken_link")
+        let loopLinkA = root.appendingPathComponent("loop_a")
+        let loopLinkB = root.appendingPathComponent("loop_b")
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeSSH, withIntermediateDirectories: true)
+        try fm.createDirectory(at: ignoredSub, withIntermediateDirectories: true)
+        try fm.createDirectory(at: internalSub, withIntermediateDirectories: true)
+
         try Data("SECRET=1".utf8).write(to: secret)
-        try FileManager.default.createSymbolicLink(at: linkInside, withDestinationURL: secret)
+        try Data("*.txt\n".utf8).write(to: ignoredBase.appendingPathComponent(".gotooignore"))
+        try fm.createSymbolicLink(at: linkInside, withDestinationURL: secret)
+        try fm.createSymbolicLink(at: escapeDirLink, withDestinationURL: outside)
+        try fm.createSymbolicLink(at: sshDirLink, withDestinationURL: fakeSSH)
+        try fm.createSymbolicLink(at: ignoredDirLink, withDestinationURL: ignoredSub)
+        try fm.createSymbolicLink(at: internalDirLink, withDestinationURL: internalSub)
+        try fm.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: outside.appendingPathComponent("does_not_exist").path)
+        try fm.createSymbolicLink(atPath: loopLinkA.path, withDestinationPath: loopLinkB.path)
+        try fm.createSymbolicLink(atPath: loopLinkB.path, withDestinationPath: loopLinkA.path)
 
         #expect(PrivacyGuard.isSensitive(url: linkInside))
+
+        // Multi-component non-existent destination under symlink pointing into .ssh
+        let sshNestedDst = sshDirLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("keys.txt")
+        #expect(PrivacyGuard.isSensitive(url: sshNestedDst))
+
+        // Broken symlink and symlink loop fail closed
+        let brokenNestedDst = brokenLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("file.txt")
+        let loopNestedDst = loopLinkA
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("file.txt")
+        #expect(PrivacyGuard.isSensitive(url: brokenLink))
+        #expect(PrivacyGuard.isSensitive(url: brokenNestedDst))
+        #expect(PrivacyGuard.isSensitive(url: loopLinkA))
+        #expect(PrivacyGuard.isSensitive(url: loopNestedDst))
+
+        // Legitimate internal workspace symlink with multi-component non-existent destination
+        let internalNestedDst = internalDirLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("ok.txt")
+        #expect(!PrivacyGuard.isSensitive(url: internalNestedDst))
 
         let validFile = root.appendingPathComponent("note.txt")
         try Data("ok".utf8).write(to: validFile)
         let badDest = outside.appendingPathComponent("moved.txt")
+        let siblingPrefixDest = siblingRoot.appendingPathComponent("prefix_bypass.txt")
+        let escapeNestedDest = escapeDirLink
+            .appendingPathComponent("nonexistent_sub", isDirectory: true)
+            .appendingPathComponent("canary.txt")
+        let ignoredNestedDest = ignoredDirLink
+            .appendingPathComponent("newdir", isDirectory: true)
+            .appendingPathComponent("file.txt")
+        let validDest = root.appendingPathComponent("Docs/note.txt")
+
         let plan = AIActionPlan(
             origin: .intentOmnibar,
             title: "越界检查",
             summary: "test",
             operations: [
                 AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: badDest, rationale: "逃逸根目录"),
-                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: root.appendingPathComponent("Docs/note.txt"), rationale: "合法目标")
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: siblingPrefixDest, rationale: "前缀碰撞 SafeRoot2"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: escapeNestedDest, rationale: "多层不存在路径经符号链接逃逸"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: sshNestedDst, rationale: "多层不存在路径经符号链接写入 .ssh"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: ignoredNestedDest, rationale: "多层不存在路径经符号链接命中 .gotooignore"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: brokenNestedDst, rationale: "断裂符号链接"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: loopNestedDst, rationale: "循环符号链接"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: validDest, rationale: "合法目标"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法工作区内符号链接")
             ]
         )
         let checked = PrivacyGuard.validatePlan(plan, settings: AISettings(), allowedRoot: root)
-        #expect(checked.operations.count == 1)
-        #expect(checked.operations.first?.destinationURL?.lastPathComponent == "note.txt")
+        #expect(checked.operations.count == 2)
+        #expect(checked.operations.map { $0.destinationURL?.lastPathComponent } == ["note.txt", "ok.txt"])
+
+        // Even without allowedRoot, .ssh and .gotooignore symlink targets must be blocked
+        let noRootPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "无根目录约束下的敏感与忽略校验",
+            summary: "test",
+            operations: [
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: sshNestedDst, rationale: "写入 .ssh"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: ignoredNestedDest, rationale: "命中目标父目录 .gotooignore"),
+                AIFileOperation(kind: .move, sourceURL: validFile, destinationURL: internalNestedDst, rationale: "合法内部链接")
+            ]
+        )
+        let checkedNoRoot = PrivacyGuard.validatePlan(noRootPlan, settings: AISettings(), allowedRoot: nil)
+        #expect(checkedNoRoot.operations.count == 1)
+        #expect(checkedNoRoot.operations.first?.destinationURL?.lastPathComponent == "ok.txt")
     }
 
     @Test("TransactionJournal partial rollback is idempotent and handles dir with .DS_Store")

@@ -14,9 +14,10 @@ public enum AIPlanExecutor {
     public static func execute(
         plan: AIActionPlan,
         journal: TransactionJournal?,
-        settings: AISettings = AISettings()
+        settings: AISettings = AISettings(),
+        allowedRoot: URL? = nil
     ) -> ExecutionReport {
-        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings)
+        let safePlan = PrivacyGuard.validatePlan(plan, settings: settings, allowedRoot: allowedRoot)
         let approvedOps = safePlan.operations.filter(\.isApproved)
         guard !approvedOps.isEmpty else {
             return ExecutionReport(transactionID: nil, succeededCount: 0, skippedCount: safePlan.operations.count, errors: [])
@@ -32,11 +33,19 @@ public enum AIPlanExecutor {
             switch op.kind {
             case .createDirectory:
                 guard let dst = op.destinationURL else { continue }
-                if !fm.fileExists(atPath: dst.path) {
+                guard let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                    dst,
+                    settings: settings,
+                    allowedRoot: allowedRoot
+                ) else {
+                    errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                    continue
+                }
+                if !fm.fileExists(atPath: canonicalDst.path) {
                     do {
-                        try fm.createDirectory(at: dst, withIntermediateDirectories: true)
+                        try fm.createDirectory(at: canonicalDst, withIntermediateDirectories: true)
                         executedRecords.append(TransactionOpRecord(
-                            txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: dst.path
+                            txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: canonicalDst.path
                         ))
                         seq += 1
                     } catch {
@@ -46,16 +55,51 @@ public enum AIPlanExecutor {
 
             case .move, .rename:
                 guard let src = op.sourceURL, let dst = op.destinationURL else { continue }
-                guard fm.fileExists(atPath: src.path) else { continue }
-                if fm.fileExists(atPath: dst.path) && src.path.lowercased() != dst.path.lowercased() {
+                guard let canonicalSrc = PrivacyGuard.validatedCanonicalURL(
+                    src,
+                    settings: settings,
+                    allowedRoot: allowedRoot
+                ),
+                let canonicalDst = PrivacyGuard.validatedCanonicalURL(
+                    dst,
+                    settings: settings,
+                    allowedRoot: allowedRoot
+                ) else {
+                    errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                    continue
+                }
+                guard fm.fileExists(atPath: canonicalSrc.path) else { continue }
+                if fm.fileExists(atPath: canonicalDst.path) && canonicalSrc.path.lowercased() != canonicalDst.path.lowercased() {
                     errors.append("目标已存在：\(dst.lastPathComponent)")
                     continue
                 }
                 do {
-                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.moveItem(at: src, to: dst)
+                    let parentDir = canonicalDst.deletingLastPathComponent()
+                    guard PrivacyGuard.validatedCanonicalURL(
+                        parentDir,
+                        settings: settings,
+                        allowedRoot: allowedRoot
+                    ) != nil else {
+                        errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                        continue
+                    }
+                    try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                    guard let finalSrc = PrivacyGuard.validatedCanonicalURL(
+                        src,
+                        settings: settings,
+                        allowedRoot: allowedRoot
+                    ),
+                    let finalDst = PrivacyGuard.validatedCanonicalURL(
+                        dst,
+                        settings: settings,
+                        allowedRoot: allowedRoot
+                    ) else {
+                        errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                        continue
+                    }
+                    try fm.moveItem(at: finalSrc, to: finalDst)
                     executedRecords.append(TransactionOpRecord(
-                        txID: txID, seq: seq, kind: op.kind, srcPath: src.path, dstPath: dst.path
+                        txID: txID, seq: seq, kind: op.kind, srcPath: finalSrc.path, dstPath: finalDst.path
                     ))
                     seq += 1
                 } catch {
