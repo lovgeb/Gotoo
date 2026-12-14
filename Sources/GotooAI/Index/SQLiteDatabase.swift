@@ -26,6 +26,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
     private var db: OpaquePointer?
     private var transactionDepth: Int = 0
     private var savepointCounter: Int = 0
+    private var topLevelTransactionCountStorage: Int = 0
     private let maxCachedStatements = 64
     private var statementCache: [String: OpaquePointer] = [:]
     private var queryExecutionCount: Int = 0
@@ -36,6 +37,10 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
     internal func resetDebugQueryCount() {
         withLock { queryExecutionCount = 0 }
+    }
+
+    internal var topLevelTransactionCount: Int {
+        withLock { topLevelTransactionCountStorage }
     }
 
     public static var defaultDatabaseURL: URL {
@@ -218,6 +223,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
         try withLock {
             if transactionDepth == 0 {
                 try executeUnchecked("BEGIN IMMEDIATE TRANSACTION;")
+                topLevelTransactionCountStorage += 1
                 transactionDepth = 1
                 defer { transactionDepth = 0 }
                 do {

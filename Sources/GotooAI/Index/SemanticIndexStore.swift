@@ -153,15 +153,102 @@ public actor SemanticIndexStore {
     }
 
     @discardableResult
-    public func indexSingleFile(url: URL, settings: AISettings) -> Bool {
-        let std = url.standardizedFileURL
-        let ignore = PrivacyGuard.loadGotooIgnore(around: std.deletingLastPathComponent())
-        guard !PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) else {
-            return false
+    public func indexFiles(urls: [URL], settings: AISettings) async -> IndexStats {
+        var seenPaths = Set<String>()
+        var uniqueURLs: [URL] = []
+        uniqueURLs.reserveCapacity(urls.count)
+        for url in urls {
+            guard url.isFileURL else { continue }
+            let std = url.standardizedFileURL
+            if seenPaths.insert(std.path).inserted {
+                uniqueURLs.append(std)
+            }
         }
-        guard let meta = fileMetaIfNeedsIndex(url: std) else { return false }
-        let payload = Self.preparePayload(url: std, inode: meta.inode, sizeBytes: meta.sizeBytes, mtime: meta.mtime, ctime: meta.ctime)
-        return persistPayload(payload)
+        guard !uniqueURLs.isEmpty, !Task.isCancelled else {
+            return IndexStats(scanned: 0, indexed: 0, skippedUnchanged: 0)
+        }
+
+        var dirIgnoreCache: [String: [String]] = [:]
+        var eligibleURLs: [URL] = []
+        eligibleURLs.reserveCapacity(uniqueURLs.count)
+
+        for std in uniqueURLs {
+            if Task.isCancelled {
+                return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: 0)
+            }
+            let parentURL = std.deletingLastPathComponent()
+            let parentPath = parentURL.path
+            let ignore: [String]
+            if let cached = dirIgnoreCache[parentPath] {
+                ignore = cached
+            } else {
+                let loaded = PrivacyGuard.loadGotooIgnore(around: parentURL)
+                dirIgnoreCache[parentPath] = loaded
+                ignore = loaded
+            }
+
+            if PrivacyGuard.isSensitive(url: std, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+                continue
+            }
+            eligibleURLs.append(std)
+        }
+
+        guard !eligibleURLs.isEmpty else {
+            return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: 0)
+        }
+
+        let preloadedMeta = preloadFileMeta(paths: eligibleURLs.map(\.path))
+        var toIndex: [(url: URL, inode: Int64, sizeBytes: Int64, mtime: Double, ctime: Double)] = []
+        toIndex.reserveCapacity(eligibleURLs.count)
+        var skipped = 0
+
+        for std in eligibleURLs {
+            if Task.isCancelled {
+                return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
+            }
+            if let meta = fileMetaIfNeedsIndex(url: std, preloaded: preloadedMeta[std.path], queryIfMissing: false) {
+                toIndex.append((std, meta.inode, meta.sizeBytes, meta.mtime, meta.ctime))
+            } else {
+                skipped += 1
+            }
+        }
+
+        guard !toIndex.isEmpty, !Task.isCancelled else {
+            return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
+        }
+
+        let pending = toIndex
+        let payloads = await Task.detached(priority: .userInitiated) {
+            pending.map { item in
+                Self.preparePayload(
+                    url: item.url,
+                    inode: item.inode,
+                    sizeBytes: item.sizeBytes,
+                    mtime: item.mtime,
+                    ctime: item.ctime
+                )
+            }
+        }.value
+
+        guard !Task.isCancelled, !payloads.isEmpty else {
+            return IndexStats(scanned: uniqueURLs.count, indexed: 0, skippedUnchanged: skipped)
+        }
+
+        var indexed = 0
+        try? db.inTransaction {
+            for payload in payloads {
+                if persistPayload(payload) {
+                    indexed += 1
+                }
+            }
+        }
+        return IndexStats(scanned: uniqueURLs.count, indexed: indexed, skippedUnchanged: skipped)
+    }
+
+    @discardableResult
+    public func indexSingleFile(url: URL, settings: AISettings) async -> Bool {
+        let stats = await indexFiles(urls: [url], settings: settings)
+        return stats.indexed > 0
     }
 
     public func pruneMissingFiles(in directory: URL? = nil, recursive: Bool = true) {
@@ -282,6 +369,31 @@ public actor SemanticIndexStore {
         map.reserveCapacity(rows.count)
         for (path, meta) in rows where !path.isEmpty {
             map[path] = meta
+        }
+        return map
+    }
+
+    private func preloadFileMeta(paths: [String]) -> [String: ExistingFileMeta] {
+        guard !paths.isEmpty else { return [:] }
+        var map: [String: ExistingFileMeta] = [:]
+        map.reserveCapacity(paths.count)
+        for start in stride(from: 0, to: paths.count, by: 500) {
+            let chunk = Array(paths[start..<min(paths.count, start + 500)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+            let bindings = chunk.map { SQLiteDatabase.BindValue.text($0) }
+            let rows = (try? db.query(
+                "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path IN (\(placeholders));",
+                bindings: bindings,
+                mapRow: {
+                    (
+                        $0.text(0) ?? "",
+                        ExistingFileMeta(inode: $0.int(1), sizeBytes: $0.int(2), mtime: $0.double(3), ctime: $0.double(4))
+                    )
+                }
+            )) ?? []
+            for (path, meta) in rows where !path.isEmpty {
+                map[path] = meta
+            }
         }
         return map
     }

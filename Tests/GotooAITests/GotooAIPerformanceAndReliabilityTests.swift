@@ -925,4 +925,138 @@ struct GotooAIPerformanceAndReliabilityTests {
         let finalRowCount = try db.query("SELECT COUNT(*) FROM pending_inbox_items;") { Int($0.int(0)) }.first ?? -1
         #expect(finalRowCount == totalFiles - 70)
     }
+
+    // MARK: - 11. Batched indexFiles Equivalence, Transaction Reduction & Non-Blocking Actor
+
+    @Test("SemanticIndexStore.indexFiles matches indexSingleFile, reduces 30 transactions to 1, skips unchanged, and stays non-blocking")
+    func semanticIndexBatchFilesEquivalenceAndTransactionReduction() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetDir = dir.appendingPathComponent("RenameBatch", isDirectory: true)
+        let subDir = targetDir.appendingPathComponent("NestedFolder", isDirectory: true)
+        let outsideAllowedRoot = dir.appendingPathComponent("AllowedOnly", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideAllowedRoot, withIntermediateDirectories: true)
+
+        try Data("*.ignored\n".utf8).write(to: targetDir.appendingPathComponent(".gotooignore"))
+
+        var fileURLs: [URL] = []
+        for i in 0..<24 {
+            let url = targetDir.appendingPathComponent(
+                i % 3 == 0 ? "receipt_acme_\(i).txt" : "design_spec_\(i).txt"
+            )
+            let body = i % 3 == 0
+                ? "Acme Corp receipt #\(i) travel expense reimbursement 2026"
+                : "Architecture design specification #\(i) batch rename pipeline"
+            try Data(body.utf8).write(to: url)
+            fileURLs.append(url)
+        }
+
+        let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let blue = CGColor(red: 0.78, green: 0.88, blue: 1.0, alpha: 1)
+        for i in 0..<6 {
+            let imgURL = targetDir.appendingPathComponent("scan_doc_\(i).png")
+            try renderTextPNG(
+                text: i % 2 == 0 ? "RECEIPT ACME \(i)" : "RENAME BATCH \(i)",
+                to: imgURL,
+                backgroundColor: i % 2 == 0 ? white : blue
+            )
+            fileURLs.append(imgURL)
+        }
+        #expect(fileURLs.count == 30)
+
+        let sensitiveEnv = targetDir.appendingPathComponent(".env")
+        let ignoredFile = targetDir.appendingPathComponent("skip_me.ignored")
+        let missingFile = targetDir.appendingPathComponent("does_not_exist.txt")
+        try Data("API_KEY=secret".utf8).write(to: sensitiveEnv)
+        try Data("ignored content".utf8).write(to: ignoredFile)
+
+        // Intentionally configure indexedRoots to a different directory to ensure indexFiles/indexSingleFile
+        // do not apply allowed-roots filtering to user-selected rename targets.
+        var settings = AISettings()
+        settings.indexedRoots = [outsideAllowedRoot.path]
+
+        let singleDB = try SQLiteDatabase(url: dir.appendingPathComponent("single-rename.sqlite"))
+        let singleStore = SemanticIndexStore(database: singleDB)
+        let batchDB = try SQLiteDatabase(url: dir.appendingPathComponent("batch-rename.sqlite"))
+        let batchStore = SemanticIndexStore(database: batchDB)
+
+        let clock = ContinuousClock()
+
+        let singleTxBefore = singleDB.topLevelTransactionCount
+        let singleDuration = await clock.measure {
+            for url in fileURLs {
+                let ok = await singleStore.indexSingleFile(url: url, settings: settings)
+                #expect(ok)
+            }
+        }
+        let singleTxDelta = singleDB.topLevelTransactionCount - singleTxBefore
+        #expect(singleTxDelta == 30)
+
+        // Include duplicates, sensitive files, .gotooignore matches, a directory URL, and a missing URL
+        let batchInput = fileURLs + [fileURLs[0], fileURLs[1], sensitiveEnv, ignoredFile, subDir, missingFile]
+        let batchTxBefore = batchDB.topLevelTransactionCount
+        let batchDuration = await clock.measure {
+            let stats = await batchStore.indexFiles(urls: batchInput, settings: settings)
+            #expect(stats.scanned == 34)
+            #expect(stats.indexed == 30)
+            #expect(stats.skippedUnchanged == 2)
+        }
+        let batchTxDelta = batchDB.topLevelTransactionCount - batchTxBefore
+        #expect(batchTxDelta == 1)
+        #expect(singleDuration < .seconds(30), "Sequential indexSingleFile took \(singleDuration)")
+        #expect(batchDuration < .seconds(30), "Batched indexFiles took \(batchDuration)")
+
+        // Verify identical index state and search results between single-file and batched indexing
+        #expect(await singleStore.indexedDocumentCount() == 30)
+        #expect(await batchStore.indexedDocumentCount() == 30)
+
+        let stdPaths = fileURLs.map { $0.standardizedFileURL.path }
+        let singleInfo = await singleStore.indexedInfoMap(for: stdPaths)
+        let batchInfo = await batchStore.indexedInfoMap(for: stdPaths)
+        #expect(Set(singleInfo.keys) == Set(batchInfo.keys))
+        for path in stdPaths {
+            let lhs = singleInfo[path]
+            let rhs = batchInfo[path]
+            #expect(lhs?.kind == rhs?.kind)
+            #expect(lhs?.ocr == rhs?.ocr)
+            #expect(lhs?.brief == rhs?.brief)
+        }
+
+        for query in ["receipt", "reimbursement", "specification", "RECEIPT ACME", "RENAME BATCH"] {
+            let singleHits = await singleStore.search(query: query, scopeDirectory: targetDir, limit: 30)
+            let batchHits = await batchStore.search(query: query, scopeDirectory: targetDir, limit: 30)
+            #expect(!batchHits.isEmpty)
+            #expect(batchHits == singleHits)
+        }
+
+        // Unchanged files must be skipped with 0 new SQLite write transactions
+        let txBeforeNoop = batchDB.topLevelTransactionCount
+        let noopStats = await batchStore.indexFiles(urls: fileURLs, settings: settings)
+        #expect(noopStats.scanned == 30)
+        #expect(noopStats.indexed == 0)
+        #expect(noopStats.skippedUnchanged == 30)
+        #expect(batchDB.topLevelTransactionCount == txBeforeNoop)
+
+        // Concurrent indexedDocumentCount calls must complete without blocking during off-actor extraction
+        let concurrentDB = try SQLiteDatabase(url: dir.appendingPathComponent("concurrent-rename.sqlite"))
+        let concurrentStore = SemanticIndexStore(database: concurrentDB)
+        let concurrentURLs = fileURLs
+        let concurrentSettings = settings
+        let indexingTask = Task {
+            await concurrentStore.indexFiles(urls: concurrentURLs, settings: concurrentSettings)
+        }
+        var observedCounts: [Int] = []
+        for _ in 0..<5 {
+            let count = await concurrentStore.indexedDocumentCount()
+            observedCounts.append(count)
+            await Task.yield()
+        }
+        let concurrentStats = await indexingTask.value
+        #expect(concurrentStats.indexed == 30)
+        #expect(observedCounts.count == 5)
+        #expect(observedCounts.allSatisfy { $0 >= 0 && $0 <= 30 })
+        #expect(await concurrentStore.indexedDocumentCount() == 30)
+    }
 }

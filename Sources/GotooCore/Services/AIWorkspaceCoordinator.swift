@@ -142,9 +142,7 @@ public final class AIWorkspaceCoordinator {
         guard !fileURLs.isEmpty else { return [] }
         // 先补充 OCR 文本以确保图像/PDF 语义准确
         if let indexStore {
-            for u in fileURLs.prefix(30) {
-                _ = await indexStore.indexSingleFile(url: u, settings: settings)
-            }
+            _ = await indexStore.indexFiles(urls: Array(fileURLs.prefix(30)), settings: settings)
         }
         let summaries = await buildContextSummaries(urls: fileURLs)
         let cloudKey = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
