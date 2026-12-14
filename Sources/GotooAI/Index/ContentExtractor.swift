@@ -172,13 +172,6 @@ internal final class BoundedExtractionExecutor: @unchecked Sendable {
         defer { statsLock.unlock() }
         return completedCount
     }
-
-    func resetStats() {
-        statsLock.lock()
-        peakCount = activeCount
-        completedCount = 0
-        statsLock.unlock()
-    }
 }
 
 /// 零第三方依赖多模态内容抽取器（纯 Swift + PDFKit + Vision OCR/FeaturePrint + ImageIO + xattr）。
@@ -209,10 +202,6 @@ public enum ContentExtractor {
 
     internal static func totalCompletedExtractionsForTesting() -> Int {
         BoundedExtractionExecutor.shared.totalCompletedOperationsCount()
-    }
-
-    internal static func resetExtractionStatsForTesting() {
-        BoundedExtractionExecutor.shared.resetStats()
     }
 
     public static func extractAsync(url: URL, includeVision: Bool = true) async -> ExtractedContent {

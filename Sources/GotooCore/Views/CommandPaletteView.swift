@@ -695,13 +695,6 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         )
     }
 
-    internal func setOpenForTesting(_ open: Bool) {
-        isPaletteOpen = open
-        if !open {
-            announcementService.cancelPending(for: .commandPalette)
-        }
-    }
-
     internal func applySemanticResultsForTesting(query: String, hits: [SearchHit]) {
         semanticCommands = hits.prefix(8).map { hit in
             Command(

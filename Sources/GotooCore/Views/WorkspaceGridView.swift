@@ -1103,7 +1103,6 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
     private var rootSplit: GotooCanvasSplitView?
     private var secondarySplits: [GotooCanvasSplitView] = []
     internal var rootSplitForTesting: GotooCanvasSplitView? { rootSplit }
-    internal var secondarySplitsForTesting: [GotooCanvasSplitView] { secondarySplits }
     private var layoutSignature: String = ""
     private var needsInitialDividerBalance = false
     private var hasSidebar = true

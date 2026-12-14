@@ -97,8 +97,6 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
     internal let removeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "从暂存架移出")
     private let separator = HairlineView(frame: .zero)
 
-    internal var rowActionButtonsForTesting: [NSView] { [moveBtn, copyBtn, removeBtn] }
-
     private var isHovered = false
     private var mouseDownPoint: NSPoint?
     private var didStartDrag = false

@@ -79,7 +79,6 @@ public final class StashShelfView: NSView {
     internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
     public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
     public var activeHoverTriggerForTesting: StashHoverTrigger? { hoverCoordinator.activeTrigger }
-    public var activeHoverDirectionForTesting: StashHoverDirection? { hoverCoordinator.activeDirection }
     public var visibleActionButtonTitlesForTesting: [String] {
         [smartClassifyBtn, putHereBtn, moreBtn].filter { !$0.isHidden }.map(\.title)
     }
@@ -440,21 +439,6 @@ public final class StashShelfView: NSView {
 
     public func triggerSmartClassifyForTesting() {
         actSmartClassify()
-    }
-
-    public func triggerOpenStackPopoverForTesting() {
-        recordUserAction()
-        if onBuildFilesHoverController != nil {
-            hoverCoordinator.handleTriggerClicked(
-                trigger: .files,
-                anchor: stackSummaryView,
-                alignment: .leading
-            ) { [weak self] in
-                self?.makeFilesHoverController()
-            }
-        } else {
-            onOpenStackPopover?(stackSummaryView)
-        }
     }
 
     private func isPointerCurrentlyInsideShelf() -> Bool {

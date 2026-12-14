@@ -363,7 +363,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var isFormVisibleForTesting: Bool { isFormVisible }
     public var highlightedIndexForTesting: Int? { highlightedIndex }
     public func openCreateFormForTesting() { openCreateForm() }
-    public func closeFormForTesting() { closeForm() }
     public func submitFormForTesting() { submitForm() }
 
     public var isShown: Bool {

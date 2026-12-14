@@ -142,7 +142,6 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     internal var textRunDrawCountForTesting: Int = 0
     internal var onSetNeedsDisplayRectForTesting: ((NSRect) -> Void)?
     internal var cursorLayerForTesting: CALayer { cursorLayer }
-    internal var cursorBarLayerForTesting: CALayer { cursorBarLayer }
     internal var isCursorBlinkOnForTesting: Bool { cursorBlinkOn }
 
     internal func stepBlinkForTesting() {

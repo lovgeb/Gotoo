@@ -607,10 +607,6 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         sections.flatMap(\.items)
     }
 
-    public var sectionTitlesForTesting: [String] {
-        sections.compactMap(\.title).filter { !$0.isEmpty }
-    }
-
     public var rowViewsForTesting: [HoverActionRowView] {
         rowViews
     }
