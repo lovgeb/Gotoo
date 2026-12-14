@@ -22,7 +22,19 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> 构建 ($CONFIG)"
+APP_VERSION="${GOTOO_VERSION:-1.1.0}"
+APP_BUILD_VERSION="${GOTOO_BUILD_VERSION:-$APP_VERSION}"
+REQUIRE_TSNET="${GOTOO_REQUIRE_TSNET:-0}"
+HARDENED_RUNTIME="${GOTOO_HARDENED_RUNTIME:-0}"
+KEYCHAIN_PATH="${GOTOO_KEYCHAIN_PATH:-}"
+
+VERSION_REGEX='^[0-9A-Za-z._-]+$'
+if [[ ! "$APP_VERSION" =~ $VERSION_REGEX ]] || [[ ! "$APP_BUILD_VERSION" =~ $VERSION_REGEX ]]; then
+  echo "无效版本号: GOTOO_VERSION='$APP_VERSION', GOTOO_BUILD_VERSION='$APP_BUILD_VERSION'"
+  exit 1
+fi
+
+echo "==> 构建 ($CONFIG, 版本 $APP_VERSION)"
 cd "$ROOT"
 swift build -c "$CONFIG"
 
@@ -53,11 +65,14 @@ elif [ -x "$ROOT/.build/gotoo-tsnet" ]; then
   echo "==> 复制预编译 gotoo-tsnet"
   cp "$ROOT/.build/gotoo-tsnet" "$TSNET_BIN"
   chmod +x "$TSNET_BIN"
+elif [ "$REQUIRE_TSNET" = "1" ]; then
+  echo "错误: 未找到 Go 工具链或预编译 gotoo-tsnet，且已启用 GOTOO_REQUIRE_TSNET=1"
+  exit 1
 else
   echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，将跳过内置 Tailscale 助手打包"
 fi
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -66,8 +81,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key><string>Gotoo</string>
     <key>CFBundleExecutable</key><string>Gotoo</string>
     <key>CFBundleIdentifier</key><string>com.gotoo.app</string>
-    <key>CFBundleVersion</key><string>1.1.0</string>
-    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>${APP_BUILD_VERSION}</string>
+    <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
@@ -151,10 +166,17 @@ else
 fi
 
 echo "==> 代码签名（${SIGN_LABEL}）"
-if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
-  codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+CODESIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+if [ "$HARDENED_RUNTIME" = "1" ] && [ "$SIGN_IDENTITY" != "-" ]; then
+  CODESIGN_ARGS+=(--options runtime --timestamp)
 fi
-codesign --force --sign "$SIGN_IDENTITY" "$APP" 2>&1 | tail -2
+if [ -n "$KEYCHAIN_PATH" ]; then
+  CODESIGN_ARGS+=(--keychain "$KEYCHAIN_PATH")
+fi
+if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
+  codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+fi
+codesign "${CODESIGN_ARGS[@]}" "$APP" 2>&1 | tail -2
 
 echo "==> 完成: $APP"
 du -sh "$APP"

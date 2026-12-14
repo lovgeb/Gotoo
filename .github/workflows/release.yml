@@ -1,0 +1,381 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Semantic version tag to release (e.g., v1.2.0 or v1.2.0-rc.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build & Package (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          # Optional Intel macOS expansion (uncomment to build and publish x86_64):
+          # - arch: x86_64
+          #   runner: macos-15-intel
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      prerelease: ${{ steps.validate.outputs.prerelease }}
+      signing_mode: ${{ steps.signing_config.outputs.signing_mode }}
+      notarized: ${{ steps.signing_config.outputs.notarized }}
+
+    steps:
+      - name: Validate release tag
+        id: validate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          SEMVER_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $SEMVER_REGEX ]]; then
+            echo "::error::Invalid release tag '$TAG'. Expected semantic version matching $SEMVER_REGEX"
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "prerelease=$IS_PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.validate.outputs.tag }}
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: Tools/gotoo-tsnet/go.mod
+          cache-dependency-path: Tools/gotoo-tsnet/go.sum
+
+      - name: Detect Apple signing and notarization configuration
+        id: signing_config
+        shell: bash
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          SIGNING_MODE="ad-hoc"
+          NOTARIZED="false"
+
+          if [ -n "$APPLE_CERT_P12_BASE64" ] && [ -n "$APPLE_CERT_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            SIGNING_MODE="developer-id"
+            if [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER_ID" ] && [ -n "$APPLE_NOTARY_PRIVATE_KEY" ]; then
+              NOTARIZED="true"
+            fi
+          fi
+
+          echo "Signing mode: $SIGNING_MODE (notarized: $NOTARIZED)"
+          {
+            echo "signing_mode=$SIGNING_MODE"
+            echo "notarized=$NOTARIZED"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Import Developer ID certificate into temporary keychain
+        if: steps.signing_config.outputs.signing_mode == 'developer-id'
+        shell: bash
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          SIGNING_DIR="$RUNNER_TEMP/gotoo-signing"
+          mkdir -p "$SIGNING_DIR"
+          chmod 700 "$SIGNING_DIR"
+
+          CERT_PATH="$SIGNING_DIR/certificate.p12"
+          KEYCHAIN_PATH="$SIGNING_DIR/build.keychain-db"
+
+          printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          chmod 600 "$CERT_PATH"
+
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" \
+            -P "$APPLE_CERT_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%\"}"
+            kc="${kc#\"}"
+            [ -n "$kc" ] && EXISTING_KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+
+          echo "GOTOO_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+      - name: Build and sign Gotoo.app
+        shell: bash
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          SIGNING_MODE: ${{ steps.signing_config.outputs.signing_mode }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          GOPROXY: https://proxy.golang.org,direct
+        run: |
+          set -euo pipefail
+
+          if [ "$SIGNING_MODE" = "developer-id" ]; then
+            GOTOO_VERSION="$VERSION" \
+            GOTOO_BUILD_VERSION="$VERSION" \
+            GOTOO_REQUIRE_TSNET=1 \
+            GOTOO_SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" \
+            GOTOO_HARDENED_RUNTIME=1 \
+            ./scripts/build-app.sh release
+          else
+            GOTOO_VERSION="$VERSION" \
+            GOTOO_BUILD_VERSION="$VERSION" \
+            GOTOO_REQUIRE_TSNET=1 \
+            GOTOO_SIGN_IDENTITY="-" \
+            ./scripts/build-app.sh release
+          fi
+
+          if [ ! -x "dist/Gotoo.app/Contents/Helpers/gotoo-tsnet" ]; then
+            echo "::error::Missing bundled helper dist/Gotoo.app/Contents/Helpers/gotoo-tsnet"
+            exit 1
+          fi
+
+          SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Gotoo.app/Contents/Info.plist)"
+          BUNDLE_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' dist/Gotoo.app/Contents/Info.plist)"
+          if [ "$SHORT_VER" != "$VERSION" ] || [ "$BUNDLE_VER" != "$VERSION" ]; then
+            echo "::error::Info.plist version mismatch: CFBundleShortVersionString='$SHORT_VER', CFBundleVersion='$BUNDLE_VER', expected '$VERSION'"
+            exit 1
+          fi
+
+          codesign --verify --deep --strict -vvv dist/Gotoo.app
+
+      - name: Package Gotoo.app archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p release-artifacts
+          ARCHIVE_NAME="Gotoo-${VERSION}-macos-${ARCH}.zip"
+          ARCHIVE_PATH="release-artifacts/${ARCHIVE_NAME}"
+
+          ditto -c -k --sequesterRsrc --keepParent dist/Gotoo.app "$ARCHIVE_PATH"
+          ls -lh "$ARCHIVE_PATH"
+
+      - name: Notarize, staple, and re-archive Gotoo.app
+        if: steps.signing_config.outputs.notarized == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.validate.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          SIGNING_DIR="$RUNNER_TEMP/gotoo-signing"
+          mkdir -p "$SIGNING_DIR"
+          chmod 700 "$SIGNING_DIR"
+
+          NOTARY_KEY_PATH="$SIGNING_DIR/AuthKey.p8"
+          if printf '%s' "$APPLE_NOTARY_PRIVATE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_NOTARY_PRIVATE_KEY" > "$NOTARY_KEY_PATH"
+          else
+            printf '%s' "$APPLE_NOTARY_PRIVATE_KEY" | base64 --decode > "$NOTARY_KEY_PATH"
+          fi
+          chmod 600 "$NOTARY_KEY_PATH"
+
+          ARCHIVE_NAME="Gotoo-${VERSION}-macos-${ARCH}.zip"
+          ARCHIVE_PATH="release-artifacts/${ARCHIVE_NAME}"
+
+          xcrun notarytool submit "$ARCHIVE_PATH" \
+            --key "$NOTARY_KEY_PATH" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+
+          xcrun stapler staple dist/Gotoo.app
+          xcrun stapler validate dist/Gotoo.app
+          codesign --verify --deep --strict -vvv dist/Gotoo.app
+          spctl --assess --type execute -vvv dist/Gotoo.app
+
+          rm -f "$ARCHIVE_PATH"
+          ditto -c -k --sequesterRsrc --keepParent dist/Gotoo.app "$ARCHIVE_PATH"
+          ls -lh "$ARCHIVE_PATH"
+
+      - name: Clean up temporary keychain and signing secrets
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -n "${GOTOO_KEYCHAIN_PATH:-}" ] && [ -f "$GOTOO_KEYCHAIN_PATH" ]; then
+            security delete-keychain "$GOTOO_KEYCHAIN_PATH" || true
+          fi
+          rm -rf "$RUNNER_TEMP/gotoo-signing"
+
+      - name: Upload packaged release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gotoo-macos-${{ matrix.arch }}-${{ steps.validate.outputs.version }}
+          path: release-artifacts/Gotoo-${{ steps.validate.outputs.version }}-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: Attest & Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: gotoo-macos-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate and verify SHA-256 checksums
+        shell: bash
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          SEMVER_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $SEMVER_REGEX ]]; then
+            echo "::error::Invalid release tag '$TAG'"
+            exit 1
+          fi
+
+          cd release-artifacts
+          shopt -s nullglob
+          ARCHIVES=(Gotoo-*.zip)
+          if [ "${#ARCHIVES[@]}" -eq 0 ]; then
+            echo "::error::No release archives found in release-artifacts/"
+            exit 1
+          fi
+
+          shasum -a 256 "${ARCHIVES[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+
+      - name: Generate SLSA build provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-artifacts/Gotoo-*.zip
+            release-artifacts/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+          NOTARIZED: ${{ needs.build.outputs.notarized }}
+        run: |
+          set -euo pipefail
+
+          if [ "$SIGNING_MODE" = "developer-id" ] && [ "$NOTARIZED" = "true" ]; then
+            SIGNING_NOTE="Signed with Apple Developer ID (hardened runtime) and notarized by Apple."
+          elif [ "$SIGNING_MODE" = "developer-id" ]; then
+            SIGNING_NOTE="Signed with Apple Developer ID (hardened runtime); Apple notarization was not configured for this release."
+          else
+            SIGNING_NOTE="Ad-hoc signed (\`GOTOO_SIGN_IDENTITY=-\`; Apple Developer ID signing and notarization secrets were not configured). On first launch, macOS Gatekeeper may require right-click → Open or allowing Gotoo in System Settings → Privacy & Security."
+          fi
+
+          cat > release-notes.md <<EOF
+          ## Signing & Notarization Status
+
+          ${SIGNING_NOTE}
+
+          ## Verification
+
+          Verify SHA-256 checksums after downloading the archive and \`SHA256SUMS.txt\`:
+
+          \`\`\`bash
+          shasum -a 256 -c SHA256SUMS.txt
+          \`\`\`
+
+          Verify GitHub SLSA build provenance attestation:
+
+          \`\`\`bash
+          gh attestation verify Gotoo-${VERSION}-macos-arm64.zip --repo ${REPO}
+          \`\`\`
+          EOF
+
+          shopt -s nullglob
+          ASSETS=(release-artifacts/Gotoo-*.zip release-artifacts/SHA256SUMS.txt)
+
+          GH_ARGS=(
+            release create "$TAG"
+            "${ASSETS[@]}"
+            --repo "$REPO"
+            --title "Gotoo $TAG"
+            --notes-file release-notes.md
+            --generate-notes
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            GH_ARGS+=(--prerelease)
+          fi
+
+          gh "${GH_ARGS[@]}"
