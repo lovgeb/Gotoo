@@ -33,38 +33,63 @@ public enum PrivacyGuard {
     /// 若遇到断裂符号链接、符号链接循环或无法解析的祖先节点，返回 `nil`（fail-closed）。
     public static func canonicalFileURL(_ url: URL) -> URL? {
         guard url.isFileURL else { return nil }
-        let rawPath = url.absoluteURL.path
-        let components = rawPath
-            .split(separator: "/")
-            .map(String.init)
-            .filter { !$0.isEmpty && $0 != "." }
+        var currentPath = url.absoluteURL.path
 
-        for existingCount in stride(from: components.count, through: 0, by: -1) {
-            let prefixPath = existingCount == 0
-                ? "/"
-                : "/" + components[0..<existingCount].joined(separator: "/")
+        for pass in 0..<2 {
+            let components = currentPath
+                .split(separator: "/")
+                .map(String.init)
+                .filter { !$0.isEmpty && $0 != "." }
 
-            var st = stat()
-            if lstat(prefixPath, &st) == 0 {
-                guard let resolvedAncestor = resolveRealpath(prefixPath) else {
-                    // 已存在节点无法被 realpath 解析（断裂符号链接、循环链接或权限受限）-> fail-closed
-                    return nil
-                }
-                var resolvedURL = URL(fileURLWithPath: resolvedAncestor)
-                if existingCount < components.count {
-                    for component in components[existingCount...] {
-                        resolvedURL.appendPathComponent(component)
+            var matchedPath: String?
+            var hadDotDot = false
+
+            for existingCount in stride(from: components.count, through: 0, by: -1) {
+                let prefixPath = existingCount == 0
+                    ? "/"
+                    : "/" + components[0..<existingCount].joined(separator: "/")
+
+                var st = stat()
+                if lstat(prefixPath, &st) == 0 {
+                    guard let resolvedAncestor = resolveRealpath(prefixPath) else {
+                        // 已存在节点无法被 realpath 解析（断裂符号链接、循环链接或权限受限）-> fail-closed
+                        return nil
                     }
+                    var resolvedParts = resolvedAncestor
+                        .split(separator: "/")
+                        .map(String.init)
+                        .filter { !$0.isEmpty }
+
+                    if existingCount < components.count {
+                        for component in components[existingCount...] {
+                            if component == ".." {
+                                hadDotDot = true
+                                if !resolvedParts.isEmpty {
+                                    resolvedParts.removeLast()
+                                }
+                            } else {
+                                resolvedParts.append(component)
+                            }
+                        }
+                    }
+
+                    matchedPath = "/" + resolvedParts.joined(separator: "/")
+                    break
                 }
-                return resolvedURL.standardizedFileURL
+
+                let err = errno
+                if err == ENOENT || err == ENOTDIR {
+                    continue
+                }
+                // ELOOP、EACCES、ENAMETOOLONG 等均按不可解析处理 -> fail-closed
+                return nil
             }
 
-            let err = errno
-            if err == ENOENT || err == ENOTDIR {
-                continue
+            guard let finalPath = matchedPath else { return nil }
+            if !hadDotDot || pass == 1 {
+                return URL(fileURLWithPath: finalPath)
             }
-            // ELOOP、EACCES、ENAMETOOLONG 等均按不可解析处理 -> fail-closed
-            return nil
+            currentPath = finalPath
         }
 
         return nil
@@ -139,7 +164,7 @@ public enum PrivacyGuard {
         let candidateLower = url.path.lowercased()
         for dir in protectedSupportDirectoryURLs {
             let stdDir = dir.standardizedFileURL.path.lowercased()
-            let resDir = (canonicalFileURL(dir) ?? dir.resolvingSymlinksInPath()).standardizedFileURL.path.lowercased()
+            let resDir = (canonicalFileURL(dir) ?? dir.resolvingSymlinksInPath()).path.lowercased()
             if isPath(candidateLower, withinNormalizedRoot: stdDir) || isPath(candidateLower, withinNormalizedRoot: resDir) {
                 return true
             }
