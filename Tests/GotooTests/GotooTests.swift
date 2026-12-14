@@ -7887,7 +7887,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView caches idealWidth across layout passes and invalidates on reload, showFileExtensions toggle, and applyTheme")
-    func columnsViewIdealWidthCacheAndInvalidation() throws {
+    func columnsViewIdealWidthCacheAndInvalidation() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -7934,6 +7934,7 @@ struct GotooTests {
         let longerFile = "column_width_cache_regression_document_name_extended_with_much_longer_title_for_reload_check.txt"
         try Data("y".utf8).write(to: dir.appendingPathComponent(longerFile))
         colView.reloadColumn(at: 0, directory: dir, selecting: nil)
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.idealWidthComputationCountsForTesting[0] == initialComputes + 3)
         #expect(colView.columnWidths[0] > initialWidth)
@@ -7946,7 +7947,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView preserves ancestor selection and drag-hover highlights without duplicate refreshes")
-    func columnsViewAncestorAndDragHighlightPreservation() throws {
+    func columnsViewAncestorAndDragHighlightPreservation() async throws {
         _ = NSApplication.shared
         let dir = try makeTempDir()
         let externalDir = try makeTempDir()
@@ -7973,12 +7974,14 @@ struct GotooTests {
         colView.layoutSubtreeIfNeeded()
 
         colView.selectURLs([folderA])
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.columnSelectionCounts == [1, 0])
         #expect(colView.columnActiveFlagsForTesting == [true, false])
 
         // Select SubFolder in column 1: col 0 becomes inactive ancestor, col 1 becomes active
         colView.selectURLsForTesting([subFolder], inColumn: 1)
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.columnSelectionCounts == [1, 1, 0])
         #expect(colView.columnActiveFlagsForTesting == [false, true, false])
@@ -7996,6 +7999,7 @@ struct GotooTests {
         // Changing selection within column 1 must NOT trigger redundant refreshes on inactive ancestor column 0
         let col0RefreshesBefore = colView.highlightRefreshCountsForTesting[0]
         colView.selectURLsForTesting([siblingInCol1], inColumn: 1)
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.highlightRefreshCountsForTesting[0] == col0RefreshesBefore)
         #expect(colView.columnSelectionCounts == [1, 1])
@@ -8033,7 +8037,7 @@ struct GotooTests {
 
     @MainActor
     @Test("FileColumnsView resize layout and selection highlight benchmark on 3-column 2,000-entry fixture")
-    func columnsViewResizeAndSelectionBenchmark() throws {
+    func columnsViewResizeAndSelectionBenchmark() async throws {
         _ = NSApplication.shared
         let root = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -8065,7 +8069,9 @@ struct GotooTests {
         let rootEntries = FileService.loadEntries(at: root)
         colView.setEntries(rootEntries)
         colView.selectURLs([level1])
+        await colView.waitForPendingColumnLoads()
         colView.selectURLsForTesting([level2], inColumn: 1)
+        await colView.waitForPendingColumnLoads()
         colView.layoutSubtreeIfNeeded()
         #expect(colView.columnWidths.count == 3)
 
@@ -8105,6 +8111,7 @@ struct GotooTests {
         let rootSelectElapsed = clock.measure {
             colView.selectURLs([level1])
         }
+        await colView.waitForPendingColumnLoads()
         #expect((colView.lastRefreshedRowCountsForTesting.first ?? 700) < 100)
         #expect(rootSelectElapsed < .seconds(1.0), "Root selectURLs took \(rootSelectElapsed)")
     }
