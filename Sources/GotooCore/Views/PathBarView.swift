@@ -81,8 +81,8 @@ public final class PathBarView: NSView, NSTextFieldDelegate {
             path.lineWidth = 1.2
             path.stroke()
         } else {
-            theme.hairline.scalingAlpha(by: 0.55).setStroke()
-            path.lineWidth = DesignTokens.strokeHairline
+            theme.controlBorder.setStroke()
+            path.lineWidth = DesignTokens.strokeRegular
             path.stroke()
         }
     }

@@ -5961,6 +5961,25 @@ struct GotooTests {
                 #expect(wcagContrastRatio(theme.danger, over: theme.canvasBackground) >= 4.5)
                 #expect(wcagContrastRatio(theme.success, over: theme.canvasBackground) >= 4.5)
                 #expect(wcagContrastRatio(theme.warning, over: theme.canvasBackground) >= 4.5)
+
+                // WCAG 2.2 SC 1.4.11 Non-text Contrast (default mode: ≥ 3.0:1)
+                let surfaces = [theme.canvasBackground, theme.surfaceBackground, theme.toolbarBackground]
+                for surface in surfaces {
+                    #expect(wcagContrastRatio(theme.controlBorder, over: surface) >= 3.0)
+                    #expect(wcagContrastRatio(theme.controlBorderHover, over: surface) >= 3.0)
+                    #expect(wcagContrastRatio(theme.toggleOffTrack, over: surface) >= 3.0)
+                }
+
+                // WCAG 2.2 SC 1.4.11 Non-text Contrast (Increase Contrast mode: hairline ≥ 3.0:1, controlBorder ≥ 4.5:1)
+                let highContrast = ResolvedTheme.resolve(preset: preset, isDark: isDark, increasedContrast: true)
+                #expect(highContrast.isIncreasedContrast)
+                let hcSurfaces = [highContrast.canvasBackground, highContrast.surfaceBackground, highContrast.toolbarBackground]
+                for surface in hcSurfaces {
+                    #expect(wcagContrastRatio(highContrast.hairline, over: surface) >= 3.0)
+                    #expect(wcagContrastRatio(highContrast.controlBorder, over: surface) >= 4.5)
+                    #expect(wcagContrastRatio(highContrast.controlBorderHover, over: surface) >= 4.5)
+                    #expect(wcagContrastRatio(highContrast.toggleOffTrack, over: surface) >= 3.0)
+                }
             }
         }
 
