@@ -2,60 +2,22 @@ import AppKit
 import Darwin
 import Foundation
 import GotooAI
-import Security
 
 /// 系统钥匙串凭据读写（远程服务器密码绝不写入 JSON）。
 public enum KeychainHelper {
-    private static let service = "com.gotoo.app.server"
+    static let service = "com.gotoo.app.server"
 
     @discardableResult
     public static func savePassword(_ password: String, account: String) -> Bool {
-        let data = Data(password.utf8)
-        let matchQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attrs: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let status = SecItemUpdate(matchQuery as CFDictionary, attrs as CFDictionary)
-        if status == errSecSuccess {
-            return true
-        }
-        if status == errSecItemNotFound {
-            var addQuery = matchQuery
-            addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
-        }
-        return false
+        KeychainStore.save(password, service: service, account: account)
     }
 
     public static func loadPassword(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        KeychainStore.load(service: service, account: account)
     }
 
     public static func deletePassword(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        KeychainStore.delete(service: service, account: account)
     }
 }
 

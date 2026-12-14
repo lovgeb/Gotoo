@@ -1,7 +1,6 @@
 import Darwin
 import Foundation
 import GotooAI
-import Security
 
 // MARK: - 云端出站 URL 校验与重定向守卫
 
@@ -879,57 +878,27 @@ public protocol CloudSecretStore: Sendable {
 
 public struct KeychainCloudSecretStore: CloudSecretStore, Sendable {
     public static let serviceName = "com.gotoo.app.cloud"
+    private let backend: KeychainStore.Backend
 
-    public init() {}
+    public init() {
+        self.backend = .live
+    }
+
+    init(backend: KeychainStore.Backend) {
+        self.backend = backend
+    }
 
     @discardableResult
     public func saveSecret(_ value: String, key: String) -> Bool {
-        let data = Data(value.utf8)
-        let matchQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.serviceName,
-            kSecAttrAccount as String: key,
-        ]
-        let attrs: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let status = SecItemUpdate(matchQuery as CFDictionary, attrs as CFDictionary)
-        if status == errSecSuccess {
-            return true
-        }
-        if status == errSecItemNotFound {
-            var addQuery = matchQuery
-            addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
-        }
-        return false
+        KeychainStore.save(value, service: Self.serviceName, account: key, backend: backend)
     }
 
     public func loadSecret(key: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.serviceName,
-            kSecAttrAccount as String: key,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        KeychainStore.load(service: Self.serviceName, account: key, backend: backend)
     }
 
     public func deleteSecret(key: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.serviceName,
-            kSecAttrAccount as String: key,
-        ]
-        SecItemDelete(query as CFDictionary)
+        KeychainStore.delete(service: Self.serviceName, account: key, backend: backend)
     }
 }
 
