@@ -2168,7 +2168,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 terminalPanel.updateActiveFolder(std, autoFollow: state.settings.embeddedTerminalFollowFolder)
             }
             let env = ProcessInfo.processInfo.environment
-            if env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
+            let isRunningTests = env["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+            if env["GOTOO_SNAPSHOT"] == nil && !isRunningTests {
                 autoStashService.ensureWatchersActiveAndScan()
             }
         }

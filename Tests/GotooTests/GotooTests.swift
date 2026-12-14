@@ -7833,7 +7833,6 @@ struct GotooTests {
         #expect(cachedElapsed < .seconds(2), "1,000 cached rename + template evaluations took \(cachedElapsed) vs uncached \(uncachedElapsed)")
     }
 
-    @MainActor
     private final class ColumnsMockDraggingInfo: NSObject, NSDraggingInfo {
         private let ownedPasteboard: NSPasteboard
         private let operationMask: NSDragOperation

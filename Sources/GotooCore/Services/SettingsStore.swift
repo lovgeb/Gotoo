@@ -579,8 +579,22 @@ public enum SettingsStore {
         }
     }
 
+    private static let ioQueue = DispatchQueue(label: "com.gotoo.settings.io", qos: .utility)
+
     @discardableResult
     public static func save(_ settings: UserSettings, to url: URL = defaultFileURL) -> Bool {
+        ioQueue.sync {
+            saveLocked(settings, to: url)
+        }
+    }
+
+    public static func saveAsync(_ settings: UserSettings, to url: URL = defaultFileURL) {
+        ioQueue.async {
+            _ = saveLocked(settings, to: url)
+        }
+    }
+
+    private static func saveLocked(_ settings: UserSettings, to url: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let encoder = JSONEncoder()

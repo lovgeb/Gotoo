@@ -179,6 +179,8 @@ public final class AppState {
     private var lastVolumesRefresh: Date?
     private var cachedPathExists: [String: Bool] = [:]
     private var isRefreshingVolumes = false
+    private var recentSidebarRebuildScheduled = false
+    private var deferredSettingsSaveWork: DispatchWorkItem?
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
 
     private static let compactByteFormatter: ByteCountFormatter = {
@@ -705,6 +707,8 @@ public final class AppState {
         let prevAutoStashDirs = settings.autoStashDirectories
         let prevHoverBarMenus = settings.hoverBarMenusEnabled
         mutate(&settings)
+        deferredSettingsSaveWork?.cancel()
+        deferredSettingsSaveWork = nil
         SettingsStore.save(settings, to: settingsURL)
         if settings.autoInstallAppPackages != prevAutoInstall
             || settings.autoEjectAfterAppInstall != prevAutoEject
@@ -1565,8 +1569,36 @@ public final class AppState {
 
     public func recordRecentLocation(_ url: URL) {
         guard url.isFileURL else { return }
-        updateSettings { $0.recordRecent(path: url.path) }
-        rebuildSidebarNodes()
+        let previous = settings.recentLocations
+        settings.recordRecent(path: url.path)
+        guard settings.recentLocations != previous else { return }
+
+        if !recentSidebarRebuildScheduled {
+            recentSidebarRebuildScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.recentSidebarRebuildScheduled = false
+                    self.rebuildSidebarNodes()
+                }
+            }
+        }
+        scheduleDeferredSettingsSave()
+    }
+
+    private func scheduleDeferredSettingsSave() {
+        deferredSettingsSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.deferredSettingsSaveWork = nil
+                let snapshot = self.settings
+                let url = self.settingsURL
+                SettingsStore.saveAsync(snapshot, to: url)
+            }
+        }
+        deferredSettingsSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     // MARK: - 暂存架 (Stash Shelf)

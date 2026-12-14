@@ -100,50 +100,75 @@ public final class DirectoryWatcher {
         watchedURL = url
         let targetURL = url
         let targetPath = url.standardizedFileURL.path
-
-        let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor,
-            eventMask: [.write, .delete, .rename, .extend, .attrib],
-            queue: queue
-        )
-        let token = state.installSource(src, watchedPath: targetPath)
         let runtimeState = state
         let watcherQueue = queue
-        src.setEventHandler { [weak self, weak src] in
-            guard runtimeState.currentGeneration == token else { return }
-            let flags = src?.data ?? []
-            if flags.contains(.delete) || flags.contains(.rename) {
-                let rearmItem = DispatchWorkItem { [weak self] in
-                    guard runtimeState.matches(generation: token, watchedPath: targetPath) else { return }
-                    if FileManager.default.fileExists(atPath: targetURL.path) {
-                        Task { @MainActor [weak self] in
-                            guard let self,
-                                  self.state.matches(generation: token, watchedPath: targetPath),
-                                  self.watchedURL?.standardizedFileURL.path == targetPath else { return }
-                            self.stop()
-                            self.watch(url: targetURL)
-                        }
-                    }
+
+        let src = Self.makeWatchSource(
+            descriptor: descriptor,
+            targetURL: targetURL,
+            targetPath: targetPath,
+            runtimeState: runtimeState,
+            queue: watcherQueue,
+            onRearm: { [weak self] token in
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.state.matches(generation: token, watchedPath: targetPath),
+                          self.watchedURL?.standardizedFileURL.path == targetPath else { return }
+                    self.stop()
+                    self.watch(url: targetURL)
                 }
-                if runtimeState.replaceRearmWork(rearmItem, expectedGeneration: token) {
-                    watcherQueue.asyncAfter(deadline: .now() + 0.25, execute: rearmItem)
-                }
-            }
-            let debounceItem = DispatchWorkItem { [weak self] in
-                guard runtimeState.currentGeneration == token else { return }
+            },
+            onTrigger: { [weak self] token in
                 Task { @MainActor [weak self] in
                     guard let self, self.state.currentGeneration == token else { return }
                     self.onChange?()
                 }
             }
+        )
+        src.resume()
+    }
+
+    private nonisolated static func makeWatchSource(
+        descriptor: Int32,
+        targetURL: URL,
+        targetPath: String,
+        runtimeState: RuntimeState,
+        queue: DispatchQueue,
+        onRearm: @escaping @Sendable (UInt64) -> Void,
+        onTrigger: @escaping @Sendable (UInt64) -> Void
+    ) -> DispatchSourceFileSystemObject {
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: [.write, .delete, .rename, .extend, .attrib],
+            queue: queue
+        )
+        let token = runtimeState.installSource(src, watchedPath: targetPath)
+        src.setEventHandler { [weak src] in
+            guard runtimeState.currentGeneration == token else { return }
+            let flags = src?.data ?? []
+            if flags.contains(.delete) || flags.contains(.rename) {
+                let rearmItem = DispatchWorkItem {
+                    guard runtimeState.matches(generation: token, watchedPath: targetPath) else { return }
+                    if FileManager.default.fileExists(atPath: targetURL.path) {
+                        onRearm(token)
+                    }
+                }
+                if runtimeState.replaceRearmWork(rearmItem, expectedGeneration: token) {
+                    queue.asyncAfter(deadline: .now() + 0.25, execute: rearmItem)
+                }
+            }
+            let debounceItem = DispatchWorkItem {
+                guard runtimeState.currentGeneration == token else { return }
+                onTrigger(token)
+            }
             if runtimeState.replaceDebounceWork(debounceItem, expectedGeneration: token) {
-                watcherQueue.asyncAfter(deadline: .now() + 0.18, execute: debounceItem)
+                queue.asyncAfter(deadline: .now() + 0.18, execute: debounceItem)
             }
         }
-        src.setCancelHandler { [descriptor] in
+        src.setCancelHandler {
             close(descriptor)
         }
-        src.resume()
+        return src
     }
 
     public func stop() {

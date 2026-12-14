@@ -117,14 +117,14 @@ struct AsyncDirectoryLoadingTests {
 
         let visible = await FileService.loadSiblingDirectoriesAsync(in: parent, showHidden: false, limit: 30)
         #expect(visible.count == 30)
-        #expect(visible.allSatisfy(\.isDirectory))
+        #expect(visible.allSatisfy { $0.isDirectory })
         #expect(visible.first?.name == "Folder_01")
         #expect(visible.last?.name == "Folder_30")
         #expect(!visible.contains(where: { $0.name == ".HiddenFolder" }))
 
         let withHidden = await FileService.loadSiblingDirectoriesAsync(in: parent, showHidden: true, limit: 50)
         #expect(withHidden.count == 41)
-        #expect(withHidden.allSatisfy(\.isDirectory))
+        #expect(withHidden.allSatisfy { $0.isDirectory })
         #expect(withHidden.contains(where: { $0.name == ".HiddenFolder" }))
     }
 
@@ -423,6 +423,11 @@ struct AsyncDirectoryLoadingTests {
             }
         }
 
+        state.updateSettings {
+            $0.autoStashNewItems = false
+            $0.ai.backgroundIndexingEnabled = false
+        }
+
         let controller = MainWindowController()
         controller.previewPanel.disableLiveQuickLookView = true
         defer {
@@ -430,7 +435,12 @@ struct AsyncDirectoryLoadingTests {
             controller.window?.orderOut(nil)
         }
         controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
         let paneID = try #require(state.activePane?.id)
+
+        // Warm up first navigation so cold AppKit/autoStash initialization does not skew main-thread dispatch
+        controller.navigatePane(paneID, to: root)
+        await controller.waitForPendingDirectoryLoads()
 
         let navDuration = clock.measure {
             controller.navigatePane(paneID, to: largeDir)

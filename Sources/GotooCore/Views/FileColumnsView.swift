@@ -587,8 +587,6 @@ public final class FileColumnsView: NSView {
     func selectURLsForTesting(_ urls: Set<URL>, inColumn depth: Int) {
         layoutSubtreeIfNeeded()
         guard !urls.isEmpty, let col = columnViews[safe: depth] else { return }
-        isSyncReveal = true
-        defer { isSyncReveal = false }
         col.select(urls: urls)
     }
 
