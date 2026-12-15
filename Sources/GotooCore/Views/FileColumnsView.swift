@@ -1078,9 +1078,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         let rail = DesignTokens.listPillInset + DesignTokens.listInnerPadding
         let scale = DesignTokens.typography(for: typographyTier)
         let itemFont = DesignTokens.fontMedium(scale.sidebarItemSize)
-        let headerFont = (typographyTier == .standard)
-            ? DesignTokens.fontSection(11)
-            : scale.sectionFont
+        let headerFont = scale.groupHeaderFont
         let countFont = scale.microMonoFont
         var maxW: CGFloat = 230
         for row in displayRows {
@@ -1699,8 +1697,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if case .groupHeader(let title, let count, _) = displayRows[safe: row] {
-            let cell = Reuse.cell(tableView, MillerGroupHeaderCellView.self)
-            cell.configure(title: title, count: count, typographyTier: typographyTier)
+            let cell = Reuse.cell(tableView, FileGroupHeaderView.self)
+            cell.configure(title: title, count: count, typographyTier: typographyTier, horizontalInsets: .list)
             return cell
         }
         guard let entry = entryAtRow(row) else { return nil }
@@ -1940,90 +1938,5 @@ private final class MillerGroupRowView: NSTableRowView {
         let theme = AppState.shared.resolvedTheme
         theme.canvasBackground.setFill()
         bounds.fill()
-    }
-}
-
-@MainActor
-private final class MillerGroupHeaderCellView: NSTableCellView {
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let countBadge = BackgroundView(frame: .zero)
-    private let countLabel = NSTextField(labelWithString: "")
-    private let line = HairlineView(frame: .zero)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        let titleCell = OpticallyCenteredTextFieldCell(textCell: "")
-        titleCell.lineBreakMode = .byTruncatingTail
-        titleLabel.cell = titleCell
-        titleLabel.font = DesignTokens.fontSection(11)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.usesSingleLineMode = true
-        titleLabel.maximumNumberOfLines = 1
-
-        countBadge.cornerRadius = 6
-        let countCell = OpticallyCenteredTextFieldCell(textCell: "")
-        countCell.alignment = .center
-        countLabel.cell = countCell
-        countLabel.font = DesignTokens.fontMonoDigits(10, weight: .medium)
-        countLabel.alignment = .center
-        countBadge.addSubview(countLabel)
-
-        addSubview(titleLabel)
-        addSubview(countBadge)
-        addSubview(line)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layout() {
-        super.layout()
-        layoutContent()
-    }
-
-    private func layoutContent() {
-        let h = bounds.height
-        guard h > 0, bounds.width > 0 else { return }
-        let left = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let rightMargin = DesignTokens.listPillInset
-
-        let rawCountW = countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 14)).width
-            ?? countLabel.intrinsicContentSize.width
-        let cntW = max(20, ceil(rawCountW) + 8)
-
-        let maxTitleW = max(24, bounds.width - left - cntW - rightMargin - 12)
-        let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 22))
-            ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 15)
-        let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
-        titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)
-
-        let badgeX = left + titleW + 5
-        let badgeY = round(((h - 14) / 2) * 2) / 2
-        countBadge.frame = NSRect(x: badgeX, y: badgeY, width: cntW, height: 14)
-        countLabel.frame = NSRect(x: 0, y: 0, width: cntW, height: 14)
-
-        let lineX = badgeX + cntW + 8
-        let lineW = max(0, bounds.width - lineX - rightMargin)
-        line.isHidden = lineW < 8
-        line.frame = NSRect(x: lineX, y: round(((h - 0.5) / 2) * 2) / 2, width: lineW, height: 0.5)
-    }
-
-    func configure(title: String, count: Int, typographyTier: TypographyTier = .standard) {
-        let theme = AppState.shared.resolvedTheme
-        let scale = DesignTokens.typography(for: typographyTier)
-        titleLabel.font = (typographyTier == .standard)
-            ? DesignTokens.fontSection(11)
-            : scale.sectionFont
-        countLabel.font = scale.microMonoFont
-        titleLabel.stringValue = title
-        titleLabel.toolTip = title
-        titleLabel.textColor = theme.inkPrimary
-        countLabel.stringValue = "\(count)"
-        countLabel.textColor = theme.inkSecondary
-        countBadge.backgroundColor = theme.controlBg
-        line.lineColor = theme.hairline
-        needsLayout = true
-        if bounds.width > 0 {
-            layoutContent()
-        }
     }
 }
