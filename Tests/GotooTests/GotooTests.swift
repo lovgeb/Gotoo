@@ -9869,7 +9869,8 @@ struct GotooTests {
             s.ai.providerPreference = .cloudBYOK
         }
         prefsWin.showPage(.ai)
-        let strictPop = try #require(findPopUps(in: prefsWin.window?.contentView).first)
+        let strictPopCandidate = findPopUps(in: prefsWin.window?.contentView).first
+        let strictPop = try #require(strictPopCandidate)
         #expect(strictPop.disabledIndices.contains(cloudIdx))
         #expect(strictPop.indexOfSelectedItem == AIProviderPreference.allCases.firstIndex(of: .auto))
 
@@ -9878,7 +9879,8 @@ struct GotooTests {
             s.ai.providerPreference = .cloudBYOK
         }
         prefsWin.showPage(.ai)
-        let hybridPop = try #require(findPopUps(in: prefsWin.window?.contentView).first)
+        let hybridPopCandidate = findPopUps(in: prefsWin.window?.contentView).first
+        let hybridPop = try #require(hybridPopCandidate)
         #expect(!hybridPop.disabledIndices.contains(cloudIdx))
         #expect(hybridPop.indexOfSelectedItem == cloudIdx)
     }
