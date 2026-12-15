@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Gotoo",
+    defaultLocalization: "en",
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "GotooAI", targets: ["GotooAI"]),
@@ -13,6 +14,9 @@ let package = Package(
         .target(
             name: "GotooAI",
             path: "Sources/GotooAI",
+            resources: [
+                .process("Resources")
+            ],
             linkerSettings: [
                 .linkedLibrary("sqlite3")
             ]
@@ -20,7 +24,10 @@ let package = Package(
         .target(
             name: "GotooCore",
             dependencies: ["GotooAI"],
-            path: "Sources/GotooCore"
+            path: "Sources/GotooCore",
+            resources: [
+                .process("Resources")
+            ]
         ),
         .executableTarget(
             name: "Gotoo",

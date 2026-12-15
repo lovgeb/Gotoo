@@ -2,16 +2,46 @@ import Foundation
 
 // MARK: - AI 配置与隐私模型
 
-public enum AIPrivacyMode: String, CaseIterable, Codable, Sendable {
-    case strictLocal = "仅限本地（严格隐私）"
-    case hybridOptIn = "允许授权云端（BYOK）"
+public enum AIPrivacyMode: String, CaseIterable, LegacyRawValueDecodable {
+    case strictLocal
+    case hybridOptIn
+
+    public static let legacyRawValues: [String: Self] = [
+        "仅限本地（严格隐私）": .strictLocal,
+        "允许授权云端（BYOK）": .hybridOptIn,
+        "允许已授权云端 (BYOK)": .hybridOptIn,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .strictLocal: return GotooAIL10n.text("enum.aiPrivacyMode.strictLocal", defaultValue: "Local Only (Strict Privacy)")
+        case .hybridOptIn: return GotooAIL10n.text("enum.aiPrivacyMode.hybridOptIn", defaultValue: "Allow Authorized Cloud (BYOK)")
+        }
+    }
 }
 
-public enum AIProviderPreference: String, CaseIterable, Codable, Sendable {
-    case auto = "自动路由（Apple 智能 → 本地模型 → 规则引擎）"
-    case appleOnDevice = "Apple 端侧模型 (macOS 26+)"
-    case localOpenAICompatible = "本地 Ollama / MLX"
-    case cloudBYOK = "自带密钥云端 (OpenAI 兼容)"
+public enum AIProviderPreference: String, CaseIterable, LegacyRawValueDecodable {
+    case auto
+    case appleOnDevice
+    case localOpenAICompatible
+    case cloudBYOK
+
+    public static let legacyRawValues: [String: Self] = [
+        "自动路由（Apple 智能 → 本地模型 → 规则引擎）": .auto,
+        "Apple 端侧模型 (macOS 26+)": .appleOnDevice,
+        "本地 Ollama / MLX": .localOpenAICompatible,
+        "自带密钥云端 (OpenAI 兼容)": .cloudBYOK,
+        "云端 BYOK (OpenAI 兼容)": .cloudBYOK,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .auto: return GotooAIL10n.text("enum.aiProviderPreference.auto", defaultValue: "Auto Routing (Apple Intelligence → Local → Rules)")
+        case .appleOnDevice: return GotooAIL10n.text("enum.aiProviderPreference.appleOnDevice", defaultValue: "Apple On-Device Model (macOS 26+)")
+        case .localOpenAICompatible: return GotooAIL10n.text("enum.aiProviderPreference.localOpenAICompatible", defaultValue: "Local Ollama / MLX")
+        case .cloudBYOK: return GotooAIL10n.text("enum.aiProviderPreference.cloudBYOK", defaultValue: "Cloud BYOK (OpenAI Compatible)")
+        }
+    }
 }
 
 public struct AISettings: Codable, Sendable, Equatable {
@@ -526,8 +556,15 @@ public struct FolderBrief: Sendable, Equatable {
 
 public struct DuplicateGroup: Identifiable, Sendable, Equatable {
     public enum GroupKind: String, Sendable {
-        case exactByte = "字节完全一致"
-        case visualSimilar = "视觉高度相似"
+        case exactByte
+        case visualSimilar
+
+        public var localizedTitle: String {
+            switch self {
+            case .exactByte: return GotooAIL10n.text("enum.duplicateGroupKind.exactByte", defaultValue: "Exact Byte Match")
+            case .visualSimilar: return GotooAIL10n.text("enum.duplicateGroupKind.visualSimilar", defaultValue: "Visually Similar")
+            }
+        }
     }
 
     public struct Item: Identifiable, Sendable, Equatable {
@@ -619,9 +656,23 @@ public struct WatchRuleAST: Codable, Sendable, Equatable {
     }
 }
 
-public enum RuleExecutionMode: String, CaseIterable, Codable, Sendable {
-    case reviewFirst = "进入待审收件箱"
-    case autoWithJournal = "自动执行并记账"
+public enum RuleExecutionMode: String, CaseIterable, LegacyRawValueDecodable {
+    case reviewFirst
+    case autoWithJournal
+
+    public static let legacyRawValues: [String: Self] = [
+        "进入待审收件箱": .reviewFirst,
+        "进入审批收件箱": .reviewFirst,
+        "自动执行并记账": .autoWithJournal,
+        "自动执行并记录日志": .autoWithJournal,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .reviewFirst: return GotooAIL10n.text("enum.ruleExecutionMode.reviewFirst", defaultValue: "Send to Review Inbox")
+        case .autoWithJournal: return GotooAIL10n.text("enum.ruleExecutionMode.autoWithJournal", defaultValue: "Auto-Execute with Journal")
+        }
+    }
 }
 
 public struct WatchRule: Identifiable, Codable, Sendable, Equatable {

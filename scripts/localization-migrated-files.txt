@@ -1,0 +1,6 @@
+# Wave 1 migrated files: unlocalized Chinese string literals are disallowed in CI.
+Sources/GotooAI/Localization/GotooAIL10n.swift
+Sources/GotooAI/Localization/LegacyRawValueDecodable.swift
+Sources/GotooCore/Localization/GotooL10n.swift
+Sources/GotooCore/AppDelegate.swift
+Sources/GotooCore/Views/BatchRenameWindow.swift

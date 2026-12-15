@@ -24,8 +24,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var mainController: MainWindowController?
     private var shortcutMenuItems: [ShortcutActionID: NSMenuItem] = [:]
     private var shortcutsObserverID: UUID?
-    private let sortSubMenu = NSMenu(title: "排序方式")
-    private let groupSubMenu = NSMenu(title: "分组显示")
+    private let sortSubMenu = NSMenu(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"))
+    private let groupSubMenu = NSMenu(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"))
     private var sortKeyMenuItems: [(SortKey, NSMenuItem)] = []
     private var sortAscMenuItem: NSMenuItem?
     private var sortDescMenuItem: NSMenuItem?
@@ -33,12 +33,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var rememberFolderSortMenuItem: NSMenuItem?
     private var resetFolderSortMenuItem: NSMenuItem?
     private var groupByMenuItems: [(GroupByKey, NSMenuItem)] = []
-    private let themeSubMenu = NSMenu(title: "主题与外观")
+    private let themeSubMenu = NSMenu(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"))
     private var themePresetMenuItems: [(ThemePreset, NSMenuItem)] = []
     private var appearanceMenuItems: [(AppearanceMode, NSMenuItem)] = []
-    private let layoutSubMenu = NSMenu(title: "窗格布局")
+    private let layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
     private var layoutMenuItems: [(PaneLayout, NSMenuItem)] = []
-    private let sidebarSectionsSubMenu = NSMenu(title: "侧栏分组")
+    private let sidebarSectionsSubMenu = NSMenu(title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
     private var sidebarSectionMenuItems: [(SidebarToggleableSection, NSMenuItem)] = []
     private var showHiddenSidebarItemsMenuItem: NSMenuItem?
     private var unhideAllSidebarItemsMenuItem: NSMenuItem?
@@ -207,96 +207,97 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         shortcutMenuItems.removeAll()
         let mainMenu = NSMenu()
 
-        // 0. App 菜单
+        // 0. App menu
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "Gotoo")
-        appMenu.addItem(makeItem("关于 Gotoo", #selector(showAbout)))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.about", defaultValue: "About Gotoo", comment: "About Gotoo menu item"), #selector(showAbout)))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem("偏好设置…", #selector(openPreferences), key: ",", mods: [.command], actionID: .openPreferences))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.preferences", defaultValue: "Settings…", comment: "Settings menu item"), #selector(openPreferences), key: ",", mods: [.command], actionID: .openPreferences))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem("清倒废纸篓…", #selector(emptyTrash), key: "\u{8}", mods: [.command, .shift], actionID: .emptyTrash))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.emptyTrash", defaultValue: "Empty Trash…", comment: "Empty trash menu item"), #selector(emptyTrash), key: "\u{8}", mods: [.command, .shift], actionID: .emptyTrash))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem("隐藏 Gotoo", #selector(NSApplication.hide(_:)), key: "h", mods: [.command], target: app))
-        appMenu.addItem(makeItem("隐藏其他", #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: app))
-        appMenu.addItem(makeItem("显示全部", #selector(NSApplication.unhideAllApplications(_:)), target: app))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.hide", defaultValue: "Hide Gotoo", comment: "Hide Gotoo menu item"), #selector(NSApplication.hide(_:)), key: "h", mods: [.command], target: app))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.hideOthers", defaultValue: "Hide Others", comment: "Hide others menu item"), #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: app))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.showAll", defaultValue: "Show All", comment: "Show all menu item"), #selector(NSApplication.unhideAllApplications(_:)), target: app))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem("退出 Gotoo", #selector(NSApplication.terminate(_:)), key: "q", mods: [.command], target: app))
+        appMenu.addItem(makeItem(GotooL10n.text("menu.app.quit", defaultValue: "Quit Gotoo", comment: "Quit Gotoo menu item"), #selector(NSApplication.terminate(_:)), key: "q", mods: [.command], target: app))
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // 1. 文件菜单
+        // 1. File menu
         let fileMenuItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "文件")
-        fileMenu.addItem(makeItem("新建标签页", #selector(newTab), key: "t", mods: [.command], actionID: .newTab))
-        fileMenu.addItem(makeItem("重新打开关闭的标签页", #selector(reopenClosedTab), key: "t", mods: [.command, .shift], actionID: .reopenClosedTab))
-        fileMenu.addItem(makeItem("关闭标签页", #selector(closeTab), key: "w", mods: [.command], actionID: .closeTab))
+        let fileMenu = NSMenu(title: GotooL10n.text("menu.file", defaultValue: "File", comment: "File menu title"))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newTab", defaultValue: "New Tab", comment: "New tab menu item"), #selector(newTab), key: "t", mods: [.command], actionID: .newTab))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.reopenClosedTab", defaultValue: "Reopen Closed Tab", comment: "Reopen closed tab menu item"), #selector(reopenClosedTab), key: "t", mods: [.command, .shift], actionID: .reopenClosedTab))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item"), #selector(closeTab), key: "w", mods: [.command], actionID: .closeTab))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem("新建文件夹", #selector(newFolder), key: "n", mods: [.command, .shift], actionID: .newFolder))
-        fileMenu.addItem(makeItem("新建文件…", #selector(newFile), key: "n", mods: [.command, .option], actionID: .newFile))
-        fileMenu.addItem(makeItem("用所选新建文件夹", #selector(newFolderWithSelection), key: "n", mods: [.command, .control], actionID: .newFolderWithSelection))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newFolder", defaultValue: "New Folder", comment: "New folder menu item"), #selector(newFolder), key: "n", mods: [.command, .shift], actionID: .newFolder))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newFile", defaultValue: "New File…", comment: "New file menu item"), #selector(newFile), key: "n", mods: [.command, .option], actionID: .newFile))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newFolderWithSelection", defaultValue: "New Folder with Selection", comment: "New folder with selection menu item"), #selector(newFolderWithSelection), key: "n", mods: [.command, .control], actionID: .newFolderWithSelection))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem("打开", #selector(openSelected), key: "o", mods: [.command], actionID: .openSelected))
-        fileMenu.addItem(makeItem("快速查看", #selector(quickLook), key: " ", mods: [], actionID: .quickLook))
-        fileMenu.addItem(makeItem("显示简介", #selector(showInfo), key: "i", mods: [.command], actionID: .showInfo))
-        fileMenu.addItem(makeItem("显示原身", #selector(showOriginal), key: "l", mods: [.control, .command], actionID: .showOriginal))
-        fileMenu.addItem(makeItem("共享…", #selector(shareSelected)))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.open", defaultValue: "Open", comment: "Open menu item"), #selector(openSelected), key: "o", mods: [.command], actionID: .openSelected))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.quickLook", defaultValue: "Quick Look", comment: "Quick Look menu item"), #selector(quickLook), key: " ", mods: [], actionID: .quickLook))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.getInfo", defaultValue: "Get Info", comment: "Get info menu item"), #selector(showInfo), key: "i", mods: [.command], actionID: .showInfo))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l", mods: [.control, .command], actionID: .showOriginal))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem("压缩为 ZIP", #selector(compressSelected)))
-        fileMenu.addItem(makeItem("压缩选项…", #selector(compressWithOptions)))
-        fileMenu.addItem(makeItem("解压所选", #selector(extractSelected)))
-        fileMenu.addItem(makeItem("解压到指定文件夹…", #selector(extractToFolder)))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.compressZip", defaultValue: "Compress to ZIP", comment: "Compress to ZIP menu item"), #selector(compressSelected)))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.compressOptions", defaultValue: "Compression Options…", comment: "Compression options menu item"), #selector(compressWithOptions)))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.extractSelected", defaultValue: "Extract Selected", comment: "Extract selected menu item"), #selector(extractSelected)))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.extractToFolder", defaultValue: "Extract to Folder…", comment: "Extract to folder menu item"), #selector(extractToFolder)))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem("自动安装到「应用程序」", #selector(installSelectedPackages)))
+        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.installToApplications", defaultValue: "Install to Applications", comment: "Install to Applications menu item"), #selector(installSelectedPackages)))
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
-        // 2. 编辑菜单（若焦点在文本框则透传系统文本编辑）
+        // 2. Edit menu
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(makeItem("撤销", #selector(smartUndo), key: "z", mods: [.command], actionID: .undo))
-        editMenu.addItem(makeItem("重做", #selector(smartRedo), key: "z", mods: [.command, .shift], actionID: .redo))
+        let editMenu = NSMenu(title: GotooL10n.text("menu.edit", defaultValue: "Edit", comment: "Edit menu title"))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.undo", defaultValue: "Undo", comment: "Undo menu item"), #selector(smartUndo), key: "z", mods: [.command], actionID: .undo))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.redo", defaultValue: "Redo", comment: "Redo menu item"), #selector(smartRedo), key: "z", mods: [.command, .shift], actionID: .redo))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem("剪切", #selector(smartCut), key: "x", mods: [.command], actionID: .cut))
-        editMenu.addItem(makeItem("拷贝", #selector(smartCopy), key: "c", mods: [.command], actionID: .copy))
-        editMenu.addItem(makeItem("粘贴", #selector(smartPaste), key: "v", mods: [.command], actionID: .paste))
-        editMenu.addItem(makeItem("移动项目至此", #selector(moveHere), key: "v", mods: [.command, .option], actionID: .moveHere))
-        editMenu.addItem(makeItem("制作副本", #selector(duplicateSelected), key: "b", mods: [.command, .option], actionID: .duplicate))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.cut", defaultValue: "Cut", comment: "Cut menu item"), #selector(smartCut), key: "x", mods: [.command], actionID: .cut))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.copy", defaultValue: "Copy", comment: "Copy menu item"), #selector(smartCopy), key: "c", mods: [.command], actionID: .copy))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.paste", defaultValue: "Paste", comment: "Paste menu item"), #selector(smartPaste), key: "v", mods: [.command], actionID: .paste))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.moveHere", defaultValue: "Move Item Here", comment: "Move item here menu item"), #selector(moveHere), key: "v", mods: [.command, .option], actionID: .moveHere))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b", mods: [.command, .option], actionID: .duplicate))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem("重命名", #selector(renameSelected)))
-        editMenu.addItem(makeItem("批量重命名…", #selector(batchRename), key: "r", mods: [.command, .option], actionID: .batchRename))
-        editMenu.addItem(makeItem("放回原处", #selector(putBackFromTrash), key: "\u{8}", mods: [.command, .control], actionID: .putBack))
-        editMenu.addItem(makeItem("移到废纸篓", #selector(moveToTrash), key: "\u{8}", mods: [.command], actionID: .moveToTrash))
-        editMenu.addItem(makeItem("立即删除…", #selector(deleteDirectly), key: "\u{8}", mods: [.command, .option], actionID: .deleteDirectly))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.rename", defaultValue: "Rename", comment: "Rename menu item"), #selector(renameSelected)))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.batchRename", defaultValue: "Batch Rename…", comment: "Batch rename menu item"), #selector(batchRename), key: "r", mods: [.command, .option], actionID: .batchRename))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.putBack", defaultValue: "Put Back", comment: "Put back from trash menu item"), #selector(putBackFromTrash), key: "\u{8}", mods: [.command, .control], actionID: .putBack))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.moveToTrash", defaultValue: "Move to Trash", comment: "Move to trash menu item"), #selector(moveToTrash), key: "\u{8}", mods: [.command], actionID: .moveToTrash))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.deleteImmediately", defaultValue: "Delete Immediately…", comment: "Delete immediately menu item"), #selector(deleteDirectly), key: "\u{8}", mods: [.command, .option], actionID: .deleteDirectly))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem("全部选中", #selector(smartSelectAll), key: "a", mods: [.command], actionID: .selectAll))
-        editMenu.addItem(makeItem("取消选择", #selector(deselectAll)))
-        editMenu.addItem(makeItem("反向选择", #selector(invertSelection), key: "a", mods: [.command, .option, .shift], actionID: .invertSelection))
-        editMenu.addItem(makeItem("选中同类文件", #selector(selectSameType), key: "e", mods: [.command, .option], actionID: .selectSameType))
-        editMenu.addItem(makeItem("按条件选择…", #selector(matchSelect), key: "f", mods: [.command, .option], actionID: .matchSelect))
-        editMenu.addItem(makeItem("行内快速筛选", #selector(openQuickFilter), key: "/", mods: [], actionID: .quickFilter))
-        editMenu.addItem(makeItem("聚焦搜索框", #selector(focusSearch), key: "f", mods: [.command], actionID: .focusSearch))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.selectAll", defaultValue: "Select All", comment: "Select all menu item"), #selector(smartSelectAll), key: "a", mods: [.command], actionID: .selectAll))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.deselectAll", defaultValue: "Deselect All", comment: "Deselect all menu item"), #selector(deselectAll)))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.invertSelection", defaultValue: "Invert Selection", comment: "Invert selection menu item"), #selector(invertSelection), key: "a", mods: [.command, .option, .shift], actionID: .invertSelection))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.selectSameType", defaultValue: "Select Same Type", comment: "Select same type menu item"), #selector(selectSameType), key: "e", mods: [.command, .option], actionID: .selectSameType))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.matchSelect", defaultValue: "Match & Select…", comment: "Match and select menu item"), #selector(matchSelect), key: "f", mods: [.command, .option], actionID: .matchSelect))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.quickFilter", defaultValue: "Inline Quick Filter", comment: "Inline quick filter menu item"), #selector(openQuickFilter), key: "/", mods: [], actionID: .quickFilter))
+        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.focusSearch", defaultValue: "Focus Search Field", comment: "Focus search field menu item"), #selector(focusSearch), key: "f", mods: [.command], actionID: .focusSearch))
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
-        // 3. 视图菜单
+        // 3. View menu
         let viewMenuItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "视图")
+        let viewMenu = NSMenu(title: GotooL10n.text("menu.view", defaultValue: "View", comment: "View menu title"))
         let viewActions: [ShortcutActionID] = [.viewList, .viewIcons, .viewGallery, .viewColumns, .viewSpatial]
+        let viewModeFormat = GotooL10n.text("menu.view.modeFormat", defaultValue: "%@ View", comment: "View mode menu item format")
         for (idx, mode) in ViewMode.allCases.enumerated() {
-            let item = makeItem("\(mode.rawValue)视图", #selector(switchView(_:)), key: "\(idx + 1)", mods: [.command], actionID: viewActions[safe: idx])
+            let item = makeItem(String(format: viewModeFormat, mode.localizedTitle), #selector(switchView(_:)), key: "\(idx + 1)", mods: [.command], actionID: viewActions[safe: idx])
             item.tag = idx
             viewMenu.addItem(item)
         }
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem("放大图标", #selector(zoomInIcons), key: "=", mods: [.command], actionID: .zoomIn))
-        viewMenu.addItem(makeItem("缩小图标", #selector(zoomOutIcons), key: "-", mods: [.command], actionID: .zoomOut))
-        viewMenu.addItem(makeItem("重置图标大小", #selector(resetIconZoom), key: "0", mods: [.command], actionID: .zoomReset))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomInIcons", defaultValue: "Zoom In Icons", comment: "Zoom in icons menu item"), #selector(zoomInIcons), key: "=", mods: [.command], actionID: .zoomIn))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomOutIcons", defaultValue: "Zoom Out Icons", comment: "Zoom out icons menu item"), #selector(zoomOutIcons), key: "-", mods: [.command], actionID: .zoomOut))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.resetIconZoom", defaultValue: "Reset Icon Size", comment: "Reset icon size menu item"), #selector(resetIconZoom), key: "0", mods: [.command], actionID: .zoomReset))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem("放大文字", #selector(zoomInText), key: "=", mods: [.command]))
-        viewMenu.addItem(makeItem("缩小文字", #selector(zoomOutText), key: "-", mods: [.command]))
-        viewMenu.addItem(makeItem("实际大小", #selector(resetTextSize), key: "0", mods: [.command]))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomInText", defaultValue: "Larger Text", comment: "Larger text menu item"), #selector(zoomInText), key: "=", mods: [.command]))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomOutText", defaultValue: "Smaller Text", comment: "Smaller text menu item"), #selector(zoomOutText), key: "-", mods: [.command]))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.resetTextSize", defaultValue: "Actual Size", comment: "Actual text size menu item"), #selector(resetTextSize), key: "0", mods: [.command]))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem("切换窗格布局", #selector(cycleLayout), key: "d", mods: [.command], actionID: .cycleLayout))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.cycleLayout", defaultValue: "Cycle Pane Layout", comment: "Cycle pane layout menu item"), #selector(cycleLayout), key: "d", mods: [.command], actionID: .cycleLayout))
         layoutSubMenu.removeAllItems()
         layoutMenuItems.removeAll()
         layoutSubMenu.delegate = self
@@ -304,13 +305,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             if layout == .leftOneRightTwo {
                 layoutSubMenu.addItem(.separator())
             }
-            let li = makeItem(layout.displayName, #selector(selectPaneLayout(_:)))
+            let li = makeItem(layout.localizedTitle, #selector(selectPaneLayout(_:)))
             li.representedObject = layout.rawValue
             if let img = GotooSymbolMetrics.configuredImage(
                 layout.symbol,
                 pointSize: 13,
                 weight: .medium,
-                accessibilityDescription: layout.rawValue
+                accessibilityDescription: layout.localizedTitle
             ) {
                 img.isTemplate = true
                 li.image = img
@@ -318,16 +319,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             layoutMenuItems.append((layout, li))
             layoutSubMenu.addItem(li)
         }
-        let layoutMenuItem = NSMenuItem(title: "窗格布局", action: nil, keyEquivalent: "")
+        let layoutMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"), action: nil, keyEquivalent: "")
         layoutMenuItem.submenu = layoutSubMenu
         viewMenu.addItem(layoutMenuItem)
-        viewMenu.addItem(makeItem("切换活动窗格", #selector(cyclePane), key: "\t", mods: [.control], actionID: .cyclePane))
-        viewMenu.addItem(makeItem("交换双窗格目录", #selector(swapPanes), key: "\\", mods: [.command], actionID: .swapPanes))
-        viewMenu.addItem(makeItem("同步目录到另一窗格", #selector(syncPaneFolder), key: "=", mods: [.command, .option], actionID: .syncPaneFolder))
-        viewMenu.addItem(makeItem("最大化 / 还原窗格", #selector(maximizePane), key: "m", mods: [.command, .shift], actionID: .maximizePane))
-        viewMenu.addItem(makeItem("双窗格同步浏览", #selector(toggleSyncBrowsing), key: "d", mods: [.command, .option], actionID: .toggleSyncBrowsing))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.cyclePane", defaultValue: "Switch Active Pane", comment: "Switch active pane menu item"), #selector(cyclePane), key: "\t", mods: [.control], actionID: .cyclePane))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.swapPanes", defaultValue: "Swap Dual Pane Folders", comment: "Swap dual pane folders menu item"), #selector(swapPanes), key: "\\", mods: [.command], actionID: .swapPanes))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.syncPaneFolder", defaultValue: "Sync Folder to Other Pane", comment: "Sync folder to other pane menu item"), #selector(syncPaneFolder), key: "=", mods: [.command, .option], actionID: .syncPaneFolder))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.maximizePane", defaultValue: "Maximize / Restore Pane", comment: "Maximize or restore pane menu item"), #selector(maximizePane), key: "m", mods: [.command, .shift], actionID: .maximizePane))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.syncBrowsing", defaultValue: "Dual-Pane Sync Browsing", comment: "Dual-pane sync browsing menu item"), #selector(toggleSyncBrowsing), key: "d", mods: [.command, .option], actionID: .toggleSyncBrowsing))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem("显示/隐藏侧栏", #selector(toggleSidebar), key: "s", mods: [.command, .option], actionID: .toggleSidebar))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleSidebar", defaultValue: "Show/Hide Sidebar", comment: "Toggle sidebar menu item"), #selector(toggleSidebar), key: "s", mods: [.command, .option], actionID: .toggleSidebar))
         sidebarSectionsSubMenu.removeAllItems()
         sidebarSectionMenuItems.removeAll()
         sidebarSectionsSubMenu.autoenablesItems = false
@@ -339,19 +340,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             sidebarSectionsSubMenu.addItem(item)
         }
         sidebarSectionsSubMenu.addItem(.separator())
-        let showHiddenItem = makeItem("显示隐藏项", #selector(toggleShowHiddenSidebarItems))
+        let showHiddenItem = makeItem(GotooL10n.text("menu.view.showHiddenSidebarItems", defaultValue: "Show Hidden Items", comment: "Show hidden sidebar items menu item"), #selector(toggleShowHiddenSidebarItems))
         showHiddenSidebarItemsMenuItem = showHiddenItem
         sidebarSectionsSubMenu.addItem(showHiddenItem)
-        let unhideAllItem = makeItem("恢复全部隐藏项", #selector(unhideAllSidebarItems))
+        let unhideAllItem = makeItem(GotooL10n.text("menu.view.unhideAllSidebarItems", defaultValue: "Restore All Hidden Items", comment: "Restore all hidden sidebar items menu item"), #selector(unhideAllSidebarItems))
         unhideAllSidebarItemsMenuItem = unhideAllItem
         sidebarSectionsSubMenu.addItem(unhideAllItem)
-        let sidebarSectionsMenuItem = NSMenuItem(title: "侧栏分组", action: nil, keyEquivalent: "")
+        let sidebarSectionsMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"), action: nil, keyEquivalent: "")
         sidebarSectionsMenuItem.submenu = sidebarSectionsSubMenu
         viewMenu.addItem(sidebarSectionsMenuItem)
-        viewMenu.addItem(makeItem("显示/隐藏预览检查器", #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
-        viewMenu.addItem(makeItem("显示/隐藏右栏终端", #selector(toggleRightTerminal), key: "`", mods: [.control, .shift], actionID: .toggleRightTerminal))
-        viewMenu.addItem(makeItem("显示/隐藏暂存架", #selector(toggleStash), key: "s", mods: [.command, .shift], actionID: .toggleStash))
-        viewMenu.addItem(makeItem("显示/隐藏隐藏文件", #selector(toggleHidden), key: ".", mods: [.command, .shift], actionID: .toggleHidden))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.togglePreview", defaultValue: "Show/Hide Preview Inspector", comment: "Toggle preview inspector menu item"), #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleRightTerminal", defaultValue: "Show/Hide Right Terminal", comment: "Toggle right terminal menu item"), #selector(toggleRightTerminal), key: "`", mods: [.control, .shift], actionID: .toggleRightTerminal))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleStash", defaultValue: "Show/Hide Stash Shelf", comment: "Toggle stash shelf menu item"), #selector(toggleStash), key: "s", mods: [.command, .shift], actionID: .toggleStash))
+        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleHidden", defaultValue: "Show/Hide Hidden Files", comment: "Toggle hidden files menu item"), #selector(toggleHidden), key: ".", mods: [.command, .shift], actionID: .toggleHidden))
         viewMenu.addItem(.separator())
 
         sortSubMenu.removeAllItems()
@@ -368,9 +369,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             .size: .sortBySize,
         ]
         for key in SortKey.allCases {
-            let item = makeItem(key.rawValue, #selector(sortByMenuItem(_:)), actionID: sortActionMap[key])
+            let item = makeItem(key.localizedTitle, #selector(sortByMenuItem(_:)), actionID: sortActionMap[key])
             item.representedObject = key.rawValue
-            item.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)
+            item.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.localizedTitle)
             sortKeyMenuItems.append((key, item))
             sortSubMenu.addItem(item)
         }
@@ -385,13 +386,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         sortDescMenuItem = descItem
         sortSubMenu.addItem(descItem)
 
-        sortSubMenu.addItem(makeItem("反转排序方向", #selector(toggleSortDirection), key: "r", mods: [.control, .command], actionID: .toggleSortDirection))
+        sortSubMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleSortDirection", defaultValue: "Reverse Sort Order", comment: "Reverse sort order menu item"), #selector(toggleSortDirection), key: "r", mods: [.control, .command], actionID: .toggleSortDirection))
         sortSubMenu.addItem(.separator())
 
-        let placeParent = NSMenuItem(title: "文件夹位置", action: nil, keyEquivalent: "")
-        let placeSub = NSMenu(title: "文件夹位置")
+        let folderPlacementTitle = GotooL10n.text("menu.view.folderPlacement", defaultValue: "Folder Placement", comment: "Folder placement submenu title")
+        let placeParent = NSMenuItem(title: folderPlacementTitle, action: nil, keyEquivalent: "")
+        let placeSub = NSMenu(title: folderPlacementTitle)
         for fp in FolderPlacement.allCases {
-            let fi = makeItem(fp.rawValue, #selector(folderPlacementMenuItem(_:)))
+            let fi = makeItem(fp.localizedTitle, #selector(folderPlacementMenuItem(_:)))
             fi.representedObject = fp.rawValue
             folderPlacementMenuItems.append((fp, fi))
             placeSub.addItem(fi)
@@ -400,53 +402,54 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         sortSubMenu.addItem(placeParent)
 
         sortSubMenu.addItem(.separator())
-        let remItem = makeItem("按文件夹记住排序", #selector(toggleRememberFolderSort))
+        let remItem = makeItem(GotooL10n.text("menu.view.rememberFolderSort", defaultValue: "Remember Sort per Folder", comment: "Remember sort per folder menu item"), #selector(toggleRememberFolderSort))
         rememberFolderSortMenuItem = remItem
         sortSubMenu.addItem(remItem)
-        sortSubMenu.addItem(makeItem("将当前排序设为全局默认", #selector(saveCurrentSortAsDefault)))
-        let resetSortItem = makeItem("恢复此目录为默认排序", #selector(resetFolderSortToDefault))
+        sortSubMenu.addItem(makeItem(GotooL10n.text("menu.view.saveSortAsDefault", defaultValue: "Use Current Sort as Default", comment: "Save current sort as default menu item"), #selector(saveCurrentSortAsDefault)))
+        let resetSortItem = makeItem(GotooL10n.text("menu.view.resetFolderSort", defaultValue: "Reset Folder to Default Sort", comment: "Reset folder sort menu item"), #selector(resetFolderSortToDefault))
         resetFolderSortMenuItem = resetSortItem
         sortSubMenu.addItem(resetSortItem)
 
-        let sortMenuItem = NSMenuItem(title: "排序方式", action: nil, keyEquivalent: "")
+        let sortMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"), action: nil, keyEquivalent: "")
         sortMenuItem.submenu = sortSubMenu
         viewMenu.addItem(sortMenuItem)
 
         groupSubMenu.removeAllItems()
         groupSubMenu.delegate = self
         for g in GroupByKey.allCases {
-            let gi = makeItem(g.rawValue, #selector(groupByMenuItem(_:)))
+            let gi = makeItem(g.localizedTitle, #selector(groupByMenuItem(_:)))
             gi.representedObject = g.rawValue
-            gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.rawValue)
+            gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
             groupByMenuItems.append((g, gi))
             groupSubMenu.addItem(gi)
         }
         groupSubMenu.addItem(.separator())
-        groupSubMenu.addItem(makeItem("按类型分组 / 取消分组", #selector(toggleGroupByKind), key: "g", mods: [.control, .command], actionID: .toggleGroupByKind))
+        groupSubMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleGroupByKind", defaultValue: "Group / Ungroup by Kind", comment: "Toggle group by kind menu item"), #selector(toggleGroupByKind), key: "g", mods: [.control, .command], actionID: .toggleGroupByKind))
 
-        let groupMenuItem = NSMenuItem(title: "分组显示", action: nil, keyEquivalent: "")
+        let groupMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"), action: nil, keyEquivalent: "")
         groupMenuItem.submenu = groupSubMenu
         viewMenu.addItem(groupMenuItem)
 
         viewMenu.addItem(.separator())
 
-        let darkItem = makeItem("切换深色模式", #selector(toggleDarkMode), key: "d", mods: [.command, .shift], actionID: .toggleDarkMode)
+        let darkItem = makeItem(GotooL10n.text("menu.view.toggleDarkMode", defaultValue: "Toggle Dark Mode", comment: "Toggle dark mode menu item"), #selector(toggleDarkMode), key: "d", mods: [.command, .shift], actionID: .toggleDarkMode)
         viewMenu.addItem(darkItem)
 
-        let themeMenuItem = NSMenuItem(title: "主题与外观", action: nil, keyEquivalent: "")
+        let themeMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"), action: nil, keyEquivalent: "")
         themeSubMenu.delegate = self
         themeSubMenu.removeAllItems()
         themePresetMenuItems.removeAll()
         appearanceMenuItems.removeAll()
         for (idx, preset) in ThemePreset.allCases.enumerated() {
-            let ti = makeItem(preset.rawValue, #selector(selectThemePreset(_:)))
+            let ti = makeItem(preset.localizedTitle, #selector(selectThemePreset(_:)))
             ti.tag = idx
             themeSubMenu.addItem(ti)
             themePresetMenuItems.append((preset, ti))
         }
         themeSubMenu.addItem(.separator())
+        let appearanceFormat = GotooL10n.text("menu.view.appearanceFormat", defaultValue: "Appearance: %@", comment: "Appearance menu item format")
         for (idx, appMode) in AppearanceMode.allCases.enumerated() {
-            let ai = makeItem("外观：\(appMode.rawValue)", #selector(selectAppearance(_:)))
+            let ai = makeItem(String(format: appearanceFormat, appMode.localizedTitle), #selector(selectAppearance(_:)))
             ai.tag = idx
             themeSubMenu.addItem(ai)
             appearanceMenuItems.append((appMode, ai))
@@ -457,82 +460,82 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
-        // 4. 前往菜单
+        // 4. Go menu
         let goMenuItem = NSMenuItem()
-        let goMenu = NSMenu(title: "前往")
-        goMenu.addItem(makeItem("后退", #selector(goBack), key: "[", mods: [.command], actionID: .goBack))
-        goMenu.addItem(makeItem("前进", #selector(goForward), key: "]", mods: [.command], actionID: .goForward))
-        goMenu.addItem(makeItem("上一级目录", #selector(goUp), key: "\u{F700}", mods: [.command], actionID: .goUp))
-        goMenu.addItem(makeItem("刷新", #selector(refresh), key: "r", mods: [.command], actionID: .refresh))
+        let goMenu = NSMenu(title: GotooL10n.text("menu.go", defaultValue: "Go", comment: "Go menu title"))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.back", defaultValue: "Back", comment: "Back menu item"), #selector(goBack), key: "[", mods: [.command], actionID: .goBack))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.forward", defaultValue: "Forward", comment: "Forward menu item"), #selector(goForward), key: "]", mods: [.command], actionID: .goForward))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.enclosingFolder", defaultValue: "Enclosing Folder", comment: "Enclosing folder menu item"), #selector(goUp), key: "\u{F700}", mods: [.command], actionID: .goUp))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.refresh", defaultValue: "Refresh", comment: "Refresh menu item"), #selector(refresh), key: "r", mods: [.command], actionID: .refresh))
         goMenu.addItem(.separator())
-        goMenu.addItem(makeItem("个人主目录", #selector(goHome), key: "h", mods: [.command, .shift], actionID: .goHome))
-        goMenu.addItem(makeItem("桌面", #selector(goDesktop), key: "d", mods: [.control, .command], actionID: .goDesktop))
-        goMenu.addItem(makeItem("文稿", #selector(goDocuments), key: "o", mods: [.command, .shift], actionID: .goDocuments))
-        goMenu.addItem(makeItem("下载", #selector(goDownloads), key: "l", mods: [.command, .option], actionID: .goDownloads))
-        goMenu.addItem(makeItem("应用程序", #selector(goApplications), key: "a", mods: [.command, .shift], actionID: .goApplications))
-        goMenu.addItem(makeItem("实用工具", #selector(goUtilities), key: "u", mods: [.command, .shift], actionID: .goUtilities))
-        goMenu.addItem(makeItem("电脑", #selector(goComputer), key: "c", mods: [.command, .shift], actionID: .goComputer))
-        goMenu.addItem(makeItem("废纸篓", #selector(goTrash)))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.home", defaultValue: "Home", comment: "Home menu item"), #selector(goHome), key: "h", mods: [.command, .shift], actionID: .goHome))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d", mods: [.control, .command], actionID: .goDesktop))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.documents", defaultValue: "Documents", comment: "Documents menu item"), #selector(goDocuments), key: "o", mods: [.command, .shift], actionID: .goDocuments))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.downloads", defaultValue: "Downloads", comment: "Downloads menu item"), #selector(goDownloads), key: "l", mods: [.command, .option], actionID: .goDownloads))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.applications", defaultValue: "Applications", comment: "Applications menu item"), #selector(goApplications), key: "a", mods: [.command, .shift], actionID: .goApplications))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.utilities", defaultValue: "Utilities", comment: "Utilities menu item"), #selector(goUtilities), key: "u", mods: [.command, .shift], actionID: .goUtilities))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.computer", defaultValue: "Computer", comment: "Computer menu item"), #selector(goComputer), key: "c", mods: [.command, .shift], actionID: .goComputer))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.trash", defaultValue: "Trash", comment: "Trash menu item"), #selector(goTrash)))
         goMenu.addItem(.separator())
-        goMenu.addItem(makeItem("编辑路径", #selector(focusPath), key: "l", mods: [.command], actionID: .focusPath))
-        goMenu.addItem(makeItem("前往路径…", #selector(focusPath), key: "g", mods: [.command, .shift]))
-        goMenu.addItem(makeItem("连接服务器…", #selector(connectServer), key: "k", mods: [.command, .shift], actionID: .connectServer))
-        goMenu.addItem(makeItem("连接云盘…", #selector(connectCloudDrive), key: "k", mods: [.command, .option, .shift], actionID: .connectCloudDrive))
-        goMenu.addItem(makeItem("推出临时磁盘", #selector(ejectAllAppDiskImages), key: "e", mods: [.command, .shift], actionID: .ejectAllAppDiskImages))
-        goMenu.addItem(makeItem("命令面板 (Go to Anything)", #selector(openPalette), key: "k", mods: [.command], actionID: .commandPalette))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.editPath", defaultValue: "Edit Path", comment: "Edit path menu item"), #selector(focusPath), key: "l", mods: [.command], actionID: .focusPath))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g", mods: [.command, .shift]))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.connectServer", defaultValue: "Connect to Server…", comment: "Connect to server menu item"), #selector(connectServer), key: "k", mods: [.command, .shift], actionID: .connectServer))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.connectCloudDrive", defaultValue: "Connect to Cloud Drive…", comment: "Connect to cloud drive menu item"), #selector(connectCloudDrive), key: "k", mods: [.command, .option, .shift], actionID: .connectCloudDrive))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.ejectTempDisks", defaultValue: "Eject Temporary Disks", comment: "Eject temporary disks menu item"), #selector(ejectAllAppDiskImages), key: "e", mods: [.command, .shift], actionID: .ejectAllAppDiskImages))
+        goMenu.addItem(makeItem(GotooL10n.text("menu.go.commandPalette", defaultValue: "Command Palette (Go to Anything)", comment: "Command palette menu item"), #selector(openPalette), key: "k", mods: [.command], actionID: .commandPalette))
         goMenuItem.submenu = goMenu
         mainMenu.addItem(goMenuItem)
 
-        // 5. 工具菜单
+        // 5. Tools menu
         let toolsMenuItem = NSMenuItem()
-        let toolsMenu = NSMenu(title: "工具")
-        toolsMenu.addItem(makeItem("在当前目录打开终端", #selector(openTerminal), key: "`", mods: [.control], actionID: .openTerminal))
-        toolsMenu.addItem(makeItem("新建终端标签", #selector(newTerminalSession), key: "t", mods: [.control, .shift], actionID: .newTerminalSession))
-        toolsMenu.addItem(makeItem("关闭终端标签", #selector(closeTerminalSession), key: "w", mods: [.control, .shift], actionID: .closeTerminalSession))
-        toolsMenu.addItem(makeItem("SSH 快速连接…", #selector(sshQuickConnect), key: "s", mods: [.control, .shift], actionID: .sshQuickConnect))
-        toolsMenu.addItem(makeItem("在外部终端中打开当前目录", #selector(openExternalTerminal)))
-        toolsMenu.addItem(makeItem("刷新 Tailscale 服务器列表", #selector(refreshTailscale)))
+        let toolsMenu = NSMenu(title: GotooL10n.text("menu.tools", defaultValue: "Tools", comment: "Tools menu title"))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.openTerminal", defaultValue: "Open Terminal Here", comment: "Open terminal here menu item"), #selector(openTerminal), key: "`", mods: [.control], actionID: .openTerminal))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.newTerminalTab", defaultValue: "New Terminal Tab", comment: "New terminal tab menu item"), #selector(newTerminalSession), key: "t", mods: [.control, .shift], actionID: .newTerminalSession))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.closeTerminalTab", defaultValue: "Close Terminal Tab", comment: "Close terminal tab menu item"), #selector(closeTerminalSession), key: "w", mods: [.control, .shift], actionID: .closeTerminalSession))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.sshQuickConnect", defaultValue: "SSH Quick Connect…", comment: "SSH quick connect menu item"), #selector(sshQuickConnect), key: "s", mods: [.control, .shift], actionID: .sshQuickConnect))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.openExternalTerminal", defaultValue: "Open in External Terminal", comment: "Open in external terminal menu item"), #selector(openExternalTerminal)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.refreshTailscale", defaultValue: "Refresh Tailscale Servers", comment: "Refresh Tailscale servers menu item"), #selector(refreshTailscale)))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem("任务队列", #selector(showTasks), key: "l", mods: [.command, .shift], actionID: .showTasks))
-        toolsMenu.addItem(makeItem("计算文件哈希值…", #selector(calcHash), key: "h", mods: [.command, .option], actionID: .calcHash))
-        toolsMenu.addItem(makeItem("转换图片格式与尺寸…", #selector(convertImages)))
-        toolsMenu.addItem(makeItem("向左旋转选中图片 90°", #selector(rotateImageLeft)))
-        toolsMenu.addItem(makeItem("向右旋转选中图片 90°", #selector(rotateImageRight)))
-        toolsMenu.addItem(makeItem("双窗格同步选择…", #selector(syncSelect)))
-        toolsMenu.addItem(makeItem("文件夹同步工作室…", #selector(showFolderSync), key: "s", mods: [.command, .option, .shift], actionID: .folderSync))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.taskQueue", defaultValue: "Task Queue", comment: "Task queue menu item"), #selector(showTasks), key: "l", mods: [.command, .shift], actionID: .showTasks))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.calcHash", defaultValue: "Calculate File Hash…", comment: "Calculate file hash menu item"), #selector(calcHash), key: "h", mods: [.command, .option], actionID: .calcHash))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.convertImages", defaultValue: "Convert Image Format & Size…", comment: "Convert images menu item"), #selector(convertImages)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.rotateImageLeft", defaultValue: "Rotate Selected Images Left 90°", comment: "Rotate images left menu item"), #selector(rotateImageLeft)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.rotateImageRight", defaultValue: "Rotate Selected Images Right 90°", comment: "Rotate images right menu item"), #selector(rotateImageRight)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.syncSelect", defaultValue: "Dual-Pane Sync Select…", comment: "Sync select menu item"), #selector(syncSelect)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.folderSync", defaultValue: "Folder Sync Studio…", comment: "Folder sync studio menu item"), #selector(showFolderSync), key: "s", mods: [.command, .option, .shift], actionID: .folderSync))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem("AI 整理当前目录…", #selector(aiOrganizeFolder), key: "o", mods: [.command, .option], actionID: .aiOrganize))
-        toolsMenu.addItem(makeItem("视觉与字节去重工作室…", #selector(aiDedupeStudio), key: "u", mods: [.command, .option], actionID: .aiDedupe))
-        toolsMenu.addItem(makeItem("AI 智能收件箱 (Auto-Inbox)…", #selector(aiAutoInbox), key: "i", mods: [.command, .option], actionID: .aiAutoInbox))
-        toolsMenu.addItem(makeItem("操作时间轴（时间旅行撤销）…", #selector(aiTimeline), key: "t", mods: [.command, .option], actionID: .aiTimeline))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiOrganize", defaultValue: "AI Organize Current Folder…", comment: "AI organize menu item"), #selector(aiOrganizeFolder), key: "o", mods: [.command, .option], actionID: .aiOrganize))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiDedupe", defaultValue: "Visual & Byte Dedupe Studio…", comment: "AI dedupe studio menu item"), #selector(aiDedupeStudio), key: "u", mods: [.command, .option], actionID: .aiDedupe))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiAutoInbox", defaultValue: "AI Auto-Inbox…", comment: "AI auto-inbox menu item"), #selector(aiAutoInbox), key: "i", mods: [.command, .option], actionID: .aiAutoInbox))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiTimeline", defaultValue: "Action Timeline (Time-Travel Undo)…", comment: "AI timeline menu item"), #selector(aiTimeline), key: "t", mods: [.command, .option], actionID: .aiTimeline))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem("保存当前为工作区…", #selector(saveWorkspace)))
-        toolsMenu.addItem(makeItem("保存当前标签页组…", #selector(saveTabGroup)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.saveWorkspace", defaultValue: "Save Current Workspace…", comment: "Save workspace menu item"), #selector(saveWorkspace)))
+        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.saveTabGroup", defaultValue: "Save Current Tab Group…", comment: "Save tab group menu item"), #selector(saveTabGroup)))
         toolsMenuItem.submenu = toolsMenu
         mainMenu.addItem(toolsMenuItem)
 
-        // 6. 窗口菜单
+        // 6. Window menu
         let winMenuItem = NSMenuItem()
-        let winMenu = NSMenu(title: "窗口")
-        winMenu.addItem(makeItem("最小化", #selector(NSWindow.performMiniaturize(_:)), key: "m", mods: [.command], target: nil))
-        winMenu.addItem(makeItem("缩放", #selector(NSWindow.performZoom(_:)), target: nil))
+        let winMenu = NSMenu(title: GotooL10n.text("menu.window", defaultValue: "Window", comment: "Window menu title"))
+        winMenu.addItem(makeItem(GotooL10n.text("menu.window.minimize", defaultValue: "Minimize", comment: "Minimize window menu item"), #selector(NSWindow.performMiniaturize(_:)), key: "m", mods: [.command], target: nil))
+        winMenu.addItem(makeItem(GotooL10n.text("menu.window.zoom", defaultValue: "Zoom", comment: "Zoom window menu item"), #selector(NSWindow.performZoom(_:)), target: nil))
         winMenu.addItem(.separator())
-        winMenu.addItem(makeItem("下一个标签页", #selector(nextTab), key: "]", mods: [.command, .shift], actionID: .nextTab))
-        winMenu.addItem(makeItem("上一个标签页", #selector(previousTab), key: "[", mods: [.command, .shift], actionID: .previousTab))
+        winMenu.addItem(makeItem(GotooL10n.text("menu.window.nextTab", defaultValue: "Next Tab", comment: "Next tab menu item"), #selector(nextTab), key: "]", mods: [.command, .shift], actionID: .nextTab))
+        winMenu.addItem(makeItem(GotooL10n.text("menu.window.previousTab", defaultValue: "Previous Tab", comment: "Previous tab menu item"), #selector(previousTab), key: "[", mods: [.command, .shift], actionID: .previousTab))
         winMenu.addItem(.separator())
-        winMenu.addItem(makeItem("前置全部窗口", #selector(NSApplication.arrangeInFront(_:)), target: app))
+        winMenu.addItem(makeItem(GotooL10n.text("menu.window.bringAllToFront", defaultValue: "Bring All to Front", comment: "Bring all to front menu item"), #selector(NSApplication.arrangeInFront(_:)), target: app))
         winMenuItem.submenu = winMenu
         mainMenu.addItem(winMenuItem)
         app.windowsMenu = winMenu
 
         // 7. 帮助菜单
         let helpMenuItem = NSMenuItem()
-        let helpMenu = NSMenu(title: "帮助")
-        helpMenu.addItem(makeItem("Gotoo 使用文档", #selector(openDocumentation)))
-        helpMenu.addItem(makeItem("反馈问题（GitHub Issues）…", #selector(openGitHubIssues)))
+        let helpMenu = NSMenu(title: GotooL10n.text("menu.help.title", defaultValue: "Help", comment: "Help menu title"))
+        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.documentation", defaultValue: "Gotoo Documentation", comment: "Documentation menu item"), #selector(openDocumentation)))
+        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.reportIssue", defaultValue: "Report Issue (GitHub Issues)…", comment: "GitHub Issues menu item"), #selector(openGitHubIssues)))
         helpMenu.addItem(.separator())
-        helpMenu.addItem(makeItem("导出诊断信息…", #selector(exportDiagnostics)))
-        helpMenu.addItem(makeItem("打开数据目录", #selector(openDataDirectory)))
+        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.exportDiagnostics", defaultValue: "Export Diagnostics…", comment: "Export diagnostics menu item"), #selector(exportDiagnostics)))
+        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.openDataDirectory", defaultValue: "Open Data Directory", comment: "Open data directory menu item"), #selector(openDataDirectory)))
         helpMenuItem.submenu = helpMenu
         mainMenu.addItem(helpMenuItem)
         app.helpMenu = helpMenu
@@ -624,9 +627,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 item.state = state.isSidebarSectionVisible(sec) ? .on : .off
             }
             let hiddenCount = state.settings.hiddenSidebarItemIDs.count
-            showHiddenSidebarItemsMenuItem?.title = hiddenCount > 0 ? "显示隐藏项 (\(hiddenCount))" : "显示隐藏项"
+            showHiddenSidebarItemsMenuItem?.title =
+                hiddenCount > 0
+                ? String(
+                    format: GotooL10n.text(
+                        "menu.view.showHiddenSidebarItemsCount",
+                        defaultValue: "Show Hidden Items (%d)",
+                        comment: "Show hidden sidebar items menu item with count"
+                    ),
+                    hiddenCount
+                )
+                : GotooL10n.text("menu.view.showHiddenSidebarItems", defaultValue: "Show Hidden Items", comment: "Show hidden sidebar items menu item")
             showHiddenSidebarItemsMenuItem?.state = state.settings.showHiddenSidebarItems ? .on : .off
-            unhideAllSidebarItemsMenuItem?.title = hiddenCount > 0 ? "恢复全部隐藏项 (\(hiddenCount))" : "恢复全部隐藏项"
+            unhideAllSidebarItemsMenuItem?.title =
+                hiddenCount > 0
+                ? String(
+                    format: GotooL10n.text(
+                        "menu.view.unhideAllSidebarItemsCount",
+                        defaultValue: "Restore All Hidden Items (%d)",
+                        comment: "Restore all hidden sidebar items menu item with count"
+                    ),
+                    hiddenCount
+                )
+                : GotooL10n.text("menu.view.unhideAllSidebarItems", defaultValue: "Restore All Hidden Items", comment: "Restore all hidden sidebar items menu item")
             unhideAllSidebarItemsMenuItem?.isEnabled = hiddenCount > 0
         }
     }
@@ -634,7 +657,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action else { return true }
         if action == #selector(toggleDarkMode) {
-            menuItem.title = state.resolvedTheme.isDark ? "切换为浅色模式" : "切换为深色模式"
+            menuItem.title =
+                state.resolvedTheme.isDark
+                ? GotooL10n.text("menu.view.switchToLightMode", defaultValue: "Switch to Light Mode", comment: "Switch to light mode menu item")
+                : GotooL10n.text("menu.view.switchToDarkMode", defaultValue: "Switch to Dark Mode", comment: "Switch to dark mode menu item")
             return true
         }
 
@@ -644,34 +670,42 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let hasSel = !sel.isEmpty
 
         if action == #selector(smartUndo) {
+            let baseUndo = GotooL10n.text("menu.edit.undo", defaultValue: "Undo", comment: "Undo menu item")
             if editing && !isTerminalFocused {
-                menuItem.title = "撤销"
+                menuItem.title = baseUndo
                 return true
             }
             if isTerminalFocused {
-                menuItem.title = "撤销"
+                menuItem.title = baseUndo
                 return false
             }
             if let title = state.undoService.nextUndoTitle {
-                menuItem.title = "撤销「\(title)」"
+                menuItem.title = String(
+                    format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: "Undo named action menu item"),
+                    title
+                )
             } else {
-                menuItem.title = "撤销"
+                menuItem.title = baseUndo
             }
             return state.undoService.canUndo
         }
         if action == #selector(smartRedo) {
+            let baseRedo = GotooL10n.text("menu.edit.redo", defaultValue: "Redo", comment: "Redo menu item")
             if editing && !isTerminalFocused {
-                menuItem.title = "重做"
+                menuItem.title = baseRedo
                 return true
             }
             if isTerminalFocused {
-                menuItem.title = "重做"
+                menuItem.title = baseRedo
                 return false
             }
             if let title = state.undoService.nextRedoTitle {
-                menuItem.title = "重做「\(title)」"
+                menuItem.title = String(
+                    format: GotooL10n.text("menu.edit.redoNamed", defaultValue: "Redo \"%@\"", comment: "Redo named action menu item"),
+                    title
+                )
             } else {
-                menuItem.title = "重做"
+                menuItem.title = baseRedo
             }
             return state.undoService.canRedo
         }
@@ -728,7 +762,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         switch action {
         case #selector(showInfo):
-            menuItem.title = sel.count > 1 ? "显示多项简介 (\(sel.count))" : "显示简介"
+            menuItem.title =
+                sel.count > 1
+                ? String(
+                    format: GotooL10n.text("menu.file.getInfoMultiple", defaultValue: "Get Info (%d Items)", comment: "Get info for multiple items"),
+                    sel.count
+                )
+                : GotooL10n.text("menu.file.getInfo", defaultValue: "Get Info", comment: "Get info menu item")
             if !sel.isEmpty { return true }
             return pane?.currentURL.isFileURL == true && pane?.activeServerID == nil && pane?.activeCloudAccountID == nil
         case #selector(putBackFromTrash):
@@ -894,7 +934,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             let sec = SidebarToggleableSection(rawValue: raw)
         else { return }
         let visible = state.toggleSidebarSection(sec)
-        state.setStatus("\(visible ? "已显示" : "已隐藏")侧栏「\(sec.displayTitle)」分组", severity: .info)
+        let format =
+            visible
+            ? GotooL10n.text("status.sidebarSection.shown", defaultValue: "Shown sidebar section \"%@\"", comment: "Status message when sidebar section shown")
+            : GotooL10n.text("status.sidebarSection.hidden", defaultValue: "Hidden sidebar section \"%@\"", comment: "Status message when sidebar section hidden")
+        state.setStatus(String(format: format, sec.displayTitle), severity: .info)
     }
     @objc private func toggleShowHiddenSidebarItems() {
         state.toggleShowHiddenSidebarItems()
@@ -987,7 +1031,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func exportDiagnostics() {
         let panel = NSSavePanel()
-        panel.title = "导出 Gotoo 诊断信息"
+        panel.title = GotooL10n.text("diagnostics.savePanel.title", defaultValue: "Export Gotoo Diagnostics", comment: "Save diagnostics panel title")
         panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -995,7 +1039,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         do {
             try DiagnosticsService.exportDiagnosticsBundle(settings: state.settings, to: destinationURL)
             NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
-            state.setStatus("已导出诊断信息：\(destinationURL.lastPathComponent)", severity: .success)
+            state.setStatus(
+                String(
+                    format: GotooL10n.text("diagnostics.status.exported", defaultValue: "Exported diagnostics: %@", comment: "Diagnostics exported status"),
+                    destinationURL.lastPathComponent
+                ),
+                severity: .success
+            )
         } catch {
             DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
             let errText = error.localizedDescription
@@ -1003,10 +1053,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 let host = self?.mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
                 _ = await WindowSheetCoordinator.confirm(
                     in: host,
-                    title: "导出诊断信息失败",
+                    title: GotooL10n.text("diagnostics.alert.exportFailed.title", defaultValue: "Failed to Export Diagnostics", comment: "Export diagnostics failed title"),
                     message: errText,
-                    confirmTitle: "好",
-                    cancelTitle: "关闭",
+                    confirmTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"),
+                    cancelTitle: GotooL10n.text("common.close", defaultValue: "Close", comment: "Close button title"),
                     style: .warning
                 )
             }
@@ -1024,18 +1074,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let hostWindow = mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "配置文件解析失败，已恢复默认设置"
+        alert.messageText = GotooL10n.text("settings.recovery.alert.title", defaultValue: "Failed to Parse Settings, Restored Defaults", comment: "Settings recovery alert title")
         alert.window.appearance = state.resolvedTheme.appearance
         if let backupURL = failure.backupURL {
-            alert.informativeText = """
-                读取 settings.json 时发生错误，Gotoo 已使用默认配置启动，并将损坏文件备份为：
-                \(backupURL.lastPathComponent)
-
-                你可以查看备份文件以手动恢复自定义配置。
-                """
-            alert.addButton(withTitle: "好")
-            alert.addButton(withTitle: "在访达中显示备份")
-            alert.addButton(withTitle: "打开配置目录")
+            alert.informativeText = String(
+                format: GotooL10n.text(
+                    "settings.recovery.alert.messageWithBackup",
+                    defaultValue: "An error occurred while reading settings.json. Gotoo started with default settings and backed up the corrupted file as:\n%@\n\nYou can inspect the backup file to manually restore custom settings.",
+                    comment: "Settings recovery alert message with backup"
+                ),
+                backupURL.lastPathComponent
+            )
+            alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"))
+            alert.addButton(withTitle: GotooL10n.text("settings.recovery.button.revealBackup", defaultValue: "Reveal Backup in Finder", comment: "Reveal backup button"))
+            alert.addButton(withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
             if let hostWindow {
                 alert.beginSheetModal(for: hostWindow) { [weak self] response in
                     if response == .alertSecondButtonReturn {
@@ -1045,12 +1097,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     }
                 }
             } else {
-                state.setStatus("配置文件解析失败，已备份为 \(backupURL.lastPathComponent)", severity: .error)
+                state.setStatus(
+                    String(
+                        format: GotooL10n.text("settings.recovery.status.backedUp", defaultValue: "Settings parse failed; backed up to %@", comment: "Settings backed up status"),
+                        backupURL.lastPathComponent
+                    ),
+                    severity: .error
+                )
             }
         } else {
-            alert.informativeText = "读取 settings.json 时发生错误，Gotoo 已使用默认配置启动。你可以打开配置目录检查配置文件。"
-            alert.addButton(withTitle: "好")
-            alert.addButton(withTitle: "打开配置目录")
+            alert.informativeText = GotooL10n.text(
+                "settings.recovery.alert.messageNoBackup",
+                defaultValue: "An error occurred while reading settings.json. Gotoo started with default settings. You can open the data folder to inspect the configuration file.",
+                comment: "Settings recovery alert message without backup"
+            )
+            alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"))
+            alert.addButton(withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
             if let hostWindow {
                 alert.beginSheetModal(for: hostWindow) { [weak self] response in
                     if response == .alertSecondButtonReturn {
@@ -1058,7 +1120,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     }
                 }
             } else {
-                state.setStatus("配置文件解析失败，已恢复默认设置", severity: .error)
+                state.setStatus(
+                    GotooL10n.text("settings.recovery.status.reset", defaultValue: "Settings parse failed; restored default settings", comment: "Settings reset status"),
+                    severity: .error
+                )
             }
         }
     }
@@ -1066,14 +1131,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func showAbout() {
         let versionInfo = DiagnosticsService.appVersionInfo()
         let copyableInfo = DiagnosticsService.aboutCopyableSummary()
-        let creditsText = """
-            \(copyableInfo)
-
-            纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。
-
-            核心能力：多窗格工作区、5 种视图模式（含 ⌘5 空间语义视图）、文件暂存架、后台传输队列、云盘与远程服务器直连、本地智能检索、可审批文件整理、自动收件箱、相似图片去重与一键撤销。
-            隐私保护：默认仅在本机处理文件与索引，所有整理与批量改动均需您确认后再执行。
-            """
+        let aboutSummary = GotooL10n.text(
+            "about.credits.summary",
+            defaultValue: "Local-first intelligent file workspace built with pure Swift 6 + AppKit.\n\nCore capabilities: multi-pane workspace, 5 view modes (including ⌘5 Spatial Semantic View), Stash Shelf, background transfer queue, direct Cloud & remote server connections, local semantic search, reviewable file organization, Auto-Inbox, similar image deduplication, and one-click undo.\nPrivacy: files and indexes are processed locally by default, and all batch changes require your approval first.",
+            comment: "About panel credits body"
+        )
+        let creditsText = "\(copyableInfo)\n\n\(aboutSummary)"
         let credits = NSAttributedString(
             string: creditsText,
             attributes: [

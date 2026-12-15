@@ -258,7 +258,7 @@ public final class MatchSelectWindowController: NSWindowController, GotooThemeab
             backing: .buffered,
             defer: false
         )
-        win.title = "按条件选择 (Match & Select)"
+        win.title = GotooL10n.text("fileTools.matchSelect.title", defaultValue: "Match & Select")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI()
@@ -291,48 +291,115 @@ public final class MatchSelectWindowController: NSWindowController, GotooThemeab
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        let W = content.bounds.width
-        formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 138)
+        formCard.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(formCard)
 
         let hint = NSTextField.gotooOpticallyCenteredLabel(
-            "支持语法：ext:swift  -排除词  /正则/  size:>1MB  modified:7d",
+            GotooL10n.text(
+                "fileTools.matchSelect.syntaxHint",
+                defaultValue: "Syntax: ext:swift  -exclude  /regex/  size:>1MB  modified:7d"
+            ),
             font: DesignTokens.fontSmall(11),
             alignment: .left
         )
         hint.textColor = theme.inkSecondary
-        hint.frame = NSRect(x: 28, y: 164, width: W - 56, height: 18)
+        hint.translatesAutoresizingMaskIntoConstraints = false
         secondaryLabels.append(hint)
         content.addSubview(hint)
 
-        queryField.placeholderString = "例如：ext:png -缩略图 或输入关键词"
+        queryField.placeholderString = GotooL10n.text(
+            "fileTools.matchSelect.queryPlaceholder",
+            defaultValue: "e.g. ext:png -thumb or /report_\\d+/"
+        )
         queryField.font = DesignTokens.fontBody(13)
-        queryField.frame = NSRect(x: 28, y: 120, width: W - 56, height: 28)
+        queryField.translatesAutoresizingMaskIntoConstraints = false
         queryField.onSubmit = { [weak self] _ in self?.apply() }
         content.addSubview(queryField)
 
-        let kindLbl = NSTextField.gotooOpticallyCenteredLabel("快捷类型", font: DesignTokens.fontSmall(11.5), alignment: .left)
+        let kindLbl = NSTextField.gotooOpticallyCenteredLabel(
+            GotooL10n.text("fileTools.matchSelect.quickType", defaultValue: "Quick Type"),
+            font: DesignTokens.fontSmall(11.5),
+            alignment: .left
+        )
         kindLbl.textColor = theme.inkSecondary
-        kindLbl.frame = NSRect(x: 28, y: 74, width: 60, height: 26)
+        kindLbl.translatesAutoresizingMaskIntoConstraints = false
+        kindLbl.setContentHuggingPriority(.required, for: .horizontal)
+        kindLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
         secondaryLabels.append(kindLbl)
         content.addSubview(kindLbl)
 
-        kindPopUp.setItems(["不限", "仅文件夹 (kind:folder)", "图片 (kind:image)", "视频 (kind:video)", "代码 (kind:code)", "压缩包 (kind:archive)"], selectedIndex: 0)
-        kindPopUp.frame = NSRect(x: 92, y: 74, width: 224, height: 26)
+        kindPopUp.setItems(
+            [
+                GotooL10n.text("fileTools.matchSelect.kind.any", defaultValue: "Any"),
+                GotooL10n.text("fileTools.matchSelect.kind.folder", defaultValue: "Folders Only (kind:folder)"),
+                GotooL10n.text("fileTools.matchSelect.kind.image", defaultValue: "Images (kind:image)"),
+                GotooL10n.text("fileTools.matchSelect.kind.video", defaultValue: "Videos (kind:video)"),
+                GotooL10n.text("fileTools.matchSelect.kind.code", defaultValue: "Code (kind:code)"),
+                GotooL10n.text("fileTools.matchSelect.kind.archive", defaultValue: "Archives (kind:archive)"),
+            ],
+            selectedIndex: 0
+        )
+        kindPopUp.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(kindPopUp)
 
-        let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+        let cancelBtn = GotooPillButton(
+            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .neutral
+        )
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 196, y: 14, width: 82, height: 28)
+        cancelBtn.translatesAutoresizingMaskIntoConstraints = false
+        cancelBtn.setContentHuggingPriority(.required, for: .horizontal)
+        cancelBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         content.addSubview(cancelBtn)
 
-        let okBtn = GotooPillButton(title: "选中匹配项", style: .accent)
+        let okBtn = GotooPillButton(
+            title: GotooL10n.text("fileTools.matchSelect.apply", defaultValue: "Select Matches"),
+            style: .accent
+        )
         okBtn.target = self
         okBtn.action = #selector(apply)
         okBtn.keyEquivalent = "\r"
-        okBtn.frame = NSRect(x: W - 106, y: 14, width: 90, height: 28)
+        okBtn.translatesAutoresizingMaskIntoConstraints = false
+        okBtn.setContentHuggingPriority(.required, for: .horizontal)
+        okBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
         content.addSubview(okBtn)
+
+        NSLayoutConstraint.activate([
+            formCard.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            formCard.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            formCard.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
+            formCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -54),
+
+            hint.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            hint.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
+            hint.topAnchor.constraint(equalTo: formCard.topAnchor, constant: 12),
+
+            queryField.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            queryField.trailingAnchor.constraint(equalTo: formCard.trailingAnchor, constant: -12),
+            queryField.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 12),
+            queryField.heightAnchor.constraint(equalToConstant: 28),
+
+            kindLbl.leadingAnchor.constraint(equalTo: formCard.leadingAnchor, constant: 12),
+            kindLbl.centerYAnchor.constraint(equalTo: kindPopUp.centerYAnchor),
+
+            kindPopUp.leadingAnchor.constraint(equalTo: kindLbl.trailingAnchor, constant: 10),
+            kindPopUp.trailingAnchor.constraint(lessThanOrEqualTo: formCard.trailingAnchor, constant: -12),
+            kindPopUp.topAnchor.constraint(equalTo: queryField.bottomAnchor, constant: 16),
+            kindPopUp.widthAnchor.constraint(greaterThanOrEqualToConstant: 224),
+            kindPopUp.heightAnchor.constraint(equalToConstant: 26),
+
+            okBtn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            okBtn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+            okBtn.heightAnchor.constraint(equalToConstant: 28),
+            okBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 84),
+
+            cancelBtn.trailingAnchor.constraint(equalTo: okBtn.leadingAnchor, constant: -8),
+            cancelBtn.centerYAnchor.constraint(equalTo: okBtn.centerYAnchor),
+            cancelBtn.heightAnchor.constraint(equalToConstant: 28),
+            cancelBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 76),
+        ])
+        content.layoutSubtreeIfNeeded()
     }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
@@ -374,7 +441,7 @@ public final class SyncSelectWindowController: NSWindowController, GotooThemeabl
             backing: .buffered,
             defer: false
         )
-        win.title = "双窗格同步选择"
+        win.title = GotooL10n.text("fileTools.syncSelect.title", defaultValue: "Dual-Pane Sync Select")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         guard let content = win.contentView else { return }
@@ -389,25 +456,37 @@ public final class SyncSelectWindowController: NSWindowController, GotooThemeabl
         formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 92)
         content.addSubview(formCard)
 
+        descLabel.stringValue = GotooL10n.text(
+            "fileTools.syncSelect.description",
+            defaultValue: "Compare the first two panes and select matching items:"
+        )
+        descLabel.font = DesignTokens.fontSmall(11.5)
         descLabel.textColor = theme.inkSecondary
         descLabel.frame = NSRect(x: 28, y: 116, width: W - 56, height: 18)
         content.addSubview(descLabel)
 
-        criterionPopUp.setItems(SyncCompareCriterion.allCases.map(\.rawValue), selectedIndex: 0)
+        criterionPopUp.setCases(SyncCompareCriterion.allCases, selected: .onlyInLeft, title: \.localizedTitle)
         criterionPopUp.frame = NSRect(x: 28, y: 72, width: W - 56, height: 28)
         content.addSubview(criterionPopUp)
 
-        let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+        let cancelBtn = GotooPillButton(
+            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .neutral
+        )
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 190, y: 14, width: 82, height: 28)
-        content.addSubview(cancelBtn)
-
-        let applyBtn = GotooPillButton(title: "执行对比", style: .accent)
+        let applyBtn = GotooPillButton(
+            title: GotooL10n.text("fileTools.syncSelect.apply", defaultValue: "Compare"),
+            style: .accent
+        )
         applyBtn.target = self
         applyBtn.action = #selector(apply)
         applyBtn.keyEquivalent = "\r"
-        applyBtn.frame = NSRect(x: W - 100, y: 14, width: 84, height: 28)
+        let applyW = max(84, ceil(applyBtn.intrinsicContentSize.width) + 8)
+        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
+        applyBtn.frame = NSRect(x: W - applyW - 16, y: 14, width: applyW, height: 28)
+        cancelBtn.frame = NSRect(x: applyBtn.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
+        content.addSubview(cancelBtn)
         content.addSubview(applyBtn)
 
         registerForThemeUpdates()
@@ -430,9 +509,7 @@ public final class SyncSelectWindowController: NSWindowController, GotooThemeabl
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
     @objc private func apply() {
-        if let title = criterionPopUp.titleOfSelectedItem,
-            let crit = SyncCompareCriterion(rawValue: title)
-        {
+        if let crit = criterionPopUp.selectedCase(from: SyncCompareCriterion.allCases) {
             onSelectCriterion?(crit)
         }
         window?.close()
@@ -448,18 +525,21 @@ public final class CompressOptionsWindowController: NSWindowController, GotooThe
     private let formCard = GotooCardView(frame: .zero)
     private let nameField = GotooCapsuleTextField(frame: .zero)
     private let formatPopUp = GotooPopUpButton(frame: .zero)
-    private let ignoreMetaCheck = GotooCheckBox(title: "忽略 .DS_Store / __MACOSX / .git", isChecked: true)
+    private let ignoreMetaCheck = GotooCheckBox(
+        title: GotooL10n.text("fileTools.compress.ignoreMeta", defaultValue: "Ignore .DS_Store / __MACOSX / .git"),
+        isChecked: true
+    )
     private let passwordField = GotooCapsuleTextField(secure: true, frame: .zero)
     private var formLabels: [NSTextField] = []
 
     public init(defaultName: String) {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 432, height: 248),
+            contentRect: NSRect(x: 0, y: 0, width: 452, height: 248),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        win.title = "压缩归档选项"
+        win.title = GotooL10n.text("fileTools.compress.title", defaultValue: "Archive Options")
         win.isReleasedWhenClosed = false
         super.init(window: win)
         guard let content = win.contentView else { return }
@@ -474,33 +554,59 @@ public final class CompressOptionsWindowController: NSWindowController, GotooThe
         formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 176)
         content.addSubview(formCard)
 
-        nameField.stringValue = defaultName
-        nameField.frame = NSRect(x: 106, y: 188, width: W - 134, height: 26)
-        formatPopUp.setItems(ArchiveFormat.allCases.map(\.rawValue), selectedIndex: 0)
-        formatPopUp.frame = NSRect(x: 106, y: 150, width: 184, height: 26)
-        ignoreMetaCheck.frame = NSRect(x: 106, y: 114, width: 280, height: 20)
-        passwordField.placeholderString = "可选密码（仅 ZIP 支持）"
-        passwordField.frame = NSRect(x: 106, y: 72, width: 224, height: 26)
-        passwordField.onSubmit = { [weak self] _ in self?.confirm() }
-
-        for (title, y) in [("归档名称", 188), ("格式", 150), ("密码", 72)] as [(String, CGFloat)] {
+        let labelSpecs: [(String, CGFloat)] = [
+            (GotooL10n.text("fileTools.compress.label.name", defaultValue: "Archive Name"), 188),
+            (GotooL10n.text("fileTools.compress.label.format", defaultValue: "Format"), 150),
+            (GotooL10n.text("fileTools.compress.label.password", defaultValue: "Password"), 72),
+        ]
+        var labelViews: [NSTextField] = []
+        var maxLabelW: CGFloat = 74
+        for (title, _) in labelSpecs {
             let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
             l.textColor = theme.inkSecondary
-            l.frame = NSRect(x: 24, y: y, width: 74, height: 26)
+            maxLabelW = max(maxLabelW, ceil(l.intrinsicContentSize.width) + 4)
+            labelViews.append(l)
+        }
+        let fieldX = 24 + maxLabelW + 10
+        let fieldW = max(180, W - fieldX - 28)
+        for (idx, (_, y)) in labelSpecs.enumerated() {
+            let l = labelViews[idx]
+            l.frame = NSRect(x: 24, y: y, width: maxLabelW, height: 26)
             formLabels.append(l)
             content.addSubview(l)
         }
+
+        nameField.stringValue = defaultName
+        nameField.frame = NSRect(x: fieldX, y: 188, width: fieldW, height: 26)
+        formatPopUp.setCases(ArchiveFormat.allCases, selected: .zip, title: \.rawValue)
+        formatPopUp.frame = NSRect(x: fieldX, y: 150, width: min(210, fieldW), height: 26)
+        ignoreMetaCheck.frame = NSRect(x: fieldX, y: 114, width: max(fieldW, ceil(ignoreMetaCheck.intrinsicContentSize.width) + 8), height: 20)
+        passwordField.placeholderString = GotooL10n.text(
+            "fileTools.compress.passwordPlaceholder",
+            defaultValue: "Optional password (ZIP only)"
+        )
+        passwordField.frame = NSRect(x: fieldX, y: 72, width: fieldW, height: 26)
+        passwordField.onSubmit = { [weak self] _ in self?.confirm() }
+
         for v: NSView in [nameField, formatPopUp, ignoreMetaCheck, passwordField] { content.addSubview(v) }
 
-        let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
+        let cancelBtn = GotooPillButton(
+            title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+            style: .neutral
+        )
         cancelBtn.target = self
         cancelBtn.action = #selector(cancel)
-        cancelBtn.frame = NSRect(x: W - 190, y: 14, width: 82, height: 28)
-        let okBtn = GotooPillButton(title: "开始压缩", style: .accent)
+        let okBtn = GotooPillButton(
+            title: GotooL10n.text("fileTools.compress.apply", defaultValue: "Compress"),
+            style: .accent
+        )
         okBtn.target = self
         okBtn.action = #selector(confirm)
         okBtn.keyEquivalent = "\r"
-        okBtn.frame = NSRect(x: W - 100, y: 14, width: 84, height: 28)
+        let okW = max(84, ceil(okBtn.intrinsicContentSize.width) + 8)
+        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
+        okBtn.frame = NSRect(x: W - okW - 16, y: 14, width: okW, height: 28)
+        cancelBtn.frame = NSRect(x: okBtn.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
         content.addSubview(cancelBtn)
         content.addSubview(okBtn)
 
@@ -530,7 +636,7 @@ public final class CompressOptionsWindowController: NSWindowController, GotooThe
     @objc private func cancel() { window?.close() }
     @objc private func confirm() {
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fmt = ArchiveFormat(rawValue: formatPopUp.titleOfSelectedItem ?? "") ?? .zip
+        let fmt = formatPopUp.selectedCase(from: ArchiveFormat.allCases) ?? .zip
         let excludes = ignoreMetaCheck.isChecked ? [".DS_Store", "__MACOSX", "*/.DS_Store", ".git", "*/.git/*"] : []
         let pwd = passwordField.stringValue.isEmpty ? nil : passwordField.stringValue
         onConfirm?(name.isEmpty ? "GotooArchive" : name, fmt, excludes, pwd)
@@ -684,7 +790,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         tailscaleSettingsBtn.target = self
         tailscaleSettingsBtn.action = #selector(openTailscaleSettingsClicked)
 
-        kindPopUp.setItems(ServerProtocolKind.allCases.map(\.rawValue), selectedIndex: 0)
+        kindPopUp.setCases(ServerProtocolKind.allCases, selected: .webdav, title: \.rawValue)
         kindPopUp.onSelect = { [weak self] _, _ in self?.kindChanged() }
 
         tlsCheck.onToggle = { [weak self] _ in self?.updateProtocolControls() }
@@ -825,7 +931,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     }
 
     public func selectProtocol(_ kind: ServerProtocolKind) {
-        kindPopUp.selectItem(withTitle: kind.rawValue)
+        kindPopUp.selectCase(kind, in: ServerProtocolKind.allCases)
         kindChanged()
     }
 
@@ -848,7 +954,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         savedPopUp.selectItem(at: 0)
         deleteServerBtn.isEnabled = false
         nameField.stringValue = tailscaleNode.hostName
-        kindPopUp.selectItem(withTitle: ServerProtocolKind.ssh.rawValue)
+        kindPopUp.selectCase(.ssh, in: ServerProtocolKind.allCases)
         hostField.stringValue = tailscaleNode.preferredConnectHost
         portField.stringValue = "22"
         let hostKey = "ts:\(tailscaleNode.id.lowercased())"
@@ -958,7 +1064,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     }
 
     private func updateProtocolControls() {
-        let k = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
+        let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         tlsCheck.isHidden = (k != .webdav)
         allowInsecureTLSCheck.isHidden = !(k == .webdav && tlsCheck.isChecked)
         tsSSHCheck.isHidden = (k != .ssh)
@@ -986,7 +1092,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             }
             return
         }
-        let k = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
+        let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         let port = Int(portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? k.defaultPort
         let jump = proxyJumpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let localIdentity = LocalHostIdentity.current(tailscale: AppState.shared.tailscaleStatus)
@@ -1018,7 +1124,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         guard !host.isEmpty else {
             return .failure(FileOpError(message: "请输入主机地址或域名"))
         }
-        let kind = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
+        let kind = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         let trimmedPort = portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let port: Int
         if trimmedPort.isEmpty {
@@ -1100,7 +1206,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         editingServerID = cfg.id
         deleteServerBtn.isEnabled = true
         nameField.stringValue = cfg.name
-        kindPopUp.selectItem(withTitle: cfg.kind.rawValue)
+        kindPopUp.selectCase(cfg.kind, in: ServerProtocolKind.allCases)
         hostField.stringValue = cfg.host
         portField.stringValue = "\(cfg.port)"
         userField.stringValue = cfg.username
@@ -1129,7 +1235,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     }
 
     @objc private func kindChanged() {
-        let k = ServerProtocolKind(rawValue: kindPopUp.titleOfSelectedItem ?? "") ?? .webdav
+        let k = kindPopUp.selectedCase(from: ServerProtocolKind.allCases) ?? .webdav
         portField.stringValue = "\(k.defaultPort)"
         if k == .ssh && pathField.stringValue == "/" {
             pathField.stringValue = ""

@@ -221,7 +221,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
 
-        execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: 0)
+        execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
         execModePop.toolTip = "规则命中后的处理方式"
 
         cancelEditBtn.font = DesignTokens.fontMicro(10.5)
@@ -585,7 +585,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     @objc private func addRuleClicked() {
         let prompt = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
-        let mode = RuleExecutionMode(rawValue: execModePop.titleOfSelectedItem ?? "") ?? .reviewFirst
+        let mode = execModePop.selectedCase(from: RuleExecutionMode.allCases) ?? .reviewFirst
         let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.shared.activePane?.currentURL
         let compiled = WatchRuleCompiler.compile(
             prompt: prompt,
@@ -1040,7 +1040,7 @@ private final class InboxRuleCell: NSTableCellView {
         titleLbl.stringValue = rule.naturalPrompt
         titleLbl.textColor = rule.isEnabled ? theme.inkPrimary : theme.inkTertiary
 
-        modeBtn.title = rule.executionMode.rawValue
+        modeBtn.title = rule.executionMode.localizedTitle
         modeBtn.style = (rule.executionMode == .autoWithJournal) ? .accent : .neutral
         modeBtn.tag = row
         modeBtn.target = target

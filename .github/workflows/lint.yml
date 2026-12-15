@@ -57,6 +57,9 @@ jobs:
           fi
           shellcheck -x --severity=warning "${scripts[@]}"
 
+      - name: Run localization guardrail
+        run: python3 scripts/check-localization.py
+
   go-lint:
     name: Go Lint
     runs-on: ubuntu-latest

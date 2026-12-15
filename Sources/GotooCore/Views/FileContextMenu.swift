@@ -808,7 +808,7 @@ public final class FileContextMenu: NSObject {
         let sub = NSMenu()
         sub.autoenablesItems = false
         for item in items {
-            let mi = NSMenuItem(title: "\(item.name) (\(item.kind.rawValue))", action: #selector(actRunQuickLaunch(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: "\(item.name) (\(item.kind.localizedTitle))", action: #selector(actRunQuickLaunch(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = item.id.uuidString
             sub.addItem(mi)

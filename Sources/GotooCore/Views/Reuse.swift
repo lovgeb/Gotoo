@@ -4081,6 +4081,22 @@ public final class GotooPopUpButton: NSView {
         }
     }
 
+    public func setCases<T: Equatable>(_ cases: [T], selected: T, title: (T) -> String) {
+        let titles = cases.map(title)
+        let index = cases.firstIndex(of: selected) ?? 0
+        setItems(titles, selectedIndex: index)
+    }
+
+    public func selectedCase<T>(from cases: [T]) -> T? {
+        cases[safe: selectedIndex]
+    }
+
+    public func selectCase<T: Equatable>(_ value: T, in cases: [T]) {
+        if let idx = cases.firstIndex(of: value) {
+            selectItem(at: idx)
+        }
+    }
+
     public func applyTheme() {
         needsDisplay = true
     }

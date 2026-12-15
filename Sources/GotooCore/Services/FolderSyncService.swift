@@ -4,26 +4,76 @@ import GotooAI
 
 // MARK: - 文件夹同步引擎（单向镜像 / 双向合并）
 
-public enum FolderSyncMode: String, CaseIterable, Codable, Sendable {
-    case updateRight = "单向更新右侧"
-    case updateLeft = "单向更新左侧"
-    case twoWay = "双向合并同步"
+public enum FolderSyncMode: String, CaseIterable, LegacyRawValueDecodable {
+    case updateRight
+    case updateLeft
+    case twoWay
+
+    public static let legacyRawValues: [String: Self] = [
+        "单向更新右侧": .updateRight,
+        "单向更新左侧": .updateLeft,
+        "双向合并同步": .twoWay,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .updateRight: return GotooL10n.text("enum.folderSyncMode.updateRight", defaultValue: "Update Right")
+        case .updateLeft: return GotooL10n.text("enum.folderSyncMode.updateLeft", defaultValue: "Update Left")
+        case .twoWay: return GotooL10n.text("enum.folderSyncMode.twoWay", defaultValue: "Two-Way Sync")
+        }
+    }
 }
 
-public enum FolderSyncDiffStatus: String, CaseIterable, Codable, Sendable {
-    case onlyLeft = "仅左侧"
-    case onlyRight = "仅右侧"
-    case leftNewer = "左侧较新"
-    case rightNewer = "右侧较新"
-    case sizeDiff = "大小不同"
+public enum FolderSyncDiffStatus: String, CaseIterable, LegacyRawValueDecodable {
+    case onlyLeft
+    case onlyRight
+    case leftNewer
+    case rightNewer
+    case sizeDiff
+
+    public static let legacyRawValues: [String: Self] = [
+        "仅左侧": .onlyLeft,
+        "仅右侧": .onlyRight,
+        "左侧较新": .leftNewer,
+        "右侧较新": .rightNewer,
+        "大小不同": .sizeDiff,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .onlyLeft: return GotooL10n.text("enum.folderSyncDiffStatus.onlyLeft", defaultValue: "Left Only")
+        case .onlyRight: return GotooL10n.text("enum.folderSyncDiffStatus.onlyRight", defaultValue: "Right Only")
+        case .leftNewer: return GotooL10n.text("enum.folderSyncDiffStatus.leftNewer", defaultValue: "Left Newer")
+        case .rightNewer: return GotooL10n.text("enum.folderSyncDiffStatus.rightNewer", defaultValue: "Right Newer")
+        case .sizeDiff: return GotooL10n.text("enum.folderSyncDiffStatus.sizeDiff", defaultValue: "Size Differs")
+        }
+    }
 }
 
-public enum FolderSyncAction: String, CaseIterable, Codable, Sendable {
-    case copyToRight = "→ 复制到右侧"
-    case copyToLeft = "← 复制到左侧"
-    case trashRight = "移右侧到废纸篓"
-    case trashLeft = "移左侧到废纸篓"
-    case skip = "跳过"
+public enum FolderSyncAction: String, CaseIterable, LegacyRawValueDecodable {
+    case copyToRight
+    case copyToLeft
+    case trashRight
+    case trashLeft
+    case skip
+
+    public static let legacyRawValues: [String: Self] = [
+        "→ 复制到右侧": .copyToRight,
+        "← 复制到左侧": .copyToLeft,
+        "移右侧到废纸篓": .trashRight,
+        "移左侧到废纸篓": .trashLeft,
+        "跳过": .skip,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .copyToRight: return GotooL10n.text("enum.folderSyncAction.copyToRight", defaultValue: "→ Copy to Right")
+        case .copyToLeft: return GotooL10n.text("enum.folderSyncAction.copyToLeft", defaultValue: "← Copy to Left")
+        case .trashRight: return GotooL10n.text("enum.folderSyncAction.trashRight", defaultValue: "Move Right to Trash")
+        case .trashLeft: return GotooL10n.text("enum.folderSyncAction.trashLeft", defaultValue: "Move Left to Trash")
+        case .skip: return GotooL10n.text("enum.folderSyncAction.skip", defaultValue: "Skip")
+        }
+    }
 }
 
 public struct FolderSyncOptions: Sendable {

@@ -1,39 +1,116 @@
 import Foundation
+import GotooAI
 
 /// 批量重命名规则（添加/替换/正则/移除/范围截取/模板 $n/序号/大小写/日期）。
 public struct BatchRenameRule: Codable, Sendable, Equatable {
 
-    public enum Mode: String, CaseIterable, Codable, Sendable {
-        case addReplace = "添加/替换"
-        case remove = "移除文本"
-        case range = "范围截取"
-        case sequence = "序号"
-        case template = "模板 ($n)"
-        case caseChange = "大小写"
-        case date = "日期"
-        case aiSemantic = "AI 语义提取"
+    public enum Mode: String, CaseIterable, LegacyRawValueDecodable {
+        case addReplace
+        case remove
+        case range
+        case sequence
+        case template
+        case caseChange
+        case date
+        case aiSemantic
+
+        public static let legacyRawValues: [String: Self] = [
+            "添加/替换": .addReplace,
+            "移除文本": .remove,
+            "范围截取": .range,
+            "序号": .sequence,
+            "模板 ($n)": .template,
+            "大小写": .caseChange,
+            "日期": .date,
+            "AI 语义提取": .aiSemantic,
+        ]
+
+        public var localizedTitle: String {
+            switch self {
+            case .addReplace: return GotooL10n.text("enum.batchRename.mode.addReplace", defaultValue: "Add / Replace")
+            case .remove: return GotooL10n.text("enum.batchRename.mode.remove", defaultValue: "Remove Text")
+            case .range: return GotooL10n.text("enum.batchRename.mode.range", defaultValue: "Range")
+            case .sequence: return GotooL10n.text("enum.batchRename.mode.sequence", defaultValue: "Sequence")
+            case .template: return GotooL10n.text("enum.batchRename.mode.template", defaultValue: "Template ($n)")
+            case .caseChange: return GotooL10n.text("enum.batchRename.mode.caseChange", defaultValue: "Case")
+            case .date: return GotooL10n.text("enum.batchRename.mode.date", defaultValue: "Date")
+            case .aiSemantic: return GotooL10n.text("enum.batchRename.mode.aiSemantic", defaultValue: "AI Semantic")
+            }
+        }
     }
 
-    public enum RangeAction: String, CaseIterable, Codable, Sendable {
-        case remove = "移除区间"
-        case keep = "仅保留区间"
+    public enum RangeAction: String, CaseIterable, LegacyRawValueDecodable {
+        case remove
+        case keep
+
+        public static let legacyRawValues: [String: Self] = [
+            "移除区间": .remove,
+            "仅保留区间": .keep,
+        ]
+
+        public var localizedTitle: String {
+            switch self {
+            case .remove: return GotooL10n.text("enum.batchRename.rangeAction.remove", defaultValue: "Remove Range")
+            case .keep: return GotooL10n.text("enum.batchRename.rangeAction.keep", defaultValue: "Keep Range Only")
+            }
+        }
     }
 
-    public enum AddPosition: String, CaseIterable, Codable, Sendable {
-        case prefix = "前缀"
-        case suffix = "后缀"
+    public enum AddPosition: String, CaseIterable, LegacyRawValueDecodable {
+        case prefix
+        case suffix
+
+        public static let legacyRawValues: [String: Self] = [
+            "前缀": .prefix,
+            "后缀": .suffix,
+        ]
+
+        public var localizedTitle: String {
+            switch self {
+            case .prefix: return GotooL10n.text("enum.batchRename.addPosition.prefix", defaultValue: "Prefix")
+            case .suffix: return GotooL10n.text("enum.batchRename.addPosition.suffix", defaultValue: "Suffix")
+            }
+        }
     }
 
-    public enum CaseStyle: String, CaseIterable, Codable, Sendable {
-        case lower = "全小写"
-        case upper = "全大写"
-        case capitalized = "首字母大写"
+    public enum CaseStyle: String, CaseIterable, LegacyRawValueDecodable {
+        case lower
+        case upper
+        case capitalized
+
+        public static let legacyRawValues: [String: Self] = [
+            "全小写": .lower,
+            "全大写": .upper,
+            "首字母大写": .capitalized,
+        ]
+
+        public var localizedTitle: String {
+            switch self {
+            case .lower: return GotooL10n.text("enum.batchRename.caseStyle.lower", defaultValue: "lowercase")
+            case .upper: return GotooL10n.text("enum.batchRename.caseStyle.upper", defaultValue: "UPPERCASE")
+            case .capitalized: return GotooL10n.text("enum.batchRename.caseStyle.capitalized", defaultValue: "Title Case")
+            }
+        }
     }
 
-    public enum DateSource: String, CaseIterable, Codable, Sendable {
-        case current = "当前时间"
-        case modified = "修改日期"
-        case created = "创建日期"
+    public enum DateSource: String, CaseIterable, LegacyRawValueDecodable {
+        case current
+        case modified
+        case created
+
+        public static let legacyRawValues: [String: Self] = [
+            "当前时间": .current,
+            "修改日期": .modified,
+            "创建日期": .created,
+        ]
+
+        public var localizedTitle: String {
+            switch self {
+            case .current: return GotooL10n.text("enum.batchRename.dateSource.current", defaultValue: "Current Date")
+            case .modified: return GotooL10n.text("enum.batchRename.dateSource.modified", defaultValue: "Date Modified")
+            case .created: return GotooL10n.text("enum.batchRename.dateSource.created", defaultValue: "Date Created")
+            }
+        }
     }
 
     public var mode: Mode = .addReplace
@@ -258,6 +335,21 @@ public enum RenamePresetStore {
             self.name = name
             self.rule = rule
             self.createdAt = createdAt
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case name
+            case rule
+            case createdAt
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+            name = try c.decode(String.self, forKey: .name)
+            rule = try c.decode(BatchRenameRule.self, forKey: .rule)
+            createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         }
     }
 
