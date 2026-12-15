@@ -601,7 +601,10 @@ public final class FileListView: NSView {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 123 where mods.isEmpty:  // Left arrow -> 上一级目录
+        case 123 where mods.isEmpty:  // Left arrow -> 已接入左栏时切回左栏（左栏隐藏时保持当前目录不变）；独立列表视图未接入左栏时退回上一级目录
+            if let onNavigateToSidebar {
+                return onNavigateToSidebar()
+            }
             onGoUp?()
             return true
         case 49 where flags.isEmpty:  // Space

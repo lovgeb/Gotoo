@@ -298,7 +298,7 @@ struct NavigationAndQuickLookTests {
     // MARK: - 4. FileListView Left-arrow parent navigation
 
     @MainActor
-    @Test("FileListView maps unmodified Left arrow to onGoUp and keeps root no-op safe")
+    @Test("FileListView maps unmodified Left arrow to sidebar when wired and falls back to onGoUp when standalone")
     func fileListLeftArrowGoesUp() throws {
         _ = NSApplication.shared
         let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
@@ -307,20 +307,32 @@ struct NavigationAndQuickLookTests {
 
         var goUpCount = 0
         var sidebarCount = 0
+        var sidebarAvailable = true
         listView.onGoUp = { goUpCount += 1 }
         listView.onNavigateToSidebar = {
             sidebarCount += 1
-            return true
+            return sidebarAvailable
         }
 
         let leftArrow = try makeKeyEvent(keyCode: 123)
         listView.forwardKeyDown(leftArrow)
+        #expect(sidebarCount == 1)
+        #expect(goUpCount == 0)
+
+        // When sidebar is wired but hidden (returns false), preserve current directory without navigating up
+        sidebarAvailable = false
+        listView.forwardKeyDown(leftArrow)
+        #expect(sidebarCount == 2)
+        #expect(goUpCount == 0)
+
+        // When standalone (onNavigateToSidebar is nil), Left arrow navigates up
+        listView.onNavigateToSidebar = nil
+        listView.forwardKeyDown(leftArrow)
         #expect(goUpCount == 1)
-        #expect(sidebarCount == 0)
 
         // Safe no-op when onGoUp is nil (e.g. root directory)
         listView.onGoUp = nil
         listView.forwardKeyDown(leftArrow)
-        #expect(sidebarCount == 0)
+        #expect(sidebarCount == 2)
     }
 }
