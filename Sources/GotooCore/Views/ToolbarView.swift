@@ -371,7 +371,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
             })
         viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: currentViewMode) ?? 0
-        viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(currentViewMode.rawValue)", action: currentViewMode.shortcutActionID)
+        viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(currentViewMode.localizedTitle)", action: currentViewMode.shortcutActionID)
         sortBtn.toolTip = GotooTooltipController.tooltipText("排序：\(lastSortSummary)", action: .toggleSortDirection)
         layoutBtn.toolTip = GotooTooltipController.tooltipText("窗格布局", action: .cycleLayout)
         syncBtn.toolTip = GotooTooltipController.tooltipText("同步浏览", action: .toggleSyncBrowsing)
@@ -833,7 +833,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
             currentViewMode = pane.viewMode
             viewModeCompactBtn.symbolName = pane.viewMode.symbol
-            viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(pane.viewMode.rawValue)", action: pane.viewMode.shortcutActionID)
+            viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(pane.viewMode.localizedTitle)", action: pane.viewMode.shortcutActionID)
             backBtn.isEnabled = pane.canGoBack
             forwardBtn.isEnabled = pane.canGoForward
             if pane.activeCloudAccountID != nil {
@@ -851,8 +851,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             searchScopeBtn.title = currentScope.shortLabel
             searchScopeBtn.toolTip = "搜索范围：\(currentScope.shortLabel)"
             let dirArrow = pane.sortAscending ? "↑" : "↓"
-            let grpHint = pane.groupBy == .none ? "" : " · \(pane.groupBy.rawValue)"
-            lastSortSummary = "\(pane.sortKey.rawValue) \(dirArrow)\(grpHint)"
+            let grpHint = pane.groupBy == .none ? "" : " · \(pane.groupBy.localizedTitle)"
+            lastSortSummary = "\(pane.sortKey.localizedTitle) \(dirArrow)\(grpHint)"
             sortBtn.toolTip = GotooTooltipController.tooltipText("排序：\(lastSortSummary)", action: .toggleSortDirection)
             sortBtn.isToggledOn = (pane.groupBy != .none)
         }
@@ -957,7 +957,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let sortItems = SortKey.allCases.map { key in
             HoverMenuActionItem(
                 id: "sort-\(key.rawValue)",
-                title: key.rawValue,
+                title: key.localizedTitle,
                 symbol: key.symbolName,
                 shortcut: sortShortcutMap[key].flatMap { shortcutDisplay($0) },
                 isToggledOn: currentSort == key,
@@ -999,7 +999,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let groupItems = GroupByKey.allCases.map { g in
             HoverMenuActionItem(
                 id: "group-\(g.rawValue)",
-                title: g.rawValue,
+                title: g.localizedTitle,
                 symbol: g.symbolName,
                 shortcut: g == .kind ? shortcutDisplay(.toggleGroupByKind) : nil,
                 isToggledOn: currentGroup == g,
@@ -1012,7 +1012,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let placeItems = FolderPlacement.allCases.map { fp in
             HoverMenuActionItem(
                 id: "place-\(fp.rawValue)",
-                title: fp.rawValue,
+                title: fp.localizedTitle,
                 symbol: "",
                 isToggledOn: settings.folderPlacement == fp,
                 showsCheckmark: true
@@ -1136,7 +1136,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let modeItems = AppearanceMode.allCases.map { mode in
             HoverMenuActionItem(
                 id: "appearance-mode-\(mode.rawValue)",
-                title: "外观：\(mode.rawValue)",
+                title: "外观：\(mode.localizedTitle)",
                 symbol: "",
                 isToggledOn: settings.appearanceMode == mode,
                 showsCheckmark: true
@@ -1147,7 +1147,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let presetItems = ThemePreset.allCases.map { preset in
             HoverMenuActionItem(
                 id: "theme-preset-\(preset.rawValue)",
-                title: preset.rawValue,
+                title: preset.localizedTitle,
                 symbol: "",
                 isToggledOn: settings.themePreset == preset,
                 showsCheckmark: true
@@ -1254,7 +1254,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let modeItems = TerminalLaunchMode.allCases.map { mode in
             HoverMenuActionItem(
                 id: "terminal-mode-\(mode.rawValue)",
-                title: mode.rawValue,
+                title: mode.localizedTitle,
                 symbol: "",
                 isToggledOn: settings.terminalLaunchMode == mode,
                 showsCheckmark: true
@@ -1328,7 +1328,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let items = ViewMode.allCases.map { mode in
             HoverMenuActionItem(
                 id: "viewmode-\(mode.rawValue)",
-                title: mode.rawValue,
+                title: mode.localizedTitle,
                 symbol: mode.symbol,
                 shortcut: shortcutDisplay(mode.shortcutActionID),
                 isToggledOn: currentViewMode == mode,
@@ -1419,7 +1419,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             themeItems.append(
                 HoverMenuActionItem(
                     id: "overflow-appearance-\(mode.rawValue)",
-                    title: "外观：\(mode.rawValue)",
+                    title: "外观：\(mode.localizedTitle)",
                     symbol: "",
                     isToggledOn: settings.appearanceMode == mode,
                     showsCheckmark: true
@@ -1433,7 +1433,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let presetItems = ThemePreset.allCases.map { preset in
             HoverMenuActionItem(
                 id: "overflow-preset-\(preset.rawValue)",
-                title: preset.rawValue,
+                title: preset.localizedTitle,
                 symbol: "",
                 isToggledOn: settings.themePreset == preset,
                 showsCheckmark: true

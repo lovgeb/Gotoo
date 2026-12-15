@@ -308,7 +308,7 @@ public final class FileContextMenu: NSObject {
                 add(imgSub, "转换格式与尺寸…", #selector(actConvertImages), enabled: true)
                 imgSub.addItem(.separator())
                 for tr in ImageTransform.allCases {
-                    let ti = NSMenuItem(title: tr.rawValue, action: #selector(actImageTransform(_:)), keyEquivalent: "")
+                    let ti = NSMenuItem(title: tr.localizedTitle, action: #selector(actImageTransform(_:)), keyEquivalent: "")
                     ti.target = self
                     ti.representedObject = tr.rawValue
                     imgSub.addItem(ti)
@@ -390,10 +390,10 @@ public final class FileContextMenu: NSObject {
                 .size: .sortBySize,
             ]
             for key in SortKey.allCases {
-                let si = NSMenuItem(title: key.rawValue, action: #selector(actSort(_:)), keyEquivalent: "")
+                let si = NSMenuItem(title: key.localizedTitle, action: #selector(actSort(_:)), keyEquivalent: "")
                 si.target = self
                 si.representedObject = key.rawValue
-                si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)
+                si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.localizedTitle)
                 if let aid = sortShortcutMap[key] { si.applyShortcut(aid) }
                 if key == currentSort { si.state = .on }
                 sortSub.addItem(si)
@@ -419,10 +419,10 @@ public final class FileContextMenu: NSObject {
             let groupParent = NSMenuItem(title: "分组显示", action: nil, keyEquivalent: "")
             let groupSub = NSMenu()
             for g in GroupByKey.allCases {
-                let gi = NSMenuItem(title: g.rawValue, action: #selector(actGroupBy(_:)), keyEquivalent: "")
+                let gi = NSMenuItem(title: g.localizedTitle, action: #selector(actGroupBy(_:)), keyEquivalent: "")
                 gi.target = self
                 gi.representedObject = g.rawValue
-                gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.rawValue)
+                gi.image = NSImage(systemSymbolName: g.symbolName, accessibilityDescription: g.localizedTitle)
                 if g == .kind { gi.applyShortcut(.toggleGroupByKind) }
                 if g == currentGroup { gi.state = .on }
                 groupSub.addItem(gi)
@@ -433,7 +433,7 @@ public final class FileContextMenu: NSObject {
             let placeParent = NSMenuItem(title: "文件夹位置", action: nil, keyEquivalent: "")
             let placeSub = NSMenu()
             for fp in FolderPlacement.allCases {
-                let fi = NSMenuItem(title: fp.rawValue, action: #selector(actFolderPlacement(_:)), keyEquivalent: "")
+                let fi = NSMenuItem(title: fp.localizedTitle, action: #selector(actFolderPlacement(_:)), keyEquivalent: "")
                 fi.target = self
                 fi.representedObject = fp.rawValue
                 if fp == settings.folderPlacement { fi.state = .on }
@@ -548,7 +548,7 @@ public final class FileContextMenu: NSObject {
         let sub = NSMenu()
         sub.autoenablesItems = false
         for item in items {
-            let mi = NSMenuItem(title: "\(item.name) (\(item.kind.rawValue))", action: #selector(actRunQuickLaunch(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: "\(item.name) (\(item.kind.localizedTitle))", action: #selector(actRunQuickLaunch(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = item.id.uuidString
             sub.addItem(mi)

@@ -377,10 +377,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             state.settings.cloudAccounts.filter { $0.provider == .googleDrive }
             + state.settings.cloudAccounts.filter { $0.provider != .googleDrive }
         for acc in orderedCloudAccounts {
-            let sub = acc.accountIdentifier.isEmpty ? acc.provider.rawValue : "\(acc.provider.rawValue) · \(acc.accountIdentifier)"
+            let sub = acc.accountIdentifier.isEmpty ? acc.provider.localizedTitle : "\(acc.provider.localizedTitle) · \(acc.accountIdentifier)"
             list.append(
                 Command(
-                    title: "打开云盘: \(acc.displayName) (\(acc.provider.rawValue))",
+                    title: "打开云盘: \(acc.displayName) (\(acc.provider.localizedTitle))",
                     subtitle: sub,
                     icon: acc.provider.symbolName,
                     shortcut: "",
@@ -392,7 +392,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             list.append(
                 Command(
                     title: "快捷启动：\(ql.name)",
-                    subtitle: "\(ql.kind.rawValue) · \(ql.target)",
+                    subtitle: "\(ql.kind.localizedTitle) · \(ql.target)",
                     icon: ql.symbolName,
                     shortcut: "",
                     payload: .action("quickLaunch:\(ql.id.uuidString)")
@@ -452,7 +452,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             let shortcutText = viewActions[safe: idx].map { sc($0) } ?? "⌘\(idx + 1)"
             list.append(
                 Command(
-                    title: "切换到\(mode.rawValue)视图",
+                    title: "切换到\(mode.localizedTitle)视图",
                     subtitle: "视图模式",
                     icon: mode.symbol,
                     shortcut: shortcutText,
@@ -514,14 +514,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 payload: .toggleDarkMode
             ))
         for preset in ThemePreset.allCases {
-            list.append(Command(title: "主题：\(preset.rawValue)", subtitle: preset.subtitle, icon: "paintpalette", shortcut: "", payload: .theme(preset)))
+            list.append(Command(title: "主题：\(preset.localizedTitle)", subtitle: preset.subtitle, icon: "paintpalette", shortcut: "", payload: .theme(preset)))
         }
         for appMode in AppearanceMode.allCases {
             list.append(
-                Command(title: "外观：\(appMode.rawValue)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)))
+                Command(title: "外观：\(appMode.localizedTitle)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)))
         }
         for d in DensityMode.allCases {
-            list.append(Command(title: "列表密度：\(d.rawValue)", subtitle: "调整行高与排版节奏", icon: "line.3.horizontal", shortcut: "", payload: .density(d)))
+            list.append(Command(title: "列表密度：\(d.localizedTitle)", subtitle: "调整行高与排版节奏", icon: "line.3.horizontal", shortcut: "", payload: .density(d)))
         }
 
         // 7. 排序方式 / 分组显示 / 文件夹排位
@@ -535,8 +535,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             let shortcutText = sortShortcutMap[key].map { sc($0) } ?? ""
             list.append(
                 Command(
-                    title: "排序：按\(key.rawValue)",
-                    subtitle: "切换或反转\(key.rawValue)排序",
+                    title: "排序：按\(key.localizedTitle)",
+                    subtitle: "切换或反转\(key.localizedTitle)排序",
                     icon: key.symbolName,
                     shortcut: shortcutText,
                     payload: .sortKey(key)
@@ -553,8 +553,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for g in GroupByKey.allCases {
             list.append(
                 Command(
-                    title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.rawValue)",
-                    subtitle: "在列表与图标视图中按\(g.rawValue)分段",
+                    title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.localizedTitle)",
+                    subtitle: "在列表与图标视图中按\(g.localizedTitle)分段",
                     icon: g.symbolName,
                     shortcut: g == .kind ? sc(.toggleGroupByKind) : "",
                     payload: .groupBy(g)
@@ -563,7 +563,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         for fp in FolderPlacement.allCases {
             list.append(
                 Command(
-                    title: "文件夹位置：\(fp.rawValue)",
+                    title: "文件夹位置：\(fp.localizedTitle)",
                     subtitle: "调整文件夹与文件的排列方式",
                     icon: "folder",
                     shortcut: "",

@@ -1,0 +1,257 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooAI
+@testable import GotooCore
+
+@Suite("GotooCore Localization, Enum Compatibility & Layout")
+struct LocalizationAndEnumCompatibilityTests {
+
+    private func verifyEnumCompatibility<E: LegacyRawValueDecodable & CaseIterable & Equatable>(
+        _ type: E.Type,
+        localizedTitle: (E) -> String
+    ) throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for value in E.allCases {
+            #expect(value.rawValue.unicodeScalars.allSatisfy(\.isASCII))
+            #expect(!localizedTitle(value).isEmpty)
+
+            let encoded = try encoder.encode(value)
+            let rawJSON = try #require(String(data: encoded, encoding: .utf8))
+            #expect(rawJSON == "\"\(value.rawValue)\"")
+
+            let decodedCanonical = try decoder.decode(E.self, from: encoded)
+            #expect(decodedCanonical == value)
+            #expect(E(persistedValue: value.rawValue) == value)
+        }
+
+        #expect(!E.legacyRawValues.isEmpty)
+        for (legacy, expected) in E.legacyRawValues {
+            let legacyJSON = Data("\"\(legacy)\"".utf8)
+            let decodedLegacy = try decoder.decode(E.self, from: legacyJSON)
+            #expect(decodedLegacy == expected)
+            #expect(E(persistedValue: legacy) == expected)
+        }
+
+        let invalidJSON = Data("\"__invalid_enum_value__\"".utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try decoder.decode(E.self, from: invalidJSON)
+        }
+    }
+
+    @Test("All 30 GotooCore persisted Codable enums decode legacy Chinese and canonical ASCII raw values")
+    func allGotooCoreEnumsBackwardCompatible() throws {
+        // DesignTokens (4)
+        try verifyEnumCompatibility(AppearanceMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(ThemePreset.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(DensityMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(MotionSpeed.self, localizedTitle: \.localizedTitle)
+
+        // Models (12)
+        try verifyEnumCompatibility(ViewMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(SortKey.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(FolderPlacement.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(GroupByKey.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(PaneLayout.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(SearchScope.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(CloudProviderKind.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(VolumeSpaceDisplayMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(LocationIndicationMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(QuickLaunchKind.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(FileColorRuleTarget.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(FileNameMatchMode.self, localizedTitle: \.localizedTitle)
+
+        // FolderSyncService (3)
+        try verifyEnumCompatibility(FolderSyncMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(FolderSyncDiffStatus.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(FolderSyncAction.self, localizedTitle: \.localizedTitle)
+
+        // RenamePresetStore (5)
+        try verifyEnumCompatibility(BatchRenameRule.Mode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(BatchRenameRule.RangeAction.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(BatchRenameRule.AddPosition.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(BatchRenameRule.CaseStyle.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(BatchRenameRule.DateSource.self, localizedTitle: \.localizedTitle)
+
+        // SettingsStore (4)
+        try verifyEnumCompatibility(ConflictPolicyOption.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(StashClassifyScope.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(TailscaleConnectionMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(ReminderDeliveryStyle.self, localizedTitle: \.localizedTitle)
+
+        // TerminalService (2)
+        try verifyEnumCompatibility(TerminalLaunchMode.self, localizedTitle: \.localizedTitle)
+        try verifyEnumCompatibility(RightPanelMode.self, localizedTitle: \.localizedTitle)
+    }
+
+    @Test("Legacy commit 3aad5ce settings.json decodes cleanly without throwing or resetting values")
+    func legacySettingsJSONDecodesCleanly() throws {
+        let legacyJSON = """
+            {
+                "themePreset": "深渊青碧",
+                "appearanceMode": "深色",
+                "density": "紧凑",
+                "motionSpeed": "自然",
+                "defaultSortKey": "修改日期",
+                "defaultGroupBy": "种类",
+                "folderPlacement": "文件夹置顶",
+                "defaultConflictPolicy": "保留两者",
+                "terminalLaunchMode": "自定义命令",
+                "tailscaleConnectionMode": "系统 Tailscale 客户端",
+                "defaultViewMode": "分栏",
+                "volumeSpaceDisplay": "行内文字",
+                "locationIndicationMode": "柔和微光",
+                "stashSmartClassifyScope": "当前目录子文件夹",
+                "notifications": {
+                    "reminderDeliveryStyle": "仅角色气泡"
+                },
+                "ai": {
+                    "privacyMode": "允许已授权云端 (BYOK)",
+                    "providerPreference": "云端 BYOK (OpenAI 兼容)"
+                }
+            }
+            """
+
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.themePreset == .abyssal)
+        #expect(decoded.appearanceMode == .dark)
+        #expect(decoded.density == .compact)
+        #expect(decoded.motionSpeed == .natural)
+        #expect(decoded.defaultSortKey == .date)
+        #expect(decoded.defaultGroupBy == .kind)
+        #expect(decoded.folderPlacement == .top)
+        #expect(decoded.defaultConflictPolicy == .keepBoth)
+        #expect(decoded.terminalLaunchMode == .customCommand)
+        #expect(decoded.tailscaleConnectionMode == .systemApp)
+        #expect(decoded.defaultViewMode == .columns)
+        #expect(decoded.volumeSpaceDisplay == .inline)
+        #expect(decoded.locationIndicationMode == .softGlow)
+        #expect(decoded.stashSmartClassifyScope == .activeFolder)
+        #expect(decoded.notifications.reminderDeliveryStyle == .bubbleOnly)
+        #expect(decoded.ai.privacyMode == .hybridOptIn)
+        #expect(decoded.ai.providerPreference == .cloudBYOK)
+    }
+
+    @Test("Legacy rename-presets.json decodes cleanly without throwing")
+    func legacyRenamePresetsJSONDecodesCleanly() throws {
+        let legacyJSON = """
+            [
+                {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "Legacy Range Preset",
+                    "rule": {
+                        "mode": "范围截取",
+                        "rangeAction": "仅保留区间",
+                        "addPosition": "后缀",
+                        "caseStyle": "全大写",
+                        "dateSource": "创建日期",
+                        "rangeStart": 2,
+                        "rangeLength": 4
+                    }
+                }
+            ]
+            """
+
+        let presets = try JSONDecoder().decode([RenamePresetStore.Preset].self, from: Data(legacyJSON.utf8))
+        let preset = try #require(presets.first)
+        #expect(preset.rule.mode == .range)
+        #expect(preset.rule.rangeAction == .keep)
+        #expect(preset.rule.addPosition == .suffix)
+        #expect(preset.rule.caseStyle == .upper)
+        #expect(preset.rule.dateSource == .created)
+    }
+
+    @MainActor
+    @Test("GotooPopUpButton typed case API binds by index regardless of localized titles")
+    func popUpButtonTypedCaseBinding() {
+        let popup = GotooPopUpButton(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
+        popup.setCases(BatchRenameRule.Mode.allCases, selected: .template, title: \.localizedTitle)
+        #expect(popup.selectedCase(from: BatchRenameRule.Mode.allCases) == .template)
+
+        popup.selectCase(.aiSemantic, in: BatchRenameRule.Mode.allCases)
+        #expect(popup.selectedCase(from: BatchRenameRule.Mode.allCases) == .aiSemantic)
+        #expect(popup.selectedTitle == BatchRenameRule.Mode.aiSemantic.localizedTitle)
+    }
+
+    @MainActor
+    @Test("Wave 1 localized sheets and BatchRenameWindow lay out without clipping controls")
+    func localizedSheetsDoNotClip() throws {
+        let matchWC = MatchSelectWindowController()
+        matchWC.window?.contentView?.layoutSubtreeIfNeeded()
+        if let content = matchWC.window?.contentView {
+            let labels = findSubviews(of: NSTextField.self, in: content)
+            let buttons = findSubviews(of: GotooPillButton.self, in: content)
+            #expect(!labels.isEmpty)
+            #expect(buttons.count == 2)
+            for button in buttons {
+                #expect(button.frame.width >= button.fittingSize.width - 1)
+                #expect(button.frame.maxX <= content.bounds.maxX + 1)
+            }
+        }
+
+        let syncWC = SyncSelectWindowController()
+        syncWC.window?.contentView?.layoutSubtreeIfNeeded()
+        if let content = syncWC.window?.contentView {
+            let buttons = findSubviews(of: GotooPillButton.self, in: content)
+            #expect(buttons.count == 2)
+            for button in buttons {
+                #expect(button.frame.width >= button.fittingSize.width - 1)
+                #expect(button.frame.maxX <= content.bounds.maxX + 1)
+            }
+        }
+
+        let compressWC = CompressOptionsWindowController(defaultName: "Archive")
+        compressWC.window?.contentView?.layoutSubtreeIfNeeded()
+        if let content = compressWC.window?.contentView {
+            let buttons = findSubviews(of: GotooPillButton.self, in: content)
+            #expect(buttons.count == 2)
+            for button in buttons {
+                #expect(button.frame.width >= button.fittingSize.width - 1)
+                #expect(button.frame.maxX <= content.bounds.maxX + 1)
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-l10n-layout-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("sample.txt")
+        try Data("hello".utf8).write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        let renameWC = BatchRenameWindowController(entries: [entry])
+        renameWC.window?.contentView?.layoutSubtreeIfNeeded()
+        #expect(renameWC.currentRuleForTesting.mode == .addReplace)
+        if let content = renameWC.window?.contentView {
+            let buttons = findSubviews(of: GotooPillButton.self, in: content)
+            for button in buttons where !button.isHidden {
+                #expect(button.frame.width >= button.fittingSize.width - 1)
+            }
+        }
+    }
+
+    @Test("GotooL10n resolves English and Simplified Chinese String Catalog translations")
+    func gotooL10nResolvesBothLocales() {
+        #expect(GotooL10n.text("menu.file", localeIdentifier: "en") == "File")
+        #expect(GotooL10n.text("menu.file", localeIdentifier: "zh-Hans") == "文件")
+        #expect(GotooL10n.text("fileTools.matchSelect.title", localeIdentifier: "en") == "Match & Select")
+        #expect(GotooL10n.text("fileTools.matchSelect.title", localeIdentifier: "zh-Hans") == "按条件选择")
+        #expect(GotooL10n.text("enum.themePreset.nordic", localeIdentifier: "en") == "Nordic Slate")
+        #expect(GotooL10n.text("enum.themePreset.nordic", localeIdentifier: "zh-Hans") == "北欧岩灰")
+    }
+
+    @MainActor
+    private func findSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        for subview in root.subviews {
+            if let match = subview as? T {
+                result.append(match)
+            }
+            result.append(contentsOf: findSubviews(of: type, in: subview))
+        }
+        return result
+    }
+}

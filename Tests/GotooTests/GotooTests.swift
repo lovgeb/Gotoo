@@ -5559,7 +5559,8 @@ struct GotooTests {
         let renameWC = BatchRenameWindowController(entries: [smallEntry])
         if RenamePresetStore.loadAll().isEmpty {
             let btns: [GotooPillButton] = findViews(in: renameWC.window?.contentView)
-            let delPresetBtn = btns.first { $0.title == "删除预置" }
+            let expectedDeleteTitle = GotooL10n.text("batchRename.button.deletePreset", defaultValue: "Delete Preset", comment: "")
+            let delPresetBtn = btns.first { $0.title == expectedDeleteTitle }
             #expect(delPresetBtn?.isEnabled == false)
         }
 
@@ -5954,7 +5955,11 @@ struct GotooTests {
         }
         if let infoItem {
             #expect(appDelegate.validateMenuItem(infoItem) == true)
-            #expect(infoItem.title == "显示多项简介 (2)")
+            let expectedInfoTitle = String(
+                format: GotooL10n.text("menu.file.getInfoMultiple", defaultValue: "Get Info (%d Items)", comment: ""),
+                2
+            )
+            #expect(infoItem.title == expectedInfoTitle)
         }
 
         AppState.shared.updatePane(id: testTab.panes[0].id) { p in
@@ -5971,7 +5976,11 @@ struct GotooTests {
         defer { _ = AppState.shared.undoService.undo() }
         if let undoItem {
             #expect(appDelegate.validateMenuItem(undoItem) == true)
-            #expect(undoItem.title == "撤销「重命名 a.txt」")
+            let expectedUndoTitle = String(
+                format: GotooL10n.text("menu.edit.undoNamed", defaultValue: "Undo \"%@\"", comment: ""),
+                "重命名 a.txt"
+            )
+            #expect(undoItem.title == expectedUndoTitle)
         }
     }
 
@@ -6561,7 +6570,7 @@ struct GotooTests {
         }
         #expect(swatch.isAccessibilityElement())
         #expect(swatch.accessibilityRole() == .radioButton)
-        #expect(swatch.accessibilityLabel() == ThemePreset.nordic.rawValue)
+        #expect(swatch.accessibilityLabel() == ThemePreset.nordic.localizedTitle)
         #expect((swatch.accessibilityValue() as? Int) == 1)
         #expect(swatch.isAccessibilitySelected())
         #expect(swatch.accessibilityPerformPress())

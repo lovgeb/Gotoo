@@ -226,7 +226,7 @@ public enum DedupeAnalyzer {
                 AIFileOperation(
                     kind: .moveToTrash,
                     sourceURL: item.url,
-                    rationale: "\(group.kind.rawValue)（相似度 \(Int((item.similarity * 100).rounded()))%），保留较优版本",
+                    rationale: "\(group.kind.localizedTitle)（相似度 \(Int((item.similarity * 100).rounded()))%），保留较优版本",
                     confidence: item.similarity,
                     isApproved: true
                 )

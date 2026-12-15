@@ -1063,7 +1063,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             self.state.updateSettings { $0.terminalLaunchMode = mode }
             self.state.notifyTerminalSettingsChanged()
-            self.state.setStatus("默认终端调用方式：\(mode.rawValue)", severity: .info)
+            self.state.setStatus("默认终端调用方式：\(mode.localizedTitle)", severity: .info)
         }
         toolbarView.onSelectExternalTerminalApp = { [weak self] path in
             guard let self else { return }
@@ -2942,7 +2942,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         if let p = state.activePane {
-            state.setStatus("按\(p.sortKey.rawValue)\(p.sortAscending ? "升序" : "降序")", severity: .info)
+            state.setStatus("按\(p.sortKey.localizedTitle)\(p.sortAscending ? "升序" : "降序")", severity: .info)
         }
     }
 
@@ -2965,7 +2965,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         syncWorkspace()
         syncToolbarAndStatus()
         if let p = state.activePane {
-            state.setStatus("按\(p.sortKey.rawValue)\(p.sortAscending ? "升序" : "降序")", severity: .info)
+            state.setStatus("按\(p.sortKey.localizedTitle)\(p.sortAscending ? "升序" : "降序")", severity: .info)
         }
     }
 
@@ -2988,7 +2988,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         syncWorkspace()
         syncToolbarAndStatus()
-        state.setStatus(groupBy == .none ? "已取消分组显示" : "已按\(groupBy.rawValue)分组显示", severity: .info)
+        state.setStatus(groupBy == .none ? "已取消分组显示" : "已按\(groupBy.localizedTitle)分组显示", severity: .info)
     }
 
     public func toggleGroupByKind(paneID: UUID? = nil) {
@@ -3003,7 +3003,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         reloadAllVisiblePanes()
         syncWorkspace()
         syncToolbarAndStatus()
-        state.setStatus("文件夹位置：\(placement.rawValue)", severity: .info)
+        state.setStatus("文件夹位置：\(placement.localizedTitle)", severity: .info)
     }
 
     public func toggleRememberFolderSort() {
@@ -3023,8 +3023,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             s.defaultGroupBy = pane.groupBy
         }
         state.applyGlobalSortDefaults(applyToActivePane: false)
-        let grpText = pane.groupBy == .none ? "" : " · 按\(pane.groupBy.rawValue)分组"
-        state.setStatus("已将「\(pane.sortKey.rawValue)\(pane.sortAscending ? "升序" : "降序")\(grpText)」设为全局默认", severity: .success)
+        let grpText = pane.groupBy == .none ? "" : " · 按\(pane.groupBy.localizedTitle)分组"
+        state.setStatus("已将「\(pane.sortKey.localizedTitle)\(pane.sortAscending ? "升序" : "降序")\(grpText)」设为全局默认", severity: .success)
     }
 
     public func resetFolderSortToDefault(paneID: UUID? = nil) {
@@ -5729,7 +5729,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             await MainActor.run {
                 guard let self else { return }
-                self.state.setStatus("已\(transform.rawValue)：\(ok)/\(urls.count) 张图片", severity: ok > 0 ? .success : .error)
+                self.state.setStatus("已\(transform.localizedTitle)：\(ok)/\(urls.count) 张图片", severity: ok > 0 ? .success : .error)
                 self.refresh()
             }
         }

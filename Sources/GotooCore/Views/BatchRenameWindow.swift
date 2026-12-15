@@ -12,22 +12,35 @@ public final class BatchRenameWindowController: NSWindowController {
     private var presets: [RenamePresetStore.Preset] = []
 
     public var onComplete: (([(from: URL, to: URL)]) -> Void)?
+    public var currentRuleForTesting: BatchRenameRule { rule }
 
     private let presetPopUp = GotooPopUpButton(frame: .zero)
-    private let delPresetBtn = GotooPillButton(title: "删除预置", style: .destructive)
+    private let delPresetBtn = GotooPillButton(
+        title: GotooL10n.text("batchRename.button.deletePreset", defaultValue: "Delete Preset"),
+        style: .destructive
+    )
     private let modePopUp = GotooPopUpButton(frame: .zero)
-    private let extCheck = GotooCheckBox(title: "含扩展名", isChecked: false)
+    private let extCheck = GotooCheckBox(
+        title: GotooL10n.text("batchRename.check.includeExtension", defaultValue: "Include Extension"),
+        isChecked: false
+    )
 
     private let findField = GotooCapsuleTextField(frame: .zero)
     private let replaceField = GotooCapsuleTextField(frame: .zero)
-    private let regexCheck = GotooCheckBox(title: "正则", isChecked: false)
+    private let regexCheck = GotooCheckBox(
+        title: GotooL10n.text("batchRename.check.regex", defaultValue: "Regex"),
+        isChecked: false
+    )
     private let addField = GotooCapsuleTextField(frame: .zero)
     private let positionPopUp = GotooPopUpButton(frame: .zero)
 
     private let rangeStartField = GotooCapsuleTextField(frame: .zero)
     private let rangeLengthField = GotooCapsuleTextField(frame: .zero)
     private let rangeActionPopUp = GotooPopUpButton(frame: .zero)
-    private let rangeFromEndCheck = GotooCheckBox(title: "从末尾", isChecked: false)
+    private let rangeFromEndCheck = GotooCheckBox(
+        title: GotooL10n.text("batchRename.check.fromEnd", defaultValue: "From End"),
+        isChecked: false
+    )
 
     private let startField = GotooCapsuleTextField(frame: .zero)
     private let stepField = GotooCapsuleTextField(frame: .zero)
@@ -37,15 +50,25 @@ public final class BatchRenameWindowController: NSWindowController {
     private let casePopUp = GotooPopUpButton(frame: .zero)
     private let dateFormatField = GotooCapsuleTextField(frame: .zero)
     private let dateSourcePopUp = GotooPopUpButton(frame: .zero)
-    private let aiAnalyzeButton = GotooPillButton(title: "AI 深度语义提取", symbol: "sparkles", style: .accent)
+    private let aiAnalyzeButton = GotooPillButton(
+        title: GotooL10n.text("batchRename.button.aiAnalyze", defaultValue: "AI Semantic Extract"),
+        symbol: "sparkles",
+        style: .accent
+    )
 
     private let rulesCard = GotooCardView(frame: .zero)
     private let previewCard = GotooCardView(frame: .zero)
     private let previewTable = NSTableView(frame: .zero)
     private let previewScroll = GotooScrollView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
-    private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
-    private let applyButton = GotooPillButton(title: "执行重命名", style: .accent)
+    private let cancelBtn = GotooPillButton(
+        title: GotooL10n.text("common.cancel", defaultValue: "Cancel"),
+        style: .neutral
+    )
+    private let applyButton = GotooPillButton(
+        title: GotooL10n.text("batchRename.button.apply", defaultValue: "Rename"),
+        style: .accent
+    )
 
     // 上下文参数容器，按当前 rule.mode 显示对应分组并动态收缩卡片高度
     private let topBar = NSView(frame: .zero)
@@ -58,7 +81,7 @@ public final class BatchRenameWindowController: NSWindowController {
     private let ctxDateRow = NSView(frame: .zero)
     private let ctxAIRow = NSView(frame: .zero)
 
-    private let findLbl = NSTextField(labelWithString: "查找")
+    private let findLbl = NSTextField(labelWithString: GotooL10n.text("batchRename.label.find", defaultValue: "Find"))
     private let seqPosHost = NSView(frame: .zero)
     private let datePosHost = NSView(frame: .zero)
     private let addPosHost = NSView(frame: .zero)
@@ -73,7 +96,10 @@ public final class BatchRenameWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "批量重命名 (\(entries.count) 项)"
+        window.title = String(
+            format: GotooL10n.text("batchRename.window.title", defaultValue: "Batch Rename (%lld items)"),
+            entries.count
+        )
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 660, height: 500)
         super.init(window: window)
@@ -94,11 +120,11 @@ public final class BatchRenameWindowController: NSWindowController {
         content.wantsLayer = true
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        modePopUp.setItems(BatchRenameRule.Mode.allCases.map(\.rawValue), selectedIndex: 0)
-        positionPopUp.setItems(BatchRenameRule.AddPosition.allCases.map(\.rawValue), selectedIndex: 0)
-        rangeActionPopUp.setItems(BatchRenameRule.RangeAction.allCases.map(\.rawValue), selectedIndex: 0)
-        casePopUp.setItems(BatchRenameRule.CaseStyle.allCases.map(\.rawValue), selectedIndex: 0)
-        dateSourcePopUp.setItems(BatchRenameRule.DateSource.allCases.map(\.rawValue), selectedIndex: 0)
+        modePopUp.setCases(BatchRenameRule.Mode.allCases, selected: rule.mode, title: \.localizedTitle)
+        positionPopUp.setCases(BatchRenameRule.AddPosition.allCases, selected: rule.addPosition, title: \.localizedTitle)
+        rangeActionPopUp.setCases(BatchRenameRule.RangeAction.allCases, selected: rule.rangeAction, title: \.localizedTitle)
+        casePopUp.setCases(BatchRenameRule.CaseStyle.allCases, selected: rule.caseStyle, title: \.localizedTitle)
+        dateSourcePopUp.setCases(BatchRenameRule.DateSource.allCases, selected: rule.dateSource, title: \.localizedTitle)
 
         for pop in [modePopUp, positionPopUp, rangeActionPopUp, casePopUp, dateSourcePopUp] {
             pop.onSelect = { [weak self] _, _ in
@@ -109,16 +135,16 @@ public final class BatchRenameWindowController: NSWindowController {
         regexCheck.onToggle = { [weak self] _ in self?.ruleChanged() }
         rangeFromEndCheck.onToggle = { [weak self] _ in self?.ruleChanged() }
 
-        findField.placeholderString = "查找文本 / 正则模式"
-        replaceField.placeholderString = "替换为（留空即移除）"
-        addField.placeholderString = "或直接在头部/末尾添加文本"
+        findField.placeholderString = GotooL10n.text("batchRename.placeholder.find", defaultValue: "Find text / regex pattern")
+        replaceField.placeholderString = GotooL10n.text("batchRename.placeholder.replace", defaultValue: "Replace with (leave empty to remove)")
+        addField.placeholderString = GotooL10n.text("batchRename.placeholder.add", defaultValue: "Or add text as prefix / suffix")
         rangeStartField.stringValue = "0"
         rangeLengthField.stringValue = "3"
         startField.stringValue = "1"
         stepField.stringValue = "1"
         digitsField.stringValue = "2"
         templateField.stringValue = "$name_$nnn"
-        templateField.placeholderString = "变量: $name $ext $date $n/$nnn"
+        templateField.placeholderString = GotooL10n.text("batchRename.placeholder.template", defaultValue: "Variables: $name $ext $date $n/$nnn")
         dateFormatField.stringValue = "yyyy-MM-dd"
 
         for tf in [findField, replaceField, addField, rangeStartField, rangeLengthField, startField, stepField, digitsField, templateField, dateFormatField] {
@@ -132,7 +158,10 @@ public final class BatchRenameWindowController: NSWindowController {
             self?.loadPreset()
         }
 
-        let savePresetBtn = GotooPillButton(title: "存为预置…", style: .neutral)
+        let savePresetBtn = GotooPillButton(
+            title: GotooL10n.text("batchRename.button.savePreset", defaultValue: "Save Preset…"),
+            style: .neutral
+        )
         savePresetBtn.controlSize = .small
         savePresetBtn.target = self
         savePresetBtn.action = #selector(savePreset)
@@ -141,7 +170,10 @@ public final class BatchRenameWindowController: NSWindowController {
         delPresetBtn.target = self
         delPresetBtn.action = #selector(deletePreset)
 
-        let openLogsBtn = GotooPillButton(title: "日志目录", style: .neutral)
+        let openLogsBtn = GotooPillButton(
+            title: GotooL10n.text("batchRename.button.openLogs", defaultValue: "Logs Folder"),
+            style: .neutral
+        )
         openLogsBtn.controlSize = .small
         openLogsBtn.target = self
         openLogsBtn.action = #selector(openLogsFolder)
@@ -154,28 +186,38 @@ public final class BatchRenameWindowController: NSWindowController {
         rulesCard.layoutSubtreeIfNeeded()
         let rc = rulesCard.contentContainer
 
-        func makeLbl(_ t: String, x: CGFloat, y: CGFloat, w: CGFloat = 52, align: NSTextAlignment = .right) -> NSTextField {
+        func makeLbl(_ t: String, x: CGFloat, y: CGFloat, w: CGFloat? = nil, align: NSTextAlignment = .right) -> NSTextField {
             let l = NSTextField(labelWithString: t)
             l.font = DesignTokens.fontSmall(11.5)
             l.textColor = theme.inkSecondary
             l.alignment = align
-            l.frame = NSRect(x: x, y: y, width: w, height: 16)
+            let measuredW = ceil(l.intrinsicContentSize.width) + 4
+            let finalW = max(w ?? 60, measuredW)
+            l.frame = NSRect(x: x, y: y, width: finalW, height: 16)
             return l
         }
+
+        let labelColW: CGFloat = 64
+        let fieldX: CGFloat = 82
 
         // 固定行 1（预置） & 固定行 2（方式 + 含扩展名）位于 rulesCard 顶部（动态高度在 layoutContextualCards 中分配）
         topBar.frame = NSRect(x: 0, y: 0, width: cardW, height: 74)
         topBar.autoresizingMask = [.width, .minYMargin]
-        let pLbl = makeLbl("预置", x: 10, y: 46)
-        presetPopUp.frame = NSRect(x: 70, y: 40, width: 204, height: 26)
-        savePresetBtn.frame = NSRect(x: 282, y: 40, width: 88, height: 26)
-        delPresetBtn.frame = NSRect(x: 378, y: 40, width: 76, height: 26)
-        openLogsBtn.frame = NSRect(x: cardW - 94, y: 40, width: 80, height: 26)
+        let pLbl = makeLbl(GotooL10n.text("batchRename.label.preset", defaultValue: "Preset"), x: 10, y: 46, w: labelColW)
+        let saveBtnW = max(88, ceil(savePresetBtn.intrinsicContentSize.width) + 6)
+        let delBtnW = max(76, ceil(delPresetBtn.intrinsicContentSize.width) + 6)
+        let logsBtnW = max(80, ceil(openLogsBtn.intrinsicContentSize.width) + 6)
+        let presetPopW = max(140, cardW - fieldX - saveBtnW - delBtnW - logsBtnW - 42)
+        presetPopUp.frame = NSRect(x: fieldX, y: 40, width: presetPopW, height: 26)
+        savePresetBtn.frame = NSRect(x: presetPopUp.frame.maxX + 8, y: 40, width: saveBtnW, height: 26)
+        delPresetBtn.frame = NSRect(x: savePresetBtn.frame.maxX + 8, y: 40, width: delBtnW, height: 26)
+        openLogsBtn.frame = NSRect(x: cardW - logsBtnW - 14, y: 40, width: logsBtnW, height: 26)
         openLogsBtn.autoresizingMask = [.minXMargin]
 
-        let mLbl = makeLbl("方式", x: 10, y: 12)
-        modePopUp.frame = NSRect(x: 70, y: 6, width: 176, height: 26)
-        extCheck.frame = NSRect(x: 258, y: 9, width: 96, height: 20)
+        let mLbl = makeLbl(GotooL10n.text("batchRename.label.mode", defaultValue: "Mode"), x: 10, y: 12, w: labelColW)
+        modePopUp.frame = NSRect(x: fieldX, y: 6, width: 176, height: 26)
+        let extCheckW = max(96, ceil(extCheck.intrinsicContentSize.width) + 8)
+        extCheck.frame = NSRect(x: modePopUp.frame.maxX + 12, y: 9, width: extCheckW, height: 20)
         for v: NSView in [pLbl, presetPopUp, savePresetBtn, delPresetBtn, openLogsBtn, mLbl, modePopUp, extCheck] {
             topBar.addSubview(v)
         }
@@ -187,13 +229,15 @@ public final class BatchRenameWindowController: NSWindowController {
         findLbl.font = DesignTokens.fontSmall(11.5)
         findLbl.textColor = theme.inkSecondary
         findLbl.alignment = .right
-        findLbl.frame = NSRect(x: 10, y: 8, width: 52, height: 16)
-        findField.frame = NSRect(x: 70, y: 3, width: 230, height: 28)
-        let repLbl = makeLbl("替换", x: 306, y: 8, w: 38)
+        findLbl.frame = NSRect(x: 10, y: 8, width: labelColW, height: 16)
+        findField.frame = NSRect(x: fieldX, y: 3, width: 200, height: 28)
+        let repLbl = makeLbl(GotooL10n.text("batchRename.label.replace", defaultValue: "Replace"), x: findField.frame.maxX + 8, y: 8, w: 50)
         repLbl.tag = 201
-        replaceField.frame = NSRect(x: 350, y: 3, width: max(120, cardW - 424), height: 28)
+        let regexW = max(56, ceil(regexCheck.intrinsicContentSize.width) + 8)
+        let replaceX = repLbl.frame.maxX + 6
+        replaceField.frame = NSRect(x: replaceX, y: 3, width: max(120, cardW - replaceX - regexW - 22), height: 28)
         replaceField.autoresizingMask = [.width]
-        regexCheck.frame = NSRect(x: cardW - 64, y: 7, width: 50, height: 20)
+        regexCheck.frame = NSRect(x: cardW - regexW - 12, y: 7, width: regexW, height: 20)
         regexCheck.autoresizingMask = [.minXMargin]
         for v: NSView in [findLbl, findField, repLbl, replaceField, regexCheck] { ctxFindReplaceRow.addSubview(v) }
         rc.addSubview(ctxFindReplaceRow)
@@ -201,8 +245,8 @@ public final class BatchRenameWindowController: NSWindowController {
         // 上下文行：追加文本 & 位置 (.addReplace 次行)
         ctxAddPosRow.frame = NSRect(x: 0, y: 0, width: cardW, height: 34)
         ctxAddPosRow.autoresizingMask = [.width]
-        let addLbl = makeLbl("追加", x: 10, y: 8)
-        addField.frame = NSRect(x: 70, y: 3, width: max(160, cardW - 220), height: 28)
+        let addLbl = makeLbl(GotooL10n.text("batchRename.label.add", defaultValue: "Add"), x: 10, y: 8, w: labelColW)
+        addField.frame = NSRect(x: fieldX, y: 3, width: max(160, cardW - fieldX - 150), height: 28)
         addField.autoresizingMask = [.width]
         addPosHost.frame = NSRect(x: cardW - 140, y: 4, width: 126, height: 26)
         addPosHost.autoresizingMask = [.minXMargin]
@@ -212,36 +256,37 @@ public final class BatchRenameWindowController: NSWindowController {
         // 上下文行：区间 (.range)
         ctxRangeRow.frame = NSRect(x: 0, y: 0, width: cardW, height: 34)
         ctxRangeRow.autoresizingMask = [.width]
-        let rLbl = makeLbl("操作", x: 10, y: 8)
-        rangeActionPopUp.frame = NSRect(x: 70, y: 4, width: 132, height: 26)
-        let rsLbl = makeLbl("起始", x: 208, y: 8, w: 36)
-        rangeStartField.frame = NSRect(x: 250, y: 3, width: 56, height: 28)
-        let rlLbl = makeLbl("长度", x: 314, y: 8, w: 36)
-        rangeLengthField.frame = NSRect(x: 356, y: 3, width: 56, height: 28)
-        rangeFromEndCheck.frame = NSRect(x: 424, y: 7, width: 92, height: 20)
+        let rLbl = makeLbl(GotooL10n.text("batchRename.label.action", defaultValue: "Action"), x: 10, y: 8, w: labelColW)
+        rangeActionPopUp.frame = NSRect(x: fieldX, y: 4, width: 146, height: 26)
+        let rsLbl = makeLbl(GotooL10n.text("batchRename.label.start", defaultValue: "Start"), x: rangeActionPopUp.frame.maxX + 8, y: 8, w: 38)
+        rangeStartField.frame = NSRect(x: rsLbl.frame.maxX + 6, y: 3, width: 52, height: 28)
+        let rlLbl = makeLbl(GotooL10n.text("batchRename.label.length", defaultValue: "Length"), x: rangeStartField.frame.maxX + 8, y: 8, w: 46)
+        rangeLengthField.frame = NSRect(x: rlLbl.frame.maxX + 6, y: 3, width: 52, height: 28)
+        let fromEndW = max(92, ceil(rangeFromEndCheck.intrinsicContentSize.width) + 8)
+        rangeFromEndCheck.frame = NSRect(x: rangeLengthField.frame.maxX + 10, y: 7, width: fromEndW, height: 20)
         for v: NSView in [rLbl, rangeActionPopUp, rsLbl, rangeStartField, rlLbl, rangeLengthField, rangeFromEndCheck] { ctxRangeRow.addSubview(v) }
         rc.addSubview(ctxRangeRow)
 
         // 上下文行：序号 (.sequence)
         ctxSeqRow.frame = NSRect(x: 0, y: 0, width: cardW, height: 34)
         ctxSeqRow.autoresizingMask = [.width]
-        let sLbl = makeLbl("起始", x: 10, y: 8)
-        startField.frame = NSRect(x: 70, y: 3, width: 56, height: 28)
-        let stLbl = makeLbl("步长", x: 132, y: 8, w: 36)
-        stepField.frame = NSRect(x: 174, y: 3, width: 56, height: 28)
-        let dLbl = makeLbl("位数", x: 236, y: 8, w: 36)
-        digitsField.frame = NSRect(x: 278, y: 3, width: 56, height: 28)
-        seqPosHost.frame = NSRect(x: 344, y: 4, width: 126, height: 26)
+        let sLbl = makeLbl(GotooL10n.text("batchRename.label.start", defaultValue: "Start"), x: 10, y: 8, w: labelColW)
+        startField.frame = NSRect(x: fieldX, y: 3, width: 56, height: 28)
+        let stLbl = makeLbl(GotooL10n.text("batchRename.label.step", defaultValue: "Step"), x: startField.frame.maxX + 8, y: 8, w: 38)
+        stepField.frame = NSRect(x: stLbl.frame.maxX + 6, y: 3, width: 56, height: 28)
+        let dLbl = makeLbl(GotooL10n.text("batchRename.label.digits", defaultValue: "Digits"), x: stepField.frame.maxX + 8, y: 8, w: 44)
+        digitsField.frame = NSRect(x: dLbl.frame.maxX + 6, y: 3, width: 56, height: 28)
+        seqPosHost.frame = NSRect(x: digitsField.frame.maxX + 10, y: 4, width: 126, height: 26)
         for v: NSView in [sLbl, startField, stLbl, stepField, dLbl, digitsField, seqPosHost] { ctxSeqRow.addSubview(v) }
         rc.addSubview(ctxSeqRow)
 
         // 上下文行：模板 (.template)
         ctxTemplateRow.frame = NSRect(x: 0, y: 0, width: cardW, height: 34)
         ctxTemplateRow.autoresizingMask = [.width]
-        let tLbl = makeLbl("模板", x: 10, y: 8)
-        templateField.frame = NSRect(x: 70, y: 3, width: max(180, cardW - 210), height: 28)
+        let tLbl = makeLbl(GotooL10n.text("batchRename.label.template", defaultValue: "Template"), x: 10, y: 8, w: labelColW)
+        templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, cardW - fieldX - 150), height: 28)
         templateField.autoresizingMask = [.width]
-        tplDateHost.frame = NSRect(x: cardW - 134, y: 4, width: 120, height: 26)
+        tplDateHost.frame = NSRect(x: cardW - 140, y: 4, width: 126, height: 26)
         tplDateHost.autoresizingMask = [.minXMargin]
         for v: NSView in [tLbl, templateField, tplDateHost] { ctxTemplateRow.addSubview(v) }
         rc.addSubview(ctxTemplateRow)
@@ -249,18 +294,18 @@ public final class BatchRenameWindowController: NSWindowController {
         // 上下文行：大小写 (.caseChange)
         ctxCaseRow.frame = NSRect(x: 0, y: 0, width: cardW, height: 34)
         ctxCaseRow.autoresizingMask = [.width]
-        let cLbl = makeLbl("风格", x: 10, y: 8)
-        casePopUp.frame = NSRect(x: 70, y: 4, width: 176, height: 26)
+        let cLbl = makeLbl(GotooL10n.text("batchRename.label.caseStyle", defaultValue: "Style"), x: 10, y: 8, w: labelColW)
+        casePopUp.frame = NSRect(x: fieldX, y: 4, width: 176, height: 26)
         for v: NSView in [cLbl, casePopUp] { ctxCaseRow.addSubview(v) }
         rc.addSubview(ctxCaseRow)
 
         // 上下文行：日期 (.date)
         ctxDateRow.frame = NSRect(x: 0, y: 0, width: cardW, height: 34)
         ctxDateRow.autoresizingMask = [.width]
-        let dfLbl = makeLbl("格式", x: 10, y: 8)
-        dateFormatField.frame = NSRect(x: 70, y: 3, width: 170, height: 28)
-        datePosHost.frame = NSRect(x: 248, y: 4, width: 126, height: 26)
-        seqFieldsHost.frame = NSRect(x: 382, y: 4, width: 140, height: 26)
+        let dfLbl = makeLbl(GotooL10n.text("batchRename.label.format", defaultValue: "Format"), x: 10, y: 8, w: labelColW)
+        dateFormatField.frame = NSRect(x: fieldX, y: 3, width: 170, height: 28)
+        datePosHost.frame = NSRect(x: dateFormatField.frame.maxX + 8, y: 4, width: 126, height: 26)
+        seqFieldsHost.frame = NSRect(x: datePosHost.frame.maxX + 8, y: 4, width: 146, height: 26)
         for v: NSView in [dfLbl, dateFormatField, datePosHost, seqFieldsHost] { ctxDateRow.addSubview(v) }
         rc.addSubview(ctxDateRow)
 
@@ -270,9 +315,10 @@ public final class BatchRenameWindowController: NSWindowController {
         aiAnalyzeButton.controlSize = .small
         aiAnalyzeButton.target = self
         aiAnalyzeButton.action = #selector(runAISemanticAnalysis)
-        aiAnalyzeButton.frame = NSRect(x: cardW - 166, y: 4, width: 152, height: 26)
+        let aiBtnW = max(152, ceil(aiAnalyzeButton.intrinsicContentSize.width) + 10)
+        aiAnalyzeButton.frame = NSRect(x: cardW - aiBtnW - 14, y: 4, width: aiBtnW, height: 26)
         aiAnalyzeButton.autoresizingMask = [.minXMargin]
-        let aiHintLbl = makeLbl("模板", x: 10, y: 8)
+        let aiHintLbl = makeLbl(GotooL10n.text("batchRename.label.template", defaultValue: "Template"), x: 10, y: 8, w: labelColW)
         ctxAIRow.addSubview(aiHintLbl)
         ctxAIRow.addSubview(aiAnalyzeButton)
         rc.addSubview(ctxAIRow)
@@ -285,15 +331,17 @@ public final class BatchRenameWindowController: NSWindowController {
         previewTable.dataSource = self
         previewTable.delegate = self
 
+        let oldColTitle = GotooL10n.text("batchRename.table.originalName", defaultValue: "Original Name")
         let c1 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("old"))
-        c1.headerCell = GotooTableHeaderCell(textCell: "原名称")
-        c1.title = "原名称"
+        c1.headerCell = GotooTableHeaderCell(textCell: oldColTitle)
+        c1.title = oldColTitle
         c1.width = 310
         c1.resizingMask = .autoresizingMask
 
+        let newColTitle = GotooL10n.text("batchRename.table.previewName", defaultValue: "New Name Preview")
         let c2 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("new"))
-        c2.headerCell = GotooTableHeaderCell(textCell: "重命名预览")
-        c2.title = "重命名预览"
+        c2.headerCell = GotooTableHeaderCell(textCell: newColTitle)
+        c2.title = newColTitle
         c2.width = 340
         c2.resizingMask = .autoresizingMask
 
@@ -334,6 +382,7 @@ public final class BatchRenameWindowController: NSWindowController {
     }
 
     private func attachSharedControlsForMode() {
+        let fieldX: CGFloat = 82
         switch rule.mode {
         case .addReplace:
             positionPopUp.frame = addPosHost.bounds
@@ -349,10 +398,11 @@ public final class BatchRenameWindowController: NSWindowController {
         case .template:
             dateSourcePopUp.frame = tplDateHost.bounds
             tplDateHost.addSubview(dateSourcePopUp)
-            templateField.frame = NSRect(x: 70, y: 3, width: max(180, ctxTemplateRow.bounds.width - 210), height: 28)
+            templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, ctxTemplateRow.bounds.width - fieldX - 150), height: 28)
             ctxTemplateRow.addSubview(templateField)
         case .aiSemantic:
-            templateField.frame = NSRect(x: 70, y: 3, width: max(180, ctxAIRow.bounds.width - 246), height: 28)
+            let aiBtnW = aiAnalyzeButton.frame.width
+            templateField.frame = NSRect(x: fieldX, y: 3, width: max(180, ctxAIRow.bounds.width - fieldX - aiBtnW - 24), height: 28)
             ctxAIRow.addSubview(templateField)
         default:
             break
@@ -366,7 +416,10 @@ public final class BatchRenameWindowController: NSWindowController {
 
         let findReplaceShow = (mode == .addReplace || mode == .remove)
         ctxFindReplaceRow.isHidden = !findReplaceShow
-        findLbl.stringValue = (mode == .remove) ? "移除" : "查找"
+        findLbl.stringValue =
+            (mode == .remove)
+            ? GotooL10n.text("batchRename.label.remove", defaultValue: "Remove")
+            : GotooL10n.text("batchRename.label.find", defaultValue: "Find")
         let isReplaceMode = (mode == .addReplace)
         ctxFindReplaceRow.viewWithTag(201)?.isHidden = !isReplaceMode
         replaceField.isHidden = !isReplaceMode
@@ -418,12 +471,14 @@ public final class BatchRenameWindowController: NSWindowController {
             previewTable.tableColumns.last?.width = max(120, totalW - first.width - 4)
         }
 
-        summaryLabel.frame = NSRect(x: 16, y: 20, width: W - 230, height: 16)
-        summaryLabel.autoresizingMask = [.width, .maxYMargin]
-        applyButton.frame = NSRect(x: W - 114, y: 14, width: 98, height: 28)
+        let applyW = max(92, ceil(applyButton.intrinsicContentSize.width) + 8)
+        let cancelW = max(76, ceil(cancelBtn.intrinsicContentSize.width) + 8)
+        applyButton.frame = NSRect(x: W - applyW - 16, y: 14, width: applyW, height: 28)
         applyButton.autoresizingMask = [.minXMargin, .maxYMargin]
-        cancelBtn.frame = NSRect(x: W - 204, y: 14, width: 82, height: 28)
+        cancelBtn.frame = NSRect(x: applyButton.frame.minX - cancelW - 8, y: 14, width: cancelW, height: 28)
         cancelBtn.autoresizingMask = [.minXMargin, .maxYMargin]
+        summaryLabel.frame = NSRect(x: 16, y: 20, width: max(120, cancelBtn.frame.minX - 28), height: 16)
+        summaryLabel.autoresizingMask = [.width, .maxYMargin]
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -433,7 +488,10 @@ public final class BatchRenameWindowController: NSWindowController {
     private func reloadPresets() {
         presets = RenamePresetStore.loadAll()
         if presets.isEmpty {
-            presetPopUp.setItems(["无已存预置"], selectedIndex: 0)
+            presetPopUp.setItems(
+                [GotooL10n.text("batchRename.presets.empty", defaultValue: "No Saved Presets")],
+                selectedIndex: 0
+            )
             delPresetBtn.isEnabled = false
         } else {
             presetPopUp.setItems(presets.map(\.name), selectedIndex: 0)
@@ -446,36 +504,36 @@ public final class BatchRenameWindowController: NSWindowController {
         let idx = presetPopUp.indexOfSelectedItem
         guard idx >= 0, let p = presets[safe: idx] else { return }
         rule = p.rule
-        modePopUp.selectItem(withTitle: rule.mode.rawValue)
+        modePopUp.selectCase(rule.mode, in: BatchRenameRule.Mode.allCases)
         extCheck.isChecked = rule.applyToExtension
         regexCheck.isChecked = rule.useRegex
         findField.stringValue = rule.findText
         replaceField.stringValue = rule.replaceText
         addField.stringValue = rule.addText
-        positionPopUp.selectItem(withTitle: rule.addPosition.rawValue)
+        positionPopUp.selectCase(rule.addPosition, in: BatchRenameRule.AddPosition.allCases)
         rangeStartField.stringValue = "\(rule.rangeStart)"
         rangeLengthField.stringValue = "\(rule.rangeLength)"
-        rangeActionPopUp.selectItem(withTitle: rule.rangeAction.rawValue)
+        rangeActionPopUp.selectCase(rule.rangeAction, in: BatchRenameRule.RangeAction.allCases)
         rangeFromEndCheck.isChecked = rule.rangeFromEnd
         startField.stringValue = "\(rule.sequenceStart)"
         stepField.stringValue = "\(rule.sequenceStep)"
         digitsField.stringValue = "\(rule.sequenceDigits)"
         templateField.stringValue = (rule.mode == .aiSemantic && !rule.aiPattern.isEmpty) ? rule.aiPattern : rule.templateText
-        casePopUp.selectItem(withTitle: rule.caseStyle.rawValue)
+        casePopUp.selectCase(rule.caseStyle, in: BatchRenameRule.CaseStyle.allCases)
         dateFormatField.stringValue = rule.dateFormat
-        dateSourcePopUp.selectItem(withTitle: rule.dateSource.rawValue)
+        dateSourcePopUp.selectCase(rule.dateSource, in: BatchRenameRule.DateSource.allCases)
         applyModeVisibility()
         refreshPreview()
     }
 
     @objc private func savePreset() {
         let alert = NSAlert()
-        alert.messageText = "保存批量重命名预置"
-        alert.informativeText = "输入预置名称"
+        alert.messageText = GotooL10n.text("batchRename.alert.savePreset.title", defaultValue: "Save Batch Rename Preset")
+        alert.informativeText = GotooL10n.text("batchRename.alert.savePreset.message", defaultValue: "Enter preset name")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         alert.accessoryView = field
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: GotooL10n.text("common.save", defaultValue: "Save"))
+        alert.addButton(withTitle: GotooL10n.text("common.cancel", defaultValue: "Cancel"))
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -484,7 +542,10 @@ public final class BatchRenameWindowController: NSWindowController {
         if RenamePresetStore.save(name: name, rule: rule) {
             reloadPresets()
             presetPopUp.selectItem(withTitle: name)
-            summaryLabel.stringValue = "已保存预置「\(name)」"
+            summaryLabel.stringValue = String(
+                format: GotooL10n.text("batchRename.status.presetSaved", defaultValue: "Saved preset \"%@\""),
+                name
+            )
             summaryLabel.textColor = AppState.shared.resolvedTheme.success
         }
     }
@@ -503,7 +564,7 @@ public final class BatchRenameWindowController: NSWindowController {
     }
 
     @objc private func ruleChanged() {
-        let selectedMode = BatchRenameRule.Mode(rawValue: modePopUp.titleOfSelectedItem ?? "") ?? .addReplace
+        let selectedMode = modePopUp.selectedCase(from: BatchRenameRule.Mode.allCases) ?? .addReplace
         let modeChanged = (selectedMode != rule.mode)
         applyRuleFromControls(modeChanged: modeChanged)
         if modeChanged {
@@ -512,18 +573,18 @@ public final class BatchRenameWindowController: NSWindowController {
     }
 
     private func applyRuleFromControls(modeChanged: Bool) {
-        rule.mode = BatchRenameRule.Mode(rawValue: modePopUp.titleOfSelectedItem ?? "") ?? .addReplace
+        rule.mode = modePopUp.selectedCase(from: BatchRenameRule.Mode.allCases) ?? .addReplace
         rule.applyToExtension = extCheck.isChecked
         rule.useRegex = regexCheck.isChecked
         rule.findText = findField.stringValue
         rule.replaceText = replaceField.stringValue
         rule.addText = addField.stringValue
-        rule.addPosition = BatchRenameRule.AddPosition(rawValue: positionPopUp.titleOfSelectedItem ?? "") ?? .prefix
+        rule.addPosition = positionPopUp.selectedCase(from: BatchRenameRule.AddPosition.allCases) ?? .prefix
         addField.isEnabled = (rule.mode == .addReplace && rule.findText.isEmpty)
 
         rule.rangeStart = max(0, Int(rangeStartField.stringValue) ?? 0)
         rule.rangeLength = max(0, Int(rangeLengthField.stringValue) ?? 0)
-        rule.rangeAction = BatchRenameRule.RangeAction(rawValue: rangeActionPopUp.titleOfSelectedItem ?? "") ?? .remove
+        rule.rangeAction = rangeActionPopUp.selectedCase(from: BatchRenameRule.RangeAction.allCases) ?? .remove
         rule.rangeFromEnd = rangeFromEndCheck.isChecked
 
         rule.sequenceStart = Int(startField.stringValue) ?? 1
@@ -540,9 +601,9 @@ public final class BatchRenameWindowController: NSWindowController {
             }
             aiSuggestedByPath.removeAll()
         }
-        rule.caseStyle = BatchRenameRule.CaseStyle(rawValue: casePopUp.titleOfSelectedItem ?? "") ?? .lower
+        rule.caseStyle = casePopUp.selectedCase(from: BatchRenameRule.CaseStyle.allCases) ?? .lower
         rule.dateFormat = dateFormatField.stringValue.isEmpty ? "yyyy-MM-dd" : dateFormatField.stringValue
-        rule.dateSource = BatchRenameRule.DateSource(rawValue: dateSourcePopUp.titleOfSelectedItem ?? "") ?? .current
+        rule.dateSource = dateSourcePopUp.selectedCase(from: BatchRenameRule.DateSource.allCases) ?? .current
         refreshPreview()
     }
 
@@ -551,7 +612,7 @@ public final class BatchRenameWindowController: NSWindowController {
         let urls = entries.map(\.url)
         let pattern = rule.aiPattern
         aiAnalyzeButton.isEnabled = false
-        summaryLabel.stringValue = "正在通过 OCR 与模型分析文件内容…"
+        summaryLabel.stringValue = GotooL10n.text("batchRename.status.aiAnalyzing", defaultValue: "Analyzing file contents with OCR and model…")
         Task { [weak self] in
             let suggestions = await state.aiCoordinator.suggestSemanticRenames(
                 urls: urls,
@@ -590,11 +651,19 @@ public final class BatchRenameWindowController: NSWindowController {
         previewTable.reloadData()
 
         if !dups.isEmpty {
-            summaryLabel.stringValue = "存在重复目标名称：\(dups.prefix(3).joined(separator: "、"))"
+            let sep = GotooL10n.text("common.listSeparator", defaultValue: ", ")
+            summaryLabel.stringValue = String(
+                format: GotooL10n.text("batchRename.status.duplicates", defaultValue: "Duplicate target names: %@"),
+                dups.prefix(3).joined(separator: sep)
+            )
             summaryLabel.textColor = theme.danger
             applyButton.isEnabled = false
         } else {
-            summaryLabel.stringValue = "将重命名 \(changed) 项（共 \(entries.count) 项）"
+            summaryLabel.stringValue = String(
+                format: GotooL10n.text("batchRename.status.summary", defaultValue: "Will rename %lld of %lld items"),
+                changed,
+                entries.count
+            )
             summaryLabel.textColor = theme.inkSecondary
             applyButton.isEnabled = changed > 0
         }
@@ -613,7 +682,7 @@ public final class BatchRenameWindowController: NSWindowController {
             return (source: e.url, newName: newName)
         }
         applyButton.isEnabled = false
-        summaryLabel.stringValue = "正在执行批量重命名…"
+        summaryLabel.stringValue = GotooL10n.text("batchRename.status.renaming", defaultValue: "Renaming files…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let res = FileService.batchRename(mappings: mappings)
             DispatchQueue.main.async {
@@ -628,7 +697,7 @@ public final class BatchRenameWindowController: NSWindowController {
                 case .failure(let err):
                     self.refreshPreview()
                     let alert = NSAlert()
-                    alert.messageText = "批量重命名失败"
+                    alert.messageText = GotooL10n.text("batchRename.alert.failed", defaultValue: "Batch Rename Failed")
                     alert.informativeText = err.message
                     alert.runModal()
                 }

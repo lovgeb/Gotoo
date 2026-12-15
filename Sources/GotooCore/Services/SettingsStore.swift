@@ -1,11 +1,27 @@
 import Foundation
 import GotooAI
 
-public enum ConflictPolicyOption: String, CaseIterable, Codable, Sendable {
-    case ask = "每次询问"
-    case keepBoth = "保留两者"
-    case overwrite = "覆盖已有"
-    case skip = "跳过冲突"
+public enum ConflictPolicyOption: String, CaseIterable, LegacyRawValueDecodable {
+    case ask
+    case keepBoth
+    case overwrite
+    case skip
+
+    public static let legacyRawValues: [String: Self] = [
+        "每次询问": .ask,
+        "保留两者": .keepBoth,
+        "覆盖已有": .overwrite,
+        "跳过冲突": .skip,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .ask: return GotooL10n.text("enum.conflictPolicy.ask", defaultValue: "Ask Every Time")
+        case .keepBoth: return GotooL10n.text("enum.conflictPolicy.keepBoth", defaultValue: "Keep Both")
+        case .overwrite: return GotooL10n.text("enum.conflictPolicy.overwrite", defaultValue: "Overwrite Existing")
+        case .skip: return GotooL10n.text("enum.conflictPolicy.skip", defaultValue: "Skip Conflicts")
+        }
+    }
 
     public var directPolicy: ConflictPolicy? {
         switch self {
@@ -17,22 +33,64 @@ public enum ConflictPolicyOption: String, CaseIterable, Codable, Sendable {
     }
 }
 
-public enum StashClassifyScope: String, CaseIterable, Codable, Sendable {
-    case systemFolders = "系统常用目录"
-    case activeFolder = "当前目录子文件夹"
+public enum StashClassifyScope: String, CaseIterable, LegacyRawValueDecodable {
+    case systemFolders
+    case activeFolder
+
+    public static let legacyRawValues: [String: Self] = [
+        "系统常用目录": .systemFolders,
+        "当前目录子文件夹": .activeFolder,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .systemFolders: return GotooL10n.text("enum.stashClassifyScope.systemFolders", defaultValue: "System Folders")
+        case .activeFolder: return GotooL10n.text("enum.stashClassifyScope.activeFolder", defaultValue: "Current Folder Subfolders")
+        }
+    }
 }
 
-public enum TailscaleConnectionMode: String, CaseIterable, Codable, Sendable {
-    case auto = "自动（优先内置，回退系统）"
-    case embedded = "内置 Tailscale 服务"
-    case systemApp = "系统 Tailscale 客户端"
+public enum TailscaleConnectionMode: String, CaseIterable, LegacyRawValueDecodable {
+    case auto
+    case embedded
+    case systemApp
+
+    public static let legacyRawValues: [String: Self] = [
+        "自动（优先内置，回退系统）": .auto,
+        "内置 Tailscale 服务": .embedded,
+        "系统 Tailscale 客户端": .systemApp,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .auto: return GotooL10n.text("enum.tailscaleMode.auto", defaultValue: "Auto (Embedded First, System Fallback)")
+        case .embedded: return GotooL10n.text("enum.tailscaleMode.embedded", defaultValue: "Embedded Tailscale Service")
+        case .systemApp: return GotooL10n.text("enum.tailscaleMode.systemApp", defaultValue: "System Tailscale App")
+        }
+    }
 }
 
-public enum ReminderDeliveryStyle: String, CaseIterable, Codable, Sendable {
-    case bubbleAndSystem = "角色气泡 + 系统通知"
-    case bubbleOnly = "仅角色气泡"
-    case systemOnly = "仅系统通知"
-    case badgeOnly = "静默仅角标"
+public enum ReminderDeliveryStyle: String, CaseIterable, LegacyRawValueDecodable {
+    case bubbleAndSystem
+    case bubbleOnly
+    case systemOnly
+    case badgeOnly
+
+    public static let legacyRawValues: [String: Self] = [
+        "角色气泡 + 系统通知": .bubbleAndSystem,
+        "仅角色气泡": .bubbleOnly,
+        "仅系统通知": .systemOnly,
+        "静默仅角标": .badgeOnly,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .bubbleAndSystem: return GotooL10n.text("enum.reminderDelivery.bubbleAndSystem", defaultValue: "Companion Bubble + System Notification")
+        case .bubbleOnly: return GotooL10n.text("enum.reminderDelivery.bubbleOnly", defaultValue: "Companion Bubble Only")
+        case .systemOnly: return GotooL10n.text("enum.reminderDelivery.systemOnly", defaultValue: "System Notification Only")
+        case .badgeOnly: return GotooL10n.text("enum.reminderDelivery.badgeOnly", defaultValue: "Silent Badge Only")
+        }
+    }
 }
 
 public struct NotificationSettings: Codable, Sendable, Equatable {

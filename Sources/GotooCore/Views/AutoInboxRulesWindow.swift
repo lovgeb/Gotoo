@@ -236,7 +236,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
 
-        execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: 0)
+        execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
         execModePop.toolTip = "规则命中后的处理方式"
 
         addRuleBtn.title = "添加"
@@ -393,7 +393,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
-        execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: 0)
+        execModePop.setCases(RuleExecutionMode.allCases, selected: .reviewFirst, title: \.localizedTitle)
         addRuleBtn.controlSize = .small
         addRuleBtn.toolTip = "将自然语言编译为本地监控规则 (↵)"
         addRuleBtn.target = self
@@ -672,7 +672,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     @objc private func addRuleClicked() {
         let prompt = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
-        let mode = RuleExecutionMode(rawValue: execModePop.titleOfSelectedItem ?? "") ?? .reviewFirst
+        let mode = execModePop.selectedCase(from: RuleExecutionMode.allCases) ?? .reviewFirst
         let rule = WatchRuleCompiler.compile(
             prompt: prompt,
             defaultWatchDirectory: AppState.shared.activePane?.currentURL,
@@ -895,7 +895,7 @@ private final class InboxRuleCell: NSTableCellView {
         titleLbl.textColor = rule.isEnabled ? theme.inkPrimary : theme.inkTertiary
 
         let modeTint = (rule.executionMode == .reviewFirst) ? theme.warning : theme.accent
-        modeBadge.configure(text: rule.executionMode.rawValue, tint: modeTint)
+        modeBadge.configure(text: rule.executionMode.localizedTitle, tint: modeTint)
         astLbl.stringValue = astSummary.replacingOccurrences(of: " · →", with: " →")
         astLbl.textColor = theme.inkTertiary
 

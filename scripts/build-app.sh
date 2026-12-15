@@ -112,6 +112,23 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/Gotoo"
 chmod +x "$APP/Contents/MacOS/Gotoo"
 
+BIN_DIR="$(dirname "$BIN")"
+for res_bundle in Gotoo_GotooCore.bundle Gotoo_GotooAI.bundle; do
+  if [ -d "$BIN_DIR/$res_bundle" ]; then
+    cp -R "$BIN_DIR/$res_bundle" "$APP/Contents/Resources/$res_bundle"
+  else
+    echo "错误: 缺少 SwiftPM 本地化资源包: $BIN_DIR/$res_bundle" >&2
+    exit 1
+  fi
+done
+
+if [ -d "$ROOT/Resources/Localization" ]; then
+  for lproj in "$ROOT/Resources/Localization"/*.lproj; do
+    [ -d "$lproj" ] || continue
+    cp -R "$lproj" "$APP/Contents/Resources/"
+  done
+fi
+
 TSNET_DIR="$ROOT/Tools/gotoo-tsnet"
 TSNET_BIN="$APP/Contents/Helpers/gotoo-tsnet"
 GO_BIN=""
@@ -154,6 +171,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.gotoo.app</string>
     <key>CFBundleVersion</key><string>1.1.0</string>
     <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
@@ -161,10 +184,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>NSSupportsAutomaticTermination</key><false/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSRequiresAquaSystemAppearance</key><false/>
-    <key>NSDesktopFolderUsageDescription</key><string>Gotoo 需要访问桌面以浏览和管理文件。</string>
-    <key>NSDocumentsFolderUsageDescription</key><string>Gotoo 需要访问文稿文件夹以浏览和管理文件。</string>
-    <key>NSDownloadsFolderUsageDescription</key><string>Gotoo 需要访问下载文件夹以浏览和管理文件。</string>
-    <key>NSRemovableVolumesUsageDescription</key><string>Gotoo 需要访问外接磁盘以浏览和管理文件。</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Gotoo needs access to your Desktop folder to browse and manage files.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Gotoo needs access to your Documents folder to browse and manage files.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Gotoo needs access to your Downloads folder to browse and manage files.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Gotoo needs access to removable volumes to browse and manage files.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

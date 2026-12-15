@@ -1,0 +1,166 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "enum.aiPrivacyMode.hybridOptIn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Authorized Cloud (BYOK)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许已授权云端 (BYOK)"
+          }
+        }
+      }
+    },
+    "enum.aiPrivacyMode.strictLocal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Only (Strict Privacy)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅本地（严格隐私）"
+          }
+        }
+      }
+    },
+    "enum.aiProviderPreference.appleOnDevice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple On-Device Model (macOS 26+)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 本地模型 (macOS 26+)"
+          }
+        }
+      }
+    },
+    "enum.aiProviderPreference.auto": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Routing (Apple Intelligence → Local → Rules)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动路由（Apple Intelligence → 本地 → 规则）"
+          }
+        }
+      }
+    },
+    "enum.aiProviderPreference.cloudBYOK": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud BYOK (OpenAI Compatible)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端 BYOK (OpenAI 兼容)"
+          }
+        }
+      }
+    },
+    "enum.aiProviderPreference.localOpenAICompatible": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Ollama / MLX"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 Ollama / MLX"
+          }
+        }
+      }
+    },
+    "enum.duplicateGroupKind.exactByte": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exact Byte Match"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字节完全一致"
+          }
+        }
+      }
+    },
+    "enum.duplicateGroupKind.visualSimilar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visually Similar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视觉相似"
+          }
+        }
+      }
+    },
+    "enum.ruleExecutionMode.autoWithJournal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto-Execute with Journal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动执行并记录日志"
+          }
+        }
+      }
+    },
+    "enum.ruleExecutionMode.reviewFirst": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send to Review Inbox"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进入审批收件箱"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

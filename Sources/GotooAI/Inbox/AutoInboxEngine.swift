@@ -64,7 +64,7 @@ public final class AutoInboxEngine: Sendable {
             let id = UUID(uuidString: row.text(0) ?? "") ?? UUID()
             let astText = row.text(4) ?? "{}"
             let ast = (try? dec.decode(WatchRuleAST.self, from: Data(astText.utf8))) ?? WatchRuleAST()
-            let mode = RuleExecutionMode(rawValue: row.text(5) ?? "") ?? .reviewFirst
+            let mode = RuleExecutionMode(persistedValue: row.text(5) ?? "") ?? .reviewFirst
             return WatchRule(
                 id: id,
                 name: row.text(1) ?? "规则",

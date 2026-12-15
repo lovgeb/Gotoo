@@ -891,7 +891,7 @@ public final class ConvertImageWindowController: NSWindowController {
 
         let fmtLbl = NSTextField(labelWithString: "输出格式")
         addLabel(fmtLbl, y: 210)
-        formatPopUp.setItems(ImageOutputFormat.allCases.map(\.rawValue), selectedIndex: 0)
+        formatPopUp.setCases(ImageOutputFormat.allCases, selected: .png, title: \.rawValue)
         formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
         formatPopUp.frame = NSRect(x: 108, y: 205, width: W - 136, height: 26)
         content.addSubview(formatPopUp)
@@ -988,7 +988,7 @@ public final class ConvertImageWindowController: NSWindowController {
     }
 
     private var selectedFormat: ImageOutputFormat {
-        ImageOutputFormat(rawValue: formatPopUp.titleOfSelectedItem ?? "") ?? .png
+        formatPopUp.selectedCase(from: ImageOutputFormat.allCases) ?? .png
     }
 
     public override func cancelOperation(_ sender: Any?) { cancel() }

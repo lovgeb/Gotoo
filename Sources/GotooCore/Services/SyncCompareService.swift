@@ -2,12 +2,23 @@ import Foundation
 
 /// 双窗格同步选择对比引擎。
 public enum SyncCompareCriterion: String, CaseIterable, Sendable {
-    case onlyInLeft = "仅左侧独有"
-    case onlyInRight = "仅右侧独有"
-    case inBoth = "两侧共有"
-    case newerInLeft = "左侧较新"
-    case newerInRight = "右侧较新"
-    case different = "内容或大小不同"
+    case onlyInLeft
+    case onlyInRight
+    case inBoth
+    case newerInLeft
+    case newerInRight
+    case different
+
+    public var localizedTitle: String {
+        switch self {
+        case .onlyInLeft: return GotooL10n.text("enum.syncCompareCriterion.onlyInLeft", defaultValue: "Only in Left Pane")
+        case .onlyInRight: return GotooL10n.text("enum.syncCompareCriterion.onlyInRight", defaultValue: "Only in Right Pane")
+        case .inBoth: return GotooL10n.text("enum.syncCompareCriterion.inBoth", defaultValue: "In Both Panes")
+        case .newerInLeft: return GotooL10n.text("enum.syncCompareCriterion.newerInLeft", defaultValue: "Newer in Left Pane")
+        case .newerInRight: return GotooL10n.text("enum.syncCompareCriterion.newerInRight", defaultValue: "Newer in Right Pane")
+        case .different: return GotooL10n.text("enum.syncCompareCriterion.different", defaultValue: "Different Content or Size")
+        }
+    }
 }
 
 public struct SyncCompareResult: Sendable, Equatable {

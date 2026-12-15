@@ -1,15 +1,34 @@
 import AppKit
 import Foundation
+import GotooAI
 
 // MARK: - 视图 / 排序 / 布局枚举
 
 /// Gotoo 核心视图模式（列表 / 图标 / 画廊 / 分栏 / 第五视图：空间语义）。
-public enum ViewMode: String, CaseIterable, Codable, Sendable {
-    case list = "列表"
-    case icons = "图标"
-    case gallery = "画廊"
-    case columns = "分栏"
-    case spatial = "空间"
+public enum ViewMode: String, CaseIterable, LegacyRawValueDecodable {
+    case list
+    case icons
+    case gallery
+    case columns
+    case spatial
+
+    public static let legacyRawValues: [String: Self] = [
+        "列表": .list,
+        "图标": .icons,
+        "画廊": .gallery,
+        "分栏": .columns,
+        "空间": .spatial,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .list: return GotooL10n.text("enum.viewMode.list", defaultValue: "List")
+        case .icons: return GotooL10n.text("enum.viewMode.icons", defaultValue: "Icons")
+        case .gallery: return GotooL10n.text("enum.viewMode.gallery", defaultValue: "Gallery")
+        case .columns: return GotooL10n.text("enum.viewMode.columns", defaultValue: "Columns")
+        case .spatial: return GotooL10n.text("enum.viewMode.spatial", defaultValue: "Spatial")
+        }
+    }
 
     public var symbol: String {
         switch self {
@@ -55,16 +74,42 @@ public enum ViewMode: String, CaseIterable, Codable, Sendable {
     }
 }
 
-public enum SortKey: String, CaseIterable, Codable, Sendable {
-    case name = "名称"
-    case kind = "类型"
-    case fileExtension = "扩展名"
-    case size = "大小"
-    case sizeOnDisk = "占用空间"
-    case date = "修改时间"
-    case created = "创建时间"
-    case dateAdded = "添加时间"
-    case tag = "标签"
+public enum SortKey: String, CaseIterable, LegacyRawValueDecodable {
+    case name
+    case kind
+    case fileExtension
+    case size
+    case sizeOnDisk
+    case date
+    case created
+    case dateAdded
+    case tag
+
+    public static let legacyRawValues: [String: Self] = [
+        "名称": .name,
+        "类型": .kind,
+        "扩展名": .fileExtension,
+        "大小": .size,
+        "占用空间": .sizeOnDisk,
+        "修改时间": .date,
+        "创建时间": .created,
+        "添加时间": .dateAdded,
+        "标签": .tag,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .name: return GotooL10n.text("enum.sortKey.name", defaultValue: "Name")
+        case .kind: return GotooL10n.text("enum.sortKey.kind", defaultValue: "Kind")
+        case .fileExtension: return GotooL10n.text("enum.sortKey.fileExtension", defaultValue: "Extension")
+        case .size: return GotooL10n.text("enum.sortKey.size", defaultValue: "Size")
+        case .sizeOnDisk: return GotooL10n.text("enum.sortKey.sizeOnDisk", defaultValue: "Size on Disk")
+        case .date: return GotooL10n.text("enum.sortKey.date", defaultValue: "Date Modified")
+        case .created: return GotooL10n.text("enum.sortKey.created", defaultValue: "Date Created")
+        case .dateAdded: return GotooL10n.text("enum.sortKey.dateAdded", defaultValue: "Date Added")
+        case .tag: return GotooL10n.text("enum.sortKey.tag", defaultValue: "Tags")
+        }
+    }
 
     /// 切换到新排序维度时的智能默认升降序（时间/大小默认降序，名称/类型/扩展名/标签默认升序）。
     public var defaultAscending: Bool {
@@ -127,21 +172,59 @@ public enum SortKey: String, CaseIterable, Codable, Sendable {
     }
 }
 
-public enum FolderPlacement: String, CaseIterable, Codable, Sendable {
-    case top = "文件夹置顶"
-    case mixed = "与文件混合"
-    case bottom = "文件夹置底"
+public enum FolderPlacement: String, CaseIterable, LegacyRawValueDecodable {
+    case top
+    case mixed
+    case bottom
+
+    public static let legacyRawValues: [String: Self] = [
+        "文件夹置顶": .top,
+        "与文件混合": .mixed,
+        "文件夹置底": .bottom,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .top: return GotooL10n.text("enum.folderPlacement.top", defaultValue: "Folders on Top")
+        case .mixed: return GotooL10n.text("enum.folderPlacement.mixed", defaultValue: "Mixed with Files")
+        case .bottom: return GotooL10n.text("enum.folderPlacement.bottom", defaultValue: "Folders at Bottom")
+        }
+    }
 }
 
-public enum GroupByKey: String, CaseIterable, Codable, Sendable {
-    case none = "不分组"
-    case kind = "类型"
-    case fileExtension = "扩展名"
-    case date = "修改时间"
-    case created = "创建时间"
-    case dateAdded = "添加时间"
-    case size = "大小"
-    case tag = "标签"
+public enum GroupByKey: String, CaseIterable, LegacyRawValueDecodable {
+    case none
+    case kind
+    case fileExtension
+    case date
+    case created
+    case dateAdded
+    case size
+    case tag
+
+    public static let legacyRawValues: [String: Self] = [
+        "不分组": .none,
+        "类型": .kind,
+        "扩展名": .fileExtension,
+        "修改时间": .date,
+        "创建时间": .created,
+        "添加时间": .dateAdded,
+        "大小": .size,
+        "标签": .tag,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .none: return GotooL10n.text("enum.groupByKey.none", defaultValue: "None")
+        case .kind: return GotooL10n.text("enum.groupByKey.kind", defaultValue: "Kind")
+        case .fileExtension: return GotooL10n.text("enum.groupByKey.fileExtension", defaultValue: "Extension")
+        case .date: return GotooL10n.text("enum.groupByKey.date", defaultValue: "Date Modified")
+        case .created: return GotooL10n.text("enum.groupByKey.created", defaultValue: "Date Created")
+        case .dateAdded: return GotooL10n.text("enum.groupByKey.dateAdded", defaultValue: "Date Added")
+        case .size: return GotooL10n.text("enum.groupByKey.size", defaultValue: "Size")
+        case .tag: return GotooL10n.text("enum.groupByKey.tag", defaultValue: "Tags")
+        }
+    }
 
     public var symbolName: String {
         switch self {
@@ -188,15 +271,39 @@ public struct FileEntryGroup: Identifiable, Sendable {
     }
 }
 
-public enum PaneLayout: String, CaseIterable, Codable, Sendable {
-    case single = "单窗格"
-    case vertical = "垂直双栏"
-    case horizontal = "水平双栏"
-    case quartered = "四分屏"
-    case leftOneRightTwo = "三分屏（左一右二）"
-    case leftTwoRightOne = "三分屏（左二右一）"
-    case topOneBottomTwo = "三分屏（上一下二）"
-    case topTwoBottomOne = "三分屏（上二下一）"
+public enum PaneLayout: String, CaseIterable, LegacyRawValueDecodable {
+    case single
+    case vertical
+    case horizontal
+    case quartered
+    case leftOneRightTwo
+    case leftTwoRightOne
+    case topOneBottomTwo
+    case topTwoBottomOne
+
+    public static let legacyRawValues: [String: Self] = [
+        "单窗格": .single,
+        "垂直双栏": .vertical,
+        "水平双栏": .horizontal,
+        "四分屏": .quartered,
+        "三分屏（左一右二）": .leftOneRightTwo,
+        "三分屏（左二右一）": .leftTwoRightOne,
+        "三分屏（上一下二）": .topOneBottomTwo,
+        "三分屏（上二下一）": .topTwoBottomOne,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .single: return GotooL10n.text("enum.paneLayout.single", defaultValue: "Single Pane")
+        case .vertical: return GotooL10n.text("enum.paneLayout.vertical", defaultValue: "Vertical Split")
+        case .horizontal: return GotooL10n.text("enum.paneLayout.horizontal", defaultValue: "Horizontal Split")
+        case .quartered: return GotooL10n.text("enum.paneLayout.quartered", defaultValue: "Quad Grid")
+        case .leftOneRightTwo: return GotooL10n.text("enum.paneLayout.leftOneRightTwo", defaultValue: "Triple (1 Left, 2 Right)")
+        case .leftTwoRightOne: return GotooL10n.text("enum.paneLayout.leftTwoRightOne", defaultValue: "Triple (2 Left, 1 Right)")
+        case .topOneBottomTwo: return GotooL10n.text("enum.paneLayout.topOneBottomTwo", defaultValue: "Triple (1 Top, 2 Bottom)")
+        case .topTwoBottomOne: return GotooL10n.text("enum.paneLayout.topTwoBottomOne", defaultValue: "Triple (2 Top, 1 Bottom)")
+        }
+    }
 
     public var symbol: String {
         switch self {
@@ -230,10 +337,24 @@ public enum PaneLayout: String, CaseIterable, Codable, Sendable {
     }
 }
 
-public enum SearchScope: String, CaseIterable, Codable, Sendable {
-    case currentFolder = "当前目录"
-    case semantic = "语义索引"
-    case spotlight = "全盘 Spotlight"
+public enum SearchScope: String, CaseIterable, LegacyRawValueDecodable {
+    case currentFolder
+    case semantic
+    case spotlight
+
+    public static let legacyRawValues: [String: Self] = [
+        "当前目录": .currentFolder,
+        "语义索引": .semantic,
+        "全盘 Spotlight": .spotlight,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .currentFolder: return GotooL10n.text("enum.searchScope.currentFolder", defaultValue: "Current Folder")
+        case .semantic: return GotooL10n.text("enum.searchScope.semantic", defaultValue: "Semantic Index")
+        case .spotlight: return GotooL10n.text("enum.searchScope.spotlight", defaultValue: "Spotlight (All Disks)")
+        }
+    }
 
     public var shortLabel: String {
         switch self {
@@ -246,9 +367,21 @@ public enum SearchScope: String, CaseIterable, Codable, Sendable {
 
 // MARK: - 云存储与磁盘卷模型
 
-public enum CloudProviderKind: String, CaseIterable, Codable, Sendable {
-    case googleDrive = "Google Drive"
-    case cloud123 = "123云盘"
+public enum CloudProviderKind: String, CaseIterable, LegacyRawValueDecodable {
+    case googleDrive
+    case cloud123
+
+    public static let legacyRawValues: [String: Self] = [
+        "Google Drive": .googleDrive,
+        "123云盘": .cloud123,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .googleDrive: return GotooL10n.text("enum.cloudProvider.googleDrive", defaultValue: "Google Drive")
+        case .cloud123: return GotooL10n.text("enum.cloudProvider.cloud123", defaultValue: "123 Pan")
+        }
+    }
 
     public var urlHost: String {
         switch self {
@@ -481,16 +614,44 @@ public enum CloudLocationURL {
     }
 }
 
-public enum VolumeSpaceDisplayMode: String, CaseIterable, Codable, Sendable {
-    case inline = "并排文本"
-    case usageBar = "双行用量条"
-    case off = "关闭"
+public enum VolumeSpaceDisplayMode: String, CaseIterable, LegacyRawValueDecodable {
+    case inline
+    case usageBar
+    case off
+
+    public static let legacyRawValues: [String: Self] = [
+        "并排文本": .inline,
+        "双行用量条": .usageBar,
+        "关闭": .off,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .inline: return GotooL10n.text("enum.volumeSpaceDisplay.inline", defaultValue: "Inline Text")
+        case .usageBar: return GotooL10n.text("enum.volumeSpaceDisplay.usageBar", defaultValue: "Two-Line Usage Bar")
+        case .off: return GotooL10n.text("enum.volumeSpaceDisplay.off", defaultValue: "Off")
+        }
+    }
 }
 
-public enum LocationIndicationMode: String, CaseIterable, Codable, Sendable {
-    case off = "关闭"
-    case outline = "边框轮廓"
-    case softGlow = "柔光环绕"
+public enum LocationIndicationMode: String, CaseIterable, LegacyRawValueDecodable {
+    case off
+    case outline
+    case softGlow
+
+    public static let legacyRawValues: [String: Self] = [
+        "关闭": .off,
+        "边框轮廓": .outline,
+        "柔光环绕": .softGlow,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .off: return GotooL10n.text("enum.locationIndication.off", defaultValue: "Off")
+        case .outline: return GotooL10n.text("enum.locationIndication.outline", defaultValue: "Border Outline")
+        case .softGlow: return GotooL10n.text("enum.locationIndication.softGlow", defaultValue: "Soft Glow")
+        }
+    }
 }
 
 public struct VolumeInfo: Identifiable, Hashable, Sendable {
@@ -1456,9 +1617,21 @@ public struct NewFileTemplate: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-public enum QuickLaunchKind: String, CaseIterable, Codable, Sendable {
-    case application = "应用"
-    case shellCommand = "命令行"
+public enum QuickLaunchKind: String, CaseIterable, LegacyRawValueDecodable {
+    case application
+    case shellCommand
+
+    public static let legacyRawValues: [String: Self] = [
+        "应用": .application,
+        "命令行": .shellCommand,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .application: return GotooL10n.text("enum.quickLaunchKind.application", defaultValue: "Application")
+        case .shellCommand: return GotooL10n.text("enum.quickLaunchKind.shellCommand", defaultValue: "Shell Command")
+        }
+    }
 }
 
 public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
@@ -1489,17 +1662,47 @@ public struct QuickLaunchItem: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-public enum FileColorRuleTarget: String, CaseIterable, Codable, Sendable {
-    case any = "全部"
-    case filesOnly = "仅文件"
-    case foldersOnly = "仅文件夹"
+public enum FileColorRuleTarget: String, CaseIterable, LegacyRawValueDecodable {
+    case any
+    case filesOnly
+    case foldersOnly
+
+    public static let legacyRawValues: [String: Self] = [
+        "全部": .any,
+        "仅文件": .filesOnly,
+        "仅文件夹": .foldersOnly,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .any: return GotooL10n.text("enum.fileColorRuleTarget.any", defaultValue: "All")
+        case .filesOnly: return GotooL10n.text("enum.fileColorRuleTarget.filesOnly", defaultValue: "Files Only")
+        case .foldersOnly: return GotooL10n.text("enum.fileColorRuleTarget.foldersOnly", defaultValue: "Folders Only")
+        }
+    }
 }
 
-public enum FileNameMatchMode: String, CaseIterable, Codable, Sendable {
-    case contains = "包含"
-    case prefix = "开头"
-    case suffix = "结尾"
-    case regex = "正则"
+public enum FileNameMatchMode: String, CaseIterable, LegacyRawValueDecodable {
+    case contains
+    case prefix
+    case suffix
+    case regex
+
+    public static let legacyRawValues: [String: Self] = [
+        "包含": .contains,
+        "开头": .prefix,
+        "结尾": .suffix,
+        "正则": .regex,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .contains: return GotooL10n.text("enum.fileNameMatchMode.contains", defaultValue: "Contains")
+        case .prefix: return GotooL10n.text("enum.fileNameMatchMode.prefix", defaultValue: "Starts With")
+        case .suffix: return GotooL10n.text("enum.fileNameMatchMode.suffix", defaultValue: "Ends With")
+        case .regex: return GotooL10n.text("enum.fileNameMatchMode.regex", defaultValue: "Regex")
+        }
+    }
 }
 
 public struct FileColorRule: Identifiable, Codable, Hashable, Sendable {

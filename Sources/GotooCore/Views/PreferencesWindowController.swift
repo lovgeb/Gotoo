@@ -838,7 +838,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             groupBox.addSubview(swatch)
         }
 
-        let subtitleLbl = NSTextField(labelWithString: "\(settings.themePreset.rawValue)：\(settings.themePreset.subtitle)")
+        let subtitleLbl = NSTextField(labelWithString: "\(settings.themePreset.localizedTitle)：\(settings.themePreset.subtitle)")
         subtitleLbl.font = DesignTokens.fontSmall(11)
         subtitleLbl.textColor = theme.inkSecondary
         subtitleLbl.lineBreakMode = .byTruncatingTail
@@ -856,7 +856,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "外观模式",
                     subtitle: "浅色、深色或自动跟随 macOS 系统外观",
-                    titles: AppearanceMode.allCases.map(\.rawValue),
+                    titles: AppearanceMode.allCases.map(\.localizedTitle),
                     selectedIndex: AppearanceMode.allCases.firstIndex(of: settings.appearanceMode) ?? 0
                 ) { [weak self] idx in
                     guard let a = AppearanceMode.allCases[safe: idx] else { return }
@@ -946,7 +946,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 rule.minSizeBytes.map { "≥ \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" },
                 rule.maxModifiedAgeHours.map { "近 \(Int($0)) 小时内修改" },
             ].compactMap { $0 }
-            let ruleSub = descParts.isEmpty ? rule.target.rawValue : "\(rule.target.rawValue) · \(descParts.joined(separator: " · "))"
+            let ruleSub = descParts.isEmpty ? rule.target.localizedTitle : "\(rule.target.localizedTitle) · \(descParts.joined(separator: " · "))"
             let ruleID = rule.id
             colorRows.append(
                 .customView(height: 46) { [weak self] rowView, rowW, t in
@@ -1065,7 +1065,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "新建标签/窗格默认视图",
                     subtitle: "控制打开新标签页或分屏新增窗格时的初始展示形态",
-                    titles: ViewMode.allCases.map(\.rawValue),
+                    titles: ViewMode.allCases.map(\.localizedTitle),
                     selectedIndex: ViewMode.allCases.firstIndex(of: settings.defaultViewMode) ?? 0
                 ) { idx in
                     guard let mode = ViewMode.allCases[safe: idx] else { return }
@@ -1074,7 +1074,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "列表与侧栏密度",
                     subtitle: "紧凑适合信息密集浏览，宽松提供更大点击热区",
-                    titles: DensityMode.allCases.map(\.rawValue),
+                    titles: DensityMode.allCases.map(\.localizedTitle),
                     selectedIndex: DensityMode.allCases.firstIndex(of: settings.density) ?? 1
                 ) { idx in
                     guard let d = DensityMode.allCases[safe: idx] else { return }
@@ -1084,7 +1084,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "界面动效档位",
                     subtitle: "影响侧栏折叠与呼吸指示灯；若开启系统减弱动态效果则自动停用",
-                    titles: MotionSpeed.allCases.map(\.rawValue),
+                    titles: MotionSpeed.allCases.map(\.localizedTitle),
                     selectedIndex: MotionSpeed.allCases.firstIndex(of: settings.motionSpeed) ?? 0
                 ) { idx in
                     guard let m = MotionSpeed.allCases[safe: idx] else { return }
@@ -1104,7 +1104,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .popup(
                     title: "全局默认排序方式",
                     subtitle: "未单独设置过排序的目录将默认按此维度排列",
-                    items: SortKey.allCases.map(\.rawValue),
+                    items: SortKey.allCases.map(\.localizedTitle),
                     selectedIndex: SortKey.allCases.firstIndex(of: settings.defaultSortKey) ?? 0
                 ) { [weak self] idx, _ in
                     guard let key = SortKey.allCases[safe: idx] else { return }
@@ -1127,7 +1127,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .popup(
                     title: "全局默认分组",
                     subtitle: "列表、图标与分栏视图的默认分段方式",
-                    items: GroupByKey.allCases.map(\.rawValue),
+                    items: GroupByKey.allCases.map(\.localizedTitle),
                     selectedIndex: GroupByKey.allCases.firstIndex(of: settings.defaultGroupBy) ?? 0
                 ) { idx, _ in
                     guard let grp = GroupByKey.allCases[safe: idx] else { return }
@@ -1137,7 +1137,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "文件夹排序位置",
                     subtitle: "控制文件夹与普通文件的相对排位（不含 .app 等包文件）",
-                    titles: FolderPlacement.allCases.map(\.rawValue),
+                    titles: FolderPlacement.allCases.map(\.localizedTitle),
                     selectedIndex: FolderPlacement.allCases.firstIndex(of: settings.folderPlacement) ?? 0
                 ) { idx in
                     guard let fp = FolderPlacement.allCases[safe: idx] else { return }
@@ -1182,7 +1182,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "外接与云端窗格高亮",
                     subtitle: "为已着色外接卷、云盘或远程服务器窗格显示位置指示边界",
-                    titles: LocationIndicationMode.allCases.map(\.rawValue),
+                    titles: LocationIndicationMode.allCases.map(\.localizedTitle),
                     selectedIndex: LocationIndicationMode.allCases.firstIndex(of: settings.locationIndicationMode) ?? 1
                 ) { idx in
                     guard let m = LocationIndicationMode.allCases[safe: idx] else { return }
@@ -1192,7 +1192,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "磁盘与云盘空间展示",
                     subtitle: "控制侧栏磁盘卷与云盘账号旁边的容量可视化样式",
-                    titles: VolumeSpaceDisplayMode.allCases.map(\.rawValue),
+                    titles: VolumeSpaceDisplayMode.allCases.map(\.localizedTitle),
                     selectedIndex: VolumeSpaceDisplayMode.allCases.firstIndex(of: settings.volumeSpaceDisplay) ?? 0
                 ) { idx in
                     guard let m = VolumeSpaceDisplayMode.allCases[safe: idx] else { return }
@@ -1295,7 +1295,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "同名文件冲突处理",
                     subtitle: "复制或移动遇到同名目标时的默认响应策略",
-                    titles: ConflictPolicyOption.allCases.map(\.rawValue),
+                    titles: ConflictPolicyOption.allCases.map(\.localizedTitle),
                     selectedIndex: ConflictPolicyOption.allCases.firstIndex(of: settings.defaultConflictPolicy) ?? 0
                 ) { idx in
                     guard let c = ConflictPolicyOption.allCases[safe: idx] else { return }
@@ -1383,7 +1383,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .segmented(
                 title: "智能归类目标策略",
                 subtitle: "「智能归类」优先建议的系统标准目录或当前目录子文件夹",
-                titles: StashClassifyScope.allCases.map(\.rawValue),
+                titles: StashClassifyScope.allCases.map(\.localizedTitle),
                 selectedIndex: StashClassifyScope.allCases.firstIndex(of: settings.stashSmartClassifyScope) ?? 0
             ) { idx in
                 guard let scope = StashClassifyScope.allCases[safe: idx] else { return }
@@ -1514,7 +1514,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .segmented(
                 title: "终端默认呈现方式",
                 subtitle: "点击工具栏终端图标、右键或按 ⌃` 时启动的终端方式",
-                titles: TerminalLaunchMode.allCases.map(\.rawValue),
+                titles: TerminalLaunchMode.allCases.map(\.localizedTitle),
                 selectedIndex: TerminalLaunchMode.allCases.firstIndex(of: settings.terminalLaunchMode) ?? 0
             ) { [weak self] idx in
                 guard let mode = TerminalLaunchMode.allCases[safe: idx] else { return }
@@ -1878,7 +1878,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         width: rowW,
                         height: 36,
                         title: item.name,
-                        subtitle: "\(item.kind.rawValue) · \(item.target)",
+                        subtitle: "\(item.kind.localizedTitle) · \(item.target)",
                         swatchHex: nil,
                         deleteKey: "ql:\(itemID.uuidString)",
                         isOn: item.isEnabled,
@@ -1900,7 +1900,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         qlTargetField.font = DesignTokens.fontMonoDigits(11.5)
         qlTargetField.placeholderString = "命令或应用路径，如：open -a Fork $folder"
         self.newQuickLaunchTargetField = qlTargetField
-        let qlKindSeg = GotooSegmentedPill(titles: [QuickLaunchKind.shellCommand.rawValue, QuickLaunchKind.application.rawValue])
+        let qlKindSeg = GotooSegmentedPill(titles: [QuickLaunchKind.shellCommand.localizedTitle, QuickLaunchKind.application.localizedTitle])
         qlKindSeg.selectedIndex = (newQuickLaunchKind == .application) ? 1 : 0
         qlKindSeg.onSelect = { [weak self] idx in
             self?.newQuickLaunchKind = (idx == 1) ? .application : .shellCommand
@@ -2062,7 +2062,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .popup(
                 title: "连接模式",
                 subtitle: "自动模式下优先使用内置 tsnet 服务，未开启时回退至系统 Tailscale.app",
-                items: modes.map(\.rawValue),
+                items: modes.map(\.localizedTitle),
                 selectedIndex: modeIdx
             ) { [weak self] idx, _ in
                 guard let chosen = TailscaleConnectionMode.allCases[safe: idx] else { return }
@@ -2654,7 +2654,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .segmented(
                     title: "提醒呈现方式",
                     subtitle: "决定插件提醒优先通过角色气泡、macOS 系统通知中心还是静默角标展示",
-                    titles: ReminderDeliveryStyle.allCases.map(\.rawValue),
+                    titles: ReminderDeliveryStyle.allCases.map(\.localizedTitle),
                     selectedIndex: ReminderDeliveryStyle.allCases.firstIndex(of: settings.notifications.reminderDeliveryStyle) ?? 0
                 ) { idx in
                     guard let style = ReminderDeliveryStyle.allCases[safe: idx] else { return }
@@ -4592,7 +4592,7 @@ internal final class ThemeSwatchButton: GotooFocusableView {
             .foregroundColor: isSelectedSwatch ? activeTheme.accent : previewTheme.inkPrimary,
             .paragraphStyle: titlePara,
         ]
-        let labelStr = preset.rawValue as NSString
+        let labelStr = preset.localizedTitle as NSString
         labelStr.draw(
             with: NSRect(x: cardRect.minX + 4, y: cardRect.minY + 3, width: cardRect.width - 8, height: 14),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
@@ -4616,7 +4616,7 @@ internal final class ThemeSwatchButton: GotooFocusableView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
-    override func accessibilityLabel() -> String? { preset.rawValue }
+    override func accessibilityLabel() -> String? { preset.localizedTitle }
     override func accessibilityValue() -> Any? { isSelectedSwatch ? 1 : 0 }
     override func isAccessibilitySelected() -> Bool { isSelectedSwatch }
     override func accessibilityPerformPress() -> Bool {

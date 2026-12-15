@@ -1,17 +1,44 @@
 import AppKit
 import Foundation
+import GotooAI
 
 /// 调用终端的默认呈现与执行模式。
-public enum TerminalLaunchMode: String, CaseIterable, Codable, Sendable {
-    case embedded = "内置右栏终端"
-    case externalApp = "外部终端应用"
-    case customCommand = "自定义命令"
+public enum TerminalLaunchMode: String, CaseIterable, LegacyRawValueDecodable {
+    case embedded
+    case externalApp
+    case customCommand
+
+    public static let legacyRawValues: [String: Self] = [
+        "内置右栏终端": .embedded,
+        "外部终端应用": .externalApp,
+        "自定义命令": .customCommand,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .embedded: return GotooL10n.text("enum.terminalLaunchMode.embedded", defaultValue: "Embedded Right-Panel Terminal")
+        case .externalApp: return GotooL10n.text("enum.terminalLaunchMode.externalApp", defaultValue: "External Terminal App")
+        case .customCommand: return GotooL10n.text("enum.terminalLaunchMode.customCommand", defaultValue: "Custom Command")
+        }
+    }
 }
 
 /// 主窗口右侧栏当前展示模式。
-public enum RightPanelMode: String, CaseIterable, Codable, Sendable {
-    case preview = "检查器"
-    case terminal = "终端"
+public enum RightPanelMode: String, CaseIterable, LegacyRawValueDecodable {
+    case preview
+    case terminal
+
+    public static let legacyRawValues: [String: Self] = [
+        "检查器": .preview,
+        "终端": .terminal,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .preview: return GotooL10n.text("enum.rightPanelMode.preview", defaultValue: "Inspector")
+        case .terminal: return GotooL10n.text("enum.rightPanelMode.terminal", defaultValue: "Terminal")
+        }
+    }
 }
 
 /// 外部终端启动计划（可纯函数构造与单元测试）。

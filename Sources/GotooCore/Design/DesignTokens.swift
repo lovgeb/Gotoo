@@ -1,10 +1,25 @@
 import AppKit
+import GotooAI
 
 /// 外观模式：跟随系统 / 浅色 / 深色。
-public enum AppearanceMode: String, CaseIterable, Codable, Sendable {
-    case system = "跟随系统"
-    case light = "浅色"
-    case dark = "深色"
+public enum AppearanceMode: String, CaseIterable, LegacyRawValueDecodable {
+    case system
+    case light
+    case dark
+
+    public static let legacyRawValues: [String: Self] = [
+        "跟随系统": .system,
+        "浅色": .light,
+        "深色": .dark,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .system: return GotooL10n.text("enum.appearanceMode.system", defaultValue: "Follow System")
+        case .light: return GotooL10n.text("enum.appearanceMode.light", defaultValue: "Light")
+        case .dark: return GotooL10n.text("enum.appearanceMode.dark", defaultValue: "Dark")
+        }
+    }
 
     @MainActor
     public func effectiveIsDark(systemAppearance: NSAppearance? = nil) -> Bool {
@@ -19,29 +34,61 @@ public enum AppearanceMode: String, CaseIterable, Codable, Sendable {
 }
 
 /// 5 套内置三层语义设计令牌主题预设。
-public enum ThemePreset: String, CaseIterable, Codable, Sendable {
-    case classic = "经典晴蓝"
-    case nordic = "北境蓝灰"
-    case neutral = "纯净中性"
-    case abyssal = "深海青岚"
-    case ivory = "暖白象牙"
+public enum ThemePreset: String, CaseIterable, LegacyRawValueDecodable {
+    case classic
+    case nordic
+    case neutral
+    case abyssal
+    case ivory
+
+    public static let legacyRawValues: [String: Self] = [
+        "经典晴蓝": .classic,
+        "北境蓝灰": .nordic,
+        "纯净中性": .neutral,
+        "深海青岚": .abyssal,
+        "暖白象牙": .ivory,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .classic: return GotooL10n.text("enum.themePreset.classic", defaultValue: "Classic Azure")
+        case .nordic: return GotooL10n.text("enum.themePreset.nordic", defaultValue: "Nordic Slate")
+        case .neutral: return GotooL10n.text("enum.themePreset.neutral", defaultValue: "Pure Neutral")
+        case .abyssal: return GotooL10n.text("enum.themePreset.abyssal", defaultValue: "Abyssal Teal")
+        case .ivory: return GotooL10n.text("enum.themePreset.ivory", defaultValue: "Warm Ivory")
+        }
+    }
 
     public var subtitle: String {
         switch self {
-        case .classic: return "克制表面分层与清晰焦点高亮"
-        case .nordic: return "三层语义色板 · 通透蓝灰高对比"
-        case .neutral: return "4px 精密网格 · 极净高对比中性色"
-        case .abyssal: return "深海青绿强调 · 沉静通透层次"
-        case .ivory: return "温润纸感暖白 · 高对比阅读表面"
+        case .classic: return GotooL10n.text("enum.themePreset.classic.subtitle", defaultValue: "Restrained surface hierarchy with crisp focus accents")
+        case .nordic: return GotooL10n.text("enum.themePreset.nordic.subtitle", defaultValue: "Three-tier semantic palette · airy slate high contrast")
+        case .neutral: return GotooL10n.text("enum.themePreset.neutral.subtitle", defaultValue: "4px precision grid · ultra-clean high-contrast neutrals")
+        case .abyssal: return GotooL10n.text("enum.themePreset.abyssal.subtitle", defaultValue: "Deep-sea teal accents · calm translucent layers")
+        case .ivory: return GotooL10n.text("enum.themePreset.ivory.subtitle", defaultValue: "Warm paper-like ivory · high-contrast reading surface")
         }
     }
 }
 
 /// 列表与侧栏密度刻度。
-public enum DensityMode: String, CaseIterable, Codable, Sendable {
-    case compact = "紧凑"
-    case comfortable = "标准"
-    case spacious = "宽松"
+public enum DensityMode: String, CaseIterable, LegacyRawValueDecodable {
+    case compact
+    case comfortable
+    case spacious
+
+    public static let legacyRawValues: [String: Self] = [
+        "紧凑": .compact,
+        "标准": .comfortable,
+        "宽松": .spacious,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .compact: return GotooL10n.text("enum.densityMode.compact", defaultValue: "Compact")
+        case .comfortable: return GotooL10n.text("enum.densityMode.comfortable", defaultValue: "Standard")
+        case .spacious: return GotooL10n.text("enum.densityMode.spacious", defaultValue: "Spacious")
+        }
+    }
 
     public var listRowHeight: CGFloat {
         switch self {
@@ -247,10 +294,24 @@ public struct TypographyScale: Equatable, Sendable {
 }
 
 /// 动效速度（快 / 自然 / 关，遵循系统减少动态效果设置）。
-public enum MotionSpeed: String, CaseIterable, Codable, Sendable {
-    case snappy = "迅捷"
-    case natural = "自然"
-    case off = "关闭"
+public enum MotionSpeed: String, CaseIterable, LegacyRawValueDecodable {
+    case snappy
+    case natural
+    case off
+
+    public static let legacyRawValues: [String: Self] = [
+        "迅捷": .snappy,
+        "自然": .natural,
+        "关闭": .off,
+    ]
+
+    public var localizedTitle: String {
+        switch self {
+        case .snappy: return GotooL10n.text("enum.motionSpeed.snappy", defaultValue: "Snappy")
+        case .natural: return GotooL10n.text("enum.motionSpeed.natural", defaultValue: "Natural")
+        case .off: return GotooL10n.text("enum.motionSpeed.off", defaultValue: "Off")
+        }
+    }
 
     public var baseDuration: TimeInterval {
         switch self {

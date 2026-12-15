@@ -460,7 +460,7 @@ public final class TabBarView: GotooFocusableView {
                     weight: .medium,
                     tint: isActive ? theme.accent : theme.inkTertiary,
                     in: layoutRect,
-                    accessibilityDescription: tab.layout.rawValue,
+                    accessibilityDescription: tab.layout.localizedTitle,
                     backingScale: scale,
                     isFlipped: false
                 )

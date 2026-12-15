@@ -34,7 +34,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private let rightPathLabel = NSTextField(labelWithString: "")
     private let chooseRightBtn = GotooPillButton(title: "选择右侧…", symbol: "folder", style: .neutral)
 
-    private let modeSeg = GotooSegmentedPill(titles: FolderSyncMode.allCases.map(\.rawValue))
+    private let modeSeg = GotooSegmentedPill(titles: FolderSyncMode.allCases.map(\.localizedTitle))
     private let hiddenSwitch = GotooToggleSwitch(isOn: false)
     private let hiddenLabel = NSTextField(labelWithString: "包含隐藏文件")
     private let deleteSwitch = GotooToggleSwitch(isOn: false)
@@ -558,10 +558,9 @@ private final class FolderSyncRowCell: NSTableCellView {
         case .leftNewer, .rightNewer: badgeColor = theme.success
         case .sizeDiff: badgeColor = theme.warning
         }
-        statusBadge.configure(text: item.status.rawValue, tint: badgeColor)
+        statusBadge.configure(text: item.status.localizedTitle, tint: badgeColor)
 
-        let idx = FolderSyncAction.allCases.firstIndex(of: item.action) ?? 0
-        actionPop.setItems(FolderSyncAction.allCases.map(\.rawValue), selectedIndex: idx)
+        actionPop.setCases(FolderSyncAction.allCases, selected: item.action, title: \.localizedTitle)
         needsLayout = true
     }
 }

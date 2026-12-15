@@ -36,10 +36,19 @@ public enum ImageOutputFormat: String, CaseIterable, Sendable {
 }
 
 public enum ImageTransform: String, CaseIterable, Sendable {
-    case rotateLeft90 = "向左旋转 90°"
-    case rotateRight90 = "向右旋转 90°"
-    case flipHorizontal = "水平翻转"
-    case flipVertical = "垂直翻转"
+    case rotateLeft90
+    case rotateRight90
+    case flipHorizontal
+    case flipVertical
+
+    public var localizedTitle: String {
+        switch self {
+        case .rotateLeft90: return GotooL10n.text("enum.imageTransform.rotateLeft90", defaultValue: "Rotate Left 90°")
+        case .rotateRight90: return GotooL10n.text("enum.imageTransform.rotateRight90", defaultValue: "Rotate Right 90°")
+        case .flipHorizontal: return GotooL10n.text("enum.imageTransform.flipHorizontal", defaultValue: "Flip Horizontal")
+        case .flipVertical: return GotooL10n.text("enum.imageTransform.flipVertical", defaultValue: "Flip Vertical")
+        }
+    }
 }
 
 public struct ImageMetadata: Sendable, Equatable {

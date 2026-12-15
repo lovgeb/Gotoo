@@ -351,7 +351,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let activeCloudID = cloudAccountID ?? parsedCloud?.accountID
         if let activeCloudID {
             let provider = cloudProvider ?? parsedCloud?.provider
-            let fallbackName = provider?.rawValue ?? "云端存储"
+            let fallbackName = provider?.localizedTitle ?? "云端存储"
             let fallbackID = parsedCloud?.remoteID ?? provider?.rootFolderID ?? "root"
             var crumbs = cloudBreadcrumbs
             if crumbs.isEmpty {

@@ -654,7 +654,7 @@ private final class DedupeHeaderCell: NSTableCellView {
     }
 
     func configure(group: DuplicateGroup, theme: ResolvedTheme) {
-        titleLbl.stringValue = "\(group.kind.rawValue) · \(group.title)"
+        titleLbl.stringValue = "\(group.kind.localizedTitle) · \(group.title)"
         titleLbl.textColor = theme.inkPrimary
         needsLayout = true
     }
