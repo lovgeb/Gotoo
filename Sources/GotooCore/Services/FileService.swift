@@ -11,6 +11,136 @@ public struct FileOpError: Error, Sendable {
 
 public typealias OpResult = Result<Void, FileOpError>
 
+/// 本地目录读取失败的结构化错误类型（用于向 UI 暴露可读原因与恢复动作，并与任务取消区分）。
+public enum DirectoryReadError: Error, Sendable, Equatable {
+    case permissionDenied(URL)
+    case notFound(URL)
+    case notADirectory(URL)
+    case volumeUnavailable(URL)
+    case ioFailure(URL, String)
+
+    public var url: URL {
+        switch self {
+        case .permissionDenied(let url): return url
+        case .notFound(let url): return url
+        case .notADirectory(let url): return url
+        case .volumeUnavailable(let url): return url
+        case .ioFailure(let url, _): return url
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .permissionDenied: return "lock.fill"
+        case .notFound: return "folder.badge.questionmark"
+        case .notADirectory: return "doc.questionmark"
+        case .volumeUnavailable: return "externaldrive.badge.xmark"
+        case .ioFailure: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .permissionDenied: return "没有权限访问此文件夹"
+        case .notFound: return "找不到此文件夹"
+        case .notADirectory: return "此路径不是文件夹"
+        case .volumeUnavailable: return "此宗卷或驱动器不可用"
+        case .ioFailure: return "无法读取此文件夹"
+        }
+    }
+
+    public var detailMessage: String {
+        switch self {
+        case .permissionDenied:
+            return "macOS 隐私保护或文件权限限制了 Gotoo 读取此目录。你可以在“系统设置 › 隐私与安全性”中授予完全磁盘访问权限，或稍后重试。"
+        case .notFound:
+            return "此文件夹可能已被移动、重命名或删除。"
+        case .notADirectory:
+            return "目标路径指向的是文件而非目录，无法作为文件夹浏览。"
+        case .volumeUnavailable:
+            return "外接驱动器或网络宗卷可能已断开连接，请重新挂载后重试。"
+        case .ioFailure(_, let reason):
+            return reason.isEmpty ? "读取目录时发生文件系统 I/O 错误，请稍后重试。" : reason
+        }
+    }
+
+    public var shortReason: String {
+        switch self {
+        case .permissionDenied: return "没有权限读取此目录"
+        case .notFound: return "此目录已不存在"
+        case .notADirectory: return "此路径不是目录"
+        case .volumeUnavailable: return "此宗卷当前不可用"
+        case .ioFailure(_, let reason):
+            return reason.isEmpty ? "读取目录时发生 I/O 错误" : reason
+        }
+    }
+
+    public var statusSummary: String {
+        let name = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        switch self {
+        case .permissionDenied: return "无法读取「\(name)」：没有访问权限"
+        case .notFound: return "无法读取「\(name)」：文件夹不存在"
+        case .notADirectory: return "无法读取「\(name)」：目标不是文件夹"
+        case .volumeUnavailable: return "无法读取「\(name)」：宗卷不可用"
+        case .ioFailure(_, let reason):
+            return reason.isEmpty ? "无法读取「\(name)」：发生 I/O 错误" : "无法读取「\(name)」：\(reason)"
+        }
+    }
+
+    public var showsPrivacySettingsAction: Bool {
+        if case .permissionDenied = self {
+            return true
+        }
+        return false
+    }
+
+    public static func classify(_ error: Error, for url: URL) -> DirectoryReadError {
+        let nsError = error as NSError
+        var candidates: [NSError] = []
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            candidates.append(underlying)
+        }
+        candidates.append(nsError)
+
+        for candidate in candidates {
+            if candidate.domain == NSPOSIXErrorDomain {
+                switch Int32(candidate.code) {
+                case EACCES, EPERM:
+                    return .permissionDenied(url)
+                case ENOTDIR:
+                    return .notADirectory(url)
+                case ENXIO, ENODEV, ENOTCONN, ETIMEDOUT, ESTALE, EHOSTDOWN, EHOSTUNREACH, ENETDOWN, ENETUNREACH:
+                    return .volumeUnavailable(url)
+                case ENOENT:
+                    return isMissingMountedVolume(url) ? .volumeUnavailable(url) : .notFound(url)
+                default:
+                    continue
+                }
+            }
+            if candidate.domain == NSCocoaErrorDomain {
+                switch candidate.code {
+                case NSFileReadNoPermissionError:
+                    return .permissionDenied(url)
+                case NSFileNoSuchFileError, NSFileReadNoSuchFileError:
+                    return isMissingMountedVolume(url) ? .volumeUnavailable(url) : .notFound(url)
+                default:
+                    continue
+                }
+            }
+        }
+        return .ioFailure(url, nsError.localizedDescription)
+    }
+
+    private static func isMissingMountedVolume(_ url: URL) -> Bool {
+        let stdPath = url.standardizedFileURL.path
+        guard stdPath.hasPrefix("/Volumes/") else { return false }
+        let parts = stdPath.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 2, parts[0] == "Volumes" else { return false }
+        let mountPath = "/Volumes/\(parts[1])"
+        return !FileManager.default.fileExists(atPath: mountPath)
+    }
+}
+
 public enum ConflictPolicy: Sendable {
     case keepBoth
     case overwrite
@@ -229,35 +359,38 @@ public enum FileService {
         )
     }
 
-    /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
-    public static func loadEntriesAsync(
+    /// 异步、可协作取消的目录条目加载（返回类型化 Result）：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
+    /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryReadError`。
+    public static func loadEntriesResultAsync(
         at url: URL,
         showHidden: Bool = false,
         sortKey: SortKey = .name,
         ascending: Bool = true,
         folderPlacement: FolderPlacement = .top,
         customHiddenPatterns: [String] = []
-    ) async -> [FileEntry] {
-        let workTask = Task.detached(priority: .userInitiated) { () -> [FileEntry] in
-            if Task.isCancelled { return [] }
+    ) async -> Result<[FileEntry], DirectoryReadError> {
+        let workTask = Task.detached(priority: .userInitiated) { () -> Result<[FileEntry], DirectoryReadError> in
+            if Task.isCancelled { return .success([]) }
             let fm = FileManager()
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
-                return []
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                return .failure(.notADirectory(url))
             }
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return .success([]) }
 
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            guard
-                let items = try? fm.contentsOfDirectory(
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
                     at: url,
                     includingPropertiesForKeys: standardResourceKeys,
                     options: options
                 )
-            else {
-                return []
+            } catch {
+                if Task.isCancelled { return .success([]) }
+                return .failure(DirectoryReadError.classify(error, for: url))
             }
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return .success([]) }
 
             let keySet = Set(standardResourceKeys)
             let activePatterns =
@@ -268,7 +401,7 @@ public enum FileService {
             var entries: [FileEntry] = []
             entries.reserveCapacity(items.count)
             for itemURL in items {
-                if Task.isCancelled { return [] }
+                if Task.isCancelled { return .success([]) }
                 let fileName = itemURL.lastPathComponent
                 if !showHidden {
                     if fileName.hasPrefix(".") {
@@ -280,8 +413,8 @@ public enum FileService {
                 }
                 entries.append(makeEntry(for: itemURL, keys: keySet))
             }
-            if Task.isCancelled { return [] }
-            return sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+            if Task.isCancelled { return .success([]) }
+            return .success(sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement))
         }
         return await withTaskCancellationHandler {
             await workTask.value
@@ -290,40 +423,66 @@ public enum FileService {
         }
     }
 
-    /// 面向路径栏同级目录菜单的轻量异步加载：仅读取目录与隐藏属性，在构造 FileEntry 前跳过非目录项，按名称排序并截断上限。
-    public static func loadSiblingDirectoriesAsync(
+    /// 异步、可协作取消的目录条目加载：在后台执行目录枚举、通配符过滤、元数据构造与排序，避免阻塞主线程。
+    public static func loadEntriesAsync(
+        at url: URL,
+        showHidden: Bool = false,
+        sortKey: SortKey = .name,
+        ascending: Bool = true,
+        folderPlacement: FolderPlacement = .top,
+        customHiddenPatterns: [String] = []
+    ) async -> [FileEntry] {
+        let result = await loadEntriesResultAsync(
+            at: url,
+            showHidden: showHidden,
+            sortKey: sortKey,
+            ascending: ascending,
+            folderPlacement: folderPlacement,
+            customHiddenPatterns: customHiddenPatterns
+        )
+        if case .success(let entries) = result {
+            return entries
+        }
+        return []
+    }
+
+    /// 面向路径栏同级目录菜单的轻量异步加载（返回类型化 Result）：仅读取目录与隐藏属性，按名称排序并截断上限。
+    /// 任务取消时返回 `.success([])`，不将取消误判为 `DirectoryReadError`。
+    public static func loadSiblingDirectoriesResultAsync(
         in parentURL: URL,
         showHidden: Bool = false,
         limit: Int = 30
-    ) async -> [FileEntry] {
+    ) async -> Result<[FileEntry], DirectoryReadError> {
         let cappedLimit = max(0, limit)
-        guard cappedLimit > 0 else { return [] }
-        let workTask = Task.detached(priority: .userInitiated) { () -> [FileEntry] in
-            if Task.isCancelled { return [] }
+        guard cappedLimit > 0 else { return .success([]) }
+        let workTask = Task.detached(priority: .userInitiated) { () -> Result<[FileEntry], DirectoryReadError> in
+            if Task.isCancelled { return .success([]) }
             let fm = FileManager()
             var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: parentURL.path, isDirectory: &isDir), isDir.boolValue else {
-                return []
+            if fm.fileExists(atPath: parentURL.path, isDirectory: &isDir), !isDir.boolValue {
+                return .failure(.notADirectory(parentURL))
             }
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return .success([]) }
 
             let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey]
             let keySet = Set(keys)
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            guard
-                let items = try? fm.contentsOfDirectory(
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
                     at: parentURL,
                     includingPropertiesForKeys: keys,
                     options: options
                 )
-            else {
-                return []
+            } catch {
+                if Task.isCancelled { return .success([]) }
+                return .failure(DirectoryReadError.classify(error, for: parentURL))
             }
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return .success([]) }
 
             var directories: [FileEntry] = []
             for itemURL in items {
-                if Task.isCancelled { return [] }
+                if Task.isCancelled { return .success([]) }
                 let fileName = itemURL.lastPathComponent
                 if !showHidden && fileName.hasPrefix(".") {
                     continue
@@ -342,7 +501,7 @@ public enum FileService {
                         isHidden: isHidden
                     ))
             }
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return .success([]) }
             directories.sort { lhs, rhs in
                 let cmp = lhs.name.localizedStandardCompare(rhs.name)
                 if cmp != .orderedSame {
@@ -351,15 +510,32 @@ public enum FileService {
                 return lhs.id < rhs.id
             }
             if directories.count > cappedLimit {
-                return Array(directories.prefix(cappedLimit))
+                return .success(Array(directories.prefix(cappedLimit)))
             }
-            return directories
+            return .success(directories)
         }
         return await withTaskCancellationHandler {
             await workTask.value
         } onCancel: {
             workTask.cancel()
         }
+    }
+
+    /// 面向路径栏同级目录菜单的轻量异步加载：仅读取目录与隐藏属性，在构造 FileEntry 前跳过非目录项，按名称排序并截断上限。
+    public static func loadSiblingDirectoriesAsync(
+        in parentURL: URL,
+        showHidden: Bool = false,
+        limit: Int = 30
+    ) async -> [FileEntry] {
+        let result = await loadSiblingDirectoriesResultAsync(
+            in: parentURL,
+            showHidden: showHidden,
+            limit: limit
+        )
+        if case .success(let directories) = result {
+            return directories
+        }
+        return []
     }
 
     public static func makeEntry(for url: URL, keys: Set<URLResourceKey> = Set(standardResourceKeys)) -> FileEntry {

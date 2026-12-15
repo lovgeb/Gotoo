@@ -503,7 +503,11 @@ public final class StatusBarView: NSView {
 
     public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool = false) {
         if let pane {
-            lastPaneSummaryText = PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: pane.selectedEntries)
+            if let readError = pane.localReadError {
+                lastPaneSummaryText = readError.shortReason
+            } else {
+                lastPaneSummaryText = PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: pane.selectedEntries)
+            }
 
             if let accountID = pane.activeCloudAccountID {
                 capacityGeneration &+= 1

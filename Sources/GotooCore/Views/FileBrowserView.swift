@@ -26,6 +26,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var onRetryLocalLoad: (() -> Void)?
+    public var onOpenPrivacySettings: (() -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -41,6 +43,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
     public let folderBriefBar = FolderBriefBarView(frame: .zero)
+    public let errorOverlayView = DirectoryErrorStateView(frame: .zero)
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
@@ -140,6 +143,21 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.needsLayout = true
         }
         addSubview(folderBriefBar)
+
+        errorOverlayView.isHidden = true
+        errorOverlayView.onRetry = { [weak self] in
+            self?.onFocused?()
+            self?.onRetryLocalLoad?()
+        }
+        errorOverlayView.onOpenPrivacySettings = { [weak self] in
+            self?.onFocused?()
+            self?.onOpenPrivacySettings?()
+        }
+        errorOverlayView.onGoUp = { [weak self] in
+            self?.onFocused?()
+            self?.onGoUp?()
+        }
+        addSubview(errorOverlayView)
 
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
         listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -260,6 +278,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
             v.frame = contentFrame
         }
+        errorOverlayView.frame = contentFrame
     }
 
     public func updateFolderBrief(_ brief: FolderBrief?) {
@@ -271,12 +290,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
-        listView.isHidden = (mode != .list)
-        iconsView.isHidden = (mode != .icons)
-        galleryView.isHidden = (mode != .gallery)
-        columnsView.isHidden = (mode != .columns)
-        spatialView.isHidden = (mode != .spatial)
-        if pushEntries && modeChanged {
+        let hasLocalError = (lastPane?.localReadError != nil)
+        listView.isHidden = hasLocalError || (mode != .list)
+        iconsView.isHidden = hasLocalError || (mode != .icons)
+        galleryView.isHidden = hasLocalError || (mode != .gallery)
+        columnsView.isHidden = hasLocalError || (mode != .columns)
+        spatialView.isHidden = hasLocalError || (mode != .spatial)
+        if !hasLocalError && pushEntries && modeChanged {
             pushEntriesToActiveView()
         }
     }
@@ -288,7 +308,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             currentBrief = nil
             folderBriefBar.update(brief: nil)
         }
-        if newPath != lastDirectoryPath && isQuickFilterOpen {
+        if (newPath != lastDirectoryPath || pane.localReadError != nil) && isQuickFilterOpen {
             lastDirectoryPath = newPath
             filterText = ""
             quickFilterField.stringValue = ""
@@ -302,8 +322,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.currentDirectory = pane.currentURL
         galleryView.currentDirectory = pane.currentURL
         columnsView.currentDirectory = pane.currentURL
+        let canGoUp = pane.currentURL.isFileURL && pane.currentURL.deletingLastPathComponent().path != pane.currentURL.path
+        errorOverlayView.configure(error: pane.localReadError, canGoUp: canGoUp)
         showMode(pane.viewMode, pushEntries: false)
-        pushEntriesToActiveView()
+        if pane.localReadError == nil {
+            pushEntriesToActiveView()
+        }
         needsLayout = true
     }
 
@@ -487,6 +511,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     public func focusContentView(selectFirstIfEmpty: Bool = false) {
+        if !errorOverlayView.isHidden {
+            errorOverlayView.focusPrimaryAction()
+            return
+        }
         switch currentMode {
         case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
         case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)
@@ -521,6 +549,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.applyTheme()
         spatialView.applyTheme()
         folderBriefBar.applyTheme()
+        errorOverlayView.applyTheme()
         applyQuickFilterTheme()
     }
 
@@ -540,5 +569,232 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         )
         quickFilterCount.textColor = theme.inkSecondary
         quickFilterCloseBtn.contentTintColor = theme.inkSecondary
+    }
+}
+
+/// 本地目录读取失败时的交互式恢复浮层（覆盖五种浏览视图，支持键盘导航与 VoiceOver）。
+@MainActor
+public final class DirectoryErrorStateView: NSView {
+    public var onRetry: (() -> Void)?
+    public var onOpenPrivacySettings: (() -> Void)?
+    public var onGoUp: (() -> Void)?
+
+    public private(set) var currentError: DirectoryReadError?
+
+    public let retryButton: GotooPillButton
+    public let openPrivacySettingsButton: GotooPillButton
+    public let goUpButton: GotooPillButton
+
+    private let iconBadge = NSView(frame: .zero)
+    private let iconView = NSImageView(frame: .zero)
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    private let pathLabel = NSTextField(wrappingLabelWithString: "")
+    private let buttonStack = NSStackView(frame: .zero)
+
+    public override init(frame frameRect: NSRect) {
+        retryButton = GotooPillButton(
+            title: "重试",
+            symbol: "arrow.clockwise",
+            style: .accent,
+            tooltip: "重试读取此文件夹 (⌘R)"
+        )
+        openPrivacySettingsButton = GotooPillButton(
+            title: "打开系统设置",
+            symbol: "gearshape",
+            style: .neutral,
+            tooltip: "打开“系统设置 › 隐私与安全性”授予磁盘访问权限"
+        )
+        goUpButton = GotooPillButton(
+            title: "返回上一级",
+            symbol: "arrow.up",
+            style: .neutral,
+            tooltip: "返回上一级文件夹 (⌘↑)"
+        )
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        wantsLayer = true
+        clipsToBounds = true
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("目录读取错误")
+
+        iconBadge.wantsLayer = true
+        iconBadge.layer?.cornerRadius = 26
+        iconBadge.layer?.masksToBounds = true
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
+        iconBadge.addSubview(iconView)
+
+        titleLabel.font = DesignTokens.fontTitle(14.5)
+        titleLabel.alignment = .center
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.maximumNumberOfLines = 0
+        titleLabel.isSelectable = false
+
+        detailLabel.font = DesignTokens.fontSmall(12)
+        detailLabel.alignment = .center
+        detailLabel.lineBreakMode = .byWordWrapping
+        detailLabel.maximumNumberOfLines = 0
+        detailLabel.isSelectable = false
+
+        pathLabel.font = DesignTokens.fontMonoDigits(10.5)
+        pathLabel.alignment = .center
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.maximumNumberOfLines = 1
+        pathLabel.isSelectable = false
+
+        retryButton.horizontalPadding = 12
+        retryButton.verticalPadding = 5
+        retryButton.font = DesignTokens.fontMedium(12)
+        retryButton.target = self
+        retryButton.action = #selector(actRetry)
+        retryButton.setAccessibilityRole(.button)
+        retryButton.setAccessibilityLabel("重试读取此文件夹")
+
+        openPrivacySettingsButton.horizontalPadding = 12
+        openPrivacySettingsButton.verticalPadding = 5
+        openPrivacySettingsButton.font = DesignTokens.fontMedium(12)
+        openPrivacySettingsButton.target = self
+        openPrivacySettingsButton.action = #selector(actOpenPrivacySettings)
+        openPrivacySettingsButton.setAccessibilityRole(.button)
+        openPrivacySettingsButton.setAccessibilityLabel("打开系统设置中的隐私与安全性")
+
+        goUpButton.horizontalPadding = 12
+        goUpButton.verticalPadding = 5
+        goUpButton.font = DesignTokens.fontMedium(12)
+        goUpButton.target = self
+        goUpButton.action = #selector(actGoUp)
+        goUpButton.setAccessibilityRole(.button)
+        goUpButton.setAccessibilityLabel("返回上一级文件夹")
+
+        buttonStack.orientation = .horizontal
+        buttonStack.alignment = .centerY
+        buttonStack.spacing = 8
+        buttonStack.detachesHiddenViews = true
+        for btn in [retryButton, openPrivacySettingsButton, goUpButton] {
+            buttonStack.addArrangedSubview(btn)
+        }
+
+        for v: NSView in [iconBadge, titleLabel, detailLabel, pathLabel, buttonStack] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            iconBadge.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconBadge.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -56),
+            iconBadge.widthAnchor.constraint(equalToConstant: 52),
+            iconBadge.heightAnchor.constraint(equalToConstant: 52),
+
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 26),
+            iconView.heightAnchor.constraint(equalToConstant: 26),
+
+            titleLabel.topAnchor.constraint(equalTo: iconBadge.bottomAnchor, constant: 14),
+            titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+            detailLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            detailLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+
+            pathLabel.topAnchor.constraint(equalTo: detailLabel.bottomAnchor, constant: 6),
+            pathLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            pathLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            pathLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            pathLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+
+            buttonStack.topAnchor.constraint(equalTo: pathLabel.bottomAnchor, constant: 16),
+            buttonStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            buttonStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            buttonStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+        ])
+
+        applyTheme()
+    }
+
+    public func configure(error: DirectoryReadError?, canGoUp: Bool) {
+        currentError = error
+        guard let error else {
+            isHidden = true
+            return
+        }
+        if let img = GotooSymbolMetrics.configuredImage(
+            error.symbolName,
+            pointSize: 24,
+            weight: .medium,
+            accessibilityDescription: error.title
+        ) {
+            img.isTemplate = true
+            iconView.image = img
+        }
+        titleLabel.stringValue = error.title
+        detailLabel.stringValue = error.detailMessage
+        pathLabel.stringValue = error.url.path
+        openPrivacySettingsButton.isHidden = !error.showsPrivacySettingsAction
+        goUpButton.isHidden = !canGoUp
+        isHidden = false
+        updateKeyViewChain()
+        applyTheme()
+    }
+
+    public func focusPrimaryAction() {
+        window?.makeFirstResponder(retryButton)
+    }
+
+    public var visibleActionButtons: [GotooPillButton] {
+        [retryButton, openPrivacySettingsButton, goUpButton].filter { !$0.isHidden }
+    }
+
+    private func updateKeyViewChain() {
+        let buttons = visibleActionButtons
+        for idx in buttons.indices {
+            let next = idx + 1 < buttons.count ? buttons[idx + 1] : buttons.first
+            buttons[idx].nextKeyView = next
+        }
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        layer?.backgroundColor = theme.canvasBackground.cgColor
+        let accentTint: NSColor
+        switch currentError {
+        case .permissionDenied, .volumeUnavailable:
+            accentTint = theme.warning
+        case .notFound, .notADirectory, .ioFailure:
+            accentTint = theme.danger
+        case .none:
+            accentTint = theme.inkSecondary
+        }
+        iconBadge.layer?.backgroundColor = accentTint.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
+        iconView.contentTintColor = accentTint
+        titleLabel.textColor = theme.inkPrimary
+        detailLabel.textColor = theme.inkSecondary
+        pathLabel.textColor = theme.inkTertiary
+        retryButton.applyTheme()
+        openPrivacySettingsButton.applyTheme()
+        goUpButton.applyTheme()
+    }
+
+    @objc private func actRetry() {
+        onRetry?()
+    }
+
+    @objc private func actOpenPrivacySettings() {
+        onOpenPrivacySettings?()
+    }
+
+    @objc private func actGoUp() {
+        onGoUp?()
     }
 }

@@ -86,6 +86,14 @@ public final class FileColumnsView: NSView {
         columnViews.map(\.groupTitles)
     }
 
+    public var columnReadErrors: [DirectoryReadError?] {
+        columnViews.map(\.readError)
+    }
+
+    internal func triggerColumnRetryForTesting(at depth: Int) {
+        columnViews[safe: depth]?.triggerRetryForTesting()
+    }
+
     public var horizontalScrollOffset: CGFloat {
         scrollView.contentView.bounds.origin.x
     }
@@ -368,7 +376,7 @@ public final class FileColumnsView: NSView {
         let expectedPath = directory.standardizedFileURL.path
 
         let task = Task { @MainActor [weak self] in
-            let updated = await FileService.loadEntriesAsync(
+            let loadResult = await FileService.loadEntriesResultAsync(
                 at: directory,
                 showHidden: showHidden,
                 sortKey: currentSortKey,
@@ -389,51 +397,65 @@ public final class FileColumnsView: NSView {
                 return
             }
 
-            let finalUpdated: [FileEntry]
-            if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
-                finalUpdated = FileService.sortEntries(
-                    updated,
-                    by: self.sortKey,
+            switch loadResult {
+            case .success(let updated):
+                let finalUpdated: [FileEntry]
+                if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
+                    finalUpdated = FileService.sortEntries(
+                        updated,
+                        by: self.sortKey,
+                        ascending: self.sortAscending,
+                        folderPlacement: self.folderPlacement
+                    )
+                } else {
+                    finalUpdated = updated
+                }
+
+                if depth == 0 {
+                    self.rootEntries = finalUpdated
+                }
+                col.replaceEntries(
+                    finalUpdated,
+                    selecting: url,
+                    sortKey: self.sortKey,
                     ascending: self.sortAscending,
+                    groupBy: self.groupBy,
                     folderPlacement: self.folderPlacement
                 )
-            } else {
-                finalUpdated = updated
-            }
-
-            if depth == 0 {
-                self.rootEntries = finalUpdated
-            }
-            col.replaceEntries(
-                finalUpdated,
-                selecting: url,
-                sortKey: self.sortKey,
-                ascending: self.sortAscending,
-                groupBy: self.groupBy,
-                folderPlacement: self.folderPlacement
-            )
-            self.layoutColumns()
-            self.updateActiveColumnFlags()
-            if let selected = col.selectedEntry {
-                self.selectedEntries = [selected]
-                self.onSelectionChanged?(self.selectedEntries)
-                if selected.isDirectory && !selected.isRemote {
-                    // 若下一栏曾显示重命名前的子目录，重新按新路径刷新下一栏而不折叠前置列
-                    if self.columnViews.count > depth + 1 {
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
+                if let selected = col.selectedEntry {
+                    self.selectedEntries = [selected]
+                    self.onSelectionChanged?(self.selectedEntries)
+                    if selected.isDirectory && !selected.isRemote {
+                        // 若下一栏曾显示重命名前的子目录，重新按新路径刷新下一栏而不折叠前置列
+                        if self.columnViews.count > depth + 1 {
+                            self.clearColumns(from: depth + 1)
+                            self.handleSelection([selected], atDepth: depth)
+                        }
+                    } else {
                         self.clearColumns(from: depth + 1)
-                        self.handleSelection([selected], atDepth: depth)
+                        self.layoutColumns()
                     }
                 } else {
-                    self.clearColumns(from: depth + 1)
-                    self.layoutColumns()
+                    self.selectedEntries = []
+                    self.onSelectionChanged?([])
+                    if self.columnViews.count > depth + 1 {
+                        self.clearColumns(from: depth + 1)
+                        self.layoutColumns()
+                    }
                 }
-            } else {
+
+            case .failure(let readError):
+                if depth == 0 {
+                    self.rootEntries = []
+                }
+                col.setReadError(readError)
+                self.clearColumns(from: depth + 1)
                 self.selectedEntries = []
                 self.onSelectionChanged?([])
-                if self.columnViews.count > depth + 1 {
-                    self.clearColumns(from: depth + 1)
-                    self.layoutColumns()
-                }
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
             }
         }
         columnReloadTasks[depth] = (id: taskID, task: task)
@@ -468,7 +490,7 @@ public final class FileColumnsView: NSView {
         columnReloadTasks[depth]?.task.cancel()
         let taskID = UUID()
         let task = Task { @MainActor [weak self] in
-            let updated = await FileService.loadEntriesAsync(
+            let loadResult = await FileService.loadEntriesResultAsync(
                 at: directory,
                 showHidden: showHidden,
                 sortKey: currentSortKey,
@@ -489,43 +511,60 @@ public final class FileColumnsView: NSView {
                 return
             }
 
-            let finalUpdated: [FileEntry]
-            if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
-                finalUpdated = FileService.sortEntries(
-                    updated,
-                    by: self.sortKey,
-                    ascending: self.sortAscending,
-                    folderPlacement: self.folderPlacement
-                )
-            } else {
-                finalUpdated = updated
-            }
-            guard !FileEntry.listContentEquals(finalUpdated, col.entries) else { return }
+            switch loadResult {
+            case .success(let updated):
+                let finalUpdated: [FileEntry]
+                if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
+                    finalUpdated = FileService.sortEntries(
+                        updated,
+                        by: self.sortKey,
+                        ascending: self.sortAscending,
+                        folderPlacement: self.folderPlacement
+                    )
+                } else {
+                    finalUpdated = updated
+                }
+                guard col.readError != nil || !FileEntry.listContentEquals(finalUpdated, col.entries) else { return }
 
-            if depth == 0 {
-                self.rootEntries = finalUpdated
+                if depth == 0 {
+                    self.rootEntries = finalUpdated
+                }
+                let prevSelected = col.selectedEntry?.url
+                let prevMulti = Set(col.selectedEntries.map(\.url))
+                col.replaceEntries(
+                    finalUpdated,
+                    selecting: prevSelected,
+                    sortKey: self.sortKey,
+                    ascending: self.sortAscending,
+                    groupBy: self.groupBy,
+                    folderPlacement: self.folderPlacement,
+                    scrollToSelection: false
+                )
+                if prevMulti.count > 1 {
+                    col.select(urls: prevMulti, scrollToSelection: false)
+                }
+                self.pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
+                if depth == self.activeColumnDepth {
+                    self.selectedEntries = col.selectedEntries
+                    self.onSelectionChanged?(self.selectedEntries)
+                }
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
+
+            case .failure(let readError):
+                guard col.readError != readError || !col.entries.isEmpty else { return }
+                if depth == 0 {
+                    self.rootEntries = []
+                }
+                col.setReadError(readError)
+                self.clearColumns(from: depth + 1)
+                if depth == self.activeColumnDepth {
+                    self.selectedEntries = []
+                    self.onSelectionChanged?([])
+                }
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
             }
-            let prevSelected = col.selectedEntry?.url
-            let prevMulti = Set(col.selectedEntries.map(\.url))
-            col.replaceEntries(
-                finalUpdated,
-                selecting: prevSelected,
-                sortKey: self.sortKey,
-                ascending: self.sortAscending,
-                groupBy: self.groupBy,
-                folderPlacement: self.folderPlacement,
-                scrollToSelection: false
-            )
-            if prevMulti.count > 1 {
-                col.select(urls: prevMulti, scrollToSelection: false)
-            }
-            self.pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
-            if depth == self.activeColumnDepth {
-                self.selectedEntries = col.selectedEntries
-                self.onSelectionChanged?(self.selectedEntries)
-            }
-            self.layoutColumns()
-            self.updateActiveColumnFlags()
         }
         columnReloadTasks[depth] = (id: taskID, task: task)
     }
@@ -630,7 +669,13 @@ public final class FileColumnsView: NSView {
         }
     }
 
-    private func appendColumn(entries: [FileEntry], title: String, depth: Int, directoryURL: URL?) {
+    private func appendColumn(
+        entries: [FileEntry],
+        title: String,
+        depth: Int,
+        directoryURL: URL?,
+        readError: DirectoryReadError? = nil
+    ) {
         let col = MillerColumnView(
             entries: entries,
             depth: depth,
@@ -643,6 +688,13 @@ public final class FileColumnsView: NSView {
         col.isActiveColumn = (depth == activeColumnDepth)
         col.cutPaths = cutPaths
         col.setTypographyTier(typographyTier)
+        col.onRetry = { [weak self] colDepth in
+            guard let self, let dir = self.columnViews[safe: colDepth]?.directoryURL else { return }
+            self.reloadColumn(at: colDepth, directory: dir, selecting: nil)
+        }
+        if let readError {
+            col.setReadError(readError)
+        }
         col.onSelectionChanged = { [weak self] entries, colDepth in
             self?.handleSelection(entries, atDepth: colDepth)
         }
@@ -751,7 +803,7 @@ public final class FileColumnsView: NSView {
             for col in columnViews { col.refreshRowHighlights() }
 
             selectionLoadTask = Task { @MainActor [weak self] in
-                let children = await FileService.loadEntriesAsync(
+                let loadResult = await FileService.loadEntriesResultAsync(
                     at: targetURL,
                     showHidden: showHidden,
                     sortKey: currentSortKey,
@@ -766,21 +818,32 @@ public final class FileColumnsView: NSView {
                     }
                 }
                 guard !Task.isCancelled, self.loadToken == token else { return }
-                let latestSortKey = self.sortKey
-                let latestAscending = self.sortAscending
-                let latestPlacement = self.folderPlacement
-                let finalChildren: [FileEntry]
-                if latestSortKey != currentSortKey || latestAscending != currentAscending || latestPlacement != currentPlacement {
-                    finalChildren = FileService.sortEntries(
-                        children,
-                        by: latestSortKey,
-                        ascending: latestAscending,
-                        folderPlacement: latestPlacement
+                switch loadResult {
+                case .success(let children):
+                    let latestSortKey = self.sortKey
+                    let latestAscending = self.sortAscending
+                    let latestPlacement = self.folderPlacement
+                    let finalChildren: [FileEntry]
+                    if latestSortKey != currentSortKey || latestAscending != currentAscending || latestPlacement != currentPlacement {
+                        finalChildren = FileService.sortEntries(
+                            children,
+                            by: latestSortKey,
+                            ascending: latestAscending,
+                            folderPlacement: latestPlacement
+                        )
+                    } else {
+                        finalChildren = children
+                    }
+                    self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL)
+                case .failure(let readError):
+                    self.appendColumn(
+                        entries: [],
+                        title: targetName,
+                        depth: depth + 1,
+                        directoryURL: targetURL,
+                        readError: readError
                     )
-                } else {
-                    finalChildren = children
                 }
-                self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL)
                 self.updateActiveColumnFlags()
                 for col in self.columnViews { col.refreshRowHighlights() }
                 self.scrollToRevealColumn(at: depth + 1)
@@ -987,7 +1050,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onCancelOrClearSelection: (() -> Void)?
     var onRequestQuickFilter: (() -> Void)?
     var onDropURLs: (([URL], URL, Bool) -> Void)?
+    var onRetry: ((Int) -> Void)?
     var directoryURL: URL?
+    private(set) var readError: DirectoryReadError?
     var columnDepth: Int { depth }
     var cutPaths: Set<String> = [] {
         didSet {
@@ -1034,6 +1099,16 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private let table = MillerTableView()
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let rightHairline = HairlineView(frame: .zero)
+    private let errorContainer = NSView(frame: .zero)
+    private let errorIconView = NSImageView(frame: .zero)
+    private let errorTitleLabel = NSTextField(wrappingLabelWithString: "")
+    private let errorDetailLabel = NSTextField(wrappingLabelWithString: "")
+    private let errorRetryButton = GotooPillButton(
+        title: "重试",
+        symbol: "arrow.clockwise",
+        style: .accent,
+        tooltip: "重试读取此目录"
+    )
     private var isSuppressingSelectCallback = false
     private var dropHighlightRow: Int?
     private var dropHighlightColumn: Bool = false
@@ -1240,6 +1315,32 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         addSubview(bottomFadeScrim)
         addSubview(rightHairline)
+
+        errorContainer.isHidden = true
+        errorIconView.imageScaling = .scaleProportionallyUpOrDown
+        errorIconView.setAccessibilityElement(false)
+        errorTitleLabel.font = DesignTokens.fontMedium(12.5)
+        errorTitleLabel.alignment = .center
+        errorTitleLabel.lineBreakMode = .byWordWrapping
+        errorTitleLabel.maximumNumberOfLines = 0
+        errorTitleLabel.isSelectable = false
+        errorDetailLabel.font = DesignTokens.fontSmall(11)
+        errorDetailLabel.alignment = .center
+        errorDetailLabel.lineBreakMode = .byWordWrapping
+        errorDetailLabel.maximumNumberOfLines = 0
+        errorDetailLabel.isSelectable = false
+        errorRetryButton.horizontalPadding = 10
+        errorRetryButton.verticalPadding = 4
+        errorRetryButton.font = DesignTokens.fontMedium(11.5)
+        errorRetryButton.target = self
+        errorRetryButton.action = #selector(actRetryError)
+        errorRetryButton.setAccessibilityRole(.button)
+        errorRetryButton.setAccessibilityLabel("重试读取此目录")
+        for v: NSView in [errorIconView, errorTitleLabel, errorDetailLabel, errorRetryButton] {
+            errorContainer.addSubview(v)
+        }
+        addSubview(errorContainer)
+
         applyTheme()
         table.reloadData()
         bottomFadeScrim.refreshVisibility()
@@ -1253,6 +1354,26 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         scrollView.layoutSubtreeIfNeeded()
         bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: scrollW, height: min(12, scrollView.frame.height))
         rightHairline.frame = NSRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height)
+        errorContainer.frame = scrollView.frame
+        if !errorContainer.isHidden {
+            let contentW = max(80, errorContainer.bounds.width - 28)
+            let iconSize: CGFloat = 28
+            let titleSize = errorTitleLabel.sizeThatFits(NSSize(width: contentW, height: 120))
+            let detailSize = errorDetailLabel.sizeThatFits(NSSize(width: contentW, height: 160))
+            let btnSize = errorRetryButton.intrinsicContentSize
+            let totalH = iconSize + 10 + titleSize.height + 4 + detailSize.height + 12 + btnSize.height
+            let startY = max(16, floor((errorContainer.bounds.height - totalH) / 2))
+            // Non-flipped NSView: y grows upward; stack from top (maxY) down
+            let topY = errorContainer.bounds.height - startY
+            let iconY = topY - iconSize
+            errorIconView.frame = NSRect(x: floor((errorContainer.bounds.width - iconSize) / 2), y: iconY, width: iconSize, height: iconSize)
+            let titleY = iconY - 10 - titleSize.height
+            errorTitleLabel.frame = NSRect(x: 14, y: titleY, width: contentW, height: titleSize.height)
+            let detailY = titleY - 4 - detailSize.height
+            errorDetailLabel.frame = NSRect(x: 14, y: detailY, width: contentW, height: detailSize.height)
+            let btnY = detailY - 12 - btnSize.height
+            errorRetryButton.frame = NSRect(x: floor((errorContainer.bounds.width - btnSize.width) / 2), y: btnY, width: btnSize.width, height: btnSize.height)
+        }
         let colW = max(80, floor(scrollView.contentSize.width))
         if let col = table.tableColumns.first {
             col.minWidth = 40
@@ -1262,12 +1383,69 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         bottomFadeScrim.refreshVisibility()
     }
 
+    func setReadError(_ error: DirectoryReadError?) {
+        readError = error
+        guard let error else {
+            errorContainer.isHidden = true
+            scrollView.isHidden = false
+            bottomFadeScrim.refreshVisibility()
+            needsLayout = true
+            return
+        }
+        rebuildDisplayRows(with: [])
+        isSuppressingSelectCallback = true
+        table.reloadData()
+        isSuppressingSelectCallback = false
+        if let img = GotooSymbolMetrics.configuredImage(
+            error.symbolName,
+            pointSize: 22,
+            weight: .medium,
+            accessibilityDescription: error.title
+        ) {
+            img.isTemplate = true
+            errorIconView.image = img
+        }
+        errorTitleLabel.stringValue = error.title
+        errorDetailLabel.stringValue = error.shortReason
+        scrollView.isHidden = true
+        bottomFadeScrim.isHidden = true
+        errorContainer.isHidden = false
+        applyErrorTheme()
+        needsLayout = true
+    }
+
+    func triggerRetryForTesting() {
+        actRetryError()
+    }
+
+    @objc private func actRetryError() {
+        onRetry?(depth)
+    }
+
+    private func applyErrorTheme() {
+        let theme = AppState.shared.resolvedTheme
+        let tint: NSColor
+        switch readError {
+        case .permissionDenied, .volumeUnavailable:
+            tint = theme.warning
+        case .notFound, .notADirectory, .ioFailure:
+            tint = theme.danger
+        case .none:
+            tint = theme.inkSecondary
+        }
+        errorIconView.contentTintColor = tint
+        errorTitleLabel.textColor = theme.inkPrimary
+        errorDetailLabel.textColor = theme.inkSecondary
+        errorRetryButton.applyTheme()
+    }
+
     func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor
         bottomFadeScrim.baseColor = theme.canvasBackground
         scrollView.applyThemeToScrollers()
         rightHairline.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.1 : 0.75)
+        applyErrorTheme()
         invalidateIdealWidthCache()
         table.rowHeight = AppState.shared.settings.density.scaledListRowHeight(for: typographyTier)
         if table.numberOfRows > 0 {
@@ -1280,6 +1458,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     func focusTable() {
+        if !errorContainer.isHidden {
+            window?.makeFirstResponder(errorRetryButton)
+            return
+        }
         window?.makeFirstResponder(table)
         refreshRowHighlights()
     }
@@ -1293,6 +1475,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         folderPlacement: FolderPlacement,
         scrollToSelection: Bool = true
     ) {
+        readError = nil
+        errorContainer.isHidden = true
+        scrollView.isHidden = false
         self.sortKey = sortKey
         self.sortAscending = ascending
         self.groupBy = groupBy
