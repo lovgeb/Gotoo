@@ -190,6 +190,37 @@ func normalizeControlURL(raw string) string {
 	return strings.TrimRight(trimmed, "/")
 }
 
+func allowsPlaintextHTTPControlURL(controlURL string) bool {
+	trimmed := strings.TrimSpace(controlURL)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return strings.ToLower(u.Scheme) == "http"
+}
+
+func sanitizeAuthURL(raw, controlURL string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return trimmed
+	}
+	if scheme == "http" && allowsPlaintextHTTPControlURL(controlURL) {
+		return trimmed
+	}
+	return ""
+}
+
 func stateDirForControlURL(stateRoot, controlURL string) string {
 	norm := normalizeControlURL(controlURL)
 	if norm == "" {
@@ -466,8 +497,9 @@ func (d *Daemon) startAndWatch(ts *tsnet.Server, tags []string, enableOutbound b
 			}
 		}
 		if n.BrowseToURL != nil {
-			if d.authURL != *n.BrowseToURL {
-				d.authURL = *n.BrowseToURL
+			sanitized := sanitizeAuthURL(*n.BrowseToURL, d.controlURL)
+			if d.authURL != sanitized {
+				d.authURL = sanitized
 				changed = true
 			}
 		}
@@ -593,7 +625,7 @@ func (d *Daemon) Status(ctx context.Context) StatusResponse {
 	resp := StatusResponse{
 		Enabled:         d.enabled,
 		BackendState:    d.backendState,
-		AuthURL:         d.authURL,
+		AuthURL:         sanitizeAuthURL(d.authURL, d.controlURL),
 		Hostname:        d.hostname,
 		ControlURL:      d.controlURL,
 		Tags:            append([]string(nil), d.tags...),
@@ -621,7 +653,7 @@ func (d *Daemon) Status(ctx context.Context) StatusResponse {
 		resp.BackendState = st.BackendState
 	}
 	if st.AuthURL != "" {
-		resp.AuthURL = st.AuthURL
+		resp.AuthURL = sanitizeAuthURL(st.AuthURL, resp.ControlURL)
 	}
 	if st.CurrentTailnet != nil {
 		resp.TailnetName = st.CurrentTailnet.Name

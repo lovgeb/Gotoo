@@ -3575,9 +3575,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func openTailscaleLoginURLClicked() {
-        guard let raw = AppState.shared.tailscaleStatus.authURL,
-            let url = URL(string: raw)
-        else { return }
+        let status = AppState.shared.tailscaleStatus
+        guard let raw = status.authURL, !raw.isEmpty else { return }
+        let allowedControlURL: String? =
+            status.source == .embedded
+            ? (status.controlURL ?? AppState.shared.settings.tailscaleEmbeddedControlURL)
+            : nil
+        guard let url = TailscaleService.validatedAuthURL(raw, allowedControlURL: allowedControlURL) else {
+            AppState.shared.setStatus("已拦截不安全的 Tailscale 登录链接", severity: .error)
+            return
+        }
         NSWorkspace.shared.open(url)
     }
 

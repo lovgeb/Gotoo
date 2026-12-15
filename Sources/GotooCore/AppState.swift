@@ -817,8 +817,13 @@ public final class AppState {
             let snap = await TailscaleEmbeddedManager.shared.requestLogin()
             guard let self else { return }
             self.applyTailscaleSnapshot(snap)
-            if let authURL = snap.authURL, let url = URL(string: authURL) {
-                NSWorkspace.shared.open(url)
+            if let rawAuthURL = snap.authURL {
+                let allowedControlURL = snap.controlURL ?? self.settings.tailscaleEmbeddedControlURL
+                if let url = TailscaleService.validatedAuthURL(rawAuthURL, allowedControlURL: allowedControlURL) {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    self.setStatus("已拦截不安全的 Tailscale 登录链接", severity: .error)
+                }
             }
         }
     }
