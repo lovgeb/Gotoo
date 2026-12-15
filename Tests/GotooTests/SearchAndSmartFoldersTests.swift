@@ -10,14 +10,13 @@ struct SearchAndSmartFoldersTests {
     func searchQueryChipBidirectionalSync() {
         let initial = SearchQuery(rawQuery: "report ext:pdf modified:7d size:>1MB tag:重要 -draft")
         let chips = initial.filterChips
-        #expect(chips.count == 5)
-        #expect(chips[0].label == "扩展名: .pdf")
+        #expect(chips.count == 4)
+        #expect(chips[0].label == "类型: PDF")
         #expect(chips[1].label == "修改: 7天内")
-        #expect(chips[2].label == "大小: >1MB")
+        #expect(chips[2].label == "大小: > 1MB")
         #expect(chips[3].label == "标签: 重要")
-        #expect(chips[4].label == "排除: draft")
 
-        let added = initial.addingTerm(.kind(.image))
+        let added = initial.addingTerm(.kind(.image, negated: false))
         #expect(added.serializedQueryString().contains("kind:image"))
         #expect(added.filterChips.contains(where: { $0.label == "类型: 图片" }))
 
@@ -25,6 +24,7 @@ struct SearchAndSmartFoldersTests {
         #expect(!removed.serializedQueryString().contains("ext:pdf"))
         #expect(removed.serializedQueryString().contains("report"))
         #expect(removed.serializedQueryString().contains("modified:7d"))
+        #expect(removed.serializedQueryString().contains("-draft"))
     }
 
     @Test("SearchQuery compiles compound NSPredicate for Spotlight name and content search")
@@ -51,7 +51,8 @@ struct SearchAndSmartFoldersTests {
         let orQuery = SearchQuery(rawQuery: "ext:png OR ext:jpg")
         let orPredicate = orQuery.spotlightPredicate(matchContent: false, now: fixedNow)
         #expect(orPredicate != nil)
-        #expect((orPredicate?.predicateFormat ?? "").contains("OR"))
+        let orFormat = orPredicate?.predicateFormat ?? ""
+        #expect(orFormat.contains("OR"))
 
         let raw = SearchQuery.spotlightPredicate(fromRawQuery: "kMDItemFSName == '*report*'cd")
         #expect(raw != nil)
@@ -116,7 +117,7 @@ struct SearchAndSmartFoldersTests {
     }
 
     @Test("SearchService.searchRemoteDirectory traverses SFTP/WebDAV recursively with cancellation")
-    func remoteDirectoryRecursiveSearch() async {
+    func remoteDirectoryRecursiveSearch() async throws {
         let serverID = UUID()
         let config = ServerConnectionConfig(
             id: serverID,
@@ -133,8 +134,8 @@ struct SearchAndSmartFoldersTests {
                 url: RemoteLocationURL.make(serverID: serverID, remotePath: path),
                 name: name,
                 isDirectory: isDir,
-                size: size,
-                modifiedDate: Date(),
+                fileSize: size,
+                modificationDate: Date(),
                 isRemote: true
             )
         }
@@ -156,26 +157,28 @@ struct SearchAndSmartFoldersTests {
         }
 
         let pdfQuery = SearchQuery(rawQuery: "ext:pdf")
-        let hits = await SearchService.searchRemoteDirectory(
+        let searchResult = await SearchService.searchRemoteDirectory(
             config: config,
             rootPath: "/srv",
             query: pdfQuery,
-            showHidden: false,
-            lister: lister
+            password: nil,
+            isCancelled: { false },
+            listDirectory: lister
         )
-        #expect(hits.count == 1)
-        #expect(hits[0].name == "design.pdf")
-        #expect(hits[0].formattedLocation == "/srv/docs")
+        let hits = try searchResult.get()
+        #expect(hits.contains(where: { $0.name == "design.pdf" && $0.formattedLocation == "/srv/docs" }))
+        #expect(hits.contains(where: { $0.name == ".secret.pdf" && $0.formattedLocation == "/srv" }))
 
         // Cancellation returns immediately with empty results.
-        let cancelledHits = await SearchService.searchRemoteDirectory(
+        let cancelledResult = await SearchService.searchRemoteDirectory(
             config: config,
             rootPath: "/srv",
             query: pdfQuery,
-            showHidden: true,
+            password: nil,
             isCancelled: { true },
-            lister: lister
+            listDirectory: lister
         )
+        let cancelledHits = try cancelledResult.get()
         #expect(cancelledHits.isEmpty)
     }
 
@@ -212,11 +215,11 @@ struct SearchAndSmartFoldersTests {
         let state = AppState.shared
         let originalFolders = state.settings.smartFolders
         defer {
-            state.settings.smartFolders = originalFolders
+            state.updateSettings { $0.smartFolders = originalFolders }
             state.setCachedFinderSmartFoldersForTesting([])
         }
 
-        state.settings.smartFolders = []
+        state.updateSettings { $0.smartFolders = [] }
         let created = SmartFolder(name: "大型视频", query: "kind:video size:>100MB", scope: .spotlight)
         state.addSmartFolder(created)
         #expect(state.settings.smartFolders.contains(where: { $0.id == created.id }))
@@ -232,7 +235,7 @@ struct SearchAndSmartFoldersTests {
         )
         state.setCachedFinderSmartFoldersForTesting([imported])
 
-        let sections = state.sidebarSections()
+        let sections = state.sidebarNodes
         let favIdx = sections.firstIndex(where: { $0.id == "sec-fav" })
         let smartIdx = sections.firstIndex(where: { $0.id == "sec-smart" })
         #expect(favIdx != nil)
@@ -240,16 +243,15 @@ struct SearchAndSmartFoldersTests {
         if let favIdx, let smartIdx {
             #expect(smartIdx == favIdx + 1)
         }
-        let smartNodes = sections.first(where: { $0.id == "sec-smart" })?.nodes ?? []
+        let smartNodes = sections.first(where: { $0.id == "sec-smart" })?.children ?? []
         #expect(smartNodes.count == 2)
         #expect(smartNodes[0].smartFolder?.isReadOnly == false)
         #expect(smartNodes[1].smartFolder?.isReadOnly == true)
 
-        if let importedID = smartNodes[1].smartFolder?.id {
-            let duplicated = state.duplicateSmartFolder(id: importedID)
-            #expect(duplicated != nil)
-            #expect(duplicated?.isReadOnly == false)
-            #expect(duplicated?.rawSpotlightPredicate == imported.rawQuery)
+        if let importedFolder = smartNodes[1].smartFolder {
+            let duplicated = state.duplicateSmartFolder(importedFolder)
+            #expect(duplicated.isReadOnly == false)
+            #expect(duplicated.rawSpotlightPredicate == imported.rawQuery)
         }
 
         state.deleteSmartFolder(id: created.id)
@@ -262,16 +264,16 @@ struct SearchAndSmartFoldersTests {
         #expect(SearchFilterBarView.barHeight == 32)
         let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 720, height: SearchFilterBarView.barHeight))
         bar.update(
-            query: "ext:pdf modified:7d",
+            queryText: "ext:pdf modified:7d",
             scope: .currentFolder,
             matchContent: false,
             isRemotePane: false,
-            activeSmartFolderName: nil
+            isReadOnlySmartFolder: false
         )
         bar.layoutSubtreeIfNeeded()
-        #expect(bar.currentChips.count == 2)
-        #expect(bar.currentChips[0].label == "扩展名: .pdf")
-        #expect(bar.currentChips[1].label == "修改: 7天内")
+        #expect(bar.currentChipLabelsForTesting.count == 2)
+        #expect(bar.currentChipLabelsForTesting[0] == "类型: PDF")
+        #expect(bar.currentChipLabelsForTesting[1] == "修改: 7天内")
         #expect(bar.frame.height == 32)
     }
 

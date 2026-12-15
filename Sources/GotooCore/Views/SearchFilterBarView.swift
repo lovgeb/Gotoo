@@ -19,6 +19,10 @@ public final class SearchFilterBarView: NSView {
     private let chipsScrollView = NSScrollView(frame: .zero)
     private let chipsDocumentView = FlippedChipsContainerView(frame: .zero)
     private var chipButtons: [SearchFilterChipButton] = []
+
+    public var currentChipLabelsForTesting: [String] {
+        chipButtons.map(\.label)
+    }
     private let addChipButton = GotooPillButton(
         title: "",
         symbol: "plus",
@@ -98,12 +102,12 @@ public final class SearchFilterBarView: NSView {
         guard typographyTier != tier else { return }
         typographyTier = tier
         let scale = DesignTokens.typography(for: tier)
-        saveButton.font = scale.pillFont
+        saveButton.font = scale.chromeTabMediumFont
         for pair in scopeButtons {
-            pair.button.font = scale.pillFont
+            pair.button.font = scale.chromeTabMediumFont
         }
         for chip in chipButtons {
-            chip.font = scale.pillFont
+            chip.font = scale.chromeTabMediumFont
         }
         needsLayout = true
     }
@@ -217,7 +221,7 @@ public final class SearchFilterBarView: NSView {
         }
         scopeButtons.removeAll()
 
-        let font = DesignTokens.typography(for: typographyTier).pillFont
+        let font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
         for scope in availableScopes() {
             let btn = GotooPillButton(
                 title: scopeDisplayTitle(scope),
@@ -262,7 +266,7 @@ public final class SearchFilterBarView: NSView {
         }
         chipButtons.removeAll()
 
-        let font = DesignTokens.typography(for: typographyTier).pillFont
+        let font = DesignTokens.typography(for: typographyTier).chromeTabMediumFont
         let chips = currentQuery.filterChips
         for chip in chips {
             let btn = SearchFilterChipButton(label: chip.label, font: font)

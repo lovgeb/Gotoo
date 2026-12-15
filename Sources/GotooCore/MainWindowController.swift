@@ -1167,7 +1167,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onDeleteWorkspace = { [weak self] id in self?.state.deleteWorkspace(id: id) }
         sidebarView.onRenameSmartFolder = { [weak self] id in self?.promptRenameSmartFolder(id: id) }
         sidebarView.onEditSmartFolder = { [weak self] id in self?.promptEditSmartFolder(id: id) }
-        sidebarView.onDuplicateSmartFolder = { [weak self] id in self?.duplicateSmartFolder(id: id) }
+        sidebarView.onDuplicateSmartFolder = { [weak self] sf in self?.duplicateSmartFolder(sf) }
         sidebarView.onDeleteSmartFolder = { [weak self] id in self?.state.deleteSmartFolder(id: id) }
         sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
@@ -3671,28 +3671,33 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let showHidden = state.settings.showHiddenFiles
             state.setStatus("正在远程搜索「\(trimmed)」…", severity: .info)
             Task { [weak self] in
-                let hits = await SearchService.searchRemoteDirectory(
+                let res = await SearchService.searchRemoteDirectory(
                     config: cfg,
                     rootPath: rootRemotePath,
                     query: parsed,
                     password: pwd,
                     tailscaleRoute: tailscaleRoute,
-                    showHidden: showHidden,
                     isCancelled: { cancelToken.isCancelled }
                 )
                 await MainActor.run { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
-                    let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
-                    let sorted = FileService.sortEntries(
-                        hits,
-                        by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
-                        ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
-                        folderPlacement: self.state.settings.folderPlacement
-                    )
-                    self.state.updatePane(id: pid) { $0.entries = sorted }
-                    self.syncWorkspace()
-                    self.syncToolbarAndStatus()
-                    self.state.setStatus("远程搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                    switch res {
+                    case .success(let hits):
+                        let visibleHits = showHidden ? hits : hits.filter { !$0.name.hasPrefix(".") }
+                        let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
+                        let sorted = FileService.sortEntries(
+                            visibleHits,
+                            by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                            ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
+                            folderPlacement: self.state.settings.folderPlacement
+                        )
+                        self.state.updatePane(id: pid) { $0.entries = sorted }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus("远程搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                    case .failure(let err):
+                        self.state.setStatus("远程搜索失败：\(err.message)", severity: .error)
+                    }
                 }
             }
             return
@@ -3807,7 +3812,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func openSmartFolder(_ smartFolder: SmartFolder, in paneID: UUID) {
         if let rawPredicate = smartFolder.rawSpotlightPredicate, !rawPredicate.isEmpty {
             let compiled = SearchQuery.spotlightPredicate(fromRawQuery: rawPredicate)
-            let resolvedScopeURLs = resolveSpotlightScopeURLs(smartFolder.rawSpotlightScopes)
+            let resolvedScopeURLs = resolveSpotlightScopeURLs(smartFolder.rawSpotlightScopes ?? [])
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
@@ -3976,10 +3981,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func duplicateSmartFolder(id: UUID) {
-        if let copy = state.duplicateSmartFolder(id: id) {
-            state.setStatus("已复制为可编辑智能文件夹「\(copy.name)」", severity: .success)
-        }
+    private func duplicateSmartFolder(_ smartFolder: SmartFolder) {
+        let copy = state.duplicateSmartFolder(smartFolder)
+        state.setStatus("已复制为可编辑智能文件夹「\(copy.name)」", severity: .success)
     }
 
     private func openEnclosingFolder(for entry: FileEntry, in paneID: UUID) {
