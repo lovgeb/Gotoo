@@ -558,7 +558,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else if settings.tailscaleEmbeddedEnabled {
             parts.append("Tailscale \(ts.state.statusDescription)")
         } else {
-        } else {
             parts.append("MCP 就绪")
         }
         serviceStatusCard.statusSummaryText = parts.joined(separator: " · ")

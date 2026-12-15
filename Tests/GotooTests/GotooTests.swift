@@ -8189,8 +8189,9 @@ struct GotooTests {
         #expect(hubTexts.contains("数据目录与 MCP 诊断"))
         #expect(hubTexts.contains("配置与索引数据目录"))
         #expect(hubTexts.contains("MCP 待审队列与命令行诊断"))
-        #expect(hubTexts.contains("打开规范文档"))
-        #expect(hubTexts.contains("导出诊断包…"))
+        #expect(hubTexts.contains("系统与日志诊断包"))
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
         #expect(!hubTexts.contains("插件运行时与社区"))
         #expect(!hubTexts.contains("插件目录"))
 

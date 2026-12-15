@@ -145,11 +145,11 @@ struct AutoInboxTrashWatcherFeedbackTests {
         #expect(!FileManager.default.fileExists(atPath: oldDMG.path))
 
         // Verify TransactionJournal rollback restores the trashed file
-        let txs = try journal.listRecent(limit: 5)
+        let txs = try journal.listTransactions(limit: 5)
         let tx = try #require(txs.first)
-        let rollback = try journal.rollback(transactionID: tx.id)
-        #expect(rollback.undoneCount == 1)
-        #expect(rollback.failures.isEmpty)
+        if case .failure(let err) = journal.rollback(transactionID: tx.id) {
+            Issue.record("Expected rollback to succeed, got \(err.message)")
+        }
         #expect(FileManager.default.fileExists(atPath: oldDMG.path))
 
         // Standalone mode also displays non-empty summary in statusLabel
@@ -167,8 +167,8 @@ struct AutoInboxTrashWatcherFeedbackTests {
         #expect(standaloneCtrl.standaloneStatusTextForTesting.contains("扫描完成："))
         #expect(standaloneCtrl.standaloneStatusTextForTesting.contains("失败 0"))
 
-        if let secondTx = try journal.listRecent(limit: 1).first {
-            _ = try? journal.rollback(transactionID: secondTx.id)
+        if let secondTx = try journal.listTransactions(limit: 1).first {
+            _ = journal.rollback(transactionID: secondTx.id)
         }
     }
 
@@ -216,8 +216,8 @@ struct AutoInboxTrashWatcherFeedbackTests {
         #expect(!FileManager.default.fileExists(atPath: oldPKG.path))
 
         // Clean up trashed test file by rolling back
-        if let tx = try journal.listRecent(limit: 1).first {
-            _ = try? journal.rollback(transactionID: tx.id)
+        if let tx = try journal.listTransactions(limit: 1).first {
+            _ = journal.rollback(transactionID: tx.id)
         }
     }
 }

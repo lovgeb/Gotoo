@@ -498,7 +498,7 @@ private final class CloudTransferDelegateMultiplexer: NSObject, URLSessionDownlo
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
-        let handler = lock.withLock { downloadHandlers[downloadTask.taskIdentifier] }
+        let handler = lock.withLock { downloadHandlers.removeValue(forKey: downloadTask.taskIdentifier) }
         handler?.urlSession(session, downloadTask: downloadTask, didFinishDownloadingTo: location)
     }
 
