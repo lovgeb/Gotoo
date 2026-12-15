@@ -291,9 +291,10 @@ struct AccessibilityTargetSizeTests {
         let itemB = DuplicateGroup.Item(
             url: fileURL, sizeBytes: 5, pixelWidth: 0, pixelHeight: 0, similarity: 0.98, isRecommendedKeeper: false, selectedForTrash: true)
         let group = DuplicateGroup(kind: .exactByte, title: "重复文件", items: [itemA, itemB])
-        let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [group])
-        dedupeWC.window?.contentView?.layoutSubtreeIfNeeded()
-        let dedupeTables: [NSTableView] = findViews(in: dedupeWC.window?.contentView)
+        let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [group], embedded: true)
+        dedupeWC.rootView.frame = NSRect(x: 0, y: 0, width: 720, height: 260)
+        dedupeWC.rootView.layoutSubtreeIfNeeded()
+        let dedupeTables: [NSTableView] = findViews(in: dedupeWC.rootView)
         let dedupeTbl = try #require(dedupeTables.first)
         let dedupeRow = try #require(dedupeTbl.view(atColumn: 0, row: 1, makeIfNecessary: true))
         dedupeRow.layoutSubtreeIfNeeded()

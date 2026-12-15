@@ -302,52 +302,6 @@ struct AccessibilityAnnouncementTests {
         #expect(h.poster.posted[2].priority == .medium)
     }
 
-    // MARK: - 4. FolderBriefBarView
-
-    @MainActor
-    @Test("FolderBriefBarView announces changed non-empty briefs at low priority with duplicate count")
-    func folderBriefAnnouncements() {
-        let h = makeHarness()
-        let view = FolderBriefBarView(frame: NSRect(x: 0, y: 0, width: 640, height: 30))
-        view.announcementService = h.service
-        let dir = URL(fileURLWithPath: "/tmp/docs")
-
-        // Nil and empty briefs do not announce
-        view.update(brief: nil)
-        view.update(
-            brief: FolderBrief(
-                directoryURL: dir,
-                summaryText: "   ",
-                totalCount: 0,
-                recentCount: 0,
-                visualDuplicateHintCount: 0,
-                topCategories: []
-            ))
-        h.scheduler.advance(by: 1.0)
-        #expect(h.poster.posted.isEmpty)
-
-        // Non-empty brief with duplicates appends duplicate hint count
-        let briefWithDupes = FolderBrief(
-            directoryURL: dir,
-            summaryText: "共 24 项，以图片为主",
-            totalCount: 24,
-            recentCount: 5,
-            visualDuplicateHintCount: 3,
-            topCategories: [(label: "图片", count: 18)]
-        )
-        view.update(brief: briefWithDupes)
-        h.scheduler.advance(by: 0.25)
-        #expect(h.poster.posted.count == 1)
-        #expect(h.poster.posted[0].priority == .low)
-        #expect(h.poster.posted[0].message == "共 24 项，以图片为主，发现 3 组重复项")
-
-        // Repeating identical brief does not re-announce
-        h.clock.advance(by: 5.0)
-        view.update(brief: briefWithDupes)
-        h.scheduler.advance(by: 0.25)
-        #expect(h.poster.posted.count == 1)
-    }
-
     // MARK: - 5. CommandPaletteView
 
     @MainActor

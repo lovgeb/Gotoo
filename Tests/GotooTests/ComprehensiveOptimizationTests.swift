@@ -344,7 +344,7 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
-    @Test("Dynamic ShortcutRegistry bindings propagate to PreviewPanelView, StashShelfView, and FolderBriefBarView")
+    @Test("Dynamic ShortcutRegistry bindings propagate to PreviewPanelView, StashShelfView, and BottomAIPanelView")
     func dynamicShortcutTooltipsPropagateToPanels() {
         let state = AppState.shared
         let orig = state.settings.customShortcuts
@@ -370,10 +370,9 @@ struct ComprehensiveOptimizationTests {
         #expect(previewBtns.contains { $0.title == "哈希" && $0.symbolName == "number" })
         #expect(previewBtns.contains { $0.title == "查找相似" && $0.symbolName == "sparkles" })
 
-        let brief = FolderBriefBarView(frame: NSRect(x: 0, y: 0, width: 500, height: 28))
-        brief.refreshShortcutTooltips()
-        let briefBtns = brief.subviews.compactMap { $0 as? GotooPillButton }
-        #expect(briefBtns.allSatisfy { $0.toolTip?.isEmpty == false })
+        let bottomAI = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
+        bottomAI.refreshShortcutTooltips()
+        #expect(bottomAI.modeSwitcherForTesting.segmentCount == 3)
     }
     @MainActor
     @Test("PaneState.selectedEntries resolves Miller Columns depth > 0 selection and moveToTrash(entries:) deletes target")
@@ -509,23 +508,40 @@ struct ComprehensiveOptimizationTests {
             }
         }
 
-        // 1. Slim 236pt default height, invisible macOS resize strip without grabber pill, no duplicate top-left mode switcher
+        // 1. Slim 236pt default height, invisible macOS resize strip without grabber pill, compact header mode switcher + context + badge
         #expect(BottomAIPanelView.defaultHeight == 236)
         #expect(BottomAIPanelView.minHeight == 172)
 
         let panel = BottomAIPanelView(frame: NSRect(x: 0, y: 0, width: 720, height: BottomAIPanelView.defaultHeight))
         panel.layoutSubtreeIfNeeded()
         #expect(panel.hasVisibleResizeGrabber == false)
-        #expect(panel.hasModeSwitcherInHeader == false)
+        #expect(panel.hasModeSwitcherInHeader == true)
         #expect(panel.resizeBarFrame.height <= 4)
         #expect(panel.headerBarFrame.height == 30)
         #expect(panel.bodyContainerFrame.height >= 200)
         #expect(panel.isCompactHeaderMode == false)
-        #expect(panel.headerBarViewForTesting.subviews.contains(where: { $0 is GotooSegmentedPill }) == false)
+        #expect(panel.headerBarViewForTesting.subviews.contains(where: { $0 is GotooSegmentedPill }) == true)
+        #expect(panel.modeSwitcherForTesting.segmentCount == 3)
+
+        panel.setContextText("Downloads")
+        panel.updatePendingInboxCount(3)
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.contextTextForTesting == "Downloads")
+        #expect(panel.isContextTextVisibleForTesting == true)
+        #expect(panel.pendingInboxCountForTesting == 3)
+        #expect(panel.pendingBadgeTextForTesting == "3")
+        #expect(panel.isPendingBadgeVisibleForTesting == true)
 
         panel.frame = NSRect(x: 0, y: 0, width: 480, height: BottomAIPanelView.defaultHeight)
         panel.layoutSubtreeIfNeeded()
         #expect(panel.isCompactHeaderMode == true)
+        #expect(panel.headerBarFrame.height == 30)
+        #expect(panel.isContextTextVisibleForTesting == false)
+        #expect(panel.isPendingBadgeVisibleForTesting == true)
+
+        panel.updatePendingInboxCount(0)
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.isPendingBadgeVisibleForTesting == false)
 
         panel.setCollapsePreviewActive(true)
         #expect(panel.isCollapsePreviewVisible == true)
@@ -2466,7 +2482,7 @@ struct ComprehensiveOptimizationTests {
     }
 
     @MainActor
-    @Test("WorkspaceSwitcherButton, FolderBriefBarView, and ToolbarView search field stay optically centered under custom fonts")
+    @Test("WorkspaceSwitcherButton and ToolbarView search field stay optically centered under custom fonts")
     func customFontTopChromeAndInputsRetina2xOpticalAlignment() throws {
         let state = AppState.shared
         let orig = state.settings
@@ -2529,27 +2545,7 @@ struct ComprehensiveOptimizationTests {
         #expect(abs(wsIcon.midY - wsText.midY) <= 1.0)
         #expect(abs(wsChev.midY - wsText.midY) <= 1.0)
 
-        // 2. FolderBriefBarView (红框 2): sparkles icon + summary text + "AI 整理" button
-        let briefBar = FolderBriefBarView(frame: NSRect(x: 0, y: 0, width: 480, height: 28))
-        let brief = FolderBrief(
-            directoryURL: URL(fileURLWithPath: "/tmp"),
-            summaryText: "含 19 个文件夹 · 近 7 天更新 9 项",
-            totalCount: 19,
-            recentCount: 9,
-            visualDuplicateHintCount: 0,
-            topCategories: [("文件夹", 19)]
-        )
-        briefBar.update(brief: brief)
-        briefBar.layoutSubtreeIfNeeded()
-        let briefRep = try #require(briefBar.bitmapImageRepForCachingDisplay(in: briefBar.bounds))
-        briefBar.cacheDisplay(in: briefBar.bounds, to: briefRep)
-        let briefIcon = try verticalSpan2x(in: briefRep, xMinPt: 15, xMaxPt: 31, yPadPt: 4, bgPt: NSPoint(x: 6, y: 14))
-        let briefText = try verticalSpan2x(in: briefRep, xMinPt: 35, xMaxPt: 300, yPadPt: 4, bgPt: NSPoint(x: 6, y: 14))
-        let briefBtn = try verticalSpan2x(in: briefRep, xMinPt: 392, xMaxPt: 438, yPadPt: 7, bgPt: NSPoint(x: 390, y: 14))
-        #expect(abs(briefIcon.midY - briefText.midY) <= 1.0)
-        #expect(abs(briefBtn.midY - briefText.midY) <= 1.0)
-
-        // 3. ToolbarView search container (红框 3): magnifier icon vs unfocused placeholder, focused placeholder, and live text
+        // 2. ToolbarView search container (红框 3): magnifier icon vs unfocused placeholder, focused placeholder, and live text
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: 40))
         toolbar.applyTheme()
         toolbar.layoutSubtreeIfNeeded()
@@ -3994,7 +3990,7 @@ struct ComprehensiveOptimizationTests {
         #expect(focusBinding.displayString == "⌘L")
         #expect(ShortcutRegistry.findConflict(for: focusBinding, excluding: .focusPath, custom: [:]) == nil)
 
-        // 3. FileBrowserView keeps FolderBriefBarView hidden and anchors quickFilterBar at bottom (y = 0)
+        // 3. FileBrowserView anchors quickFilterBar at bottom (y = 0) with full height for listView
         let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 700, height: 420))
         let brief = FolderBrief(
             directoryURL: dir,
@@ -4006,9 +4002,7 @@ struct ComprehensiveOptimizationTests {
         )
         let pane = PaneState(currentURL: dir, viewMode: .list)
         browser.update(pane: pane)
-        browser.updateFolderBrief(brief)
         browser.layoutSubtreeIfNeeded()
-        #expect(browser.folderBriefBar.isHidden == true)
         #expect(browser.listView.frame.minY == 0)
 
         browser.openQuickFilter()
@@ -4029,6 +4023,15 @@ struct ComprehensiveOptimizationTests {
         let orgBtn = try #require(statusBar.subviews.compactMap { $0 as? GotooPillButton }.first { $0.title == "AI 整理" })
         _ = orgBtn.accessibilityPerformPress()
         #expect(organizeCalled == true)
+
+        // 3c. When showFolderBrief is off (brief == nil), StatusBarView hides aiBriefLabel while keeping "AI 整理" visible
+        statusBar.updateFolderBrief(nil)
+        statusBar.update(pane: pane, statusText: "", activeTasks: 0, totalTasks: 0)
+        statusBar.layoutSubtreeIfNeeded()
+        #expect(statusBar.visibleAIBriefTextForTesting == nil)
+        #expect(statusBar.visibleAIBriefLabelFrame == .zero)
+        #expect(statusBar.visibleAIOrganizeButtonFrame.width > 0)
+        #expect(abs(statusBar.visibleAIOrganizeButtonFrame.maxX - 680) <= 1.0)
 
         // 4. PaneView always displays PaneHeaderBar at the bottom with live path and updates on navigation
         let pv = PaneView(paneID: pane.id)
@@ -4250,5 +4253,87 @@ struct ComprehensiveOptimizationTests {
         let editIconSpan = try verticalSpan2x(in: editRep, xMinPt: iconLeft - 1, xMaxPt: iconLeft + 15, yPadPt: 5, bgPt: NSPoint(x: 4, y: 15))
         let editTextSpan = try verticalSpan2x(in: editRep, xMinPt: textX + 2, xMaxPt: 480, yPadPt: 5, bgPt: NSPoint(x: 420, y: 15))
         #expect(abs(editIconSpan.midY - editTextSpan.midY) <= 2.0)
+    }
+
+    @MainActor
+    @Test("Unified bottom AI workspace: header mode switcher sync, AI organize prefill, and non-image findSimilar relationMap")
+    func unifiedBottomAIWorkspaceAndEntryFlows() async throws {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let docA = dir.appendingPathComponent("quarterly-report.md")
+        let docB = dir.appendingPathComponent("quarterly-notes.md")
+        try Data("# Q1 Report\n".utf8).write(to: docA)
+        try Data("# Q1 Notes\n".utf8).write(to: docB)
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.paletteForTesting.dismiss(restoreFocus: false)
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.window?.setContentSize(DesignTokens.defaultWindowSize)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        controller.setViewMode(.list)
+        controller.navigate(to: dir)
+        await controller.waitForPendingDirectoryLoads()
+
+        // 1. BottomAIPanelView header mode switcher synchronizes with MainWindowController & StatusBarView
+        controller.toggleBottomAIPanel(.inbox)
+        #expect(controller.bottomAIPanelVisible == true)
+        #expect(controller.bottomAIPanel.currentMode == .inbox)
+        #expect(controller.bottomAIPanel.modeSwitcherForTesting.selectedIndex == 0)
+        #expect(controller.bottomAIPanel.contextTextForTesting == dir.lastPathComponent)
+
+        controller.bottomAIPanel.modeSwitcherForTesting.onSelect?(1)
+        #expect(controller.bottomAIPanel.currentMode == .dedupe)
+        #expect(controller.bottomAIPanel.modeSwitcherForTesting.selectedIndex == 1)
+        #expect(state.settings.bottomAIPanelMode == .dedupe)
+
+        controller.bottomAIPanel.modeSwitcherForTesting.onSelect?(2)
+        #expect(controller.bottomAIPanel.currentMode == .timeline)
+        #expect(controller.bottomAIPanel.modeSwitcherForTesting.selectedIndex == 2)
+        #expect(state.settings.bottomAIPanelMode == .timeline)
+        controller.hideBottomAIPanel()
+
+        // 2. promptAIOrganizeActiveFolder opens CommandPaletteView prefilled with "> "
+        controller.promptAIOrganizeActiveFolder()
+        #expect(controller.paletteForTesting.searchFieldForTesting.stringValue == "> ")
+        controller.paletteForTesting.dismiss(restoreFocus: false)
+
+        // 3. findSimilarForSelection routes local non-image files into SpatialCanvasView .relationMap without overwriting search state
+        let activePaneID = try #require(state.activePane?.id)
+        let entriesBefore = try #require(state.activePane?.entries)
+        let targetEntry = try #require(entriesBefore.first { $0.url.standardizedFileURL == docA.standardizedFileURL })
+        state.updatePane(id: activePaneID) { pane in
+            pane.selection = [targetEntry.url]
+            pane.viewMode = .list
+            pane.isSearching = false
+            pane.searchQuery = ""
+        }
+
+        controller.findSimilarForSelection()
+
+        let paneAfter = try #require(state.activePane)
+        #expect(paneAfter.viewMode == .spatial)
+        #expect(paneAfter.isSearching == false)
+        #expect(paneAfter.searchQuery.isEmpty)
+        #expect(paneAfter.entries.map(\.url) == entriesBefore.map(\.url))
+        let activePV = try #require(controller.workspaceGrid.paneView(for: activePaneID))
+        #expect(activePV.browserView.spatialView.submode == .relationMap)
+        #expect(activePV.browserView.spatialView.focusEntryForTesting?.url.standardizedFileURL == targetEntry.url.standardizedFileURL)
     }
 }

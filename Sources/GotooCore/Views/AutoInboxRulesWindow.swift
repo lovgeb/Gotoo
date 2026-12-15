@@ -19,27 +19,21 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private var activeTabIndex: Int = 0
     private var hasCompiledMessage = false
 
-    public var isEdgeToEdgeEmbedded: Bool { isEmbedded && pendingCard.superview == nil }
+    public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
 
     private let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
-    private let scanNowBtn = GotooPillButton(title: "立即扫描规则", symbol: "arrow.clockwise", style: .neutral)
     private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的 AST 规则扫描监听目录")
     private let dismissAllIconBtn = IconToolButton(symbol: "trash", tooltip: "清空待审建议（不会删除原文件）")
     private let inlineStatusLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontSmall(10.5), alignment: .right)
-    private let footerDivider = HairlineView(frame: .zero)
-    private let statusLabel = NSTextField(labelWithString: "")
 
     // Tab 0: Pending Inbox
     private let pendingContainer = NSView(frame: .zero)
-    private let pendingCard = GotooCardView(frame: .zero)
     private let pendingTable = NSTableView(frame: .zero)
     private let emptyPendingBox: PanelEmptyOverlayView
-    private let approveAllBtn = GotooPillButton(title: "全部送入 Ghost-Diff 审批", style: .accent)
-    private let dismissAllBtn = GotooPillButton(title: "清空待审", style: .neutral)
+    private let approveAllBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
 
     // Tab 1: Natural Language Rules
     private let rulesContainer = NSView(frame: .zero)
-    private let rulesCard = GotooCardView(frame: .zero)
     private let rulesInputStrip = BackgroundView(frame: .zero)
     private let rulesInputHairline = HairlineView(frame: .zero)
     private let astPreviewStrip = BackgroundView(frame: .zero)
@@ -55,36 +49,22 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let presetInvoiceBtn = GotooPillButton(title: "PDF 发票按年份归档", symbol: "sparkles", style: .neutral)
     private let presetInstallerBtn = GotooPillButton(title: "清理 30 天前安装包", symbol: "sparkles", style: .neutral)
 
-    private var statusTrailingPendingConstraint: NSLayoutConstraint?
-    private var statusTrailingRulesConstraint: NSLayoutConstraint?
-    private var rulesCardTopToAstConstraint: NSLayoutConstraint?
-    private var rulesCardTopToPromptConstraint: NSLayoutConstraint?
     private var embeddedRulesScrollTopToAstConstraint: NSLayoutConstraint?
     private var embeddedRulesScrollTopToInputConstraint: NSLayoutConstraint?
 
-    public init(engine: AutoInboxEngine, embedded: Bool = false) {
+    public init(engine: AutoInboxEngine, embedded: Bool = true) {
+        _ = embedded
         self.engine = engine
-        self.isEmbedded = embedded
+        self.isEmbedded = true
         self.emptyPendingBox = PanelEmptyOverlayView(
             symbolName: "tray",
             title: "暂无待审归档建议",
             subtitle: "点击顶部扫描图标，或切到「规则」新建自然语言规则",
-            symbolPointSize: embedded ? 18 : 22,
-            iconBoxSize: embedded ? 22 : 26,
-            titleFontSize: embedded ? 11.5 : 12
+            symbolPointSize: 18,
+            iconBoxSize: 22,
+            titleFontSize: 11.5
         )
-        if embedded {
-            super.init(window: nil)
-        } else {
-            let window = DualHostWindowChrome.makeStandaloneWindow(
-                title: "AI 智能收件箱与自动规则 (Auto-Inbox)",
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: 510),
-                minSize: NSSize(width: 640, height: 400),
-                contentView: rootView
-            )
-            super.init(window: window)
-            window.delegate = self
-        }
+        super.init(window: nil)
         buildUI()
         reloadData()
     }
@@ -109,11 +89,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             self?.switchTab(idx)
         }
 
-        if isEmbedded {
-            buildEmbeddedUI(theme: theme)
-        } else {
-            buildStandaloneUI(theme: theme)
-        }
+        buildEmbeddedUI(theme: theme)
         applyTheme()
     }
 
@@ -331,155 +307,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         ])
     }
 
-    private func buildStandaloneUI(theme: ResolvedTheme) {
-        tabSeg.configure(titles: ["待审收件箱", "自动监控规则"])
-        scanNowBtn.controlSize = .small
-        scanNowBtn.toolTip = "立即按已启用的 AST 规则扫描监听目录"
-        scanNowBtn.target = self
-        scanNowBtn.action = #selector(scanAllNow)
-
-        statusLabel.font = DesignTokens.fontSmall(11)
-        statusLabel.textColor = theme.inkTertiary
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        for v: NSView in [tabSeg, scanNowBtn, pendingContainer, rulesContainer, footerDivider, statusLabel] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            rootView.addSubview(v)
-        }
-
-        // Pending tab
-        pendingCard.showsShadow = false
-        configureTable(pendingTable, identifier: "pending", rowHeight: 46)
-        let pendingScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: pendingTable)
-        pendingCard.contentContainer.addSubview(pendingScroll)
-        pendingCard.contentContainer.addSubview(emptyPendingBox)
-        NSLayoutConstraint.activate([
-            pendingScroll.topAnchor.constraint(equalTo: pendingCard.contentContainer.topAnchor, constant: 4),
-            pendingScroll.leadingAnchor.constraint(equalTo: pendingCard.contentContainer.leadingAnchor, constant: 2),
-            pendingScroll.trailingAnchor.constraint(equalTo: pendingCard.contentContainer.trailingAnchor, constant: -2),
-            pendingScroll.bottomAnchor.constraint(equalTo: pendingCard.contentContainer.bottomAnchor, constant: -4),
-
-            emptyPendingBox.centerXAnchor.constraint(equalTo: pendingCard.contentContainer.centerXAnchor),
-            emptyPendingBox.centerYAnchor.constraint(equalTo: pendingCard.contentContainer.centerYAnchor),
-            emptyPendingBox.leadingAnchor.constraint(greaterThanOrEqualTo: pendingCard.contentContainer.leadingAnchor, constant: 16),
-            emptyPendingBox.trailingAnchor.constraint(lessThanOrEqualTo: pendingCard.contentContainer.trailingAnchor, constant: -16),
-        ])
-
-        approveAllBtn.toolTip = "将所有待审建议汇总送入 Ghost-Diff 预览确认"
-        approveAllBtn.target = self
-        approveAllBtn.action = #selector(approveAllPending)
-        dismissAllBtn.toolTip = "清空当前待审建议（不会删除原文件）"
-        dismissAllBtn.target = self
-        dismissAllBtn.action = #selector(clearAllPending)
-        for v: NSView in [pendingCard, approveAllBtn, dismissAllBtn] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            pendingContainer.addSubview(v)
-        }
-        NSLayoutConstraint.activate([
-            pendingCard.topAnchor.constraint(equalTo: pendingContainer.topAnchor),
-            pendingCard.leadingAnchor.constraint(equalTo: pendingContainer.leadingAnchor),
-            pendingCard.trailingAnchor.constraint(equalTo: pendingContainer.trailingAnchor),
-            pendingCard.bottomAnchor.constraint(equalTo: approveAllBtn.topAnchor, constant: -24),
-            approveAllBtn.bottomAnchor.constraint(equalTo: pendingContainer.bottomAnchor, constant: -2),
-            approveAllBtn.trailingAnchor.constraint(equalTo: pendingContainer.trailingAnchor),
-            dismissAllBtn.centerYAnchor.constraint(equalTo: approveAllBtn.centerYAnchor),
-            dismissAllBtn.trailingAnchor.constraint(equalTo: approveAllBtn.leadingAnchor, constant: -8),
-        ])
-
-        // Rules tab
-        promptField.placeholderString = "例：下载目录出现 PDF 发票时按年份归档到 ~/Documents/Finance/{YYYY}"
-        promptField.font = DesignTokens.fontBody(12.5)
-        promptField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
-        promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
-        execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: 0)
-        addRuleBtn.controlSize = .small
-        addRuleBtn.toolTip = "将自然语言编译为本地监控规则 (↵)"
-        addRuleBtn.target = self
-        addRuleBtn.action = #selector(addRuleClicked)
-        astPreviewLbl.font = DesignTokens.fontSmall(11)
-        astPreviewLbl.textColor = theme.inkTertiary
-        astPreviewLbl.lineBreakMode = .byTruncatingTail
-
-        rulesCard.showsShadow = false
-        configureTable(rulesTable, identifier: "rule", rowHeight: 52)
-        let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
-        rulesCard.contentContainer.addSubview(rulesScroll)
-        configureEmptyRulesBox()
-        rulesCard.contentContainer.addSubview(emptyRulesBox)
-        NSLayoutConstraint.activate([
-            rulesScroll.topAnchor.constraint(equalTo: rulesCard.contentContainer.topAnchor, constant: 4),
-            rulesScroll.leadingAnchor.constraint(equalTo: rulesCard.contentContainer.leadingAnchor, constant: 2),
-            rulesScroll.trailingAnchor.constraint(equalTo: rulesCard.contentContainer.trailingAnchor, constant: -2),
-            rulesScroll.bottomAnchor.constraint(equalTo: rulesCard.contentContainer.bottomAnchor, constant: -4),
-
-            emptyRulesBox.centerXAnchor.constraint(equalTo: rulesCard.contentContainer.centerXAnchor),
-            emptyRulesBox.centerYAnchor.constraint(equalTo: rulesCard.contentContainer.centerYAnchor),
-            emptyRulesBox.leadingAnchor.constraint(greaterThanOrEqualTo: rulesCard.contentContainer.leadingAnchor, constant: 12),
-            emptyRulesBox.trailingAnchor.constraint(lessThanOrEqualTo: rulesCard.contentContainer.trailingAnchor, constant: -12),
-        ])
-
-        for v: NSView in [promptField, execModePop, addRuleBtn, astPreviewLbl, rulesCard] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            rulesContainer.addSubview(v)
-        }
-        let topToAst = rulesCard.topAnchor.constraint(equalTo: astPreviewLbl.bottomAnchor, constant: 8)
-        let topToPrompt = rulesCard.topAnchor.constraint(equalTo: promptField.bottomAnchor, constant: 6)
-        rulesCardTopToAstConstraint = topToAst
-        rulesCardTopToPromptConstraint = topToPrompt
-        topToAst.isActive = true
-        topToPrompt.isActive = false
-        NSLayoutConstraint.activate([
-            promptField.topAnchor.constraint(equalTo: rulesContainer.topAnchor),
-            promptField.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
-            promptField.trailingAnchor.constraint(equalTo: execModePop.leadingAnchor, constant: -8),
-            promptField.heightAnchor.constraint(equalToConstant: 28),
-            execModePop.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
-            execModePop.trailingAnchor.constraint(equalTo: addRuleBtn.leadingAnchor, constant: -8),
-            execModePop.widthAnchor.constraint(equalToConstant: 145),
-            execModePop.heightAnchor.constraint(equalToConstant: 28),
-            addRuleBtn.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
-            addRuleBtn.heightAnchor.constraint(equalToConstant: 28),
-            addRuleBtn.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
-            astPreviewLbl.topAnchor.constraint(equalTo: promptField.bottomAnchor, constant: 6),
-            astPreviewLbl.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
-            astPreviewLbl.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
-            rulesCard.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
-            rulesCard.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
-            rulesCard.bottomAnchor.constraint(equalTo: rulesContainer.bottomAnchor),
-        ])
-
-        rulesContainer.isHidden = true
-        let pendingTrail = statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: dismissAllBtn.leadingAnchor, constant: -8)
-        let rulesTrail = statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: rootView.trailingAnchor, constant: -16)
-        statusTrailingPendingConstraint = pendingTrail
-        statusTrailingRulesConstraint = rulesTrail
-        pendingTrail.isActive = true
-        rulesTrail.isActive = false
-
-        NSLayoutConstraint.activate([
-            tabSeg.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 12),
-            tabSeg.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            scanNowBtn.centerYAnchor.constraint(equalTo: tabSeg.centerYAnchor),
-            scanNowBtn.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            pendingContainer.topAnchor.constraint(equalTo: tabSeg.bottomAnchor, constant: 10),
-            pendingContainer.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            pendingContainer.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            pendingContainer.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -12),
-            rulesContainer.topAnchor.constraint(equalTo: tabSeg.bottomAnchor, constant: 10),
-            rulesContainer.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            rulesContainer.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            rulesContainer.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
-            footerDivider.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: approveAllBtn.topAnchor, constant: -12),
-            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
-            statusLabel.centerYAnchor.constraint(equalTo: approveAllBtn.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-        ])
-    }
-
     private func configureTable(_ tableView: NSTableView, identifier: String, rowHeight: CGFloat) {
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier))
         col.width = 710
@@ -496,13 +323,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     private func configureEmptyRulesBox() {
         if let img = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: isEmbedded ? 18 : 20, weight: .light)
+            let cfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .light)
             let styled = img.withSymbolConfiguration(cfg) ?? img
             styled.isTemplate = true
             emptyRulesIcon.image = styled
         }
         emptyRulesIcon.imageScaling = .scaleProportionallyUpOrDown
-        emptyRulesTitle.font = DesignTokens.fontMedium(isEmbedded ? 11.5 : 12)
+        emptyRulesTitle.font = DesignTokens.fontMedium(11.5)
         emptyRulesTitle.alignment = .center
 
         for (btn, sel, tip) in [
@@ -524,7 +351,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             v.translatesAutoresizingMaskIntoConstraints = false
             emptyRulesBox.addSubview(v)
         }
-        let iconSz: CGFloat = isEmbedded ? 20 : 24
+        let iconSz: CGFloat = 20
         NSLayoutConstraint.activate([
             emptyRulesIcon.topAnchor.constraint(equalTo: emptyRulesBox.topAnchor),
             emptyRulesIcon.centerXAnchor.constraint(equalTo: emptyRulesBox.centerXAnchor),
@@ -551,29 +378,21 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         DualHostWindowChrome.applyTheme(
             window: window,
             rootView: rootView,
-            footerDivider: footerDivider,
+            footerDivider: nil,
             isEmbedded: isEmbedded,
             theme: theme
         )
-        statusLabel.textColor = theme.inkTertiary
         inlineStatusLabel.textColor = theme.inkTertiary
         astPreviewLbl.textColor =
             promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
             ? theme.inkTertiary
             : theme.accent
-        if isEmbedded {
-            rulesInputStrip.backgroundColor = theme.surfaceBackground
-            rulesInputHairline.lineColor = theme.hairline
-            astPreviewStrip.backgroundColor = theme.surfaceBackground
-            astPreviewHairline.lineColor = theme.hairline
-            scanNowIconBtn.needsDisplay = true
-            dismissAllIconBtn.needsDisplay = true
-        } else {
-            pendingCard.applyTheme()
-            rulesCard.applyTheme()
-            scanNowBtn.needsDisplay = true
-            dismissAllBtn.needsDisplay = true
-        }
+        rulesInputStrip.backgroundColor = theme.surfaceBackground
+        rulesInputHairline.lineColor = theme.hairline
+        astPreviewStrip.backgroundColor = theme.surfaceBackground
+        astPreviewHairline.lineColor = theme.hairline
+        scanNowIconBtn.needsDisplay = true
+        dismissAllIconBtn.needsDisplay = true
         emptyPendingBox.applyTheme(theme)
         emptyRulesIcon.contentTintColor = theme.inkTertiary
         emptyRulesTitle.textColor = theme.inkSecondary
@@ -589,20 +408,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     private func updateAstPreviewVisibility() {
         let hasText = !promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let shouldShow = !isEmbedded || hasText || hasCompiledMessage
-        if isEmbedded {
-            astPreviewStrip.isHidden = !shouldShow
-            embeddedRulesScrollTopToAstConstraint?.isActive = shouldShow
-            embeddedRulesScrollTopToInputConstraint?.isActive = !shouldShow
-        } else {
-            astPreviewLbl.isHidden = false
-            rulesCardTopToAstConstraint?.isActive = true
-            rulesCardTopToPromptConstraint?.isActive = false
-        }
+        let shouldShow = hasText || hasCompiledMessage
+        astPreviewStrip.isHidden = !shouldShow
+        embeddedRulesScrollTopToAstConstraint?.isActive = shouldShow
+        embeddedRulesScrollTopToInputConstraint?.isActive = !shouldShow
     }
 
     private func syncEmbeddedHeaderActions() {
-        guard isEmbedded else { return }
         let showPendingActions = (activeTabIndex == 0) && !pendingItems.isEmpty
         dismissAllIconBtn.isHidden = !showPendingActions
         approveAllBtn.isHidden = !showPendingActions
@@ -613,8 +425,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         tabSeg.selectedIndex = idx
         pendingContainer.isHidden = (idx != 0)
         rulesContainer.isHidden = (idx != 1)
-        statusTrailingPendingConstraint?.isActive = (idx == 0)
-        statusTrailingRulesConstraint?.isActive = (idx != 0)
         syncEmbeddedHeaderActions()
         rebuildKeyViewLoop()
     }
@@ -626,16 +436,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         rulesTable.reloadData()
         emptyPendingBox.isHidden = !pendingItems.isEmpty
         emptyRulesBox.isHidden = !rules.isEmpty
-        if isEmbedded {
-            tabSeg.setTitle(pendingItems.isEmpty ? "待审" : "待审 \(pendingItems.count)", at: 0)
-            tabSeg.setTitle(rules.isEmpty ? "规则" : "规则 \(rules.count)", at: 1)
-            syncEmbeddedHeaderActions()
-        } else {
-            tabSeg.setTitle("待审收件箱 (\(pendingItems.count))", at: 0)
-            approveAllBtn.isEnabled = !pendingItems.isEmpty
-            dismissAllBtn.isEnabled = !pendingItems.isEmpty
-            statusLabel.stringValue = "共 \(rules.count) 条监控规则 · \(pendingItems.count) 项待审批"
-        }
+        tabSeg.setTitle(pendingItems.isEmpty ? "待审" : "待审 \(pendingItems.count)", at: 0)
+        tabSeg.setTitle(rules.isEmpty ? "规则" : "规则 \(rules.count)", at: 1)
+        syncEmbeddedHeaderActions()
         rebuildKeyViewLoop()
     }
 
@@ -688,14 +491,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func scanAllNow() {
-        scanNowBtn.isEnabled = false
         scanNowIconBtn.isEnabled = false
-        if isEmbedded {
-            inlineStatusLabel.stringValue = "扫描中…"
-            inlineStatusLabel.isHidden = false
-        } else {
-            statusLabel.stringValue = "正在按 AST 确定性规则扫描监听目录…"
-        }
+        inlineStatusLabel.stringValue = "扫描中…"
+        inlineStatusLabel.isHidden = false
         Task { [weak self] in
             guard let self else { return }
             let enabledRules = self.rules.filter(\.isEnabled)
@@ -710,7 +508,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
                 }
             }
             await MainActor.run {
-                self.scanNowBtn.isEnabled = true
                 self.scanNowIconBtn.isEnabled = true
                 self.inlineStatusLabel.stringValue = ""
                 self.inlineStatusLabel.isHidden = true
@@ -731,7 +528,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             providerName: "AutoInbox 引擎",
             operations: ops
         )
-        if !isEmbedded { close() }
         if let onProposePendingPlan {
             onProposePendingPlan(combined, itemIDs)
         } else {

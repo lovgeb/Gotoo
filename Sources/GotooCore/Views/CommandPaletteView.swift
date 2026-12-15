@@ -207,11 +207,12 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         bottomFade.refreshVisibility()
     }
 
-    public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
+    public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry], initialQuery: String? = nil) {
         captureHostFocus(from: parentWindow)
         applyTheme()
         buildCommands(activeEntries: activeEntries)
-        searchField.stringValue = ""
+        let query = initialQuery ?? ""
+        searchField.stringValue = query
         isPaletteOpen = false
         applyFilter()
         isPaletteOpen = true
@@ -227,6 +228,9 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         layoutSubtree()
         makeKeyAndOrderFront(nil)
         makeFirstResponder(searchField)
+        if !query.isEmpty, let editor = searchField.currentEditor() {
+            editor.selectedRange = NSRange(location: (query as NSString).length, length: 0)
+        }
     }
 
     public func dismiss(restoreFocus: Bool = true) {

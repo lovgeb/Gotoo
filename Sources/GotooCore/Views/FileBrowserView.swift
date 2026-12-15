@@ -40,7 +40,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             columnsView.cutPaths = cutPaths
         }
     }
-    public let folderBriefBar = FolderBriefBarView(frame: .zero)
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
@@ -55,8 +54,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private var filterText: String = ""
     private var isQuickFilterOpen = false
     private var isQuickFilterFocused = false
-    private var currentBrief: FolderBrief?
-    private var briefDismissedForDir = false
     private var isActivePane = true
     private var isMultiPane = false
     public private(set) var typographyTier: TypographyTier = .standard
@@ -72,7 +69,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.setTypographyTier(tier)
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
-        folderBriefBar.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -131,15 +127,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             quickFilterBar.addSubview(v)
         }
         addSubview(quickFilterBar)
-
-        folderBriefBar.isHidden = true
-        folderBriefBar.onOrganizeClicked = { [weak self] in self?.onOrganizeFolder?() }
-        folderBriefBar.onDedupeClicked = { [weak self] in self?.onDedupeFolder?() }
-        folderBriefBar.onDismissClicked = { [weak self] in
-            self?.briefDismissedForDir = true
-            self?.needsLayout = true
-        }
-        addSubview(folderBriefBar)
 
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
         listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -238,8 +225,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public override func layout() {
         super.layout()
         let barH: CGFloat = isQuickFilterOpen ? 30 : 0
-        folderBriefBar.isHidden = true
-        folderBriefBar.frame = .zero
 
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
@@ -262,12 +247,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
 
-    public func updateFolderBrief(_ brief: FolderBrief?) {
-        currentBrief = (brief?.totalCount ?? 0) > 0 ? brief : nil
-        folderBriefBar.update(brief: currentBrief)
-        needsLayout = true
-    }
-
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
@@ -283,11 +262,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     public func update(pane: PaneState) {
         let newPath = pane.currentURL.path
-        if newPath != lastDirectoryPath {
-            briefDismissedForDir = false
-            currentBrief = nil
-            folderBriefBar.update(brief: nil)
-        }
         if newPath != lastDirectoryPath && isQuickFilterOpen {
             lastDirectoryPath = newPath
             filterText = ""
@@ -520,7 +494,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.applyTheme()
         columnsView.applyTheme()
         spatialView.applyTheme()
-        folderBriefBar.applyTheme()
         applyQuickFilterTheme()
     }
 
