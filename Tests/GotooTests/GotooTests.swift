@@ -270,6 +270,129 @@ struct GotooTests {
         }
     }
 
+    @Test("Encrypted ZIP passes password over PTY without exposing it in process arguments")
+    func compressEncryptedZipUsesPTYWithoutExposingPasswordInArgv() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let payload = "top-secret-payload"
+        guard case .success(let secretFile) = FileService.createNewFile(at: dir, name: "secret.txt", content: Data(payload.utf8)) else {
+            Issue.record("setup failed")
+            return
+        }
+
+        final class CapturedArgsBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _arguments: [String]?
+
+            var arguments: [String]? {
+                lock.withLock { _arguments }
+            }
+
+            func set(_ arguments: [String]?) {
+                lock.withLock { _arguments = arguments }
+            }
+        }
+
+        let password = "inert-test-pass!@#"
+        let zipURL = dir.appendingPathComponent("encrypted.zip")
+        let captured = CapturedArgsBox()
+
+        let result = FileService.compress(
+            [FileService.makeEntry(for: secretFile)],
+            to: zipURL,
+            format: .zip,
+            password: password,
+            processHandler: { proc in
+                captured.set(proc.arguments)
+            }
+        )
+
+        if case .failure(let err) = result {
+            Issue.record("encrypted zip failed: \(err.message)")
+            return
+        }
+
+        #expect(FileManager.default.fileExists(atPath: zipURL.path))
+
+        let spawnedArgs = try #require(captured.arguments)
+        #expect(spawnedArgs.contains("-e"))
+        #expect(!spawnedArgs.contains("-P"))
+        #expect(!spawnedArgs.contains(where: { $0.contains(password) }))
+
+        // Verify the archive can be decrypted with the expected password
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-p", "-P", password, zipURL.path, "secret.txt"]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        unzip.standardOutput = outPipe
+        unzip.standardError = errPipe
+        try unzip.run()
+        unzip.waitUntilExit()
+        let decryptedData = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+        #expect(unzip.terminationStatus == 0)
+        #expect(String(data: decryptedData, encoding: .utf8) == payload)
+
+        // Verify decryption fails with a wrong password
+        let wrongUnzip = Process()
+        wrongUnzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        wrongUnzip.arguments = ["-p", "-P", "wrong-password", zipURL.path, "secret.txt"]
+        wrongUnzip.standardOutput = Pipe()
+        wrongUnzip.standardError = Pipe()
+        try wrongUnzip.run()
+        wrongUnzip.waitUntilExit()
+        #expect(wrongUnzip.terminationStatus != 0)
+    }
+
+    @Test("Encrypted ZIP rejects control characters in password and sanitizes PTY prompt output")
+    func compressEncryptedZipRejectsControlCharactersAndSanitizesPrompts() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        guard case .success(let noteFile) = FileService.createNewFile(at: dir, name: "note.txt", content: Data("hello".utf8)) else {
+            Issue.record("setup failed")
+            return
+        }
+
+        final class InvokedBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _invoked = false
+
+            var invoked: Bool {
+                lock.withLock { _invoked }
+            }
+
+            func mark() {
+                lock.withLock { _invoked = true }
+            }
+        }
+
+        let entry = FileService.makeEntry(for: noteFile)
+        for (index, badPassword) in ["line1\nline2", "line1\rline2", "line1\r\nline2", "null\0byte"].enumerated() {
+            let zipURL = dir.appendingPathComponent("bad-pass-\(index).zip")
+            let invoked = InvokedBox()
+            let res = FileService.compress(
+                [entry],
+                to: zipURL,
+                format: .zip,
+                password: badPassword,
+                processHandler: { _ in invoked.mark() }
+            )
+            if case .success = res {
+                Issue.record("Expected compress to reject invalid ZIP password at index \(index)")
+            }
+            #expect(!invoked.invoked)
+            #expect(!FileManager.default.fileExists(atPath: zipURL.path))
+        }
+
+        #expect(FileService.sanitizeZipPTYErrorOutput("Enter password: \r\nVerify password: \r\n") == "")
+        #expect(
+            FileService.sanitizeZipPTYErrorOutput("Enter password: \r\nVerify password: \r\nzip error: Could not create output file\r\n")
+                == "zip error: Could not create output file"
+        )
+    }
+
     // MARK: - 3. BatchRenameRule & RenamePresetStore
 
     @Test("BatchRenameRule templates, regex, and preset store persistence")

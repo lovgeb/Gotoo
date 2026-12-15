@@ -2910,15 +2910,22 @@ public enum FileService {
             relativeNames.append(actualName)
         }
 
-        let process = Process()
-        process.currentDirectoryURL = commonParent
+        let nonEmptyZipPassword: String? = (format == .zip && password?.isEmpty == false) ? password : nil
+        if let zipPassword = nonEmptyZipPassword {
+            guard isValidZipPassword(zipPassword) else {
+                return .failure(FileOpError(message: "ZIP 密码不能包含换行符或空字符"))
+            }
+        }
+
+        let executablePath: String
+        let args: [String]
 
         switch format {
         case .zip:
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-            var args = ["-r", "-y", "-q"]
-            if let password, !password.isEmpty {
-                args.append(contentsOf: ["-P", password])
+            executablePath = "/usr/bin/zip"
+            var zipArgs = ["-r", "-y", "-q"]
+            if nonEmptyZipPassword != nil {
+                zipArgs.append("-e")
             }
             if !excludePatterns.isEmpty {
                 for pat in excludePatterns {
@@ -2926,28 +2933,44 @@ public enum FileService {
                         return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
                     }
                 }
-                args.append("-x")
-                args.append(contentsOf: excludePatterns)
-                args.append("@")
+                zipArgs.append("-x")
+                zipArgs.append(contentsOf: excludePatterns)
+                zipArgs.append("@")
             }
-            args.append(archivePath)
-            args.append("--")
-            args.append(contentsOf: relativeNames)
-            process.arguments = args
+            zipArgs.append(archivePath)
+            zipArgs.append("--")
+            zipArgs.append(contentsOf: relativeNames)
+            args = zipArgs
 
         case .tarGz:
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            var args: [String] = []
+            executablePath = "/usr/bin/tar"
+            var tarArgs: [String] = []
             for pat in excludePatterns {
                 guard !pat.isEmpty, !pat.contains("\0") else {
                     return .failure(FileOpError(message: "无效的排除规则：\(pat)"))
                 }
-                args.append("--exclude=\(pat)")
+                tarArgs.append("--exclude=\(pat)")
             }
-            args.append(contentsOf: ["-czf", archivePath, "--"])
-            args.append(contentsOf: relativeNames)
-            process.arguments = args
+            tarArgs.append(contentsOf: ["-czf", archivePath, "--"])
+            tarArgs.append(contentsOf: relativeNames)
+            args = tarArgs
         }
+
+        if let zipPassword = nonEmptyZipPassword {
+            return runZipWithPTYPassword(
+                executablePath: executablePath,
+                arguments: args,
+                workingDirectory: commonParent,
+                archiveURL: normalizedArchiveURL,
+                password: zipPassword,
+                processHandler: processHandler
+            )
+        }
+
+        let process = Process()
+        process.currentDirectoryURL = commonParent
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = args
 
         let errPipe = Pipe()
         process.standardError = errPipe
@@ -2981,6 +3004,394 @@ public enum FileService {
             errPipe.fileHandleForReading.readabilityHandler = nil
             return .failure(FileOpError.from(error))
         }
+    }
+
+    internal static func isValidZipPassword(_ password: String) -> Bool {
+        !password.unicodeScalars.contains { scalar in
+            scalar == "\0" || scalar == "\r" || scalar == "\n"
+        }
+    }
+
+    internal static func sanitizeZipPTYErrorOutput(_ raw: String) -> String {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let cleanedLines = normalized
+            .components(separatedBy: "\n")
+            .map { line -> String in
+                var sanitized = line
+                for prompt in ["Enter password:", "Verify password:"] {
+                    sanitized = sanitized.replacingOccurrences(of: prompt, with: "")
+                }
+                return sanitized.trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
+        return cleanedLines.joined(separator: "\n")
+    }
+
+    private enum ZipPasswordPromptState {
+        case awaitingInitialPrompt
+        case awaitingVerifyPrompt
+        case completed
+    }
+
+    private final class PTYProcessProxy: Process, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _executableURL: URL?
+        private var _arguments: [String]?
+        private var _currentDirectoryURL: URL?
+        private let _pid: Int32
+        private var _isRunning = true
+        private var _terminationRequested = false
+
+        init(executableURL: URL, arguments: [String], currentDirectoryURL: URL, pid: pid_t) {
+            self._executableURL = executableURL
+            self._arguments = arguments
+            self._currentDirectoryURL = currentDirectoryURL
+            self._pid = pid
+            super.init()
+        }
+
+        override var executableURL: URL? {
+            get { lock.withLock { _executableURL } }
+            set { lock.withLock { _executableURL = newValue } }
+        }
+
+        override var arguments: [String]? {
+            get { lock.withLock { _arguments } }
+            set { lock.withLock { _arguments = newValue } }
+        }
+
+        override var currentDirectoryURL: URL? {
+            get { lock.withLock { _currentDirectoryURL } }
+            set { lock.withLock { _currentDirectoryURL = newValue } }
+        }
+
+        override var processIdentifier: Int32 {
+            _pid
+        }
+
+        override var isRunning: Bool {
+            lock.withLock { _isRunning }
+        }
+
+        var wasTerminationRequested: Bool {
+            lock.withLock { _terminationRequested }
+        }
+
+        func markExited() {
+            lock.withLock { _isRunning = false }
+        }
+
+        override func terminate() {
+            let shouldKill = lock.withLock { () -> Bool in
+                _terminationRequested = true
+                return _isRunning && _pid > 0
+            }
+            if shouldKill {
+                _ = kill(_pid, SIGTERM)
+            }
+        }
+
+        override func interrupt() {
+            let shouldKill = lock.withLock { _isRunning && _pid > 0 }
+            if shouldKill {
+                _ = kill(_pid, SIGINT)
+            }
+        }
+
+        override func suspend() -> Bool {
+            let shouldKill = lock.withLock { _isRunning && _pid > 0 }
+            guard shouldKill else { return false }
+            return kill(_pid, SIGSTOP) == 0
+        }
+
+        override func resume() -> Bool {
+            let shouldKill = lock.withLock { _isRunning && _pid > 0 }
+            guard shouldKill else { return false }
+            return kill(_pid, SIGCONT) == 0
+        }
+    }
+
+    private static func writeAllToPTY(fd: Int32, data: Data, timeoutSeconds: TimeInterval = 5.0) -> Bool {
+        guard !data.isEmpty else { return true }
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        return data.withUnsafeBytes { rawBuffer -> Bool in
+            guard let base = rawBuffer.baseAddress else { return false }
+            var offset = 0
+            while offset < rawBuffer.count {
+                let remaining = rawBuffer.count - offset
+                let written = Darwin.write(fd, base.advanced(by: offset), remaining)
+                if written > 0 {
+                    offset += written
+                } else if written < 0 && errno == EINTR {
+                    continue
+                } else if written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    let remainingTime = deadline.timeIntervalSinceNow
+                    guard remainingTime > 0 else { return false }
+                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    let timeoutMs = Int32(min(max(remainingTime * 1000, 1), 200))
+                    let ready = poll(&pfd, 1, timeoutMs)
+                    if ready < 0 && errno != EINTR {
+                        return false
+                    }
+                    if ready > 0 && (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    private static func reapChildProcess(pid: pid_t, status: inout Int32) {
+        while true {
+            let result = waitpid(pid, &status, 0)
+            if result == -1 && errno == EINTR {
+                continue
+            }
+            break
+        }
+    }
+
+    private static func terminateAndReapChild(pid: pid_t, status: inout Int32) {
+        _ = kill(pid, SIGTERM)
+        for _ in 0..<20 {
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid || (result == -1 && errno != EINTR) {
+                return
+            }
+            usleep(50_000)
+        }
+        _ = kill(pid, SIGKILL)
+        reapChildProcess(pid: pid, status: &status)
+    }
+
+    private static func runZipWithPTYPassword(
+        executablePath: String,
+        arguments: [String],
+        workingDirectory: URL,
+        archiveURL: URL,
+        password: String,
+        processHandler: (@Sendable (Process) -> Void)?
+    ) -> OpResult {
+        let fm = FileManager.default
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        var ws = winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
+
+        guard openpty(&master, &slave, nil, nil, &ws) == 0 else {
+            return .failure(FileOpError(message: "创建伪终端失败 (errno=\(errno))"))
+        }
+
+        var masterOpen = true
+        var slaveOpen = true
+        defer {
+            if slaveOpen, slave >= 0 {
+                close(slave)
+            }
+            if masterOpen, master >= 0 {
+                close(master)
+            }
+        }
+
+        guard let slavePtr = ttyname(slave) else {
+            return .failure(FileOpError(message: "获取伪终端设备路径失败"))
+        }
+        let slaveName = String(cString: slavePtr)
+
+        // Disable PTY echo before spawning so the password is never echoed into captured output.
+        var tio = termios()
+        if tcgetattr(slave, &tio) == 0 {
+            tio.c_lflag &= ~tcflag_t(ECHO)
+            _ = tcsetattr(slave, TCSANOW, &tio)
+        }
+
+        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(slave, F_SETFD, FD_CLOEXEC)
+        let currentFlags = fcntl(master, F_GETFL)
+        if currentFlags >= 0 {
+            _ = fcntl(master, F_SETFL, currentFlags | O_NONBLOCK)
+        }
+
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
+
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, slaveName, O_RDWR, 0)
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, STDIN_FILENO, STDERR_FILENO)
+
+        let cwd = workingDirectory.path
+        if #available(macOS 26.0, *) {
+            posix_spawn_file_actions_addchdir(&actions, cwd)
+        } else {
+            posix_spawn_file_actions_addchdir_np(&actions, cwd)
+        }
+
+        var argvStorage: [UnsafeMutablePointer<CChar>?] = [strdup(executablePath)]
+        for arg in arguments {
+            argvStorage.append(strdup(arg))
+        }
+        argvStorage.append(nil)
+        defer {
+            for ptr in argvStorage { free(ptr) }
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        env["PWD"] = cwd
+        var envStorage: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") }
+        envStorage.append(nil)
+        defer {
+            for ptr in envStorage { free(ptr) }
+        }
+
+        var pid: pid_t = 0
+        let spawnResult = posix_spawn(&pid, executablePath, &actions, &attr, &argvStorage, &envStorage)
+        close(slave)
+        slaveOpen = false
+
+        guard spawnResult == 0, pid > 0 else {
+            return .failure(FileOpError(message: "启动压缩进程失败 (errno=\(spawnResult))"))
+        }
+
+        let proxy = PTYProcessProxy(
+            executableURL: URL(fileURLWithPath: executablePath),
+            arguments: arguments,
+            currentDirectoryURL: workingDirectory,
+            pid: pid
+        )
+        processHandler?(proxy)
+
+        var passwordLine = Data((password + "\n").utf8)
+        defer {
+            if !passwordLine.isEmpty {
+                passwordLine.resetBytes(in: 0..<passwordLine.count)
+            }
+        }
+
+        var ptyOutput = Data()
+        var promptState: ZipPasswordPromptState = .awaitingInitialPrompt
+        let promptTimeout: TimeInterval = 15.0
+        let promptWaitStart = Date()
+        var status: Int32 = 0
+        var childReaped = false
+        var timedOutWaitingForPrompt = false
+        let readBufferSize = 4096
+        var readBuffer = [UInt8](repeating: 0, count: readBufferSize)
+
+        func drainAvailablePTYOutput() -> Bool {
+            var reachedEOF = false
+            while true {
+                let n = Darwin.read(master, &readBuffer, readBufferSize)
+                if n > 0 {
+                    ptyOutput.append(contentsOf: readBuffer[0..<n])
+                } else if n == 0 {
+                    reachedEOF = true
+                    break
+                } else {
+                    let err = errno
+                    if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
+                        break
+                    }
+                    reachedEOF = true
+                    break
+                }
+            }
+            return reachedEOF
+        }
+
+        while true {
+            var pfd = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+            let pollTimeoutMs: Int32 = (promptState == .completed) ? 200 : 100
+            let ready = poll(&pfd, 1, pollTimeoutMs)
+
+            var reachedEOF = false
+            if ready > 0 {
+                if (pfd.revents & Int16(POLLIN)) != 0 {
+                    reachedEOF = drainAvailablePTYOutput()
+                } else if (pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 {
+                    reachedEOF = true
+                }
+            } else if ready < 0 && errno != EINTR {
+                reachedEOF = true
+            }
+
+            if promptState != .completed && !ptyOutput.isEmpty {
+                let outputText = String(decoding: ptyOutput, as: UTF8.self)
+                if promptState == .awaitingInitialPrompt && outputText.contains("Enter password:") {
+                    if !writeAllToPTY(fd: master, data: passwordLine) {
+                        break
+                    }
+                    promptState = .awaitingVerifyPrompt
+                }
+                if promptState == .awaitingVerifyPrompt && outputText.contains("Verify password:") {
+                    if !writeAllToPTY(fd: master, data: passwordLine) {
+                        break
+                    }
+                    promptState = .completed
+                }
+            }
+
+            if reachedEOF {
+                break
+            }
+
+            let waitResult = waitpid(pid, &status, WNOHANG)
+            if waitResult == pid {
+                childReaped = true
+                _ = drainAvailablePTYOutput()
+                break
+            }
+
+            if promptState != .completed && Date().timeIntervalSince(promptWaitStart) >= promptTimeout {
+                timedOutWaitingForPrompt = true
+                break
+            }
+        }
+
+        if masterOpen {
+            close(master)
+            masterOpen = false
+        }
+
+        if timedOutWaitingForPrompt {
+            if !childReaped {
+                terminateAndReapChild(pid: pid, status: &status)
+            }
+            proxy.markExited()
+            try? fm.removeItem(at: archiveURL)
+            return .failure(FileOpError(message: "等待 ZIP 密码提示超时"))
+        }
+
+        if !childReaped {
+            reapChildProcess(pid: pid, status: &status)
+        }
+        proxy.markExited()
+
+        let signalNumber = status & 0x7f
+        let terminatedBySignal = signalNumber != 0 && signalNumber != 0x7f
+        let exitCode = (status >> 8) & 0xff
+
+        if terminatedBySignal || proxy.wasTerminationRequested {
+            try? fm.removeItem(at: archiveURL)
+            return .failure(FileOpError(message: "压缩已取消"))
+        }
+
+        if signalNumber != 0 || exitCode != 0 {
+            let rawErr = String(decoding: ptyOutput, as: UTF8.self)
+            let msg = sanitizeZipPTYErrorOutput(rawErr)
+            return .failure(FileOpError(message: msg.isEmpty ? "压缩失败 (exit \(exitCode))" : msg))
+        }
+
+        return .success(())
     }
 
     public static func extract(
