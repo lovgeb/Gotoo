@@ -55,6 +55,58 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return sw.convert(sw.bounds, to: bodyDoc).maxY
     }
 
+    public func toggleIsEnabledInBodyForTesting(accessibilityLabel: String) -> Bool? {
+        func findSwitch(in view: NSView) -> GotooToggleSwitch? {
+            if let sw = view as? GotooToggleSwitch, sw.accessibilityLabel() == accessibilityLabel {
+                return sw
+            }
+            for sub in view.subviews {
+                if let hit = findSwitch(in: sub) { return hit }
+            }
+            return nil
+        }
+        return findSwitch(in: bodyDoc)?.isEnabled
+    }
+
+    public func segmentedIsEnabledInBodyForTesting(accessibilityLabel: String) -> Bool? {
+        func findSegmented(in view: NSView) -> GotooSegmentedPill? {
+            if let seg = view as? GotooSegmentedPill, seg.accessibilityLabel() == accessibilityLabel {
+                return seg
+            }
+            for sub in view.subviews {
+                if let hit = findSegmented(in: sub) { return hit }
+            }
+            return nil
+        }
+        return findSegmented(in: bodyDoc)?.isEnabled
+    }
+
+    public func buttonIsEnabledInBodyForTesting(title: String) -> Bool? {
+        func findButton(in view: NSView) -> GotooPillButton? {
+            if let btn = view as? GotooPillButton, btn.title == title {
+                return btn
+            }
+            for sub in view.subviews {
+                if let hit = findButton(in: sub) { return hit }
+            }
+            return nil
+        }
+        return findButton(in: bodyDoc)?.isEnabled
+    }
+
+    public func textFieldIsEnabledInBodyForTesting(placeholder: String) -> Bool? {
+        func findField(in view: NSView) -> GotooCapsuleTextField? {
+            if let field = view as? GotooCapsuleTextField, field.placeholderString == placeholder {
+                return field
+            }
+            for sub in view.subviews {
+                if let hit = findField(in: sub) { return hit }
+            }
+            return nil
+        }
+        return findField(in: bodyDoc)?.isEnabled
+    }
+
     private let settingsSearchField = GotooCapsuleSearchField(frame: .zero)
     private let serviceStatusCard = PrefsServiceStatusCard(frame: .zero)
     private let searchEmptyLabel = NSTextField.gotooOpticallyCenteredLabel("未找到匹配的设置项", font: DesignTokens.fontSmall(12), alignment: .center)
@@ -511,11 +563,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else {
             parts.append("AI 就绪")
         }
-        if settings.pluginSystem.enabled {
-            parts.append("插件开")
-        } else {
-            parts.append("插件关")
-        }
+        parts.append("插件预览 (P1)")
         serviceStatusCard.statusSummaryText = parts.joined(separator: " · ")
         if case .error = ts.state {
             serviceStatusCard.isServiceHealthy = false
@@ -780,13 +828,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
-        let pluginStateDesc =
-            settings.pluginSystem.enabled
-            ? (settings.pluginSystem.allowCommunityPlugins ? "已启用插件系统 · 开放 GitHub 社区源" : "已启用插件系统 · 仅限本地插件")
-            : "插件系统已停用"
-        let pluginLbl = NSTextField(labelWithString: pluginStateDesc)
+        let pluginLbl = NSTextField(labelWithString: "插件运行时预览中（P1 规划 · 尚未启用，已保存偏好将自动兼容）")
         pluginLbl.font = DesignTokens.fontSmall(11)
-        pluginLbl.textColor = settings.pluginSystem.enabled ? theme.accent : theme.inkTertiary
+        pluginLbl.textColor = theme.inkTertiary
         pluginLbl.lineBreakMode = .byTruncatingTail
 
         let goPluginsBtn = GotooPillButton(title: "插件与社区…", symbol: "puzzlepiece.extension", style: .neutral)
@@ -2524,19 +2568,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .toggle(
                     title: "启用 Gotoo 插件系统",
-                    subtitle: "允许加载本地或社区插件扩展预览区背景、AI 角色伴侣与外部 MCP 工具",
-                    isOn: settings.pluginSystem.enabled
-                ) { [weak self] on in
-                    AppState.shared.updateSettings { $0.pluginSystem.enabled = on }
-                    self?.refreshServiceStatusCard()
-                },
+                    subtitle: "P1 阶段即将上线：届时将支持加载本地或社区插件扩展预览区背景、AI 角色伴侣与外部 MCP 工具（已保存配置保留兼容）",
+                    isOn: settings.pluginSystem.enabled,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
                 .toggle(
                     title: "允许从 GitHub 开放社区安装插件",
-                    subtitle: "从社区注册表拉取经 SHA-256 校验与权限声明审核的插件包（禁止跳过 Ghost-Diff 删改文件）",
-                    isOn: settings.pluginSystem.allowCommunityPlugins
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.allowCommunityPlugins.toggle() }
-                },
+                    subtitle: "P1 阶段即将上线：从社区注册表拉取经 SHA-256 校验与权限声明审核的插件包（禁止跳过 Ghost-Diff 删改文件）",
+                    isOn: settings.pluginSystem.allowCommunityPlugins,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
                 .action(
                     title: "本地插件存储目录",
                     subtitle: pluginsShortPath,
@@ -2549,17 +2592,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         regField.font = DesignTokens.fontMonoDigits(11.5)
         regField.placeholderString = PluginSystemSettings.defaultRegistryURL
         regField.stringValue = settings.pluginSystem.registryURL
-        regField.onTextChanged = { [weak self] _ in
-            self?.scheduleCommitPluginRegistryURL()
-        }
-        regField.onEndEditing = { [weak self] _ in
-            self?.pluginRegistryDebounce?.cancel()
-            self?.commitPluginRegistryURL()
-        }
+        regField.isEnabled = false
         self.pluginRegistryURLField = regField
 
         let resetRegBtn = GotooPillButton(title: "恢复官方源", style: .neutral)
         resetRegBtn.controlSize = .small
+        resetRegBtn.isEnabled = false
         resetRegBtn.target = self
         resetRegBtn.action = #selector(resetPluginRegistryURLClicked)
 
@@ -2572,13 +2610,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .textField(
                     title: "社区注册表 URL",
-                    subtitle: "类似 Obsidian / Raycast 开放社区模式，开发者通过 GitHub PR 提交上架，App 内直接搜索安装",
-                    field: regField
+                    subtitle: "P1 阶段开放编辑：支持类似 Obsidian / Raycast 的 GitHub PR 开放社区模式，现有 settings.json 配置保持兼容",
+                    field: regField,
+                    badgeText: "P1 预览"
                 ),
                 .action(
                     title: "社区源操作与开发入口",
-                    subtitle: "支持自定义企业/镜像注册表 URL，或在开发者页直接挂载本地未打包插件目录热重载",
-                    buttons: [openDevBtn, resetRegBtn]
+                    subtitle: "插件运行时将于 P1 上线；可先前往开发者页使用数据目录与 MCP 诊断工具",
+                    buttons: [openDevBtn, resetRegBtn],
+                    badgeText: "P1 预览"
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -2629,15 +2669,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: "批量文件任务完成时发送提醒",
                     subtitle: "跨卷复制、云端传输与归档压缩队列完成后展示通知",
                     isOn: settings.notifications.notifyOnTaskCompletion
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.notifyOnTaskCompletion.toggle() }
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.notifications.notifyOnTaskCompletion = isOn }
+                    if isOn {
+                        NotificationService.shared.requestAuthorizationIfNeeded()
+                    }
                 },
                 .toggle(
                     title: "安装包自动安装完成后发送提醒",
                     subtitle: "自动打开 DMG/ZIP 并复制到「应用程序」后提示安装结果",
                     isOn: settings.notifications.notifyOnAutoInstall
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.notifyOnAutoInstall.toggle() }
+                ) { isOn in
+                    AppState.shared.updateSettings { $0.notifications.notifyOnAutoInstall = isOn }
+                    if isOn {
+                        NotificationService.shared.requestAuthorizationIfNeeded()
+                    }
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -2646,20 +2692,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .toggle(
                     title: "允许插件发送定时与智能提醒",
-                    subtitle: "控制 AI 角色伴侣的喝水提醒、久坐起身提示与待办到期通知",
-                    isOn: settings.notifications.allowPluginReminders
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.allowPluginReminders.toggle() }
-                },
+                    subtitle: "P1 阶段随插件运行时开放：控制 AI 角色伴侣的喝水提醒、久坐起身提示与待办到期通知",
+                    isOn: settings.notifications.allowPluginReminders,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
                 .segmented(
                     title: "提醒呈现方式",
-                    subtitle: "决定插件提醒优先通过角色气泡、macOS 系统通知中心还是静默角标展示",
+                    subtitle: "P1 阶段随插件运行时开放：决定插件提醒优先通过角色气泡、macOS 系统通知中心还是静默角标展示",
                     titles: ReminderDeliveryStyle.allCases.map(\.rawValue),
-                    selectedIndex: ReminderDeliveryStyle.allCases.firstIndex(of: settings.notifications.reminderDeliveryStyle) ?? 0
-                ) { idx in
-                    guard let style = ReminderDeliveryStyle.allCases[safe: idx] else { return }
-                    AppState.shared.updateSettings { $0.notifications.reminderDeliveryStyle = style }
-                },
+                    selectedIndex: ReminderDeliveryStyle.allCases.firstIndex(of: settings.notifications.reminderDeliveryStyle) ?? 0,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("免打扰时段", to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -2668,7 +2713,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .toggle(
                     title: "启用免打扰时段",
-                    subtitle: "在指定时段内自动静音非紧急插件提醒（手动触发的操作提示不受影响）",
+                    subtitle: "在指定时段内自动静音非紧急通知横幅（支持跨午夜时段，如 22:00 至 08:00）",
                     isOn: settings.notifications.quietHoursEnabled
                 ) { _ in
                     AppState.shared.updateSettings { $0.notifications.quietHoursEnabled.toggle() }
@@ -2718,30 +2763,31 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             [
                 .toggle(
                     title: "启用插件开发者模式",
-                    subtitle: "允许挂载本地未打包插件目录并在文件变更时手动或自动重载",
-                    isOn: settings.pluginSystem.developerModeEnabled
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.developerModeEnabled.toggle() }
-                },
+                    subtitle: "P1 阶段即将上线：允许挂载本地未打包插件目录并在文件变更时手动或自动重载",
+                    isOn: settings.pluginSystem.developerModeEnabled,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
                 .toggle(
                     title: "允许 WKWebView 审查器（Inspect Element）",
-                    subtitle: "在插件微件内启用右键「检查元素」与控制台断点调试",
-                    isOn: settings.pluginSystem.enableWebViewInspector
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.enableWebViewInspector.toggle() }
-                },
+                    subtitle: "P1 阶段即将上线：在插件微件内启用右键「检查元素」与控制台断点调试",
+                    isOn: settings.pluginSystem.enableWebViewInspector,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
                 .toggle(
                     title: "输出详细插件运行时日志",
-                    subtitle: "记录 Bridge 消息往返、权限拦截与资源加载耗时，便于排查第三方插件问题",
-                    isOn: settings.pluginSystem.verbosePluginLogging
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.verbosePluginLogging.toggle() }
-                },
+                    subtitle: "P1 阶段即将上线：记录 Bridge 消息往返、权限拦截与资源加载耗时，便于排查第三方插件问题",
+                    isOn: settings.pluginSystem.verbosePluginLogging,
+                    isEnabled: false,
+                    badgeText: "P1 预览"
+                ) { _ in },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("本地开发插件目录（热重载调试）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let addDevPluginBtn = GotooPillButton(title: "添加本地目录…", symbol: "plus", style: .neutral)
         addDevPluginBtn.controlSize = .small
+        addDevPluginBtn.isEnabled = false
         addDevPluginBtn.target = self
         addDevPluginBtn.action = #selector(addLocalDevPluginDirClicked)
 
@@ -2749,9 +2795,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             .action(
                 title: "未打包插件目录",
                 subtitle: settings.pluginSystem.localDevPluginPaths.isEmpty
-                    ? "尚未挂载本地插件工程目录（需包含 manifest.json）"
-                    : "已挂载 \(settings.pluginSystem.localDevPluginPaths.count) 个本地插件工程目录",
-                buttons: [addDevPluginBtn]
+                    ? "P1 阶段即将上线：届时可挂载本地插件工程目录（需包含 manifest.json）"
+                    : "已保留 \(settings.pluginSystem.localDevPluginPaths.count) 个本地插件工程目录配置（P1 上线后自动生效）",
+                buttons: [addDevPluginBtn],
+                badgeText: "P1 预览"
             )
         ]
         for rawPath in settings.pluginSystem.localDevPluginPaths {
@@ -2761,6 +2808,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .customView(height: 36) { [weak self] rowView, rowW, t in
                     let removeBtn = GotooPillButton(title: "移除", style: .destructive)
                     removeBtn.controlSize = .small
+                    removeBtn.isEnabled = false
                     removeBtn.frame = NSRect(x: rowW - 14 - 52, y: floor((36 - 22) / 2), width: 52, height: 22)
                     removeBtn.identifier = NSUserInterfaceItemIdentifier("devplugin:\(stdPath)")
                     removeBtn.target = self
@@ -2955,14 +3003,41 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - 声明式设置分组构建器
 
     private enum SettingRow {
-        case toggle(title: String, subtitle: String?, isOn: Bool, onChange: (Bool) -> Void)
-        case segmented(title: String, subtitle: String?, titles: [String], selectedIndex: Int, onChange: (Int) -> Void)
+        case toggle(title: String, subtitle: String?, isOn: Bool, isEnabled: Bool = true, badgeText: String? = nil, onChange: (Bool) -> Void)
+        case segmented(
+            title: String,
+            subtitle: String?,
+            titles: [String],
+            selectedIndex: Int,
+            isEnabled: Bool = true,
+            badgeText: String? = nil,
+            onChange: (Int) -> Void
+        )
         case popup(title: String, subtitle: String?, items: [String], selectedIndex: Int, onSelect: (Int, String) -> Void)
-        case textField(title: String, subtitle: String?, field: GotooCapsuleTextField)
-        case action(title: String, subtitle: String?, buttons: [GotooPillButton])
+        case textField(title: String, subtitle: String?, field: GotooCapsuleTextField, badgeText: String? = nil)
+        case action(title: String, subtitle: String?, buttons: [GotooPillButton], badgeText: String? = nil)
         case statusAction(title: String, statusLabel: NSTextField, buttons: [GotooPillButton])
         case info(title: String, subtitle: String?, valueText: String)
         case customView(height: CGFloat, build: (NSView, CGFloat, ResolvedTheme) -> Void)
+    }
+
+    private func makePreviewBadge(text: String, theme: ResolvedTheme) -> (view: BackgroundView, width: CGFloat) {
+        let lbl = NSTextField.gotooOpticallyCenteredLabel(
+            text,
+            font: DesignTokens.fontMedium(10.5),
+            alignment: .center
+        )
+        lbl.textColor = theme.inkSecondary
+        let badgeW = max(46, ceil(lbl.intrinsicContentSize.width) + 12)
+        let badgeH: CGFloat = 18
+        let pill = BackgroundView(frame: NSRect(x: 0, y: 0, width: badgeW, height: badgeH))
+        pill.backgroundColor = theme.controlBg
+        pill.borderColor = theme.hairline
+        pill.borderWidth = DesignTokens.strokeHairline
+        pill.cornerRadius = 9
+        lbl.frame = NSRect(x: 0, y: 0, width: badgeW, height: badgeH)
+        pill.addSubview(lbl)
+        return (pill, badgeW)
     }
 
     private func addSectionHeading(_ title: String, to doc: NSView, x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> CGFloat {
@@ -3016,8 +3091,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func buildSettingRow(_ row: SettingRow, in container: NSView, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> CGFloat {
         let padX: CGFloat = 14
         switch row {
-        case .toggle(let title, let subtitle, let isOn, let onChange):
-            let textW = max(120, width - padX * 2 - 48)
+        case .toggle(let title, let subtitle, let isOn, let isEnabled, let badgeText, let onChange):
+            let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
+            let badgeReserve: CGFloat = badge.map { $0.width + 8 } ?? 0
+            let textW = max(120, width - padX * 2 - 48 - badgeReserve)
             let subNeedsWrap: Bool = {
                 guard let subtitle, !subtitle.isEmpty else { return false }
                 let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
@@ -3026,24 +3103,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let hasSub = (subtitle?.isEmpty == false)
             let rowH: CGFloat = subNeedsWrap ? 72 : (hasSub ? 50 : 38)
             let sw = GotooToggleSwitch(isOn: isOn, onToggle: onChange)
+            sw.isEnabled = isEnabled
             sw.setAccessibilityLabel(title)
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                sw.frame = NSRect(x: width - padX - 36, y: floor((rowH - 20) / 2), width: 36, height: 20)
+                let swX = width - padX - 36
+                sw.frame = NSRect(x: swX, y: floor((rowH - 20) / 2), width: 36, height: 20)
                 rowView.addSubview(sw)
+                if let badge {
+                    badge.view.frame = NSRect(
+                        x: swX - 8 - badge.width,
+                        y: floor((rowH - badge.view.frame.height) / 2),
+                        width: badge.width,
+                        height: badge.view.frame.height
+                    )
+                    rowView.addSubview(badge.view)
+                }
                 addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, wrapSubtitle: subNeedsWrap, theme: theme)
             }
 
-        case .segmented(let title, let subtitle, let titles, let selectedIndex, let onChange):
+        case .segmented(let title, let subtitle, let titles, let selectedIndex, let isEnabled, let badgeText, let onChange):
             let seg = GotooSegmentedPill(titles: titles)
             seg.setAccessibilityLabel(title)
             seg.selectedIndex = max(0, min(max(0, titles.count - 1), selectedIndex))
+            seg.isEnabled = isEnabled
             seg.onSelect = onChange
+            let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
             let naturalSegW = seg.intrinsicContentSize.width
             let hasSub = (subtitle?.isEmpty == false)
 
             // 宽分段（如 5 项视图 / 6 项并发 / 4 项冲突）拆成三层：标题 -> 说明 -> 分段条
             if naturalSegW > width * 0.48 {
                 let textW = max(140, width - padX * 2)
+                let titleW = max(100, textW - (badge.map { $0.width + 8 } ?? 0))
                 let subNeedsWrap: Bool = {
                     guard let subtitle, !subtitle.isEmpty else { return false }
                     let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
@@ -3054,8 +3145,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     let titleLbl = NSTextField(labelWithString: title)
                     titleLbl.font = DesignTokens.fontBody(13)
                     titleLbl.textColor = theme.inkPrimary
-                    titleLbl.frame = NSRect(x: padX, y: 10, width: textW, height: 17)
+                    titleLbl.frame = NSRect(x: padX, y: 10, width: titleW, height: 17)
                     rowView.addSubview(titleLbl)
+
+                    if let badge {
+                        badge.view.frame = NSRect(
+                            x: width - padX - badge.width,
+                            y: 9,
+                            width: badge.width,
+                            height: badge.view.frame.height
+                        )
+                        rowView.addSubview(badge.view)
+                    }
 
                     if let subtitle, !subtitle.isEmpty {
                         let subLbl = subNeedsWrap ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
@@ -3079,10 +3180,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             } else {
                 let rowH: CGFloat = hasSub ? 52 : 40
                 let segW = min(width * 0.52, naturalSegW)
-                let textW = max(100, width - padX * 2 - segW - 14)
+                let badgeReserve: CGFloat = badge.map { $0.width + 8 } ?? 0
+                let textW = max(100, width - padX * 2 - segW - 14 - badgeReserve)
                 return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
-                    seg.frame = NSRect(x: width - padX - segW, y: floor((rowH - 26) / 2), width: segW, height: 26)
+                    let segX = width - padX - segW
+                    seg.frame = NSRect(x: segX, y: floor((rowH - 26) / 2), width: segW, height: 26)
                     rowView.addSubview(seg)
+                    if let badge {
+                        badge.view.frame = NSRect(
+                            x: segX - 8 - badge.width,
+                            y: floor((rowH - badge.view.frame.height) / 2),
+                            width: badge.width,
+                            height: badge.view.frame.height
+                        )
+                        rowView.addSubview(badge.view)
+                    }
                     addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, theme: theme)
                 }
             }
@@ -3105,10 +3217,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, wrapSubtitle: subNeedsWrap, theme: theme)
             }
 
-        case .textField(let title, let subtitle, let field):
+        case .textField(let title, let subtitle, let field, let badgeText):
+            let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
             let hasSub = (subtitle?.isEmpty == false)
             if hasSub {
                 let textW = max(140, width - padX * 2)
+                let titleW = max(100, textW - (badge.map { $0.width + 8 } ?? 0))
                 let subNeedsWrap: Bool = {
                     guard let subtitle, !subtitle.isEmpty else { return false }
                     let w = ceil((subtitle as NSString).size(withAttributes: [.font: DesignTokens.fontSmall(11)]).width)
@@ -3119,8 +3233,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     let lbl = NSTextField(labelWithString: title)
                     lbl.font = DesignTokens.fontBody(13)
                     lbl.textColor = theme.inkPrimary
-                    lbl.frame = NSRect(x: padX, y: 10, width: textW, height: 17)
+                    lbl.frame = NSRect(x: padX, y: 10, width: titleW, height: 17)
                     rowView.addSubview(lbl)
+
+                    if let badge {
+                        badge.view.frame = NSRect(
+                            x: width - padX - badge.width,
+                            y: 9,
+                            width: badge.width,
+                            height: badge.view.frame.height
+                        )
+                        rowView.addSubview(badge.view)
+                    }
 
                     field.frame = NSRect(x: padX, y: 32, width: textW, height: 28)
                     rowView.addSubview(field)
@@ -3152,11 +3276,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 }
             }
 
-        case .action(let title, let subtitle, let buttons):
+        case .action(let title, let subtitle, let buttons, let badgeText):
+            let badge = badgeText.map { makePreviewBadge(text: $0, theme: theme) }
             var usedBtnW: CGFloat = 0
             for btn in buttons {
                 let btnW = max(68, btn.intrinsicContentSize.width + 4)
                 usedBtnW += btnW + 8
+            }
+            if let badge {
+                usedBtnW += badge.width + 8
             }
             let textW = max(120, width - padX * 2 - usedBtnW)
             let subNeedsWrap: Bool = {
@@ -3175,6 +3303,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     rightEdge -= btnW
                     btn.frame = NSRect(x: rightEdge, y: floor((rowH - btnH) / 2), width: btnW, height: btnH)
                     rowView.addSubview(btn)
+                    rightEdge -= 8
+                }
+                if let badge {
+                    rightEdge -= badge.width
+                    badge.view.frame = NSRect(
+                        x: rightEdge,
+                        y: floor((rowH - badge.view.frame.height) / 2),
+                        width: badge.width,
+                        height: badge.view.frame.height
+                    )
+                    rowView.addSubview(badge.view)
                     rightEdge -= 8
                 }
                 addRowLabelsFlipped(

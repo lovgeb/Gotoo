@@ -8135,6 +8135,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("已安装 \(okCount) 个安装包，\(failCount) 个失败", severity: .error)
             }
         }
+        NotificationService.shared.notifyAutoInstallFinished(
+            results: results,
+            settings: state.settings.notifications
+        )
         return results
     }
 

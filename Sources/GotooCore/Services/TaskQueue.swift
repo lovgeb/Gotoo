@@ -112,6 +112,7 @@ public final class TaskQueue {
     }
 
     public private(set) var tasks: [TaskItem] = []
+    public var notificationService: NotificationService = .shared
     public var maxConcurrent: Int = 2 {
         didSet { pump() }
     }
@@ -551,10 +552,22 @@ public final class TaskQueue {
                 if !pairs.isEmpty && (task.kind == .move || task.kind == .copy) {
                     onTransferCompleted?(task.kind, pairs)
                 }
+                notificationService.notifyTaskFinished(
+                    kind: task.kind,
+                    title: task.title,
+                    destination: task.destination,
+                    errorMessage: nil
+                )
             case .failure(let err):
                 task.state = .failed(err.message)
                 task.detailText = err.message
                 onTaskFailed?(task, err.message)
+                notificationService.notifyTaskFinished(
+                    kind: task.kind,
+                    title: task.title,
+                    destination: task.destination,
+                    errorMessage: err.message
+                )
             }
         }
         runningCount = max(0, runningCount - 1)

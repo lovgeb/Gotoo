@@ -111,6 +111,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN" "$APP/Contents/MacOS/Gotoo"
 chmod +x "$APP/Contents/MacOS/Gotoo"
+if [ -f "$ROOT/docs/plugin-architecture-spec.md" ]; then
+  cp "$ROOT/docs/plugin-architecture-spec.md" "$APP/Contents/Resources/plugin-architecture-spec.md"
+fi
 
 TSNET_DIR="$ROOT/Tools/gotoo-tsnet"
 TSNET_BIN="$APP/Contents/Helpers/gotoo-tsnet"

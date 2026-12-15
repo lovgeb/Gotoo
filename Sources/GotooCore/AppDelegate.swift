@@ -64,6 +64,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         let controller = MainWindowController()
         mainController = controller
+        NotificationService.shared.registerDelegate()
+        NotificationService.shared.onActivateRevealURL = { [weak self] url in
+            guard let self, let mainController = self.mainController else { return }
+            mainController.openExternalURLs([url], preferCurrentPaneIfSingleLaunch: true)
+        }
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         controller.bootstrap()
