@@ -490,7 +490,8 @@ public enum ArchiveLocationURL {
 
     public static func make(archiveURL: URL, internalPath: String = "") -> URL {
         let stdArchive = archiveURL.standardizedFileURL
-        let cleanInternal = ArchiveBrowseService.sanitizeRelativePath(internalPath) ?? ""
+        let trimmedInternal = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanInternal = trimmedInternal.isEmpty ? "" : (ArchiveBrowseService.sanitizeRelativePath(trimmedInternal) ?? "")
         var comps = URLComponents()
         comps.scheme = scheme
         comps.host = "local"
@@ -511,7 +512,8 @@ public enum ArchiveLocationURL {
         else {
             return nil
         }
-        let rawEntry = comps.queryItems?.first(where: { $0.name == "entry" })?.value ?? ""
+        let rawEntry = (comps.queryItems?.first(where: { $0.name == "entry" })?.value ?? "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let cleanEntry = rawEntry.isEmpty ? "" : (ArchiveBrowseService.sanitizeRelativePath(rawEntry) ?? "")
         return (URL(fileURLWithPath: archivePath).standardizedFileURL, cleanEntry)
     }

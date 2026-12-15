@@ -529,7 +529,7 @@ public final class StatusBarView: NSView {
             } else if pane.isBrowsingArchive {
                 capacityGeneration &+= 1
                 lastCapacityPath = pane.currentURL.absoluteString
-                let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.size) }
+                let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
                     freeSpaceLabel.stringValue = "只读归档 · \(Self.sizeFormatter.string(fromByteCount: totalBytes))"
                 } else {

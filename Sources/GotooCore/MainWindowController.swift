@@ -2737,7 +2737,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             loadRemoteDirectory(config: cfg, path: parentRemote, into: pid)
             return
         }
-        if pane.isBrowsingArchive, let parentURL = ArchiveLocationURL.parentURL(of: pane.currentURL) {
+        if pane.isBrowsingArchive, let parentURL = ArchiveLocationURL.parentURL(for: pane.currentURL) {
             navigatePane(pid, to: parentURL)
             return
         }
@@ -4107,9 +4107,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 } else {
                     panel.reloadData()
                 }
-                } else {
-                    panel.reloadData()
-                }
             }
         }
     }
@@ -5274,7 +5271,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        let normalizedInternal = ArchiveBrowseService.normalizeInternalPath(internalPath)
+        let trimmedInternal = internalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedInternal = trimmedInternal.isEmpty ? "" : (ArchiveBrowseService.sanitizeRelativePath(trimmedInternal) ?? "")
         let targetURL = ArchiveLocationURL.make(archiveURL: stdArchive, internalPath: normalizedInternal)
         let existingPane = state.activeTab?.panes.first(where: { $0.id == paneID })
         let sameArchive =
@@ -5283,7 +5281,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             && !forceReload
 
         if sameArchive, let existing = existingPane {
-            let direct = ArchiveBrowseService.entries(in: existing.archiveAllEntries, at: normalizedInternal)
+            let direct = ArchiveBrowseService.children(of: normalizedInternal, in: existing.archiveAllEntries)
             let mapped = direct.map { FileEntry.fromArchiveEntry($0, in: stdArchive) }
             let sorted = FileService.sortEntries(
                 mapped,
@@ -5364,7 +5362,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在读取压缩包：\(stdArchive.lastPathComponent)…", severity: .info)
 
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
-            let result = await ArchiveBrowseService.listEntriesAsync(of: stdArchive)
+            let result = await ArchiveBrowseService.listEntriesAsync(in: stdArchive)
             guard let self else { return }
             defer {
                 if self.remoteLoadTokenByPane[paneID] == token {
@@ -5380,7 +5378,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
             switch result {
             case .success(let allEntries):
-                let direct = ArchiveBrowseService.entries(in: allEntries, at: currentPane.archiveInternalPath)
+                let direct = ArchiveBrowseService.children(of: currentPane.archiveInternalPath, in: allEntries)
                 let mapped = direct.map { FileEntry.fromArchiveEntry($0, in: stdArchive) }
                 let sorted = FileService.sortEntries(
                     mapped,
@@ -5419,9 +5417,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在提取预览文件：\(entry.name)…", severity: .info)
         Task { @MainActor [weak self] in
             let result = await ArchivePreviewCache.shared.materializeAsync(
-                sessionID: paneID,
-                archiveURL: parsed.archiveURL,
-                internalPath: parsed.internalPath
+                entryPath: parsed.internalPath,
+                in: parsed.archiveURL,
+                sessionID: paneID
             )
             guard let self else { return }
             switch result {
@@ -5450,9 +5448,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let uncached = targets.filter {
             ArchivePreviewCache.shared.cachedFileURL(
-                sessionID: paneID,
-                archiveURL: $0.archiveURL,
-                internalPath: $0.internalPath
+                entryPath: $0.internalPath,
+                in: $0.archiveURL
             ) == nil
         }
 
@@ -5473,9 +5470,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             for item in uncached {
                 if Task.isCancelled { return }
                 let res = await ArchivePreviewCache.shared.materializeAsync(
-                    sessionID: paneID,
-                    archiveURL: item.archiveURL,
-                    internalPath: item.internalPath
+                    entryPath: item.internalPath,
+                    in: item.archiveURL,
+                    sessionID: paneID
                 )
                 if case .failure(let err) = res, firstError == nil {
                     firstError = err.message
@@ -5567,8 +5564,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("正在从 \(archiveURL.lastPathComponent) 解压 \(label) → \(destination.lastPathComponent)…", severity: .info)
         Task { @MainActor [weak self] in
             let result = await ArchiveBrowseService.extractSelectedAsync(
+                internalPaths,
                 from: archiveURL,
-                paths: internalPaths,
                 to: destination
             )
             guard let self else { return }
@@ -5595,7 +5592,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             var totalExtracted = 0
             var firstError: String?
             for (archiveURL, paths) in grouped {
-                let res = await ArchiveBrowseService.extractSelectedAsync(from: archiveURL, paths: paths, to: destination)
+                let res = await ArchiveBrowseService.extractSelectedAsync(paths, from: archiveURL, to: destination)
                 switch res {
                 case .success(let count):
                     totalExtracted += count
@@ -10083,7 +10080,6 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
         if let override = quickLookOverrideURLs, !override.isEmpty {
             return override
         }
-        let activePaneID = state.activePane?.id
         return activeSelection.compactMap { entry in
             if let parsed = CloudLocationURL.parse(entry.url),
                 let acc = state.cloudAccount(id: parsed.accountID),
@@ -10092,13 +10088,11 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
                 return state.cloudDriveService.cachedFileURL(account: acc, entry: entry)
             }
             if let parsedArchive = ArchiveLocationURL.parse(entry.url),
-                !entry.isDirectory,
-                let activePaneID
+                !entry.isDirectory
             {
                 return ArchivePreviewCache.shared.cachedFileURL(
-                    sessionID: activePaneID,
-                    archiveURL: parsedArchive.archiveURL,
-                    internalPath: parsedArchive.internalPath
+                    entryPath: parsedArchive.internalPath,
+                    in: parsedArchive.archiveURL
                 )
             }
             return (!entry.isRemote && entry.url.isFileURL) ? entry.url : nil

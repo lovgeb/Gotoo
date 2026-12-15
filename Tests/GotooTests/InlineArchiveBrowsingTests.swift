@@ -16,19 +16,19 @@ struct InlineArchiveBrowsingTests {
         let parsedRoot = ArchiveLocationURL.parse(rootURL)
         #expect(parsedRoot?.archiveURL.standardizedFileURL.path == archiveFile.standardizedFileURL.path)
         #expect(parsedRoot?.internalPath == "")
-        #expect(ArchiveLocationURL.parentURL(of: rootURL)?.standardizedFileURL.path == "/Users/demo/Downloads")
+        #expect(ArchiveLocationURL.parentURL(for: rootURL)?.standardizedFileURL.path == "/Users/demo/Downloads")
 
         let nestedURL = ArchiveLocationURL.make(archiveURL: archiveFile, internalPath: "/docs/中文目录/notes/")
         let parsedNested = ArchiveLocationURL.parse(nestedURL)
         #expect(parsedNested?.archiveURL.standardizedFileURL.path == archiveFile.standardizedFileURL.path)
         #expect(parsedNested?.internalPath == "docs/中文目录/notes")
 
-        let parentOfNotes = ArchiveLocationURL.parentURL(of: nestedURL)
+        let parentOfNotes = ArchiveLocationURL.parentURL(for: nestedURL)
         #expect(parentOfNotes != nil)
         #expect(ArchiveLocationURL.parse(parentOfNotes!)?.internalPath == "docs/中文目录")
 
         let singleLevel = ArchiveLocationURL.make(archiveURL: archiveFile, internalPath: "docs")
-        let parentOfDocs = ArchiveLocationURL.parentURL(of: singleLevel)
+        let parentOfDocs = ArchiveLocationURL.parentURL(for: singleLevel)
         #expect(parentOfDocs != nil)
         #expect(ArchiveLocationURL.parse(parentOfDocs!)?.internalPath == "")
     }
@@ -38,16 +38,14 @@ struct InlineArchiveBrowsingTests {
         let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
         let pdfEntry = ArchiveEntry(
             path: "docs/release-notes.pdf",
-            name: "release-notes.pdf",
             isDirectory: false,
-            size: 14_336,
+            uncompressedSize: 14_336,
             modifiedText: "2026-10-12 09:30"
         )
         let dirEntry = ArchiveEntry(
             path: "docs",
-            name: "docs",
             isDirectory: true,
-            size: 0,
+            uncompressedSize: 0,
             modifiedText: ""
         )
 
@@ -58,7 +56,7 @@ struct InlineArchiveBrowsingTests {
         #expect(mappedDir.isArchiveMember)
         #expect(mappedPDF.id != mappedDir.id)
         #expect(mappedPDF.fileExtension == "pdf")
-        #expect(mappedPDF.size == 14_336)
+        #expect(mappedPDF.fileSize == 14_336)
         #expect(mappedPDF.availabilityText == "只读归档")
         #expect(mappedDir.isDirectory)
         #expect(!mappedPDF.isDirectory)
@@ -97,7 +95,7 @@ struct InlineArchiveBrowsingTests {
     }
 
     @Test("ArchivePreviewCache materializes member, caches it, enforces LRU cap, and evicts on session exit")
-    func archivePreviewCacheLifecycle() throws {
+    func archivePreviewCacheLifecycle() async throws {
         let fm = FileManager.default
         let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-test-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
@@ -108,8 +106,8 @@ struct InlineArchiveBrowsingTests {
         try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
         let fileA = docsDir.appendingPathComponent("alpha.txt")
         let fileB = docsDir.appendingPathComponent("beta.txt")
-        try Data(repeating: 0x41, count: 2048).write(to: fileA)
-        try Data(repeating: 0x42, count: 2048).write(to: fileB)
+        try Data(repeating: 0x41, count: 600 * 1024).write(to: fileA)
+        try Data(repeating: 0x42, count: 600 * 1024).write(to: fileB)
 
         let zipURL = tempRoot.appendingPathComponent("sample.zip")
         let zipProc = Process()
@@ -121,29 +119,29 @@ struct InlineArchiveBrowsingTests {
         #expect(zipProc.terminationStatus == 0)
 
         let cacheDir = tempRoot.appendingPathComponent("cache", isDirectory: true)
-        let cache = ArchivePreviewCache(rootDirectory: cacheDir, maxCacheBytes: 3000)
+        let cache = ArchivePreviewCache(rootDirectory: cacheDir, maxCacheBytes: 1024 * 1024)
         let sessionID = UUID()
 
-        let firstResult = cache.materialize(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/alpha.txt")
+        let firstResult = await cache.materializeAsync(entryPath: "docs/alpha.txt", in: zipURL, sessionID: sessionID)
         guard case .success(let alphaCached) = firstResult else {
             Issue.record("Expected alpha.txt materialization to succeed")
             return
         }
         #expect(fm.fileExists(atPath: alphaCached.path))
-        #expect(cache.cachedFileURL(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/alpha.txt") == alphaCached)
+        #expect(cache.cachedFileURL(entryPath: "docs/alpha.txt", in: zipURL) == alphaCached)
 
-        // Materializing beta.txt (2048 bytes) exceeds the 3000-byte budget and should evict alpha.txt via LRU.
-        let secondResult = cache.materialize(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/beta.txt")
+        // Materializing beta.txt (600 KiB + 600 KiB > 1 MiB cap) must evict alpha.txt via LRU.
+        let secondResult = await cache.materializeAsync(entryPath: "docs/beta.txt", in: zipURL, sessionID: sessionID)
         guard case .success(let betaCached) = secondResult else {
             Issue.record("Expected beta.txt materialization to succeed")
             return
         }
         #expect(fm.fileExists(atPath: betaCached.path))
-        #expect(cache.cachedFileURL(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/alpha.txt") == nil)
+        #expect(cache.cachedFileURL(entryPath: "docs/alpha.txt", in: zipURL) == nil)
         #expect(!fm.fileExists(atPath: alphaCached.path))
 
         cache.evictSession(sessionID)
-        #expect(cache.cachedFileURL(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/beta.txt") == nil)
+        #expect(cache.cachedFileURL(entryPath: "docs/beta.txt", in: zipURL) == nil)
         #expect(!fm.fileExists(atPath: betaCached.path))
     }
 
@@ -170,7 +168,7 @@ struct InlineArchiveBrowsingTests {
         let helper = FileContextMenu()
         let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
         let member = FileEntry.fromArchiveEntry(
-            ArchiveEntry(path: "docs/release-notes.pdf", name: "release-notes.pdf", isDirectory: false, size: 1024, modifiedText: ""),
+            ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 1024, modifiedText: ""),
             in: archiveURL
         )
         let dirURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "docs")
@@ -182,7 +180,7 @@ struct InlineArchiveBrowsingTests {
             hasOtherPane: true,
             isArchiveDirectory: true
         )
-        let titles = selMenu.items.map(\.title)
+        let titles = selMenu.items.map { $0.title }
         #expect(titles.contains("打开"))
         #expect(titles.contains("快速查看"))
         #expect(titles.contains("解压所选到此处"))
@@ -203,7 +201,7 @@ struct InlineArchiveBrowsingTests {
         #expect(bgMenu.items.first(where: { $0.title == "粘贴" })?.isEnabled == false)
         #expect(bgMenu.items.first(where: { $0.title == "解压全部到此处" })?.isEnabled == true)
 
-        let localArchive = FileEntry(url: archiveURL, name: "release-assets.zip", isDirectory: false, size: 4096)
+        let localArchive = FileEntry(url: archiveURL, name: "release-assets.zip", isDirectory: false, fileSize: 4096)
         let localMenu = helper.buildMenu(
             for: [localArchive],
             directory: archiveURL.deletingLastPathComponent(),
@@ -223,7 +221,7 @@ struct InlineArchiveBrowsingTests {
         #expect(op.isEmpty)
 
         let member = FileEntry.fromArchiveEntry(
-            ArchiveEntry(path: "docs/release-notes.pdf", name: "release-notes.pdf", isDirectory: false, size: 2048, modifiedText: ""),
+            ArchiveEntry(path: "docs/release-notes.pdf", isDirectory: false, uncompressedSize: 2048, modifiedText: ""),
             in: archiveURL
         )
         let writer = FileDragDrop.pasteboardWriter(for: member)
