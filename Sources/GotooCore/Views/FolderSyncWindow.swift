@@ -3,7 +3,7 @@ import GotooAI
 
 /// 文件夹同步工作室窗口（单向镜像更新 / 双向合并同步，预览差异并支持逐行勾选与操作覆写）。
 @MainActor
-public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate {
+public final class FolderSyncWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     private final class CancelToken: @unchecked Sendable {
         private let lock = NSLock()
@@ -89,6 +89,8 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         super.init(window: window)
         window.delegate = self
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
         rescan()
     }
 
@@ -163,6 +165,30 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         activeExecuteToken?.cancel()
         activeScanTask?.cancel()
         activeExecuteTask?.cancel()
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        leftPathLabel.textColor = theme.inkPrimary
+        rightPathLabel.textColor = theme.inkPrimary
+        hiddenLabel.textColor = theme.inkSecondary
+        deleteLabel.textColor = (mode == .twoWay) ? theme.inkTertiary : theme.inkSecondary
+        excludeLabel.textColor = theme.inkSecondary
+        summaryLabel.textColor = theme.inkTertiary
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        excludeField.applyTheme()
+        headerCard.needsDisplay = true
+        listCard.needsDisplay = true
+        for view: NSView in [
+            chooseLeftBtn, swapBtn, chooseRightBtn, modeSeg, hiddenSwitch, deleteSwitch,
+            rescanBtn, selectAllBtn, deselectAllBtn, closeBtn, executeBtn,
+        ] {
+            view.needsDisplay = true
+        }
+        tableView.reloadData()
     }
 
     private func buildUI() {

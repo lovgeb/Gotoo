@@ -224,7 +224,7 @@ public final class PreviewPanelView: NSView {
         lazyStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         downloadPreviewBtn.font = DesignTokens.fontSmall(11.5)
-        downloadPreviewBtn.cornerRadius = 7
+        downloadPreviewBtn.cornerRadius = DesignTokens.radiusControl
         downloadPreviewBtn.horizontalPadding = 12
         downloadPreviewBtn.verticalPadding = 5
         downloadPreviewBtn.toolTip = "下载云端文件并在检查器中预览 (≤ 8 MB)"
@@ -339,7 +339,7 @@ public final class PreviewPanelView: NSView {
         quickLookContainer.setContentHuggingPriority(.defaultLow, for: .vertical)
         quickLookContainer.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
-        metaCard.cornerRadius = 0
+        metaCard.cornerRadius = DesignTokens.radiusNone
         metaCard.borderWidth = 0
         metaCard.clipsToBounds = true
         metaCard.setContentHuggingPriority(.required, for: .vertical)
@@ -395,7 +395,7 @@ public final class PreviewPanelView: NSView {
         }
         refreshTagButtonsAppearance(compact: isCompactInspector)
         clearTagBtn.font = DesignTokens.fontMicro(10)
-        clearTagBtn.cornerRadius = 5
+        clearTagBtn.cornerRadius = DesignTokens.radiusControl
         clearTagBtn.horizontalPadding = 6
         clearTagBtn.verticalPadding = 2
         clearTagBtn.target = self
@@ -423,7 +423,7 @@ public final class PreviewPanelView: NSView {
             (similarBtn, #selector(actSimilar)),
         ] {
             btn.font = DesignTokens.fontMedium(11)
-            btn.cornerRadius = 7
+            btn.cornerRadius = DesignTokens.radiusControl
             btn.verticalPadding = 4
             btn.horizontalPadding = 8
             btn.symbolPointSize = 11.5
@@ -1036,7 +1036,7 @@ public final class PreviewPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
         shadowHost.layer?.shadowOpacity = theme.isDark ? 0.16 : 0.035
         shadowHost.layer?.shadowRadius = 2.5
         shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)

@@ -91,7 +91,7 @@ public final class TerminalCompletionPopupView: NSView {
         }
 
         scopeButton.font = DesignTokens.fontMicro(10)
-        scopeButton.cornerRadius = 6
+        scopeButton.cornerRadius = DesignTokens.radiusControl
         scopeButton.horizontalPadding = 7
         scopeButton.verticalPadding = 2
         scopeButton.target = self
@@ -222,7 +222,7 @@ public final class TerminalCompletionPopupView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
         shadowHost.layer?.shadowOpacity = theme.isDark ? 0.42 : 0.20
         shadowHost.layer?.shadowRadius = 10
         shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -4)
@@ -611,10 +611,10 @@ internal final class CompletionSuggestionListView: GotooFocusableView {
 
             if isSelected {
                 theme.accentSoft.setFill()
-                NSBezierPath(roundedRect: rowRect, xRadius: 5, yRadius: 5).fill()
+                NSBezierPath(roundedRect: rowRect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
             } else if isHovered {
                 theme.controlHover.setFill()
-                NSBezierPath(roundedRect: rowRect, xRadius: 5, yRadius: 5).fill()
+                NSBezierPath(roundedRect: rowRect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
             }
 
             let showDel = (mode == .historySearch) && (isSelected || isHovered)

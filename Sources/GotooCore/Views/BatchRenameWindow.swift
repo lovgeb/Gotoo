@@ -3,7 +3,7 @@ import GotooAI
 
 /// 批量重命名窗口（上下文动态表单：仅显示当前规则所需参数 + 实时双向预览 + 正则/$n 模板/AI 语义 + 预置 + 撤销 + 日志）。
 @MainActor
-public final class BatchRenameWindowController: NSWindowController {
+public final class BatchRenameWindowController: NSWindowController, GotooThemeable {
 
     private let entries: [FileEntry]
     private var rule = BatchRenameRule()
@@ -45,8 +45,10 @@ public final class BatchRenameWindowController: NSWindowController {
     private let previewTable = NSTableView(frame: .zero)
     private let previewScroll = GotooScrollView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let footerDivider = HairlineView(frame: .zero)
     private let cancelBtn = GotooPillButton(title: "取消", style: .neutral)
     private let applyButton = GotooPillButton(title: "执行重命名", style: .accent)
+    private var formLabels: [NSTextField] = []
 
     // 上下文参数容器，按当前 rule.mode 显示对应分组并动态收缩卡片高度
     private let topBar = NSView(frame: .zero)
@@ -79,12 +81,46 @@ public final class BatchRenameWindowController: NSWindowController {
         window.minSize = NSSize(width: 660, height: 500)
         super.init(window: window)
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
         reloadPresets()
         applyModeVisibility()
         refreshPreview()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+        }
+        findLbl.textColor = theme.inkSecondary
+        summaryLabel.textColor = theme.inkTertiary
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        previewTable.gridColor = theme.hairline.scalingAlpha(by: 0.45)
+        previewTable.headerView?.needsDisplay = true
+        for field in [
+            findField, replaceField, addField, rangeStartField, rangeLengthField,
+            startField, stepField, digitsField, templateField, dateFormatField,
+        ] {
+            field.applyTheme()
+        }
+        rulesCard.needsDisplay = true
+        previewCard.needsDisplay = true
+        for view: NSView in [
+            presetPopUp, delPresetBtn, modePopUp, extCheck, regexCheck, positionPopUp,
+            rangeActionPopUp, rangeFromEndCheck, casePopUp, dateSourcePopUp,
+            aiAnalyzeButton, cancelBtn, applyButton,
+        ] {
+            view.needsDisplay = true
+        }
+        topBar.subviews.forEach { $0.needsDisplay = true }
+        previewTable.reloadData()
+    }
 
     private func buildUI() {
         guard let window, let content = window.contentView else { return }
@@ -161,6 +197,7 @@ public final class BatchRenameWindowController: NSWindowController {
             l.textColor = theme.inkSecondary
             l.alignment = align
             l.frame = NSRect(x: x, y: y, width: w, height: 16)
+            formLabels.append(l)
             return l
         }
 
@@ -318,7 +355,7 @@ public final class BatchRenameWindowController: NSWindowController {
         summaryLabel.textColor = theme.inkTertiary
         content.addSubview(summaryLabel)
 
-        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: content.bounds.width, height: 0.5))
+        footerDivider.frame = NSRect(x: 0, y: 50, width: content.bounds.width, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         footerDivider.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(footerDivider)

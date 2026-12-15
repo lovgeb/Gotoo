@@ -65,8 +65,8 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private let filterContainer = BackgroundView(frame: .zero)
     private let filterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease", pointSize: 10.5, weight: .medium)
     private let filterField = SidebarFilterTextField(frame: .zero)
-    private let filterCountLabel = GotooCenteredLabel(
-        string: "",
+    private let filterCountLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
         font: DesignTokens.fontMonoDigits(10, weight: .medium),
         alignment: .right
     )
@@ -120,7 +120,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var filterClearButtonForTesting: NSView { filterClearBtn }
     internal var filterTriggerButtonForTesting: NSView { filterTriggerBtn }
     internal var addIntegrationButtonForTesting: NSView { addIntegrationBtn }
-    internal var filterCountLabelForTesting: GotooCenteredLabel { filterCountLabel }
+    internal var filterCountLabelForTesting: NSTextField { filterCountLabel }
     internal var filterEmptyStateViewForTesting: NSView { filterEmptyStateView }
     internal var compactFilterClearButtonForTesting: NSView { compactFilterClearBtn }
     internal var compactFilterPopoverForTesting: SidebarCompactFilterPopoverController? { compactFilterPopover }
@@ -204,7 +204,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         filterTriggerBtn.font = DesignTokens.fontMicro(10.5)
         filterTriggerBtn.compactIconOnly = true
         filterTriggerBtn.symbolPointSize = 10.5
-        filterTriggerBtn.cornerRadius = 5
+        filterTriggerBtn.cornerRadius = DesignTokens.radiusControl
         filterTriggerBtn.horizontalPadding = 5
         filterTriggerBtn.verticalPadding = 2
         filterTriggerBtn.target = self
@@ -220,7 +220,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         addIntegrationBtn.target = self
         addIntegrationBtn.action = #selector(addIntegrationClicked)
 
-        filterContainer.cornerRadius = 7
+        filterContainer.cornerRadius = DesignTokens.radiusControl
         filterContainer.borderWidth = DesignTokens.strokeHairline
         filterContainer.isHidden = true
 
@@ -974,7 +974,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 let filterH = target
                 let fy: CGFloat = floor((footerH - filterH) / 2)
                 let fw = max(80, w - pad * 2)
-                filterContainer.cornerRadius = 7
+                filterContainer.cornerRadius = DesignTokens.radiusControl
                 filterContainer.frame = NSRect(x: pad, y: fy, width: fw, height: filterH)
                 filterIcon.frame = NSRect(x: 7, y: 0, width: 13, height: filterH)
                 filterClearBtn.frame = NSRect(x: fw - target, y: floor((filterH - target) / 2), width: target, height: target)
@@ -2681,7 +2681,7 @@ public final class SidebarRowView: NSTableRowView {
                     let lineW = min(28, max(16, bounds.width - 30))
                     let lineRect = NSRect(x: floor((bounds.width - lineW) / 2), y: 6, width: lineW, height: 1.0)
                     theme.strokeStrong.scalingAlpha(by: 0.44).setFill()
-                    NSBezierPath(roundedRect: lineRect, xRadius: 0.5, yRadius: 0.5).fill()
+                    NSBezierPath(roundedRect: lineRect, xRadius: lineRect.height / 2, yRadius: lineRect.height / 2).fill()
                 }
                 if hasSectionChildren && !isSectionExpanded && isHovered {
                     let side = min(36, max(26, bounds.width - 14))
@@ -2693,7 +2693,7 @@ public final class SidebarRowView: NSTableRowView {
                         height: 25
                     )
                     theme.rowHover.setFill()
-                    NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7).fill()
+                    NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
                 }
                 return
             }
@@ -2709,7 +2709,7 @@ public final class SidebarRowView: NSTableRowView {
                     height: min(22, bounds.height)
                 )
             theme.rowHover.scalingAlpha(by: 0.65).setFill()
-            NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+            NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
             return
         }
 
@@ -2725,7 +2725,7 @@ public final class SidebarRowView: NSTableRowView {
         } else {
             pill = bounds.insetBy(dx: DesignTokens.sidebarPillInset, dy: 1.5)
         }
-        let path = NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7)
+        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         if isSelected {
             if isSidebarFocused {
                 theme.rowSelected.setFill()
@@ -2829,11 +2829,11 @@ public final class SidebarCellView: NSTableCellView {
         }
 
         usageTrackView.wantsLayer = true
-        usageTrackView.layer?.cornerRadius = 1.5
+        usageTrackView.layer?.cornerRadius = DesignTokens.radiusMicro / 2
         usageTrackView.isHidden = true
 
         usageFillView.wantsLayer = true
-        usageFillView.layer?.cornerRadius = 1.5
+        usageFillView.layer?.cornerRadius = DesignTokens.radiusMicro / 2
         usageTrackView.addSubview(usageFillView)
 
         for v: NSView in [iconView, titleLabel, subLabel, actionBtn, disclosureView, ejectBtn, usageTrackView] {
@@ -3624,8 +3624,8 @@ private final class SidebarFilterEmptyStateView: NSView {
         weight: .regular,
         accessibilityLabel: "无匹配项"
     )
-    private let titleLabel = GotooCenteredLabel(
-        string: "无匹配项",
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "无匹配项",
         font: DesignTokens.fontMedium(12),
         alignment: .center
     )
@@ -3639,7 +3639,7 @@ private final class SidebarFilterEmptyStateView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         clearBtn.font = DesignTokens.fontSmall(11)
-        clearBtn.cornerRadius = 6
+        clearBtn.cornerRadius = DesignTokens.radiusControl
         clearBtn.horizontalPadding = 10
         clearBtn.verticalPadding = 3
         clearBtn.target = self

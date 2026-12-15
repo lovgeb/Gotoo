@@ -949,7 +949,7 @@ final class RelationMapCanvasView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func setupPanPad() {
-        panPadContainer.cornerRadius = 8
+        panPadContainer.cornerRadius = DesignTokens.radiusPanel
         panPadContainer.borderWidth = DesignTokens.strokeHairline
 
         let padButtons: [(IconToolButton, String, () -> Void)] = [
@@ -961,7 +961,7 @@ final class RelationMapCanvasView: NSView {
         ]
         for (btn, label, action) in padButtons {
             btn.symbolPointSize = 10.5
-            btn.cornerRadius = 5
+            btn.cornerRadius = DesignTokens.radiusControl
             btn.acceptsKeyboardFocus = true
             btn.setAccessibilityLabel(label)
             btn.onClick = action
@@ -1308,7 +1308,7 @@ final class RelationMapCanvasView: NSView {
             let hitsBadge = placedBadgeRects.contains { $0.intersects(padded) }
             guard !hitsCard && !hitsBadge else { continue }
             placedBadgeRects.append(badge.rect)
-            let bPath = NSBezierPath(roundedRect: badge.rect, xRadius: 5, yRadius: 5)
+            let bPath = NSBezierPath(roundedRect: badge.rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
             (theme.isDark ? theme.surfaceRaised.withAlphaComponent(0.95) : theme.surfaceRaised).setFill()
             bPath.fill()
             theme.hairline.scalingAlpha(by: theme.isDark ? 1.0 : 0.85).setStroke()
@@ -1525,7 +1525,7 @@ final class ClusterItemButton: NSButton {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 5
+        layer?.cornerRadius = DesignTokens.radiusControl
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

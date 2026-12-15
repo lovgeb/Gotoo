@@ -4,16 +4,24 @@ import GotooAI
 // MARK: - 1. 哈希计算与对比窗口 (⌥⌘H)
 
 @MainActor
-public final class FileHashWindowController: NSWindowController {
+public final class FileHashWindowController: NSWindowController, GotooThemeable {
 
     private let fileURL: URL
     private var result: FileHashResult?
 
     private let resultCard = GotooCardView(frame: .zero)
     private let fileIconView = NSImageView(frame: .zero)
-    private let fileNameLabel = NSTextField(labelWithString: "")
-    private let statusLabel = NSTextField(labelWithString: "正在计算哈希…")
+    private let fileNameLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
+        font: DesignTokens.fontMedium(13),
+        alignment: .left,
+        lineBreakMode: .byTruncatingMiddle
+    )
+    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("正在计算哈希…", font: DesignTokens.fontSmall(11.5), alignment: .left)
     private var valueFields: [(String, GotooCapsuleTextField)] = []
+    private var secondaryLabels: [NSTextField] = []
+    private let cmpDivider = HairlineView(frame: .zero)
+    private let footerDivider = HairlineView(frame: .zero)
     private let compareField = GotooCapsuleTextField(frame: .zero)
     private let matchBadge = GotooStatusBadge(frame: .zero)
 
@@ -29,10 +37,34 @@ public final class FileHashWindowController: NSWindowController {
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
         computeAsync()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        fileNameLabel.textColor = theme.inkPrimary
+        statusLabel.textColor = theme.inkTertiary
+        for label in secondaryLabels {
+            label.textColor = theme.inkSecondary
+        }
+        for (_, field) in valueFields {
+            field.applyTheme()
+        }
+        compareField.applyTheme()
+        let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        cmpDivider.lineColor = dividerColor
+        footerDivider.lineColor = dividerColor
+        resultCard.needsDisplay = true
+        evaluateComparison()
+        window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
 
     private func buildUI() {
         guard let win = window, let content = win.contentView else { return }
@@ -71,11 +103,10 @@ public final class FileHashWindowController: NSWindowController {
         let algos = ["MD5", "SHA-1", "SHA-256", "SHA-384", "SHA-512", "CRC32"]
         var y = H - 96
         for (idx, algo) in algos.enumerated() {
-            let lbl = NSTextField(labelWithString: algo)
-            lbl.font = DesignTokens.fontSmall(11.5)
+            let lbl = NSTextField.gotooOpticallyCenteredLabel(algo, font: DesignTokens.fontSmall(11.5), alignment: .right)
             lbl.textColor = theme.inkSecondary
-            lbl.alignment = .right
-            lbl.frame = NSRect(x: 20, y: y + 4, width: 64, height: 16)
+            lbl.frame = NSRect(x: 20, y: y, width: 64, height: 25)
+            secondaryLabels.append(lbl)
             content.addSubview(lbl)
 
             let tf = GotooCapsuleTextField(frame: NSRect(x: 90, y: y, width: W - 182, height: 25))
@@ -97,15 +128,14 @@ public final class FileHashWindowController: NSWindowController {
             y -= 32
         }
 
-        let cmpDivider = HairlineView(frame: NSRect(x: 28, y: 146, width: W - 56, height: 0.5))
+        cmpDivider.frame = NSRect(x: 28, y: 146, width: W - 56, height: 0.5)
         cmpDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(cmpDivider)
 
-        let cmpLbl = NSTextField(labelWithString: "校验比对")
-        cmpLbl.font = DesignTokens.fontSmall(11.5)
+        let cmpLbl = NSTextField.gotooOpticallyCenteredLabel("校验比对", font: DesignTokens.fontSmall(11.5), alignment: .right)
         cmpLbl.textColor = theme.inkSecondary
-        cmpLbl.alignment = .right
-        cmpLbl.frame = NSRect(x: 20, y: 112, width: 64, height: 16)
+        cmpLbl.frame = NSRect(x: 20, y: 108, width: 64, height: 26)
+        secondaryLabels.append(cmpLbl)
         content.addSubview(cmpLbl)
 
         compareField.placeholderString = "粘贴期望的 MD5 / SHA / CRC32 进行自动比对"
@@ -120,7 +150,7 @@ public final class FileHashWindowController: NSWindowController {
         matchBadge.frame = NSRect(x: 90, y: 74, width: 156, height: 18)
         content.addSubview(matchBadge)
 
-        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         content.addSubview(footerDivider)
 
@@ -213,12 +243,13 @@ public final class FileHashWindowController: NSWindowController {
 // MARK: - 2. 按条件选择窗口 (⌥⌘F)
 
 @MainActor
-public final class MatchSelectWindowController: NSWindowController {
+public final class MatchSelectWindowController: NSWindowController, GotooThemeable {
 
     public var onApplySelection: ((SearchQuery) -> Void)?
     private let formCard = GotooCardView(frame: .zero)
     private let queryField = GotooCapsuleTextField(frame: .zero)
     private let kindPopUp = GotooPopUpButton(frame: .zero)
+    private var secondaryLabels: [NSTextField] = []
 
     public init() {
         let win = NSWindow(
@@ -231,9 +262,25 @@ public final class MatchSelectWindowController: NSWindowController {
         win.isReleasedWhenClosed = false
         super.init(window: win)
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        for label in secondaryLabels {
+            label.textColor = theme.inkSecondary
+        }
+        queryField.applyTheme()
+        formCard.needsDisplay = true
+        kindPopUp.needsDisplay = true
+        window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
 
     private func buildUI() {
         guard let win = window, let content = win.contentView else { return }
@@ -248,10 +295,14 @@ public final class MatchSelectWindowController: NSWindowController {
         formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 138)
         content.addSubview(formCard)
 
-        let hint = NSTextField(labelWithString: "常用筛选：按后缀（ext:png）、排除词（-草稿）、大小（size:>1MB）、时间（modified:7d）")
-        hint.font = DesignTokens.fontSmall(11)
+        let hint = NSTextField.gotooOpticallyCenteredLabel(
+            "支持语法：ext:swift  -排除词  /正则/  size:>1MB  modified:7d",
+            font: DesignTokens.fontSmall(11),
+            alignment: .left
+        )
         hint.textColor = theme.inkSecondary
-        hint.frame = NSRect(x: 28, y: 164, width: W - 56, height: 16)
+        hint.frame = NSRect(x: 28, y: 164, width: W - 56, height: 18)
+        secondaryLabels.append(hint)
         content.addSubview(hint)
 
         queryField.placeholderString = "例如：ext:png -缩略图 或输入关键词"
@@ -260,10 +311,10 @@ public final class MatchSelectWindowController: NSWindowController {
         queryField.onSubmit = { [weak self] _ in self?.apply() }
         content.addSubview(queryField)
 
-        let kindLbl = NSTextField(labelWithString: "快捷类型")
-        kindLbl.font = DesignTokens.fontSmall(11.5)
+        let kindLbl = NSTextField.gotooOpticallyCenteredLabel("快捷类型", font: DesignTokens.fontSmall(11.5), alignment: .left)
         kindLbl.textColor = theme.inkSecondary
-        kindLbl.frame = NSRect(x: 28, y: 80, width: 60, height: 16)
+        kindLbl.frame = NSRect(x: 28, y: 74, width: 60, height: 26)
+        secondaryLabels.append(kindLbl)
         content.addSubview(kindLbl)
 
         kindPopUp.setItems(["不限", "仅文件夹 (kind:folder)", "图片 (kind:image)", "视频 (kind:video)", "代码 (kind:code)", "压缩包 (kind:archive)"], selectedIndex: 0)
@@ -306,9 +357,14 @@ public final class MatchSelectWindowController: NSWindowController {
 // MARK: - 3. 双窗格同步选择窗口
 
 @MainActor
-public final class SyncSelectWindowController: NSWindowController {
+public final class SyncSelectWindowController: NSWindowController, GotooThemeable {
     public var onSelectCriterion: ((SyncCompareCriterion) -> Void)?
     private let formCard = GotooCardView(frame: .zero)
+    private let descLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "对比前两个窗格中的文件与文件夹并自动选中差异项：",
+        font: DesignTokens.fontSmall(11.5),
+        alignment: .left
+    )
     private let criterionPopUp = GotooPopUpButton(frame: .zero)
 
     public init() {
@@ -333,11 +389,9 @@ public final class SyncSelectWindowController: NSWindowController {
         formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 92)
         content.addSubview(formCard)
 
-        let desc = NSTextField(labelWithString: "对比前两个窗格中的文件与文件夹并自动选中差异项：")
-        desc.font = DesignTokens.fontSmall(11.5)
-        desc.textColor = theme.inkSecondary
-        desc.frame = NSRect(x: 28, y: 116, width: W - 56, height: 16)
-        content.addSubview(desc)
+        descLabel.textColor = theme.inkSecondary
+        descLabel.frame = NSRect(x: 28, y: 116, width: W - 56, height: 18)
+        content.addSubview(descLabel)
 
         criterionPopUp.setItems(SyncCompareCriterion.allCases.map(\.rawValue), selectedIndex: 0)
         criterionPopUp.frame = NSRect(x: 28, y: 72, width: W - 56, height: 28)
@@ -355,9 +409,23 @@ public final class SyncSelectWindowController: NSWindowController {
         applyBtn.keyEquivalent = "\r"
         applyBtn.frame = NSRect(x: W - 100, y: 14, width: 84, height: 28)
         content.addSubview(applyBtn)
+
+        registerForThemeUpdates()
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        descLabel.textColor = theme.inkSecondary
+        formCard.needsDisplay = true
+        criterionPopUp.needsDisplay = true
+        window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
@@ -374,7 +442,7 @@ public final class SyncSelectWindowController: NSWindowController {
 // MARK: - 4. 压缩选项窗口
 
 @MainActor
-public final class CompressOptionsWindowController: NSWindowController {
+public final class CompressOptionsWindowController: NSWindowController, GotooThemeable {
     public var onConfirm: ((_ name: String, _ format: ArchiveFormat, _ excludes: [String], _ password: String?) -> Void)?
 
     private let formCard = GotooCardView(frame: .zero)
@@ -382,6 +450,7 @@ public final class CompressOptionsWindowController: NSWindowController {
     private let formatPopUp = GotooPopUpButton(frame: .zero)
     private let ignoreMetaCheck = GotooCheckBox(title: "忽略 .DS_Store / __MACOSX / .git", isChecked: true)
     private let passwordField = GotooCapsuleTextField(secure: true, frame: .zero)
+    private var formLabels: [NSTextField] = []
 
     public init(defaultName: String) {
         let win = NSWindow(
@@ -414,12 +483,11 @@ public final class CompressOptionsWindowController: NSWindowController {
         passwordField.frame = NSRect(x: 106, y: 72, width: 224, height: 26)
         passwordField.onSubmit = { [weak self] _ in self?.confirm() }
 
-        for (title, y) in [("归档名称", 193), ("格式", 155), ("密码", 77)] as [(String, CGFloat)] {
-            let l = NSTextField(labelWithString: title)
-            l.font = DesignTokens.fontSmall(11.5)
+        for (title, y) in [("归档名称", 188), ("格式", 150), ("密码", 72)] as [(String, CGFloat)] {
+            let l = NSTextField.gotooOpticallyCenteredLabel(title, font: DesignTokens.fontSmall(11.5), alignment: .right)
             l.textColor = theme.inkSecondary
-            l.alignment = .right
-            l.frame = NSRect(x: 24, y: y, width: 74, height: 16)
+            l.frame = NSRect(x: 24, y: y, width: 74, height: 26)
+            formLabels.append(l)
             content.addSubview(l)
         }
         for v: NSView in [nameField, formatPopUp, ignoreMetaCheck, passwordField] { content.addSubview(v) }
@@ -435,9 +503,28 @@ public final class CompressOptionsWindowController: NSWindowController {
         okBtn.frame = NSRect(x: W - 100, y: 14, width: 84, height: 28)
         content.addSubview(cancelBtn)
         content.addSubview(okBtn)
+
+        registerForThemeUpdates()
+        applyTheme()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+        }
+        nameField.applyTheme()
+        passwordField.applyTheme()
+        formCard.needsDisplay = true
+        formatPopUp.needsDisplay = true
+        ignoreMetaCheck.needsDisplay = true
+        window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
 
     public override func cancelOperation(_ sender: Any?) { window?.close() }
     @objc private func cancel() { window?.close() }
@@ -454,7 +541,7 @@ public final class CompressOptionsWindowController: NSWindowController {
 // MARK: - 5. 连接远程服务器窗口 (⇧⌘K)
 
 @MainActor
-public final class ConnectServerWindowController: NSWindowController, NSWindowDelegate {
+public final class ConnectServerWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onConnect: ((ServerConnectionConfig, String?) -> Void)?
     public var onOpenTailscaleSettings: (() -> Void)?
@@ -492,6 +579,11 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private var sshCandidates: [NetworkService.SSHIdentityCandidate] = []
     private var selectedSSHKeyPath: String?
     private var isTestingConnection = false
+    private var headerTitleLabel: NSTextField?
+    private var headerSubLabel: NSTextField?
+    private var formLabels: [NSTextField] = []
+    private let savedDivider = HairlineView(frame: .zero)
+    private let footerDivider = HairlineView(frame: .zero)
 
     public init() {
         let win = NSWindow(
@@ -505,6 +597,8 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         super.init(window: win)
         win.delegate = self
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
         reloadSaved()
         reloadTailscaleNodes()
         reloadSSHKeys(selecting: nil)
@@ -512,6 +606,34 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        headerTitleLabel?.textColor = theme.inkPrimary
+        headerSubLabel?.textColor = theme.inkTertiary
+        for label in formLabels {
+            label.textColor = theme.inkSecondary
+        }
+        sshKeyLabel.textColor = theme.inkSecondary
+        proxyJumpLabel.textColor = theme.inkSecondary
+        let dividerColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        savedDivider.lineColor = dividerColor
+        footerDivider.lineColor = dividerColor
+        for field in [nameField, hostField, portField, userField, passField, pathField, proxyJumpField] {
+            field.applyTheme()
+        }
+        formCard.needsDisplay = true
+        updateSSHPermissionBadge()
+        if lastValidationError != nil {
+            statusLabel.textColor = theme.danger
+        } else {
+            refreshLocalityStatusHint()
+        }
+        window?.contentView?.subviews.forEach { $0.needsDisplay = true }
+    }
 
     public func windowDidMove(_ notification: Notification) {
         onUserDidMove?()
@@ -533,6 +655,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         headerTitle.textColor = theme.inkPrimary
         headerTitle.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
         headerTitle.autoresizingMask = [.width, .minYMargin]
+        headerTitleLabel = headerTitle
         content.addSubview(headerTitle)
 
         let headerSub = NSTextField.gotooOpticallyCenteredLabel(
@@ -540,6 +663,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         headerSub.textColor = theme.inkTertiary
         headerSub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 15)
         headerSub.autoresizingMask = [.width, .minYMargin]
+        headerSubLabel = headerSub
         content.addSubview(headerSub)
 
         formCard.showsShadow = false
@@ -586,7 +710,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         portField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
         proxyJumpField.onTextChanged = { [weak self] _ in self?.refreshLocalityStatusHint() }
 
-        let savedDivider = HairlineView(frame: NSRect(x: 28, y: 394, width: W - 56, height: 0.5))
+        savedDivider.frame = NSRect(x: 28, y: 394, width: W - 56, height: 0.5)
         savedDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         savedDivider.autoresizingMask = [.width, .minYMargin]
         content.addSubview(savedDivider)
@@ -606,6 +730,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             l.textColor = theme.inkSecondary
             l.frame = NSRect(x: 24, y: y, width: 76, height: 26)
             l.autoresizingMask = [.minYMargin]
+            formLabels.append(l)
             content.addSubview(l)
 
             control.frame = NSRect(x: 108, y: y, width: w, height: 26)
@@ -617,6 +742,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         portLbl.textColor = theme.inkSecondary
         portLbl.frame = NSRect(x: W - 132, y: 284, width: 32, height: 26)
         portLbl.autoresizingMask = [.minYMargin]
+        formLabels.append(portLbl)
         content.addSubview(portLbl)
 
         portField.frame = NSRect(x: W - 94, y: 284, width: 64, height: 26)
@@ -675,7 +801,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         statusLabel.isHidden = true
         content.addSubview(statusLabel)
 
-        let footerDivider = HairlineView(frame: NSRect(x: 0, y: 50, width: W, height: 0.5))
+        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         footerDivider.autoresizingMask = [.width, .maxYMargin]
         content.addSubview(footerDivider)
@@ -1065,7 +1191,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
 // MARK: - SSH 快速连接弹窗（支持 user@host[:port]、Tailscale 节点与 ~/.ssh/config）
 
 @MainActor
-public final class SSHQuickConnectWindowController: NSWindowController, NSWindowDelegate {
+public final class SSHQuickConnectWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onConnectEmbedded: ((SSHLaunchTarget, String?) -> Void)?
     public var onConnectExternal: ((SSHProcessSpec) -> Void)?
@@ -1089,6 +1215,8 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
     private var sshKeys: [NetworkService.SSHIdentityCandidate] = []
     private var selectedPresetTarget: SSHLaunchTarget?
     private var selectedPresetDefaultKeyPath: String?
+    private var headerTitleLabel: NSTextField?
+    private var headerSubLabel: NSTextField?
 
     public init() {
         let win = NSWindow(
@@ -1102,10 +1230,35 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         super.init(window: win)
         win.delegate = self
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
         reloadPresetsAndKeys()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        headerTitleLabel?.textColor = theme.inkPrimary
+        headerSubLabel?.textColor = theme.inkTertiary
+        for row in formRowViews {
+            row.label.textColor = theme.inkSecondary
+        }
+        errorLabel.textColor = theme.danger
+        for field in [targetField, portField, jumpField, remotePathField] {
+            field.applyTheme()
+        }
+        card.needsDisplay = true
+        presetPopUp.needsDisplay = true
+        keyPopUp.needsDisplay = true
+        tsSSHCheck.needsDisplay = true
+        cancelBtn.needsDisplay = true
+        extBtn.needsDisplay = true
+        embBtn.needsDisplay = true
+    }
 
     private func buildUI() {
         guard let win = window, let content = win.contentView else { return }
@@ -1122,12 +1275,14 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         let title = NSTextField.gotooOpticallyCenteredLabel("SSH 快速连接", font: DesignTokens.fontTitle(15), alignment: .left)
         title.textColor = theme.inkPrimary
         title.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
+        headerTitleLabel = title
         content.addSubview(title)
 
         let sub = NSTextField.gotooOpticallyCenteredLabel(
             "输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机", font: DesignTokens.fontSmall(11), alignment: .left)
         sub.textColor = theme.inkTertiary
         sub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 16)
+        headerSubLabel = sub
         content.addSubview(sub)
 
         card.frame = NSRect(x: 16, y: 52, width: W - 32, height: H - 110)

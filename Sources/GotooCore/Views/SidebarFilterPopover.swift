@@ -347,8 +347,8 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         accessibilityLabel: "筛选"
     )
     private let filterField = SidebarFilterTextField(frame: .zero)
-    private let countLabel = GotooCenteredLabel(
-        string: "",
+    private let countLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
         font: DesignTokens.fontMonoDigits(10, weight: .medium),
         alignment: .right
     )
@@ -363,15 +363,15 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     private let scrollView = GotooScrollView(frame: .zero)
     private let documentView = FlippedCompactFilterListView(frame: .zero)
     private var rowViews: [CompactFilterResultRowView] = []
-    private let emptyLabel = GotooCenteredLabel(
-        string: "无匹配项",
+    private let emptyLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "无匹配项",
         font: DesignTokens.fontSmall(11),
         alignment: .center
     )
 
     private let footerDivider = HairlineView(frame: .zero)
-    private let hintLabel = GotooCenteredLabel(
-        string: "↑↓ 选择 · ↩ 打开 · Esc 清除",
+    private let hintLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "↑↓ 选择 · ↩ 打开 · Esc 清除",
         font: DesignTokens.fontMicro(10),
         alignment: .center
     )
@@ -394,7 +394,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         let root = view
         root.wantsLayer = true
 
-        searchBox.cornerRadius = 7
+        searchBox.cornerRadius = DesignTokens.radiusControl
         searchBox.borderWidth = DesignTokens.strokeHairline
 
         let scale = DesignTokens.typography(for: typographyTier)
@@ -892,14 +892,14 @@ private final class CompactFilterResultRowView: NSView {
     private var isHovered = false
 
     private let iconView = NSImageView()
-    private let titleLabel = GotooCenteredLabel(
-        string: "",
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
         font: DesignTokens.fontBody(12.5),
         alignment: .left,
         lineBreakMode: .byTruncatingTail
     )
-    private let sectionLabel = GotooCenteredLabel(
-        string: "",
+    private let sectionLabel = NSTextField.gotooOpticallyCenteredLabel(
+        "",
         font: DesignTokens.fontMicro(10),
         alignment: .right,
         lineBreakMode: .byTruncatingTail
@@ -1044,7 +1044,7 @@ private final class CompactFilterResultRowView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let pill = bounds.insetBy(dx: 6, dy: 1)
-        let path = NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7)
+        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         if isKeyboardHighlighted {
             theme.accentSoft.setFill()
             path.fill()

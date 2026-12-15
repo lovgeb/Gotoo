@@ -3,7 +3,7 @@ import GotooAI
 
 /// 自然语言「智能收件箱（Auto-Inbox）」窗口：待审变更收件箱 + 自然语言声明式规则管理器。
 @MainActor
-public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate {
+public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     private let engine: AutoInboxEngine
     public let isEmbedded: Bool
@@ -30,7 +30,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
     private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的 AST 规则扫描监听目录")
     private let dismissAllIconBtn = IconToolButton(symbol: "trash", tooltip: "清空待审建议（不会删除原文件）")
-    private let inlineStatusLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontSmall(10.5), alignment: .right)
+    private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .right)
 
     // Tab 0: Pending Inbox
     private let pendingContainer = NSView(frame: .zero)
@@ -74,6 +74,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         )
         super.init(window: nil)
         buildUI()
+        registerForThemeUpdates()
         reloadData()
     }
 
@@ -143,7 +144,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         approveAllBtn.title = "审阅 Diff"
         approveAllBtn.symbolName = "checkmark.circle"
         approveAllBtn.font = DesignTokens.fontMicro(10.5)
-        approveAllBtn.cornerRadius = 5
+        approveAllBtn.cornerRadius = DesignTokens.radiusControl
         approveAllBtn.horizontalPadding = 7
         approveAllBtn.verticalPadding = 2
         approveAllBtn.symbolPointSize = 10
@@ -209,7 +210,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         ])
 
         // Rules inline input strip + dynamic AST strip + edge-to-edge list
-        rulesInputStrip.cornerRadius = 0
+        rulesInputStrip.cornerRadius = DesignTokens.radiusNone
         rulesInputStrip.translatesAutoresizingMaskIntoConstraints = false
         rulesInputHairline.translatesAutoresizingMaskIntoConstraints = false
         rulesInputStrip.addSubview(rulesInputHairline)
@@ -236,7 +237,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         addRuleBtn.title = "添加"
         addRuleBtn.symbolName = "plus"
         addRuleBtn.font = DesignTokens.fontMicro(10.5)
-        addRuleBtn.cornerRadius = 5
+        addRuleBtn.cornerRadius = DesignTokens.radiusControl
         addRuleBtn.horizontalPadding = 7
         addRuleBtn.verticalPadding = 2
         addRuleBtn.symbolPointSize = 9.5
@@ -255,7 +256,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             rulesInputStrip.addSubview(v)
         }
 
-        astPreviewStrip.cornerRadius = 0
+        astPreviewStrip.cornerRadius = DesignTokens.radiusNone
         astPreviewStrip.isHidden = true
         astPreviewStrip.translatesAutoresizingMaskIntoConstraints = false
         astPreviewHairline.translatesAutoresizingMaskIntoConstraints = false
@@ -362,7 +363,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             (presetInstallerBtn, #selector(applyInstallerPreset), "点击填入安装包定时清理规则示例"),
         ] {
             btn.font = DesignTokens.fontMicro(10.5)
-            btn.cornerRadius = 5
+            btn.cornerRadius = DesignTokens.radiusControl
             btn.horizontalPadding = 8
             btn.verticalPadding = 3
             btn.symbolPointSize = 10

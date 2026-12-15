@@ -373,7 +373,7 @@ public final class TabBarView: GotooFocusableView {
 
         // tabContainer 胶囊轨道
         let trackRect = NSRect(x: 8, y: 3, width: max(40, bounds.width - 8 - DesignTokens.windowEdgeMargin), height: max(20, bounds.height - 6))
-        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 9, yRadius: 9)
+        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: DesignTokens.radiusPanel, yRadius: DesignTokens.radiusPanel)
         theme.tabTrackBackground.setFill()
         trackPath.fill()
 
@@ -384,7 +384,7 @@ public final class TabBarView: GotooFocusableView {
             let isHovered = hoverPoint.map { rect.contains($0) } ?? false
             let isDropTarget = (tab.id == dropTargetTabID)
 
-            let pill = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+            let pill = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
             if isDropTarget {
                 theme.accent.withAlphaComponent(0.18).setFill()
                 pill.fill()
@@ -394,7 +394,7 @@ public final class TabBarView: GotooFocusableView {
             } else if isActive {
                 NSGraphicsContext.saveGraphicsState()
                 let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.30 : 0.11)
+                shadow.shadowColor = theme.shadowColor.withAlphaComponent(theme.isDark ? 0.30 : 0.11)
                 shadow.shadowBlurRadius = 3
                 shadow.shadowOffset = NSSize(width: 0, height: -0.5)
                 shadow.set()
@@ -472,7 +472,7 @@ public final class TabBarView: GotooFocusableView {
                 let closeHover = hoverPoint.map { closeHit.contains($0) } ?? false
                 if closeHover {
                     theme.controlPressed.setFill()
-                    NSBezierPath(roundedRect: closeVisualRect, xRadius: 4, yRadius: 4).fill()
+                    NSBezierPath(roundedRect: closeVisualRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro).fill()
                 }
                 GotooSymbolMetrics.drawCenteredSymbol(
                     "xmark",
@@ -491,7 +491,7 @@ public final class TabBarView: GotooFocusableView {
         let plusHovered = hoverPoint.map { plusRect.contains($0) } ?? false
         if plusHovered {
             theme.controlHover.setFill()
-            NSBezierPath(roundedRect: plusRect, xRadius: 5, yRadius: 5).fill()
+            NSBezierPath(roundedRect: plusRect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl).fill()
         }
         GotooSymbolMetrics.drawCenteredSymbol(
             "plus",

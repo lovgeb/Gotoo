@@ -415,6 +415,8 @@ public enum DesignTokens {
     public static let listInnerPadding: CGFloat = 8
 
     // MARK: - 圆角刻度
+    public static let radiusNone: CGFloat = 0
+    public static let radiusMicro: CGFloat = 4
     public static let radiusControl: CGFloat = 6
     public static let radiusRow: CGFloat = 6
     public static let radiusPanel: CGFloat = 10
@@ -662,12 +664,6 @@ public enum DesignTokens {
                 }
                 storage.endEditing()
             }
-        } else if let label = rootView as? GotooCenteredLabel {
-            let next = remappedFont(from: label.font)
-            if next != label.font {
-                label.font = next
-                didChangeFont = true
-            }
         } else if let cb = rootView as? GotooCheckBox {
             let next = remappedFont(from: cb.titleFont)
             if next != cb.titleFont {
@@ -737,6 +733,64 @@ public enum PaneItemCountFormatter {
     }
 }
 
+/// 所有响应主题实时切换的窗口控制器与组件统一协议。
+@MainActor
+public protocol GotooThemeable: AnyObject {
+    func applyTheme()
+}
+
+@MainActor
+public extension GotooThemeable {
+    func registerForThemeUpdates() {
+        GotooThemeRegistry.shared.register(self)
+    }
+}
+
+/// 弱引用主题注册表：自动追踪活跃的次级 `GotooThemeable` 窗口控制器并在 `.theme` 变更时统一刷新主题与字体，不强引用已关闭窗口。
+@MainActor
+public final class GotooThemeRegistry {
+    public static let shared = GotooThemeRegistry()
+
+    private struct WeakBox {
+        weak var value: (any GotooThemeable)?
+    }
+
+    private var entries: [ObjectIdentifier: WeakBox] = [:]
+
+    private init() {}
+
+    public func register(_ target: any GotooThemeable) {
+        compact()
+        entries[ObjectIdentifier(target)] = WeakBox(value: target)
+    }
+
+    public func unregister(_ target: any GotooThemeable) {
+        entries.removeValue(forKey: ObjectIdentifier(target))
+    }
+
+    public var activeTargets: [any GotooThemeable] {
+        compact()
+        return entries.values.compactMap(\.value)
+    }
+
+    public func applyThemeToAll(refreshFonts: Bool = true) {
+        let targets = activeTargets
+        for target in targets {
+            target.applyTheme()
+            if refreshFonts,
+                let wc = target as? NSWindowController,
+                let rootView = wc.window?.contentView
+            {
+                DesignTokens.refreshFonts(in: rootView)
+            }
+        }
+    }
+
+    private func compact() {
+        entries = entries.filter { $0.value.value != nil }
+    }
+}
+
 /// 三层颜色派生后的完整主题色板。
 public struct ResolvedTheme: Sendable {
     public let preset: ThemePreset
@@ -750,6 +804,7 @@ public struct ResolvedTheme: Sendable {
     public let canvasBackground: NSColor
     public let surfaceBackground: NSColor
     public let surfaceRaised: NSColor
+    public let inputBackground: NSColor
     public let toolbarBackground: NSColor
     public let tabBarBackground: NSColor
     public let statusBarBackground: NSColor
@@ -778,6 +833,16 @@ public struct ResolvedTheme: Sendable {
     public let controlBg: NSColor
     public let controlHover: NSColor
     public let controlPressed: NSColor
+    public let controlBorder: NSColor
+    public let controlBorderHover: NSColor
+    public let controlBorderDisabled: NSColor
+
+    public let sliderTrack: NSColor
+    public let sliderTrackDisabled: NSColor
+    public let sliderKnobFill: NSColor
+    public let sliderKnobFillDisabled: NSColor
+    public let sliderKnobStroke: NSColor
+    public let shadowColor: NSColor
 
     public let rowHover: NSColor
     public let rowSelected: NSColor
@@ -785,6 +850,7 @@ public struct ResolvedTheme: Sendable {
     public let sidebarSelected: NSColor
 
     public let danger: NSColor
+    public let dangerForeground: NSColor
     public let success: NSColor
     public let warning: NSColor
     public let searchHit: NSColor
@@ -804,6 +870,7 @@ public struct ResolvedTheme: Sendable {
         canvasBackground: NSColor,
         surfaceBackground: NSColor,
         surfaceRaised: NSColor,
+        inputBackground: NSColor? = nil,
         toolbarBackground: NSColor,
         tabBarBackground: NSColor,
         statusBarBackground: NSColor,
@@ -827,15 +894,37 @@ public struct ResolvedTheme: Sendable {
         controlBg: NSColor,
         controlHover: NSColor,
         controlPressed: NSColor,
+        controlBorder: NSColor? = nil,
+        controlBorderHover: NSColor? = nil,
+        controlBorderDisabled: NSColor? = nil,
+        sliderTrack: NSColor? = nil,
+        sliderTrackDisabled: NSColor? = nil,
+        sliderKnobFill: NSColor? = nil,
+        sliderKnobFillDisabled: NSColor? = nil,
+        sliderKnobStroke: NSColor? = nil,
+        shadowColor: NSColor? = nil,
         rowHover: NSColor,
         rowSelected: NSColor,
         rowSelectedUnfocused: NSColor,
         sidebarSelected: NSColor,
         danger: NSColor,
+        dangerForeground: NSColor? = nil,
         success: NSColor,
         warning: NSColor,
         searchHit: NSColor
     ) {
+        let resolvedInputBg = inputBackground ?? (isDark ? controlBg : surfaceRaised)
+        let resolvedControlBorder = controlBorder ?? (isDark ? hairline : inkPrimary.withAlphaComponent(0.13))
+        let resolvedControlBorderHover = controlBorderHover ?? (isDark ? strokeStrong : inkPrimary.withAlphaComponent(0.18))
+        let resolvedControlBorderDisabled = controlBorderDisabled ?? (isDark ? hairline.scalingAlpha(by: 0.65) : inkPrimary.withAlphaComponent(0.08))
+        let resolvedSliderTrack = sliderTrack ?? inkPrimary.withAlphaComponent(isDark ? 0.22 : 0.16)
+        let resolvedSliderTrackDisabled = sliderTrackDisabled ?? inkPrimary.withAlphaComponent(isDark ? 0.18 : 0.12)
+        let resolvedSliderKnobFill = sliderKnobFill ?? (isDark ? inkPrimary : resolvedInputBg)
+        let resolvedSliderKnobFillDisabled = sliderKnobFillDisabled ?? (isDark ? surfaceRaised : surfaceBackground)
+        let resolvedSliderKnobStroke = sliderKnobStroke ?? inkPrimary.withAlphaComponent(isDark ? 0.35 : 0.24)
+        let resolvedShadowColor = shadowColor ?? (isDark ? NSColor(hex: 0x000000) : inkPrimary.withAlphaComponent(1.0))
+        let resolvedDangerForeground = dangerForeground ?? accentForeground
+
         self.preset = preset
         self.isDark = isDark
         self.isIncreasedContrast = isIncreasedContrast
@@ -846,6 +935,7 @@ public struct ResolvedTheme: Sendable {
         self.canvasBackground = canvasBackground
         self.surfaceBackground = surfaceBackground
         self.surfaceRaised = surfaceRaised
+        self.inputBackground = resolvedInputBg
         self.toolbarBackground = toolbarBackground
         self.tabBarBackground = tabBarBackground
         self.statusBarBackground = statusBarBackground
@@ -869,11 +959,21 @@ public struct ResolvedTheme: Sendable {
         self.controlBg = controlBg
         self.controlHover = controlHover
         self.controlPressed = controlPressed
+        self.controlBorder = resolvedControlBorder
+        self.controlBorderHover = resolvedControlBorderHover
+        self.controlBorderDisabled = resolvedControlBorderDisabled
+        self.sliderTrack = resolvedSliderTrack
+        self.sliderTrackDisabled = resolvedSliderTrackDisabled
+        self.sliderKnobFill = resolvedSliderKnobFill
+        self.sliderKnobFillDisabled = resolvedSliderKnobFillDisabled
+        self.sliderKnobStroke = resolvedSliderKnobStroke
+        self.shadowColor = resolvedShadowColor
         self.rowHover = rowHover
         self.rowSelected = rowSelected
         self.rowSelectedUnfocused = rowSelectedUnfocused
         self.sidebarSelected = sidebarSelected
         self.danger = danger
+        self.dangerForeground = resolvedDangerForeground
         self.success = success
         self.warning = warning
         self.searchHit = searchHit
@@ -911,6 +1011,7 @@ public struct ResolvedTheme: Sendable {
                 canvasBackground: NSColor(hex: 0xFFFFFF),
                 surfaceBackground: NSColor(hex: 0xF8F9FB),
                 surfaceRaised: NSColor(hex: 0xFFFFFF),
+                inputBackground: NSColor(hex: 0xFCFDFE),
                 toolbarBackground: NSColor(hex: 0xF2F4F7),
                 tabBarBackground: NSColor(hex: 0xF2F4F7),
                 statusBarBackground: NSColor(hex: 0xF2F4F7),
@@ -999,6 +1100,7 @@ public struct ResolvedTheme: Sendable {
                 canvasBackground: NSColor(hex: 0xFFFFFF),
                 surfaceBackground: NSColor(hex: 0xF6F7F9),
                 surfaceRaised: NSColor(hex: 0xFFFFFF),
+                inputBackground: NSColor(hex: 0xFAFBFD),
                 toolbarBackground: NSColor(hex: 0xEFF1F5),
                 tabBarBackground: NSColor(hex: 0xEFF1F5),
                 statusBarBackground: NSColor(hex: 0xEFF1F5),
@@ -1175,6 +1277,7 @@ public struct ResolvedTheme: Sendable {
                 canvasBackground: NSColor(hex: 0xFFFFFF),
                 surfaceBackground: NSColor(hex: 0xF4F9FA),
                 surfaceRaised: NSColor(hex: 0xFFFFFF),
+                inputBackground: NSColor(hex: 0xF9FCFD),
                 toolbarBackground: NSColor(hex: 0xE7F0F2),
                 tabBarBackground: NSColor(hex: 0xE7F0F2),
                 statusBarBackground: NSColor(hex: 0xE7F0F2),
@@ -1263,6 +1366,7 @@ public struct ResolvedTheme: Sendable {
                 canvasBackground: NSColor(hex: 0xFFFFFF),
                 surfaceBackground: NSColor(hex: 0xFAFBFD),
                 surfaceRaised: NSColor(hex: 0xFFFFFF),
+                inputBackground: NSColor(hex: 0xFCFBF8),
                 toolbarBackground: NSColor(hex: 0xF2F0EC),
                 tabBarBackground: NSColor(hex: 0xF2F0EC),
                 statusBarBackground: NSColor(hex: 0xF2F0EC),
@@ -1360,6 +1464,7 @@ public struct ResolvedTheme: Sendable {
                 canvasBackground: canvasBackground,
                 surfaceBackground: surfaceBackground,
                 surfaceRaised: surfaceRaised,
+                inputBackground: inputBackground,
                 toolbarBackground: toolbarBackground,
                 tabBarBackground: tabBarBackground,
                 statusBarBackground: statusBarBackground,
@@ -1408,6 +1513,7 @@ public struct ResolvedTheme: Sendable {
             canvasBackground: canvasBackground,
             surfaceBackground: surfaceBackground,
             surfaceRaised: surfaceRaised,
+            inputBackground: inputBackground,
             toolbarBackground: toolbarBackground,
             tabBarBackground: tabBarBackground,
             statusBarBackground: statusBarBackground,
@@ -1431,11 +1537,21 @@ public struct ResolvedTheme: Sendable {
             controlBg: controlBg,
             controlHover: controlHover,
             controlPressed: controlPressed,
+            controlBorder: NSColor(white: borderWhite, alpha: 0.44),
+            controlBorderHover: NSColor(white: borderWhite, alpha: isDark ? 0.56 : 0.52),
+            controlBorderDisabled: NSColor(white: borderWhite, alpha: 0.28),
+            sliderTrack: sliderTrack,
+            sliderTrackDisabled: sliderTrackDisabled,
+            sliderKnobFill: sliderKnobFill,
+            sliderKnobFillDisabled: sliderKnobFillDisabled,
+            sliderKnobStroke: NSColor(white: borderWhite, alpha: 0.48),
+            shadowColor: shadowColor,
             rowHover: rowHover,
             rowSelected: rowSelected,
             rowSelectedUnfocused: rowSelectedUnfocused,
             sidebarSelected: sidebarSelected,
             danger: danger,
+            dangerForeground: dangerForeground,
             success: success,
             warning: warning,
             searchHit: searchHit

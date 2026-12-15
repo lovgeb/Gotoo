@@ -210,7 +210,7 @@ public final class BottomAIPanelView: NSView {
     private let contextLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontSmall(11), alignment: .left)
     private let leftMetaStack = NSStackView(frame: .zero)
     private let accessoryContainer = NSView(frame: .zero)
-    private let collapseHintLabel = GotooCenteredLabel(string: "松开以收起底栏", font: DesignTokens.fontMedium(11), alignment: .right)
+    private let collapseHintLabel = NSTextField.gotooOpticallyCenteredLabel("松开以收起底栏", font: DesignTokens.fontMedium(11), alignment: .right)
     private let expandToggleBtn = IconToolButton(symbol: "arrow.up.left.and.arrow.down.right", tooltip: "展开底栏高度")
     private let collapseBtn = IconToolButton(symbol: "chevron.down", tooltip: "收起底栏 (Esc)")
     private let headerHairline = HairlineView(frame: .zero)
@@ -587,7 +587,7 @@ public final class BottomAIPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
         shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
         shadowHost.layer?.shadowRadius = 4.5
         shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)

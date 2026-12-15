@@ -1210,7 +1210,9 @@ struct ComprehensiveOptimizationTests {
             {
                 func gatherLeafControls(_ root: NSView) {
                     for sub in root.subviews where !sub.isHidden {
-                        if sub is GotooSegmentedPill || sub is GotooPillButton || sub is IconToolButton || sub is GotooCenteredLabel {
+                        if sub is GotooSegmentedPill || sub is GotooPillButton || sub is IconToolButton
+                            || sub is GotooCenteredLabel || (sub as? NSTextField)?.cell is OpticallyCenteredTextFieldCell
+                        {
                             controls.append(sub)
                         } else {
                             gatherLeafControls(sub)
@@ -1229,7 +1231,9 @@ struct ComprehensiveOptimizationTests {
         aiPanel.setCollapsePreviewActive(true)
         aiPanel.layoutSubtreeIfNeeded()
         let collapseControls = headerView.subviews.filter {
-            !$0.isHidden && ($0 is GotooCenteredSymbolView || $0 is GotooSegmentedPill || $0 is GotooCenteredLabel || $0 is IconToolButton)
+            !$0.isHidden
+                && ($0 is GotooCenteredSymbolView || $0 is GotooSegmentedPill || $0 is GotooCenteredLabel
+                    || ($0 as? NSTextField)?.cell is OpticallyCenteredTextFieldCell || $0 is IconToolButton)
         }
         let collapseMids = try collectOpticalMidY(in: headerView, targetViews: collapseControls)
         #expect(collapseMids.count >= 3)
@@ -1433,7 +1437,8 @@ struct ComprehensiveOptimizationTests {
         let shelfRep = try renderComposite2x(shelfComposite)
         if let card = shelfComposite.subviews.first {
             let rowTargets = card.subviews.filter {
-                !$0.isHidden && ($0 is GotooCenteredLabel || $0 is GotooPillButton)
+                !$0.isHidden
+                    && ($0 is GotooCenteredLabel || ($0 as? NSTextField)?.cell is OpticallyCenteredTextFieldCell || $0 is GotooPillButton)
             }
             var shelfMids: [Double] = []
             for v in rowTargets {

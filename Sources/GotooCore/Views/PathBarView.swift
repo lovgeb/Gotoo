@@ -162,7 +162,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 7.5, yRadius: 7.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusPanel, yRadius: DesignTokens.radiusPanel)
         (isEditing ? theme.surfaceRaised : theme.controlBg).setFill()
         path.fill()
         if isEditing {
@@ -1396,7 +1396,7 @@ internal final class SegmentButton: GotooFocusableView {
         if isDropHighlighted {
             theme.accent.withAlphaComponent(0.18).setFill()
             let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-            let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+            let p = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
             p.fill()
             theme.accent.setStroke()
             p.lineWidth = 1.2
@@ -1404,7 +1404,11 @@ internal final class SegmentButton: GotooFocusableView {
         } else if hovered {
             theme.controlHover.setFill()
             let pillRect = (isLast || !hasSiblingMenu) ? bounds : segmentClickRect
-            NSBezierPath(roundedRect: NSRect(x: pillRect.minX, y: 0, width: max(12, pillRect.width), height: bounds.height), xRadius: 4, yRadius: 4).fill()
+            NSBezierPath(
+                roundedRect: NSRect(x: pillRect.minX, y: 0, width: max(12, pillRect.width), height: bounds.height),
+                xRadius: DesignTokens.radiusMicro,
+                yRadius: DesignTokens.radiusMicro
+            ).fill()
         }
 
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)

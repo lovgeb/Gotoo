@@ -2,7 +2,7 @@ import AppKit
 
 /// 连接云盘窗口（Google Drive 主推 + 123云盘 次选，凭据与令牌仅存 macOS Keychain）。
 @MainActor
-public final class CloudDriveWindowController: NSWindowController, NSWindowDelegate {
+public final class CloudDriveWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onAccountSaved: ((CloudDriveAccount) -> Void)?
     public var onUserDidMove: (() -> Void)?
@@ -87,6 +87,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         super.init(window: win)
         win.delegate = self
         buildUI()
+        registerForThemeUpdates()
         applyTheme()
         relayout()
         setStatus("请选择云盘服务并完成授权连接", kind: .info)
@@ -250,7 +251,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         buildAdvancedSection()
         buildColorPicker()
 
-        statusCard.cornerRadius = 0
+        statusCard.cornerRadius = DesignTokens.radiusNone
         statusCard.borderWidth = 0
         statusIcon.imageScaling = .scaleProportionallyUpOrDown
         authSpinner.style = .spinning
@@ -401,7 +402,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             let btn = NSButton(title: "", target: self, action: #selector(pickColor(_:)))
             btn.isBordered = false
             btn.wantsLayer = true
-            btn.layer?.cornerRadius = 9
+            btn.layer?.cornerRadius = DesignTokens.radiusPanel
             btn.layer?.backgroundColor = (LocationColorPalette.nsColor(fromHex: opt.hex) ?? .systemBlue).cgColor
             btn.toolTip = opt.name
             btn.identifier = NSUserInterfaceItemIdentifier(opt.hex)

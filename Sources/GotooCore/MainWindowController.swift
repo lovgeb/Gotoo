@@ -1644,7 +1644,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func setupObservers() {
         observerIDs.append(
             state.observe(.theme) { [weak self] in
-                self?.applyThemeToAll()
+                self?.applyThemeToAll(includeRegisteredWindows: false)
             })
         observerIDs.append(
             state.observe(.terminalSettings) { [weak self] in
@@ -1888,7 +1888,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - 主题与 UI 同步
 
-    public func applyThemeToAll() {
+    public func applyThemeToAll(includeRegisteredWindows: Bool = true) {
         let theme = state.resolvedTheme
         window?.appearance = theme.appearance
         window?.backgroundColor = theme.windowBackground
@@ -1902,9 +1902,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         rightPanelContainer.applyTheme()
         stashShelf.applyTheme()
         bottomAIPanel.applyTheme()
-        timelineWindow?.applyTheme()
-        dedupeWindow?.applyTheme()
-        autoInboxWindow?.applyTheme()
         statusBar.applyTheme()
         GotooTooltipController.shared.refreshThemeIfVisible()
         let isMulti = (state.activeTab?.layout.paneCount ?? 1) > 1
@@ -1912,10 +1909,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         palette.applyTheme()
         mainSplitView.needsDisplay = true
         contentSplitView.needsDisplay = true
-        preferencesWindow?.applyTheme()
-        taskListWindow?.applyTheme()
-        cloudDriveController?.applyTheme()
-        ghostDiffWindow?.applyTheme()
         permissionOnboardingSheet?.applyTheme()
         executionErrorSheet?.applyTheme()
         terminalPanel.applyFont(
@@ -1925,25 +1918,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let contentView = window?.contentView {
             DesignTokens.refreshFonts(in: contentView)
         }
-        for win in [
-            timelineWindow?.window,
-            dedupeWindow?.window,
-            autoInboxWindow?.window,
-            taskListWindow?.window,
-            cloudDriveController?.window,
-            ghostDiffWindow?.window,
-            executionErrorSheet?.window,
-            folderSyncWindow?.window,
-            archiveInspectorWindow?.window,
-            batchRenameWindow?.window,
-            fileInfoWindow?.window,
-            convertImageWindow?.window,
-            hashWindow?.window,
-            matchSelectWindow?.window,
-            syncSelectWindow?.window,
-            compressWindow?.window,
-            serverWindow?.window,
-        ].compactMap({ $0 }) {
+        if includeRegisteredWindows {
+            GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
+        }
+        for win in [permissionOnboardingSheet?.window, executionErrorSheet?.window].compactMap({ $0 }) {
             if let root = win.contentView {
                 DesignTokens.refreshFonts(in: root)
             }

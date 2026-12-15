@@ -123,9 +123,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         wantsLayer = true
         clipsToBounds = true
 
-        backBtn.cornerRadius = 5.5
-        forwardBtn.cornerRadius = 5.5
-        upBtn.cornerRadius = 5.5
+        backBtn.cornerRadius = DesignTokens.radiusControl
+        forwardBtn.cornerRadius = DesignTokens.radiusControl
+        upBtn.cornerRadius = DesignTokens.radiusControl
         backBtn.onClick = { [weak self] in self?.onBack?() }
         forwardBtn.onClick = { [weak self] in self?.onForward?() }
         upBtn.onClick = { [weak self] in self?.onUp?() }
@@ -163,7 +163,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             }
         }
 
-        navGroupBg.cornerRadius = 7.5
+        navGroupBg.cornerRadius = DesignTokens.radiusPanel
         navGroupBg.borderWidth = DesignTokens.strokeHairline
 
         sortBtn.onClick = { [weak self] in
@@ -317,7 +317,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchContainer.borderWidth = 0.5
 
         searchScopeBtn.font = DesignTokens.fontMicro(10)
-        searchScopeBtn.cornerRadius = 9
+        searchScopeBtn.cornerRadius = DesignTokens.radiusPanel
         searchScopeBtn.visualHeight = 18
         searchScopeBtn.horizontalPadding = 6
         searchScopeBtn.verticalPadding = 2

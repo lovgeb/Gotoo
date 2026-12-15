@@ -2009,7 +2009,7 @@ private final class MillerCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        pillBg.cornerRadius = 6
+        pillBg.cornerRadius = DesignTokens.radiusControl
         icon.imageScaling = .scaleProportionallyUpOrDown
         let titleCell = OpticallyCenteredTextFieldCell(textCell: "")
         titleCell.lineBreakMode = .byTruncatingMiddle

@@ -629,7 +629,7 @@ private final class FontOptionRowCell: NSView {
         secondaryLabel.usesSingleLineMode = true
         secondaryLabel.alignment = .right
 
-        monoBadgeBg.cornerRadius = 4
+        monoBadgeBg.cornerRadius = DesignTokens.radiusMicro
         monoBadgeBg.borderWidth = 0.5
         let badgeCell = OpticallyCenteredTextFieldCell(textCell: "等宽")
         badgeCell.alignment = .center
@@ -753,7 +753,7 @@ private final class FontOptionRowCell: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let pill = bounds.insetBy(dx: 4, dy: 2)
-        let path = NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6)
+        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         if isSelectedOption {
             theme.accentSoft.setFill()
             path.fill()
@@ -790,7 +790,7 @@ public final class GotooFontPreviewStripView: NSView {
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
         (mode == .terminal ? theme.surfaceBackground : theme.controlBg).setFill()
         path.fill()
         theme.hairline.scalingAlpha(by: 0.85).setStroke()

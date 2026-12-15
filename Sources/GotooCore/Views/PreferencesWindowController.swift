@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 // MARK: - Gotoo 偏好设置窗口 (⌘,)
 
 @MainActor
-public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
+public final class PreferencesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onOpenCloudDriveManager: (() -> Void)?
     public var onOpenConnectServer: (() -> Void)?
@@ -248,6 +248,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             self?.handleSearchKeyboardEvent(event) ?? false
         }
         buildUI()
+        registerForThemeUpdates()
         let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         var initialPage: PreferencesPageID = .general
         if restoreLastCategory && !isRunningTests,
@@ -1413,7 +1414,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let defaultDownloadsStdPath = AutoStashService.defaultWatchDirectory.standardizedFileURL.path
         let addAutoStashDirBtn = GotooPillButton(title: "新增目录…", symbol: "plus", style: .neutral)
         addAutoStashDirBtn.font = DesignTokens.fontSmall(11.5)
-        addAutoStashDirBtn.cornerRadius = 7
+        addAutoStashDirBtn.cornerRadius = DesignTokens.radiusControl
         addAutoStashDirBtn.horizontalPadding = 10
         addAutoStashDirBtn.verticalPadding = 3
         addAutoStashDirBtn.toolTip = "在默认下载目录基础上新增其他监控目录"
@@ -1424,7 +1425,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if !settings.autoStashDirectories.isEmpty {
             let resetAutoStashBtn = GotooPillButton(title: "恢复默认", style: .neutral)
             resetAutoStashBtn.font = DesignTokens.fontSmall(11.5)
-            resetAutoStashBtn.cornerRadius = 7
+            resetAutoStashBtn.cornerRadius = DesignTokens.radiusControl
             resetAutoStashBtn.horizontalPadding = 10
             resetAutoStashBtn.verticalPadding = 3
             resetAutoStashBtn.toolTip = "恢复为默认监控下载目录 (~/Downloads)"
@@ -1532,7 +1533,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let browseEditorBtn = GotooPillButton(title: "选择应用…", symbol: "folder", style: .neutral)
         browseEditorBtn.font = DesignTokens.fontSmall(11.5)
-        browseEditorBtn.cornerRadius = 7
+        browseEditorBtn.cornerRadius = DesignTokens.radiusControl
         browseEditorBtn.horizontalPadding = 10
         browseEditorBtn.verticalPadding = 3
         browseEditorBtn.toolTip = "浏览并选择任意 .app 作为默认文本/代码编辑器"
@@ -1603,7 +1604,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let browseTerminalBtn = GotooPillButton(title: "选择应用…", symbol: "folder", style: .neutral)
         browseTerminalBtn.font = DesignTokens.fontSmall(11.5)
-        browseTerminalBtn.cornerRadius = 7
+        browseTerminalBtn.cornerRadius = DesignTokens.radiusControl
         browseTerminalBtn.horizontalPadding = 10
         browseTerminalBtn.verticalPadding = 3
         browseTerminalBtn.target = self
@@ -1734,7 +1735,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSectionHeading("命令记忆与自动补全", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let clearTermMemBtn = GotooPillButton(title: "清除记忆", style: .destructive)
         clearTermMemBtn.font = DesignTokens.fontSmall(11.5)
-        clearTermMemBtn.cornerRadius = 7
+        clearTermMemBtn.cornerRadius = DesignTokens.radiusControl
         clearTermMemBtn.horizontalPadding = 10
         clearTermMemBtn.verticalPadding = 3
         clearTermMemBtn.target = self
@@ -2684,7 +2685,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let conflictH: CGFloat = pendingConflict == nil ? 0 : 38
         conflictBanner.isHidden = (pendingConflict == nil)
-        conflictBanner.cornerRadius = 7
+        conflictBanner.cornerRadius = DesignTokens.radiusControl
         conflictBanner.borderWidth = 0.75
         conflictBanner.backgroundColor = theme.warning.withAlphaComponent(0.14)
         conflictBanner.borderColor = theme.warning.withAlphaComponent(0.55)
@@ -2717,7 +2718,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let tableBottom: CGFloat = 16 + conflictH
         let tableH = max(80, (topY - 36) - tableBottom)
-        shortcutsContainer.cornerRadius = 8
+        shortcutsContainer.cornerRadius = DesignTokens.radiusPanel
         shortcutsContainer.borderWidth = DesignTokens.strokeHairline
         shortcutsContainer.backgroundColor = theme.surfaceRaised
         shortcutsContainer.borderColor =
@@ -2809,7 +2810,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func makeGroupBox(x: CGFloat, y: CGFloat, width: CGFloat, theme: ResolvedTheme) -> FlippedSettingsGroupBoxView {
         let box = FlippedSettingsGroupBoxView(frame: NSRect(x: x, y: y, width: width, height: 40))
-        box.cornerRadius = 8
+        box.cornerRadius = DesignTokens.radiusPanel
         box.borderWidth = DesignTokens.strokeHairline
         box.backgroundColor = theme.surfaceRaised
         box.borderColor =
@@ -3177,7 +3178,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let hex = swatchHex, let col = LocationColorPalette.nsColor(fromHex: hex) {
             let dot = BackgroundView(frame: NSRect(x: 14, y: floor((height - 10) / 2), width: 10, height: 10))
             dot.backgroundColor = col
-            dot.cornerRadius = 5
+            dot.cornerRadius = DesignTokens.radiusControl
             rowView.addSubview(dot)
             textX = 32
         }
@@ -4442,7 +4443,7 @@ internal final class ThemeSwatchButton: GotooFocusableView {
         let previewTheme = ResolvedTheme.resolve(preset: preset, appearanceMode: appearanceMode)
 
         let cardRect = bounds.insetBy(dx: 1, dy: 1)
-        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 8, yRadius: 8)
+        let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: DesignTokens.radiusPanel, yRadius: DesignTokens.radiusPanel)
         previewTheme.windowBackground.setFill()
         cardPath.fill()
 
@@ -4450,18 +4451,18 @@ internal final class ThemeSwatchButton: GotooFocusableView {
         let inner = NSRect(x: cardRect.minX + 6, y: cardRect.minY + 20, width: cardRect.width - 12, height: cardRect.height - 26)
         let sideRect = NSRect(x: inner.minX, y: inner.minY, width: floor(inner.width * 0.30), height: inner.height)
         previewTheme.sidebarBackground.setFill()
-        NSBezierPath(roundedRect: sideRect, xRadius: 3.5, yRadius: 3.5).fill()
+        NSBezierPath(roundedRect: sideRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro).fill()
 
         let sideSel = NSRect(x: sideRect.minX + 2.5, y: sideRect.maxY - 10, width: sideRect.width - 5, height: 5)
         previewTheme.sidebarSelected.setFill()
-        NSBezierPath(roundedRect: sideSel, xRadius: 2, yRadius: 2).fill()
+        NSBezierPath(roundedRect: sideSel, xRadius: sideSel.height / 2, yRadius: sideSel.height / 2).fill()
 
         let sideBar2 = NSRect(x: sideRect.minX + 3, y: sideRect.maxY - 17, width: sideRect.width - 8, height: 3)
         previewTheme.inkTertiary.withAlphaComponent(0.45).setFill()
-        NSBezierPath(roundedRect: sideBar2, xRadius: 1.5, yRadius: 1.5).fill()
+        NSBezierPath(roundedRect: sideBar2, xRadius: sideBar2.height / 2, yRadius: sideBar2.height / 2).fill()
 
         let paneRect = NSRect(x: sideRect.maxX + 4, y: inner.minY, width: inner.maxX - sideRect.maxX - 4, height: inner.height)
-        let panePath = NSBezierPath(roundedRect: paneRect, xRadius: 4, yRadius: 4)
+        let panePath = NSBezierPath(roundedRect: paneRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
         previewTheme.canvasBackground.setFill()
         panePath.fill()
         previewTheme.paneBorderOuter.setStroke()
@@ -4470,15 +4471,15 @@ internal final class ThemeSwatchButton: GotooFocusableView {
 
         let accentPill = NSRect(x: paneRect.minX + 5, y: paneRect.maxY - 9, width: 14, height: 4.5)
         previewTheme.accent.setFill()
-        NSBezierPath(roundedRect: accentPill, xRadius: 2, yRadius: 2).fill()
+        NSBezierPath(roundedRect: accentPill, xRadius: accentPill.height / 2, yRadius: accentPill.height / 2).fill()
 
         let rowSel = NSRect(x: paneRect.minX + 4, y: paneRect.maxY - 19, width: paneRect.width - 8, height: 6)
         previewTheme.rowSelected.setFill()
-        NSBezierPath(roundedRect: rowSel, xRadius: 2, yRadius: 2).fill()
+        NSBezierPath(roundedRect: rowSel, xRadius: rowSel.height / 2, yRadius: rowSel.height / 2).fill()
 
         let row2 = NSRect(x: paneRect.minX + 4, y: paneRect.maxY - 28, width: (paneRect.width - 12) * 0.72, height: 4)
         previewTheme.inkSecondary.withAlphaComponent(0.28).setFill()
-        NSBezierPath(roundedRect: row2, xRadius: 1.5, yRadius: 1.5).fill()
+        NSBezierPath(roundedRect: row2, xRadius: row2.height / 2, yRadius: row2.height / 2).fill()
 
         // 标题栏（画在底端 y: 4..18，居中排版）
         let titlePara = NSMutableParagraphStyle()
@@ -4720,7 +4721,7 @@ private final class PrefsSidebarRowView: NSTableRowView {
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let pill = bounds.insetBy(dx: 10, dy: 2)
-        let path = NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7)
+        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         if isSelected {
             theme.sidebarSelected.setFill()
             path.fill()

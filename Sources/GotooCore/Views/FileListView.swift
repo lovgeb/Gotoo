@@ -1502,7 +1502,7 @@ final class FileNameCellView: NSTableCellView, NSTextFieldDelegate {
         let theme = AppState.shared.resolvedTheme
         nameField.backgroundColor = theme.surfaceRaised
         nameField.wantsLayer = true
-        nameField.layer?.cornerRadius = 4
+        nameField.layer?.cornerRadius = DesignTokens.radiusMicro
         nameField.layer?.borderWidth = 1.5
         nameField.layer?.borderColor = theme.accent.cgColor
         window?.makeFirstResponder(nameField)

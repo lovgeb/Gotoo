@@ -160,7 +160,7 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
 
         for btn in [moveBtn, copyBtn, removeBtn] {
             btn.symbolPointSize = btn === removeBtn ? 10 : 10.5
-            btn.cornerRadius = 5
+            btn.cornerRadius = DesignTokens.radiusControl
             btn.horizontalPadding = 4
             btn.verticalPadding = 3
             btn.tracksHoverWhenInactive = true
@@ -251,7 +251,7 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         if isHovered || isKeyboardSelected {
-            let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1.5), xRadius: 6, yRadius: 6)
+            let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1.5), xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
             theme.rowHover.setFill()
             bg.fill()
         }
@@ -389,7 +389,7 @@ public final class StashItemsPopoverController: NSViewController, StashHoverResi
 
         clearAllBtn.font = DesignTokens.fontSmall(11)
         clearAllBtn.symbolPointSize = 10
-        clearAllBtn.cornerRadius = 6
+        clearAllBtn.cornerRadius = DesignTokens.radiusControl
         clearAllBtn.horizontalPadding = 7
         clearAllBtn.verticalPadding = 2
         clearAllBtn.tracksHoverWhenInactive = true
@@ -663,7 +663,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         root.addSubview(hintLabel)
 
         confirmBtn.font = DesignTokens.fontMedium(11.5)
-        confirmBtn.cornerRadius = 7
+        confirmBtn.cornerRadius = DesignTokens.radiusControl
         confirmBtn.horizontalPadding = 12
         confirmBtn.verticalPadding = 4
         confirmBtn.tracksHoverWhenInactive = true
@@ -673,7 +673,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         root.addSubview(confirmBtn)
 
         ghostDiffBtn.font = DesignTokens.fontMedium(11.5)
-        ghostDiffBtn.cornerRadius = 7
+        ghostDiffBtn.cornerRadius = DesignTokens.radiusControl
         ghostDiffBtn.horizontalPadding = 10
         ghostDiffBtn.verticalPadding = 4
         ghostDiffBtn.tracksHoverWhenInactive = true
@@ -811,7 +811,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
                 tooltip: item.isSelected ? "取消勾选此项" : "勾选此项"
             )
             checkBtn.symbolPointSize = 9.5
-            checkBtn.cornerRadius = 5
+            checkBtn.cornerRadius = DesignTokens.radiusControl
             checkBtn.tracksHoverWhenInactive = true
             checkBtn.frame = NSRect(x: 14, y: 17, width: 20, height: 20)
             checkBtn.tag = idx
@@ -826,7 +826,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
 
             let pickBtn = GotooPillButton(title: "改选…", style: .neutral, tooltip: "手动选择目标文件夹")
             pickBtn.font = DesignTokens.fontSmall(10.5)
-            pickBtn.cornerRadius = 6
+            pickBtn.cornerRadius = DesignTokens.radiusControl
             pickBtn.horizontalPadding = 8
             pickBtn.verticalPadding = 2
             pickBtn.tracksHoverWhenInactive = true

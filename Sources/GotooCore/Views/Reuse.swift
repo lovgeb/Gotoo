@@ -81,7 +81,7 @@ public final class BackgroundView: NSView {
 
 /// 极细分隔线（0.5pt 实线）。
 public final class HairlineView: NSView {
-    public var lineColor: NSColor = NSColor(white: 0.5, alpha: 0.2) { didSet { needsDisplay = true } }
+    public var lineColor: NSColor = AppState.shared.resolvedTheme.hairline { didSet { needsDisplay = true } }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -146,7 +146,7 @@ public final class ShortcutBadgeView: NSView {
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 4, yRadius: 4)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
         if isHighlighted {
             label.textColor = theme.inkPrimary
             theme.inkPrimary.withAlphaComponent(theme.isDark ? 0.16 : 0.09).setFill()
@@ -263,7 +263,7 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
         backgroundColor = theme.surfaceRaised
         textColor = theme.inkPrimary
         wantsLayer = true
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = DesignTokens.radiusMicro
         layer?.borderWidth = 1.5
         layer?.borderColor = theme.accent.cgColor
 
@@ -655,6 +655,7 @@ extension NSTextField {
     public static func gotooOpticallyCenteredLabel(
         _ text: String = "",
         font: NSFont? = nil,
+        textColor: NSColor? = nil,
         alignment: NSTextAlignment = .left,
         lineBreakMode: NSLineBreakMode = .byTruncatingTail
     ) -> NSTextField {
@@ -669,6 +670,9 @@ extension NSTextField {
         field.maximumNumberOfLines = 1
         if let font {
             field.font = font
+        }
+        if let textColor {
+            field.textColor = textColor
         }
         return field
     }
@@ -1898,8 +1902,8 @@ public final class GotooPillButton: NSButton {
             }
         case .neutral:
             if !isEnabled {
-                bg = theme.isDark ? theme.controlBg.scalingAlpha(by: 0.72) : NSColor(white: 0, alpha: 0.032)
-                border = theme.isDark ? theme.hairline.scalingAlpha(by: 0.75) : NSColor(white: 0, alpha: 0.10)
+                bg = theme.controlBg.scalingAlpha(by: 0.72)
+                border = theme.controlBorderDisabled
                 let surface = theme.isDark ? theme.surfaceBackground : theme.windowBackground
                 fg = theme.inkTertiary.blendedToEnsureContrast(
                     over: bg!.composited(over: surface),
@@ -1919,12 +1923,12 @@ public final class GotooPillButton: NSButton {
                 border = theme.strokeStrong
                 fg = theme.inkPrimary
             } else if hovered {
-                bg = theme.isDark ? theme.controlHover : NSColor(white: 0, alpha: 0.075)
-                border = theme.isDark ? theme.hairline : NSColor(white: 0, alpha: 0.16)
+                bg = theme.controlHover
+                border = theme.controlBorderHover
                 fg = theme.inkPrimary
             } else {
-                bg = theme.isDark ? theme.controlBg : NSColor(white: 0, alpha: 0.045)
-                border = theme.isDark ? theme.hairline : NSColor(white: 0, alpha: 0.13)
+                bg = theme.controlBg
+                border = theme.controlBorder
                 fg = theme.inkPrimary
             }
         case .ghost:
@@ -1951,13 +1955,13 @@ public final class GotooPillButton: NSButton {
             }
         case .destructive:
             if !isEnabled {
-                bg = theme.isDark ? theme.controlBg.scalingAlpha(by: 0.55) : NSColor(white: 0, alpha: 0.025)
-                border = theme.isDark ? theme.hairline.scalingAlpha(by: 0.5) : NSColor(white: 0, alpha: 0.08)
+                bg = theme.controlBg.scalingAlpha(by: 0.55)
+                border = theme.controlBorderDisabled.scalingAlpha(by: 0.75)
                 fg = theme.inkTertiary
             } else if pressed {
                 bg = theme.danger
                 border = nil
-                fg = NSColor.white
+                fg = theme.dangerForeground
             } else if hovered {
                 bg = theme.danger.withAlphaComponent(theme.isDark ? 0.24 : 0.16)
                 border = theme.danger.withAlphaComponent(0.38)
@@ -1976,19 +1980,19 @@ public final class GotooPillButton: NSButton {
             if !isEnabled {
                 bg = theme.danger.withAlphaComponent(theme.isDark ? 0.28 : 0.30)
                 border = nil
-                fg = NSColor.white.withAlphaComponent(0.75)
+                fg = theme.dangerForeground.withAlphaComponent(0.75)
             } else if pressed {
                 bg = theme.danger.withAlphaComponent(0.84)
                 border = nil
-                fg = NSColor.white
+                fg = theme.dangerForeground
             } else if hovered {
                 bg = theme.danger.withAlphaComponent(0.92)
                 border = nil
-                fg = NSColor.white
+                fg = theme.dangerForeground
             } else {
                 bg = theme.danger
                 border = nil
-                fg = NSColor.white
+                fg = theme.dangerForeground
             }
         }
 
@@ -2617,7 +2621,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let trackPath = NSBezierPath(roundedRect: bounds, xRadius: 7.5, yRadius: 7.5)
+        let trackPath = NSBezierPath(roundedRect: bounds, xRadius: DesignTokens.radiusPanel, yRadius: DesignTokens.radiusPanel)
         theme.tabTrackBackground.setFill()
         trackPath.fill()
 
@@ -2627,10 +2631,10 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             let isHovered = (idx == hoveredIndex)
             if isSelected {
                 let pillRect = rect.insetBy(dx: 0.5, dy: 0.5)
-                let pill = NSBezierPath(roundedRect: pillRect, xRadius: 5.5, yRadius: 5.5)
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
                 NSGraphicsContext.saveGraphicsState()
                 let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.30 : 0.10)
+                shadow.shadowColor = theme.shadowColor.withAlphaComponent(theme.isDark ? 0.30 : 0.10)
                 shadow.shadowBlurRadius = 2.5
                 shadow.shadowOffset = NSSize(width: 0, height: -0.5)
                 shadow.set()
@@ -2644,7 +2648,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                 pill.stroke()
             } else if isHovered {
                 theme.controlHover.setFill()
-                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5).fill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl).fill()
             }
 
             let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
@@ -2687,7 +2691,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
         }
 
         if showsKeyboardFocusRing && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6.5, yRadius: 6.5)
+            let focusPath = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
             theme.accent.setStroke()
             focusPath.lineWidth = 1.75
             focusPath.stroke()
@@ -2779,7 +2783,7 @@ public final class GotooCardView: NSView {
         innerRimLayer.borderColor = theme.paneInnerRim.cgColor
 
         if showsShadow {
-            shadowHost.layer?.shadowColor = NSColor.black.cgColor
+            shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
             shadowHost.layer?.shadowOpacity = theme.isDark ? 0.18 : 0.035
             shadowHost.layer?.shadowRadius = 2.5
             shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
@@ -3383,7 +3387,7 @@ private final class MarqueeSelectionOverlayView: NSView {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         guard rect.width > 0 && rect.height > 0 else { return }
-        let path = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
         theme.accent.withAlphaComponent(0.14).setFill()
         path.fill()
         theme.accent.withAlphaComponent(0.75).setStroke()
@@ -3711,7 +3715,7 @@ public final class GotooToggleSwitch: NSControl {
             width: 36,
             height: 20
         )
-        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 10, yRadius: 10)
+        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: trackRect.height / 2, yRadius: trackRect.height / 2)
 
         let bg: NSColor
         if !isEnabled {
@@ -3739,17 +3743,21 @@ public final class GotooToggleSwitch: NSControl {
 
         NSGraphicsContext.saveGraphicsState()
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.35 : 0.18)
+        shadow.shadowColor = theme.shadowColor.withAlphaComponent(theme.isDark ? 0.35 : 0.18)
         shadow.shadowBlurRadius = 2
         shadow.shadowOffset = NSSize(width: 0, height: -0.5)
         shadow.set()
-        let knobColor: NSColor = isEnabled ? .white : NSColor.white.withAlphaComponent(0.75)
+        let knobColor: NSColor = isEnabled ? theme.sliderKnobFill : theme.sliderKnobFillDisabled
         knobColor.setFill()
         knobPath.fill()
         NSGraphicsContext.restoreGraphicsState()
 
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 9.5, yRadius: 9.5)
+            let focusPath = NSBezierPath(
+                roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: (trackRect.height - 1) / 2,
+                yRadius: (trackRect.height - 1) / 2
+            )
             theme.accent.setStroke()
             focusPath.lineWidth = 1.75
             focusPath.stroke()
@@ -3963,7 +3971,7 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
             textField.textColor = enabled ? theme.inkPrimary : theme.inkTertiary
             return
         }
-        let editableBg = theme.isDark ? theme.controlBg : NSColor.white
+        let editableBg = theme.inputBackground
         bgView.backgroundColor = (desiredEditable && enabled) ? editableBg : theme.surfaceBackground
         if !enabled {
             bgView.borderColor = theme.hairline.scalingAlpha(by: 0.65)
@@ -3978,7 +3986,7 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
             bgView.borderWidth = 1.25
             textField.textColor = theme.inkPrimary
         } else {
-            let idleStroke = theme.isDark ? theme.hairline.scalingAlpha(by: 1.35) : NSColor(white: 0, alpha: 0.14)
+            let idleStroke = theme.controlBorder
             bgView.borderColor = desiredEditable ? idleStroke : theme.hairline
             bgView.borderWidth = desiredEditable ? 0.75 : DesignTokens.strokeHairline
             textField.textColor = theme.inkPrimary
@@ -4366,7 +4374,7 @@ public final class GotooCheckBox: NSControl {
         let boxX: CGFloat = title.isEmpty ? floor((bounds.width - boxSize) / 2) : 1
         let boxY = floor((bounds.height - boxSize) / 2)
         let boxRect = NSRect(x: boxX, y: boxY, width: boxSize, height: boxSize)
-        let boxPath = NSBezierPath(roundedRect: boxRect, xRadius: 4.5, yRadius: 4.5)
+        let boxPath = NSBezierPath(roundedRect: boxRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
 
         if isChecked {
             let fill: NSColor
@@ -4416,7 +4424,11 @@ public final class GotooCheckBox: NSControl {
         }
 
         if showsKeyboardFocusRing && isEnabled && window?.isKeyWindow == true && window?.firstResponder === self {
-            let focusPath = NSBezierPath(roundedRect: boxRect.insetBy(dx: -1.5, dy: -1.5), xRadius: 5.5, yRadius: 5.5)
+            let focusPath = NSBezierPath(
+                roundedRect: boxRect.insetBy(dx: -1.5, dy: -1.5),
+                xRadius: DesignTokens.radiusControl,
+                yRadius: DesignTokens.radiusControl
+            )
             theme.accent.setStroke()
             focusPath.lineWidth = 1.5
             focusPath.stroke()
@@ -4458,7 +4470,7 @@ public final class GotooStatusBadge: NSView {
         guard !text.isEmpty else { return }
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
         let rawBg = tint.scalingAlpha(by: theme.isDark ? 0.24 : 0.14)
         let badgeBg = opaqueSurface ? rawBg.composited(over: theme.surfaceRaised) : rawBg
         badgeBg.setFill()
@@ -4670,12 +4682,7 @@ public final class GotooSlimScroller: NSScroller {
 
         guard pillRect.width > 0.5, pillRect.height > 0.5 else { return }
         let radius = min(pillRect.width, pillRect.height) / 2
-        let color: NSColor
-        if theme.isDark {
-            color = NSColor.white.withAlphaComponent(isHovered ? 0.38 : 0.22)
-        } else {
-            color = NSColor.black.withAlphaComponent(isHovered ? 0.36 : 0.20)
-        }
+        let color = theme.inkPrimary.withAlphaComponent(theme.isDark ? (isHovered ? 0.38 : 0.22) : (isHovered ? 0.36 : 0.20))
         color.setFill()
         NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius).fill()
     }
@@ -5250,26 +5257,26 @@ public final class GotooTooltipController {
         if theme.isDark {
             return TooltipResolvedPalette(
                 fillColor: theme.surfaceRaised.withAlphaComponent(theme.isIncreasedContrast ? 0.96 : 0.88),
-                innerRimColor: NSColor.white.withAlphaComponent(theme.isIncreasedContrast ? 0.24 : 0.14),
+                innerRimColor: theme.paneInnerRim.withAlphaComponent(theme.isIncreasedContrast ? 0.24 : 0.14),
                 borderColor: theme.isIncreasedContrast ? theme.strokeStrong : theme.paneBorderOuter,
                 borderWidth: theme.isIncreasedContrast ? 1.0 : 0.75,
-                shadowColor: NSColor.black.withAlphaComponent(0.42),
-                contactShadowColor: NSColor.black.withAlphaComponent(0.24),
+                shadowColor: theme.shadowColor.withAlphaComponent(0.42),
+                contactShadowColor: theme.shadowColor.withAlphaComponent(0.24),
                 shadowBlurRadius: 10,
                 primaryTextColor: theme.inkPrimary,
                 secondaryTextColor: theme.inkSecondary,
-                keycapFillColor: NSColor.white.withAlphaComponent(0.10),
-                keycapBorderColor: NSColor.white.withAlphaComponent(0.16),
+                keycapFillColor: theme.inkPrimary.withAlphaComponent(0.10),
+                keycapBorderColor: theme.inkPrimary.withAlphaComponent(0.16),
                 keycapTextColor: theme.inkSecondary
             )
         }
         return TooltipResolvedPalette(
             fillColor: theme.surfaceRaised.withAlphaComponent(theme.isIncreasedContrast ? 0.96 : 0.90),
-            innerRimColor: NSColor.white.withAlphaComponent(0.70),
+            innerRimColor: theme.surfaceRaised.withAlphaComponent(0.70),
             borderColor: theme.strokeStrong,
             borderWidth: theme.isIncreasedContrast ? 1.0 : 0.75,
-            shadowColor: NSColor.black.withAlphaComponent(0.14),
-            contactShadowColor: NSColor.black.withAlphaComponent(0.08),
+            shadowColor: theme.shadowColor.withAlphaComponent(0.14),
+            contactShadowColor: theme.shadowColor.withAlphaComponent(0.08),
             shadowBlurRadius: 8,
             primaryTextColor: theme.inkPrimary,
             secondaryTextColor: theme.inkSecondary,
@@ -6257,7 +6264,7 @@ private final class GotooTooltipBubbleView: NSView {
         let outerClip = NSBezierPath(rect: bounds)
         outerClip.append(path)
         outerClip.windingRule = .evenOdd
-        let shadowCasterColor = NSColor(white: theme.isDark ? 0.12 : 0.85, alpha: 1.0)
+        let shadowCasterColor = theme.surfaceRaised
 
         // 1. 环境柔和阴影
         NSGraphicsContext.saveGraphicsState()
@@ -6310,7 +6317,7 @@ private final class GotooTooltipBubbleView: NSView {
             cgCtx.restoreGState()
 
             if let capRect = layout.keycapRect, let scLine = layout.shortcutLine {
-                let capPath = NSBezierPath(roundedRect: capRect, xRadius: 4.5, yRadius: 4.5)
+                let capPath = NSBezierPath(roundedRect: capRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
                 palette.keycapFillColor.setFill()
                 capPath.fill()
                 palette.keycapBorderColor.setStroke()

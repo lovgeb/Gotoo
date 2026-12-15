@@ -891,7 +891,7 @@ public final class FileIconGridItem: NSCollectionViewItem {
     private func setup() {
         iconView.imageScaling = .scaleProportionallyUpOrDown
 
-        cloudBadgeBg.cornerRadius = 9
+        cloudBadgeBg.cornerRadius = DesignTokens.radiusPanel
         cloudBadgeBg.borderWidth = 0.5
         cloudBadgeBg.isHidden = true
         cloudBadgeIcon.imageScaling = .scaleProportionallyUpOrDown
@@ -1021,7 +1021,7 @@ public final class FileIconGridItem: NSCollectionViewItem {
             cardView.borderWidth = 1.5
             cardView.borderColor = theme.accent
         } else {
-            cardView.cornerRadius = 8
+            cardView.cornerRadius = DesignTokens.radiusPanel
             cardView.backgroundColor = isSelected ? theme.rowSelected : .clear
             cardView.borderWidth = 0
             cardView.borderColor = .clear
