@@ -6407,3 +6407,397 @@ open class AccessibleFloatingPanel: NSPanel {
     }
 }
 
+// MARK: - 共享浮动弹出面板宿主、表面视图与定位计算
+
+/// 浮动弹出面板基类：统一无边框 key-capable 面板行为与键盘事件钩子，复用 `AccessibleFloatingPanel` 的焦点恢复能力。
+@MainActor
+internal final class FloatingPopoverPanel: AccessibleFloatingPanel {
+    /// 在 `sendEvent(_:)` 阶段拦截 `.keyDown` 事件（先于 field editor 分发），返回 `true` 表示已消费。
+    var onSendKeyDownEvent: ((NSEvent) -> Bool)?
+    /// 在 `keyDown(with:)` 阶段处理面板级按键事件，返回 `true` 表示已消费。
+    var onKeyDownEvent: ((NSEvent) -> Bool)?
+    /// 面板级 `moveDown(_:)` 回调，返回 `true` 表示已消费。
+    var onMoveDown: (() -> Bool)?
+    /// 面板级 `moveUp(_:)` 回调，返回 `true` 表示已消费。
+    var onMoveUp: (() -> Bool)?
+    /// 面板级 Command 快捷键回调（`performKeyEquivalent`），返回 `true` 表示已消费。
+    var onCommandShortcut: ((String, NSEvent.ModifierFlags) -> Bool)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onSendKeyDownEvent?(event) == true {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        if onMoveDown?() != true {
+            super.moveDown(sender)
+        }
+    }
+
+    override func moveUp(_ sender: Any?) {
+        if onMoveUp?() != true {
+            super.moveUp(sender)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if onKeyDownEvent?(event) == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if !chars.isEmpty && flags.contains(.command) {
+            if onCommandShortcut?(chars, flags) == true {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// 浮动弹出面板通用圆角卡片表面视图，可选启用指针悬停追踪。
+@MainActor
+internal final class FloatingPopoverSurfaceView: NSView {
+    var onDidLayout: (() -> Void)?
+    var onPointerHoverChanged: ((Bool) -> Void)? {
+        didSet {
+            let hadTracking = oldValue != nil
+            let hasTracking = onPointerHoverChanged != nil
+            if hadTracking != hasTracking {
+                updateTrackingAreas()
+            }
+        }
+    }
+
+    private var isPointerInside = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = DesignTokens.radiusCard
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard onPointerHoverChanged != nil else { return }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard onPointerHoverChanged != nil else {
+            super.mouseEntered(with: event)
+            return
+        }
+        isPointerInside = true
+        onPointerHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard onPointerHoverChanged != nil else {
+            super.mouseExited(with: event)
+            return
+        }
+        isPointerInside = false
+        onPointerHoverChanged?(false)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isPointerInside {
+            isPointerInside = false
+            onPointerHoverChanged?(false)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        onDidLayout?()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let radius = DesignTokens.radiusCard
+
+        let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+        let outerPath = NSBezierPath(roundedRect: outerRect, xRadius: radius, yRadius: radius)
+        theme.surfaceRaised.setFill()
+        outerPath.fill()
+
+        outerPath.lineWidth = DesignTokens.strokeHairline
+        theme.sheetOuterStroke.setStroke()
+        outerPath.stroke()
+
+        if theme.isDark {
+            let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
+            let innerPath = NSBezierPath(roundedRect: innerRect, xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
+            innerPath.lineWidth = 1.0
+            theme.sheetInnerStroke.setStroke()
+            innerPath.stroke()
+        }
+    }
+}
+
+/// 浮动弹出面板纯几何定位与屏幕边界裁剪计算。
+internal enum FloatingPopoverPlacement: Sendable {
+    internal enum HorizontalAlignment: Sendable {
+        case leading
+        case trailing
+    }
+
+    /// 锚点下方弹出（支持左对齐/右对齐），底部越界时翻转至锚点上方并裁剪至可见屏幕内。
+    static func frameBelowAnchor(
+        anchorOnScreen: NSRect,
+        size: NSSize,
+        visibleFrame: NSRect?,
+        alignment: HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        var x: CGFloat = switch alignment {
+        case .leading:
+            anchorOnScreen.minX
+        case .trailing:
+            anchorOnScreen.maxX - size.width
+        }
+        var y = anchorOnScreen.minY - gap - size.height
+
+        if let visible = visibleFrame {
+            x = max(visible.minX + screenMargin, min(x, visible.maxX - size.width - screenMargin))
+            if y < visible.minY + screenMargin {
+                y = min(visible.maxY - size.height - screenMargin, anchorOnScreen.maxY + gap)
+            }
+        }
+        return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
+    }
+
+    /// 锚点下方动态缩放时保留当前水平位置（裁剪至屏幕内）并按需翻转至锚点上方。
+    static func resizedFrameBelowAnchor(
+        currentFrame: NSRect,
+        anchorOnScreen: NSRect,
+        newSize: NSSize,
+        visibleFrame: NSRect?,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        var frame = currentFrame
+        frame.size = newSize
+        frame.origin.y = anchorOnScreen.minY - gap - newSize.height
+        if let visible = visibleFrame {
+            frame.origin.x = max(visible.minX + screenMargin, min(frame.origin.x, visible.maxX - newSize.width - screenMargin))
+            if frame.origin.y < visible.minY + screenMargin {
+                frame.origin.y = min(visible.maxY - newSize.height - screenMargin, anchorOnScreen.maxY + gap)
+            }
+        }
+        return frame
+    }
+
+    /// 锚点侧边弹出（优先右侧，越界时回退左侧或裁剪至屏幕内），并按可见屏幕高度裁剪。
+    static func frameBesideAnchor(
+        anchorOnScreen: NSRect,
+        width: CGFloat,
+        preferredHeight: CGFloat,
+        visibleFrame: NSRect,
+        minHeight: CGFloat = 140,
+        horizontalGap: CGFloat = 6,
+        verticalOffset: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        let maxAllowedH = max(minHeight, visibleFrame.height - screenMargin * 2)
+        let height = min(preferredHeight, maxAllowedH)
+
+        var x = anchorOnScreen.maxX + horizontalGap
+        if x + width > visibleFrame.maxX - screenMargin {
+            let leftCandidate = anchorOnScreen.minX - horizontalGap - width
+            if leftCandidate >= visibleFrame.minX + screenMargin {
+                x = leftCandidate
+            } else {
+                x = max(visibleFrame.minX + screenMargin, min(x, visibleFrame.maxX - width - screenMargin))
+            }
+        }
+
+        let minY = visibleFrame.minY + screenMargin
+        let maxY = max(minY, visibleFrame.maxY - height - screenMargin)
+        let y = min(max(round(anchorOnScreen.minY + verticalOffset), ceil(minY)), floor(maxY))
+
+        return NSRect(x: round(x), y: y, width: width, height: round(height))
+    }
+
+    /// 保持顶部边缘不动地调整面板高度，并确保底边不越过可见屏幕下边距。
+    static func resizedFramePreservingTopEdge(
+        currentFrame: NSRect,
+        width: CGFloat,
+        preferredHeight: CGFloat,
+        visibleFrame: NSRect,
+        minHeight: CGFloat = 120,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        let currentTopY = currentFrame.maxY
+        let maxHBelowTop = max(minHeight, currentTopY - (visibleFrame.minY + screenMargin))
+        let targetH = round(min(preferredHeight, maxHBelowTop))
+        let targetY = round(max(visibleFrame.minY + screenMargin, currentTopY - targetH))
+        return NSRect(x: currentFrame.origin.x, y: targetY, width: width, height: targetH)
+    }
+}
+
+/// 浮动弹出面板组合宿主：统一延迟创建 `FloatingPopoverPanel`、关闭防抖计时、宿主窗口监听及本地事件监控。
+@MainActor
+internal final class FloatingPopoverPanelHost {
+    private(set) var panel: FloatingPopoverPanel?
+    private(set) weak var observedParentWindow: NSWindow?
+    private(set) var lastDismissUptime: TimeInterval = 0
+
+    nonisolated(unsafe) private var parentWindowObservers: [any NSObjectProtocol] = []
+    nonisolated(unsafe) private var localEventMonitor: Any?
+
+    var isShown: Bool {
+        panel?.isVisible == true
+    }
+
+    var panelFrame: NSRect {
+        panel?.frame ?? .zero
+    }
+
+    deinit {
+        for obs in parentWindowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+    }
+
+    func recentlyDismissed(
+        within interval: TimeInterval = 0.22,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        now - lastDismissUptime < interval
+    }
+
+    func recordDismissal(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lastDismissUptime = uptime
+    }
+
+    func ensurePanel(
+        initialSize: NSSize,
+        contentView: NSView,
+        delegate: any NSWindowDelegate,
+        configure: (@MainActor (FloatingPopoverPanel) -> Void)? = nil
+    ) -> FloatingPopoverPanel {
+        if let panel { return panel }
+        let p = FloatingPopoverPanel(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isFloatingPanel = true
+        p.level = .floating
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = true
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.delegate = delegate
+        p.contentView = contentView
+        configure?(p)
+        panel = p
+        return p
+    }
+
+    func applyTheme(
+        _ theme: ResolvedTheme = AppState.shared.resolvedTheme,
+        surfaceView: NSView? = nil
+    ) {
+        panel?.appearance = theme.appearance
+        (surfaceView as? FloatingPopoverSurfaceView)?.needsDisplay = true
+    }
+
+    @discardableResult
+    func dismiss(
+        recordDismissal: Bool = false,
+        restoreFocus: Bool = false,
+        uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        removeParentWindowObservers()
+        removeLocalEventMonitor()
+        guard let panel else { return false }
+        let wasVisible = panel.isVisible
+        if wasVisible {
+            if recordDismissal {
+                lastDismissUptime = uptime
+            }
+            if restoreFocus {
+                panel.dismissRestoringFocus()
+            } else {
+                panel.clearSavedHostFocus()
+                panel.orderOut(nil)
+            }
+        } else {
+            panel.clearSavedHostFocus()
+        }
+        return wasVisible
+    }
+
+    func attachParentWindowObservers(
+        to hostWindow: NSWindow,
+        onEvent: @escaping @MainActor @Sendable () -> Void
+    ) {
+        removeParentWindowObservers()
+        observedParentWindow = hostWindow
+        let nc = NotificationCenter.default
+        for name in [NSWindow.willCloseNotification, NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+            let token = nc.addObserver(forName: name, object: hostWindow, queue: .main) { _ in
+                Task { @MainActor in
+                    onEvent()
+                }
+            }
+            parentWindowObservers.append(token)
+        }
+    }
+
+    func removeParentWindowObservers() {
+        for obs in parentWindowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        parentWindowObservers.removeAll()
+        observedParentWindow = nil
+    }
+
+    func installLocalEventMonitorIfNeeded(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> NSEvent?
+    ) {
+        guard localEventMonitor == nil else { return }
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            handler(event)
+        }
+    }
+
+    func removeLocalEventMonitor() {
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+    }
+}
+
+
