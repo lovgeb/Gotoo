@@ -3342,9 +3342,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func handleTerminalPerformKeyEquivalent(_ event: NSEvent) -> Bool {
         guard previewVisible && rightPanelMode == .terminal else { return false }
         if let responder = window?.firstResponder as? NSView,
-           (responder === terminalPanel || responder.isDescendant(of: terminalPanel)),
-           !terminalPanel.canvasView.hasMarkedText(),
-           state.binding(for: .cyclePane).matches(event: event) {
+            responder === terminalPanel || responder.isDescendant(of: terminalPanel),
+            !terminalPanel.canvasView.hasMarkedText(),
+            state.binding(for: .cyclePane).matches(event: event)
+        {
             if !event.isARepeat {
                 exitTerminalFocusToActivePane()
             }

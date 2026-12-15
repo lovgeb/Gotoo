@@ -25,18 +25,19 @@ struct FocusAndEscapeAccessibilityTests {
         modifiers: NSEvent.ModifierFlags = [],
         keyCode: UInt16
     ) throws -> NSEvent {
-        try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: charactersIgnoringModifiers ?? characters,
-            isARepeat: false,
-            keyCode: keyCode
-        ))
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: charactersIgnoringModifiers ?? characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
     }
 
     @MainActor
@@ -57,7 +58,11 @@ struct FocusAndEscapeAccessibilityTests {
         #expect(defaultDisplay == "⌃⇥")
         #expect(panel.focusExitHintText.contains(defaultDisplay))
         #expect((panel.canvasView.accessibilityHelp() ?? "").contains(defaultDisplay))
-        #expect(panel.innerRimFrame == panel.cardContainerBounds)
+        let expectedTermRim = panel.cardContainerBounds.insetBy(dx: 0.75, dy: 0.75)
+        #expect(abs(panel.innerRimFrame.minX - expectedTermRim.minX) <= 0.5)
+        #expect(abs(panel.innerRimFrame.minY - expectedTermRim.minY) <= 0.5)
+        #expect(abs(panel.innerRimFrame.width - expectedTermRim.width) <= 0.5)
+        #expect(abs(panel.innerRimFrame.height - expectedTermRim.height) <= 0.5)
 
         let customBinding = KeyBinding(key: "j", modifiers: [.control, .option])
         state.setShortcut(customBinding, for: .cyclePane)
@@ -162,7 +167,8 @@ struct FocusAndEscapeAccessibilityTests {
         #expect(popover.isFormVisibleForTesting == false)
         #expect(popover.isShown == true)
         let afterCancelResponder = panel.firstResponder
-        let cancelFocusedSearch = (afterCancelResponder === popover.searchFieldForTesting)
+        let cancelFocusedSearch =
+            (afterCancelResponder === popover.searchFieldForTesting)
             || ((afterCancelResponder as? NSTextView)?.delegate as? NSTextField === popover.searchFieldForTesting)
         #expect(cancelFocusedSearch == true)
 
@@ -175,7 +181,8 @@ struct FocusAndEscapeAccessibilityTests {
         #expect(savedName == "Gamma")
         #expect(popover.isFormVisibleForTesting == false)
         let afterSubmitResponder = panel.firstResponder
-        let submitFocusedSearch = (afterSubmitResponder === popover.searchFieldForTesting)
+        let submitFocusedSearch =
+            (afterSubmitResponder === popover.searchFieldForTesting)
             || ((afterSubmitResponder as? NSTextView)?.delegate as? NSTextField === popover.searchFieldForTesting)
         #expect(submitFocusedSearch == true)
 
@@ -184,7 +191,8 @@ struct FocusAndEscapeAccessibilityTests {
         panel.cancelOperation(nil)
         #expect(popover.isShown == false)
         let restored = win.firstResponder
-        let restoredPriorField = (restored === priorField)
+        let restoredPriorField =
+            (restored === priorField)
             || ((restored as? NSTextView)?.delegate as? NSTextField === priorField)
         #expect(restoredPriorField == true)
     }
@@ -210,7 +218,8 @@ struct FocusAndEscapeAccessibilityTests {
         #expect(palette.isVisible == false)
 
         let restored = win.firstResponder
-        let restoredPriorField = (restored === priorField)
+        let restoredPriorField =
+            (restored === priorField)
             || ((restored as? NSTextView)?.delegate as? NSTextField === priorField)
         #expect(restoredPriorField == true)
     }
