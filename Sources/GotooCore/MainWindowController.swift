@@ -4747,6 +4747,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     case .overwrite: chosen = .overwrite
                     case .keepBoth: chosen = .keepBoth
                     case .skip: chosen = .skip
+                    case .merge: chosen = .merge
                     }
                     if res.applyToAll {
                         cachedApplyAllPolicy = chosen
@@ -5214,7 +5215,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             var hadFailureOrCancel = false
             for task in tasks {
                 switch task.state {
-                case .waiting, .running:
+                case .waiting, .running, .paused:
                     allFinished = false
                 case .finished:
                     break

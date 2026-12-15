@@ -464,7 +464,7 @@ struct RecoveryParityTests {
         let compressTask = queue.enqueue([FileService.makeEntry(for: srcFile)], kind: .compress, destination: dir, archiveFormat: .zip, archiveName: "bundle")
         let compressDeadline = Date().addingTimeInterval(5.0)
         while compressTask.state.isActive && Date() < compressDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
 
         #expect(completedEvents.count == 1)
@@ -475,7 +475,7 @@ struct RecoveryParityTests {
         let extractTask = queue.enqueue([FileService.makeEntry(for: archiveURL)], kind: .extract, destination: dir)
         let extractDeadline = Date().addingTimeInterval(5.0)
         while extractTask.state.isActive && Date() < extractDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
 
         #expect(completedEvents.count == 2)
@@ -534,7 +534,7 @@ struct RecoveryParityTests {
 
         let deadline = Date().addingTimeInterval(3.0)
         while TaskQueue.shared.activeCount > 0 && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
 
         // Because the move failed, cut state and pasteboard must remain intact
@@ -552,6 +552,7 @@ struct RecoveryParityTests {
         #expect(FileService.buildFinderPutBackAppleScript(for: URL(fileURLWithPath: "/tmp/bad\nline.txt")) == nil)
         #expect(FileService.buildFinderPutBackAppleScript(for: URL(fileURLWithPath: "/tmp/bad\rreturn.txt")) == nil)
         #expect(FileService.buildFinderPutBackAppleScript(for: URL(fileURLWithPath: "/tmp/bad\0nul.txt")) == nil)
+        #expect(FileService.buildFinderPutBackAppleScript(for: URL(fileURLWithPath: "/tmp/bad\u{007F}del.txt")) == nil)
         #expect(FileService.buildFinderPutBackAppleScript(for: URL(fileURLWithPath: "/tmp/bad\u{2028}sep.txt")) == nil)
 
         let specialURL = URL(fileURLWithPath: "/tmp/a\"b\\c.txt")

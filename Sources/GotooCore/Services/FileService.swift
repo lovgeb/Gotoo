@@ -3355,7 +3355,7 @@ public enum FileService {
         let hasControlChars = path.unicodeScalars.contains { scalar in
             scalar.value < 0x20 || scalar.value == 0x7F || scalar.value == 0x2028 || scalar.value == 0x2029
         }
-        guard !hasControlChars else { return nil }
+        guard !hasControlChars, !url.absoluteString.localizedCaseInsensitiveContains("%00") else { return nil }
         let escapedPath =
             path
             .replacingOccurrences(of: "\\", with: "\\\\")
