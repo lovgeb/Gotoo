@@ -797,7 +797,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         GotooTooltipController.shared.hide(for: positioningView)
         HoverMenuPresentationRegistry.shared.willPresent(id: ObjectIdentifier(self)) { [weak self] in
-            self?.closePopover()
+            self?.closePopover(restoreFocus: false)
         }
 
         anchorView = positioningView
@@ -936,7 +936,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                     return event
                 }
                 if !self.isContextMenuOpen {
-                    self.closePopover()
+                    self.closePopover(restoreFocus: false)
                 }
                 return event
             case .keyDown:
@@ -1317,7 +1317,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     private func activateAndClose(id: UUID) {
         onActivateWorkspace?(id)
-        closePopover()
+        closePopover(restoreFocus: false)
     }
 
     private func activateAndUpdate(id: UUID) {
