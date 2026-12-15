@@ -1155,4 +1155,263 @@ struct GotooAITests {
         #expect(remainingIDs.contains(itemB.id))
         #expect(remainingIDs.contains(itemC.id))
     }
+
+    @Test("AIActionPlan decodes legacy payloads without fallback diagnostics and preserves new fields")
+    func aiActionPlanBackwardCompatibleCodable() throws {
+        let id = UUID()
+        let legacyJSON = """
+            {
+              "id": "\(id.uuidString)",
+              "origin": {"intentOmnibar": {}},
+              "title": "旧版收件箱计划",
+              "summary": "移动 1 个文件",
+              "providerName": "Gotoo 本地引擎",
+              "isCloudSuggestion": false,
+              "createdAt": 0,
+              "operations": []
+            }
+            """
+        let decodedLegacy = try JSONDecoder().decode(AIActionPlan.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.id == id)
+        #expect(decodedLegacy.fallbackReason == nil)
+        #expect(decodedLegacy.attemptedProviders.isEmpty)
+
+        let diagnosticPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理发票",
+            summary: "按年份归档",
+            providerName: "Gotoo 本地规则语义引擎",
+            isCloudSuggestion: false,
+            operations: [],
+            fallbackReason: "本地模型：未安装模型「qwen2.5:7b」",
+            attemptedProviders: ["Apple 端侧智能", "本地模型"]
+        )
+        let encoded = try JSONEncoder().encode(diagnosticPlan)
+        let roundTripped = try JSONDecoder().decode(AIActionPlan.self, from: encoded)
+        #expect(roundTripped.fallbackReason == diagnosticPlan.fallbackReason)
+        #expect(roundTripped.attemptedProviders == ["Apple 端侧智能", "本地模型"])
+    }
+
+    @Test("OpenAICompatibleProvider parses /models and /api/tags payloads and validates local and BYOK probes")
+    func openAICompatibleModelAndRemoteProbes() async throws {
+        // 1. Model list parsing and :latest normalization
+        let openAIModelsJSON = Data(#"{"data":[{"id":"gpt-4o-mini"},{"id":"qwen2.5:7b"}]}"#.utf8)
+        let parsedOpenAI = OpenAICompatibleProvider.parseModelIDs(from: openAIModelsJSON)
+        #expect(parsedOpenAI == ["gpt-4o-mini", "qwen2.5:7b"])
+
+        let ollamaTagsJSON = Data(#"{"models":[{"name":"llama3:latest"},{"name":"qwen2.5:14b"}]}"#.utf8)
+        let parsedOllama = OpenAICompatibleProvider.parseModelIDs(from: ollamaTagsJSON)
+        #expect(parsedOllama == ["llama3:latest", "qwen2.5:14b"])
+
+        #expect(OpenAICompatibleProvider.isModelInstalled("llama3", in: ["llama3:latest"]))
+        #expect(OpenAICompatibleProvider.isModelInstalled("llama3:latest", in: ["llama3:latest"]))
+        #expect(!OpenAICompatibleProvider.isModelInstalled("qwen2.5:7b", in: ["qwen2.5:14b"]))
+
+        // 2. Local loopback availability verifies installed vs missing model
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockAIProbeURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        MockAIProbeURLProtocol.setHandler { req in
+            let url = req.url!
+            if url.path.hasSuffix("/models") {
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, Data(#"{"data":[{"id":"llama3:latest"}]}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+        defer { MockAIProbeURLProtocol.setHandler(nil) }
+
+        let installedLocal = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "本地模型",
+            isCloud: false,
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "llama3",
+            apiKey: nil,
+            sessionOverride: mockSession
+        )
+        let installedAvail = await installedLocal.availability()
+        #expect(installedAvail.isAvailable)
+
+        let missingLocal = OpenAICompatibleProvider(
+            providerID: "local-openai",
+            displayName: "本地模型",
+            isCloud: false,
+            baseURL: "http://127.0.0.1:11434/v1",
+            modelName: "qwen2.5:7b",
+            apiKey: nil,
+            sessionOverride: mockSession
+        )
+        let missingAvail = await missingLocal.availability()
+        #expect(!missingAvail.isAvailable)
+        #expect(missingAvail.reason.contains("qwen2.5:7b"))
+
+        // 3. On-demand remote BYOK probe validates Bearer auth, missing model, and HTTPS
+        MockAIProbeURLProtocol.setHandler { req in
+            let url = req.url!
+            let auth = req.value(forHTTPHeaderField: "Authorization")
+            if auth != "Bearer sk-valid-test" {
+                let resp = HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil)!
+                return (resp, Data(#"{"error":"unauthorized"}"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"data":[{"id":"gpt-4o-mini"}]}"#.utf8))
+        }
+
+        let validCloud = OpenAICompatibleProvider(
+            providerID: "cloud-byok",
+            displayName: "云端模型 (BYOK)",
+            isCloud: true,
+            baseURL: "https://api.example.com/v1",
+            modelName: "gpt-4o-mini",
+            apiKey: "sk-valid-test",
+            sessionOverride: mockSession
+        )
+        let validCloudAvail = await validCloud.probeRemoteAvailability()
+        #expect(validCloudAvail.isAvailable)
+
+        let badKeyCloud = OpenAICompatibleProvider(
+            providerID: "cloud-byok",
+            displayName: "云端模型 (BYOK)",
+            isCloud: true,
+            baseURL: "https://api.example.com/v1",
+            modelName: "gpt-4o-mini",
+            apiKey: "sk-wrong-key",
+            sessionOverride: mockSession
+        )
+        let badKeyAvail = await badKeyCloud.probeRemoteAvailability()
+        #expect(!badKeyAvail.isAvailable)
+        #expect(badKeyAvail.reason.contains("401"))
+
+        let missingModelCloud = OpenAICompatibleProvider(
+            providerID: "cloud-byok",
+            displayName: "云端模型 (BYOK)",
+            isCloud: true,
+            baseURL: "https://api.example.com/v1",
+            modelName: "gpt-5-nonexistent",
+            apiKey: "sk-valid-test",
+            sessionOverride: mockSession
+        )
+        let missingModelAvail = await missingModelCloud.probeRemoteAvailability()
+        #expect(!missingModelAvail.isAvailable)
+        #expect(missingModelAvail.reason.contains("gpt-5-nonexistent"))
+
+        let insecureCloud = OpenAICompatibleProvider(
+            providerID: "cloud-byok",
+            displayName: "云端模型 (BYOK)",
+            isCloud: true,
+            baseURL: "http://api.example.com/v1",
+            modelName: "gpt-4o-mini",
+            apiKey: "sk-valid-test",
+            sessionOverride: mockSession
+        )
+        let insecureAvail = await insecureCloud.probeRemoteAvailability()
+        #expect(!insecureAvail.isAvailable)
+        #expect(insecureAvail.reason.contains("HTTPS"))
+    }
+
+    @Test("AIProviderRouter records fallbackReason and attemptedProviders when preferred provider fails")
+    func routerRecordsFallbackDiagnostics() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let invoice = dir.appendingPathComponent("2026_Acme_Invoice.pdf")
+        try Data("invoice".utf8).write(to: invoice)
+
+        let summary = FileContextSummary(
+            path: invoice.path,
+            name: invoice.lastPathComponent,
+            isDirectory: false,
+            kind: "PDF",
+            sizeBytes: 7,
+            modifiedAt: Date(),
+            ocrSnippet: "Acme Invoice 2026"
+        )
+        let request = AIPlanningRequest(intent: "整理发票", targetDirectory: dir, files: [summary])
+        let router = AIProviderRouter()
+        let failing = MockFailingAIProvider(
+            providerID: "mock-ollama",
+            displayName: "本地模型",
+            isCloud: false,
+            errorMessage: "模型服务连接超时"
+        )
+
+        let plan = await router.planOrganization(
+            request: request,
+            providers: [failing, DeterministicPlanner()],
+            settings: AISettings()
+        )
+        #expect(plan.providerName == DeterministicPlanner().displayName)
+        #expect(plan.attemptedProviders == ["本地模型"])
+        #expect(plan.fallbackReason?.contains("本地模型") == true)
+        #expect(plan.fallbackReason?.contains("模型服务连接超时") == true)
+
+        let renameResult = await router.suggestRenamesWithDiagnostics(
+            files: [summary],
+            pattern: "{date}_{name}",
+            providers: [failing, DeterministicPlanner()],
+            settings: AISettings()
+        )
+        #expect(renameResult.providerName == DeterministicPlanner().displayName)
+        #expect(renameResult.attemptedProviders == ["本地模型"])
+        #expect(renameResult.fallbackReason?.contains("模型服务连接超时") == true)
+    }
+}
+
+private struct MockFailingAIProvider: AIPlanningProvider {
+    let providerID: String
+    let displayName: String
+    let isCloud: Bool
+    let errorMessage: String
+
+    func availability() async -> AIProviderAvailability {
+        AIProviderAvailability(isAvailable: true, displayName: displayName, reason: "mock ready")
+    }
+
+    func proposeOrganizationPlan(_ request: AIPlanningRequest) async throws -> AIActionPlan {
+        throw NSError(domain: "GotooAITests", code: 503, userInfo: [NSLocalizedDescriptionKey: errorMessage])
+    }
+
+    func suggestSemanticRenames(files: [FileContextSummary], pattern: String) async throws -> [AIRenameSuggestion] {
+        throw NSError(domain: "GotooAITests", code: 503, userInfo: [NSLocalizedDescriptionKey: errorMessage])
+    }
+}
+
+private final class MockAIProbeURLProtocol: URLProtocol, @unchecked Sendable {
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var handler: Handler?
+
+    static func setHandler(_ newHandler: Handler?) {
+        lock.lock()
+        handler = newHandler
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        let current = Self.handler
+        Self.lock.unlock()
+        guard let current else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+            return
+        }
+        do {
+            let (resp, data) = try current(request)
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

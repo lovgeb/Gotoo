@@ -2371,7 +2371,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cardX: CGFloat = 24
         let cardW = width - 48
         let isHybrid = (settings.ai.privacyMode == .hybridOptIn)
-        let showsOllamaConfig = (settings.ai.providerPreference == .auto || settings.ai.providerPreference == .localOpenAICompatible)
+        let effectiveProviderPref = Self.sanitizedAIProviderPreference(settings.ai.providerPreference, for: settings.ai.privacyMode)
+        let showsOllamaConfig = (effectiveProviderPref == .auto || effectiveProviderPref == .localOpenAICompatible)
 
         y = addSectionHeading("隐私边界与推理路由", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         let privacyHint =
@@ -2390,6 +2391,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         self.engineStatusLabel = engLbl
 
         let providerLabels = AIProviderPreference.allCases.map(Self.providerDisplayLabel(for:))
+        var disabledProviderIndices: Set<Int> = []
+        if !isHybrid, let cloudIdx = AIProviderPreference.allCases.firstIndex(of: .cloudBYOK) {
+            disabledProviderIndices.insert(cloudIdx)
+        }
 
         y = addSettingGroup(
             [
@@ -2400,16 +2405,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     selectedIndex: isHybrid ? 1 : 0
                 ) { [weak self] idx in
                     let mode: AIPrivacyMode = (idx == 1) ? .hybridOptIn : .strictLocal
-                    AppState.shared.updateSettings { $0.ai.privacyMode = mode }
+                    AppState.shared.updateSettings { s in
+                        s.ai.privacyMode = mode
+                        s.ai.providerPreference = Self.sanitizedAIProviderPreference(s.ai.providerPreference, for: mode)
+                    }
                     self?.showPage(.ai)
                 },
                 .popup(
                     title: "规划推理引擎",
                     subtitle: "决定 ⌘K 意图规划与语义重命名的优先调用顺序",
                     items: providerLabels,
-                    selectedIndex: AIProviderPreference.allCases.firstIndex(of: settings.ai.providerPreference) ?? 0
+                    selectedIndex: AIProviderPreference.allCases.firstIndex(of: effectiveProviderPref) ?? 0,
+                    disabledIndices: disabledProviderIndices
                 ) { [weak self] idx, _ in
                     guard let pref = AIProviderPreference.allCases[safe: idx] else { return }
+                    guard !disabledProviderIndices.contains(idx) else { return }
                     AppState.shared.updateSettings { $0.ai.providerPreference = pref }
                     self?.showPage(.ai)
                 },
@@ -3013,7 +3023,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             badgeText: String? = nil,
             onChange: (Int) -> Void
         )
-        case popup(title: String, subtitle: String?, items: [String], selectedIndex: Int, onSelect: (Int, String) -> Void)
+        case popup(title: String, subtitle: String?, items: [String], selectedIndex: Int, disabledIndices: Set<Int> = [], onSelect: (Int, String) -> Void)
         case textField(title: String, subtitle: String?, field: GotooCapsuleTextField, badgeText: String? = nil)
         case action(title: String, subtitle: String?, buttons: [GotooPillButton], badgeText: String? = nil)
         case statusAction(title: String, statusLabel: NSTextField, buttons: [GotooPillButton])
@@ -3199,7 +3209,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 }
             }
 
-        case .popup(let title, let subtitle, let items, let selectedIndex, let onSelect):
+        case .popup(let title, let subtitle, let items, let selectedIndex, let disabledIndices, let onSelect):
             let popW: CGFloat = min(268, floor(width * 0.50))
             let textW = max(100, width - padX * 2 - popW - 14)
             let subNeedsWrap: Bool = {
@@ -3210,7 +3220,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let hasSub = (subtitle?.isEmpty == false)
             let rowH: CGFloat = subNeedsWrap ? 68 : (hasSub ? 54 : 42)
             let pop = GotooPopUpButton(frame: NSRect(x: width - padX - popW, y: floor((rowH - 26) / 2), width: popW, height: 26))
-            pop.setItems(items, selectedIndex: selectedIndex)
+            pop.setItems(items, selectedIndex: selectedIndex, disabledIndices: disabledIndices)
             pop.onSelect = onSelect
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 rowView.addSubview(pop)
@@ -3591,6 +3601,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .localOpenAICompatible: return "本地 Ollama / MLX"
         case .cloudBYOK: return "自带密钥云端 (BYOK)"
         }
+    }
+
+    internal static func sanitizedAIProviderPreference(_ pref: AIProviderPreference, for mode: AIPrivacyMode) -> AIProviderPreference {
+        if mode == .strictLocal && pref == .cloudBYOK {
+            return .auto
+        }
+        return pref
     }
 
     private func stopShortcutRecording() {
@@ -4178,9 +4195,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func probeEnginesClicked(_ sender: NSButton) {
         sender.isEnabled = false
         let theme = AppState.shared.resolvedTheme
-        engineStatusLabel?.stringValue = "正在探测端侧模型与本地服务连通性…"
-        engineStatusLabel?.textColor = theme.inkSecondary
         let aiSettings = AppState.shared.settings.ai
+        engineStatusLabel?.stringValue =
+            aiSettings.privacyMode == .hybridOptIn
+            ? "正在探测端侧、本地模型与云端 BYOK 接口连通性…"
+            : "正在探测端侧模型与本地服务连通性…"
+        engineStatusLabel?.textColor = theme.inkSecondary
         let cloudKey = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
         Task { @MainActor [weak self] in
             let status = await AppState.shared.aiCoordinator.probeEngineStatus(settings: aiSettings, cloudAPIKey: cloudKey)

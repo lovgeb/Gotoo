@@ -9717,4 +9717,169 @@ struct GotooTests {
         #expect(rulesChangedCount == 6)
         #expect(try engine.listRules().isEmpty)
     }
+
+    @MainActor
+    @Test("CommandPaletteView supports Stash/Quick Look actions, dynamic footer hints, AI Preferences command, and stale-hit clearing")
+    func commandPaletteOmnibarActionsAndGenerationGuard() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("invoice_2026.pdf")
+        try Data("invoice".utf8).write(to: fileURL)
+        let entry = FileService.makeEntry(for: fileURL)
+
+        let palette = CommandPaletteView()
+        var stashedURL: URL?
+        var previewedURL: URL?
+        var executedCommand: CommandPaletteView.Command?
+        palette.onStashFile = { stashedURL = $0 }
+        palette.onQuickLookFile = { previewedURL = $0 }
+        palette.onCommand = { executedCommand = $0 }
+        palette.onAsyncSemanticSearch = { _ in [] }
+
+        palette.open(relativeTo: nil, activeEntries: [entry])
+        defer { palette.dismiss(restoreFocus: false) }
+
+        // Selecting a file row advertises Shift-Return Stash and Cmd-I Quick Look
+        #expect(palette.footerHintTextForTesting.contains("⇧↵"))
+        #expect(palette.footerHintTextForTesting.contains("⌘I"))
+
+        #expect(palette.stashSelectedForTesting() == true)
+        #expect(stashedURL == fileURL)
+
+        palette.open(relativeTo: nil, activeEntries: [entry])
+        #expect(palette.previewSelectedForTesting() == true)
+        #expect(previewedURL == fileURL)
+
+        // Filtering for AI Preferences selects a non-file command and updates footer hint
+        palette.open(relativeTo: nil, activeEntries: [entry])
+        palette.applyFilter(query: "AI 与本地模型设置")
+        #expect(palette.filteredCount >= 1)
+        #expect(!palette.footerHintTextForTesting.contains("⇧↵"))
+        palette.executeSelectedForTesting()
+        if case .action(let key) = executedCommand?.payload {
+            #expect(key == "openAIPrefs")
+        } else {
+            Issue.record("Expected openAIPrefs command to be executed")
+        }
+
+        // Changing query immediately clears previous semantic hits so stale hits never flash during debounce
+        palette.open(relativeTo: nil, activeEntries: [])
+        let hit = SearchHit(
+            url: fileURL,
+            fileName: "invoice_2026.pdf",
+            kind: "PDF",
+            score: 0.95,
+            matchReason: "语义",
+            snippet: "2026 发票"
+        )
+        palette.applyFilter(query: "zzzz-unique-query-a")
+        palette.applySemanticResultsForTesting(query: "zzzz-unique-query-a", hits: [hit])
+        #expect(palette.filteredCount == 1)
+        #expect(palette.footerHintTextForTesting.contains("⇧↵"))
+
+        palette.applyFilter(query: "zzzz-unique-query-b")
+        #expect(palette.filteredCount == 0)
+        #expect(palette.isSemanticSearchingForTesting == true)
+    }
+
+    @MainActor
+    @Test("GhostDiffWindowController renders provider badge, cloud badge, and fallback warning banner with AI Preferences shortcut")
+    func ghostDiffAttributionAndFallbackBanner() {
+        _ = NSApplication.shared
+
+        let localPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理文档",
+            summary: "本地规则引擎建议",
+            providerName: "Gotoo 本地规则语义引擎",
+            isCloudSuggestion: false,
+            operations: []
+        )
+        let localCtrl = GhostDiffWindowController(plan: localPlan)
+        #expect(localCtrl.providerBadgeTextForTesting == "Gotoo 本地规则语义引擎")
+        #expect(localCtrl.isCloudBadgeHiddenForTesting == true)
+        #expect(localCtrl.isFallbackBannerHiddenForTesting == true)
+
+        let cloudPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理发票",
+            summary: "云端模型建议",
+            providerName: "云端模型 (BYOK) (gpt-4o-mini)",
+            isCloudSuggestion: true,
+            operations: []
+        )
+        let cloudCtrl = GhostDiffWindowController(plan: cloudPlan)
+        #expect(cloudCtrl.providerBadgeTextForTesting == "云端模型 (BYOK) (gpt-4o-mini)")
+        #expect(cloudCtrl.isCloudBadgeHiddenForTesting == false)
+        #expect(cloudCtrl.isFallbackBannerHiddenForTesting == true)
+
+        let fallbackPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理发票",
+            summary: "已回退至本地规则引擎",
+            providerName: "Gotoo 本地规则语义引擎",
+            isCloudSuggestion: false,
+            operations: [],
+            fallbackReason: "本地模型：未安装模型「qwen2.5:7b」",
+            attemptedProviders: ["本地模型"]
+        )
+        let fallbackCtrl = GhostDiffWindowController(plan: fallbackPlan)
+        #expect(fallbackCtrl.isFallbackBannerHiddenForTesting == false)
+        #expect(fallbackCtrl.fallbackBannerTextForTesting.contains("qwen2.5:7b"))
+
+        var openedAIPrefs = false
+        fallbackCtrl.onOpenAIPreferences = { openedAIPrefs = true }
+        fallbackCtrl.triggerOpenAIPreferencesForTesting()
+        #expect(openedAIPrefs == true)
+    }
+
+    @MainActor
+    @Test("PreferencesWindowController disables cloudBYOK under strictLocal and resets cloudBYOK to auto")
+    func preferencesAIPagePreventsCloudConflictUnderStrictLocal() throws {
+        _ = NSApplication.shared
+        #expect(PreferencesWindowController.sanitizedAIProviderPreference(.cloudBYOK, for: .strictLocal) == .auto)
+        #expect(PreferencesWindowController.sanitizedAIProviderPreference(.cloudBYOK, for: .hybridOptIn) == .cloudBYOK)
+        #expect(PreferencesWindowController.sanitizedAIProviderPreference(.localOpenAICompatible, for: .strictLocal) == .localOpenAICompatible)
+
+        let original = AppState.shared.settings
+        defer {
+            AppState.shared.replaceSettings(original)
+            SettingsStore.save(original)
+        }
+
+        func findPopUps(in root: NSView?) -> [GotooPopUpButton] {
+            guard let root else { return [] }
+            var found: [GotooPopUpButton] = []
+            if let pop = root as? GotooPopUpButton {
+                found.append(pop)
+            }
+            for child in root.subviews {
+                found.append(contentsOf: findPopUps(in: child))
+            }
+            return found
+        }
+
+        let cloudIdx = try #require(AIProviderPreference.allCases.firstIndex(of: .cloudBYOK))
+        let prefsWin = PreferencesWindowController()
+
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .strictLocal
+            s.ai.providerPreference = .cloudBYOK
+        }
+        prefsWin.showPage(.ai)
+        let strictPop = try #require(findPopUps(in: prefsWin.window?.contentView).first)
+        #expect(strictPop.disabledIndices.contains(cloudIdx))
+        #expect(strictPop.indexOfSelectedItem == AIProviderPreference.allCases.firstIndex(of: .auto))
+
+        AppState.shared.updateSettings { s in
+            s.ai.privacyMode = .hybridOptIn
+            s.ai.providerPreference = .cloudBYOK
+        }
+        prefsWin.showPage(.ai)
+        let hybridPop = try #require(findPopUps(in: prefsWin.window?.contentView).first)
+        #expect(!hybridPop.disabledIndices.contains(cloudIdx))
+        #expect(hybridPop.indexOfSelectedItem == cloudIdx)
+    }
 }

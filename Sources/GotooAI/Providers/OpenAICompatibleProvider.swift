@@ -9,6 +9,7 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
     public let baseURL: String
     public let modelName: String
     public let apiKey: String?
+    internal let sessionOverride: URLSession?
 
     internal static var httpSession: URLSession { cloudSession }
 
@@ -20,12 +21,33 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         modelName: String,
         apiKey: String?
     ) {
+        self.init(
+            providerID: providerID,
+            displayName: displayName,
+            isCloud: isCloud,
+            baseURL: baseURL,
+            modelName: modelName,
+            apiKey: apiKey,
+            sessionOverride: nil
+        )
+    }
+
+    internal init(
+        providerID: String,
+        displayName: String,
+        isCloud: Bool,
+        baseURL: String,
+        modelName: String,
+        apiKey: String?,
+        sessionOverride: URLSession?
+    ) {
         self.providerID = providerID
         self.displayName = displayName
         self.isCloud = isCloud
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         self.modelName = modelName
         self.apiKey = apiKey
+        self.sessionOverride = sessionOverride
     }
 
     private static let localSession = URLSession(
@@ -45,7 +67,8 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
     )
 
     private var urlSession: URLSession {
-        isCloud ? Self.cloudSession : Self.localSession
+        if let sessionOverride { return sessionOverride }
+        return isCloud ? Self.cloudSession : Self.localSession
     }
 
     public static func isAllowedRedirect(from originalURL: URL?, to targetURL: URL?, isCloud: Bool) -> Bool {
@@ -121,19 +144,164 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
             probeCandidates.append(ollamaTags)
         }
 
+        let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var serverResponded = false
+        var sawParsedModelList = false
+
         for probeURL in probeCandidates {
             var req = URLRequest(url: probeURL)
             req.timeoutInterval = 0.8
             do {
-                let (_, resp) = try await urlSession.data(for: req)
+                let (data, resp) = try await urlSession.data(for: req)
                 if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
-                    return AIProviderAvailability(isAvailable: true, displayName: displayName, reason: "本地模型服务在线 (\(modelName))")
+                    serverResponded = true
+                    if let installedModels = Self.parseModelIDs(from: data) {
+                        sawParsedModelList = true
+                        if Self.isModelInstalled(trimmedModel, in: installedModels) {
+                            return AIProviderAvailability(
+                                isAvailable: true,
+                                displayName: displayName,
+                                reason: "本地模型服务在线 (\(trimmedModel))"
+                            )
+                        }
+                    }
                 }
             } catch {
                 continue
             }
         }
+
+        if serverResponded {
+            if sawParsedModelList {
+                return AIProviderAvailability(
+                    isAvailable: false,
+                    displayName: displayName,
+                    reason: "本地模型服务在线，但未安装模型「\(trimmedModel)」"
+                )
+            }
+            return AIProviderAvailability(
+                isAvailable: true,
+                displayName: displayName,
+                reason: "本地模型服务在线 (\(trimmedModel))"
+            )
+        }
         return AIProviderAvailability(isAvailable: false, displayName: displayName, reason: "未检测到运行中的本地模型服务")
+    }
+
+    /// 仅在用户主动点击偏好设置中的「检测引擎」按钮时触发的远程 BYOK / HTTPS 接口按需连通性探测。
+    /// 仅发送 `GET /models` 与 Bearer Token，严禁携带任何文件内容、文件名或 OCR 文本。
+    public func probeRemoteAvailability() async -> AIProviderAvailability {
+        guard let url = URL(string: baseURL),
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return AIProviderAvailability(isAvailable: false, displayName: displayName, reason: "接口地址无效")
+        }
+        guard url.scheme?.lowercased() == "https" else {
+            return AIProviderAvailability(
+                isAvailable: false,
+                displayName: displayName,
+                reason: "云端模型接口仅允许使用 HTTPS 加密连接"
+            )
+        }
+        let trimmedKey = (apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if providerID == "cloud-byok" && trimmedKey.isEmpty {
+            return AIProviderAvailability(
+                isAvailable: false,
+                displayName: displayName,
+                reason: "未在偏好设置配置云端 API Key"
+            )
+        }
+
+        let modelsURL = url.appendingPathComponent("models")
+        var req = URLRequest(url: modelsURL)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 5.0
+        if !trimmedKey.isEmpty {
+            req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let (data, resp) = try await urlSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return AIProviderAvailability(isAvailable: false, displayName: displayName, reason: "云端端点响应异常")
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                return AIProviderAvailability(
+                    isAvailable: false,
+                    displayName: displayName,
+                    reason: "鉴权失败 (HTTP \(http.statusCode))，请检查 API Key"
+                )
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                return AIProviderAvailability(
+                    isAvailable: false,
+                    displayName: displayName,
+                    reason: "云端端点返回 HTTP \(http.statusCode)"
+                )
+            }
+            if let availableModels = Self.parseModelIDs(from: data), !availableModels.isEmpty {
+                if Self.isModelInstalled(trimmedModel, in: availableModels) {
+                    return AIProviderAvailability(
+                        isAvailable: true,
+                        displayName: displayName,
+                        reason: "BYOK 云端已连接 (\(trimmedModel))"
+                    )
+                }
+                return AIProviderAvailability(
+                    isAvailable: false,
+                    displayName: displayName,
+                    reason: "云端接口在线，但未找到模型「\(trimmedModel)」"
+                )
+            }
+            return AIProviderAvailability(
+                isAvailable: true,
+                displayName: displayName,
+                reason: "BYOK 云端已连接 (\(trimmedModel))"
+            )
+        } catch {
+            return AIProviderAvailability(
+                isAvailable: false,
+                displayName: displayName,
+                reason: "云端端点不可达（\(error.localizedDescription)）"
+            )
+        }
+    }
+
+    /// 解析 OpenAI `/models`（`data[].id`）与 Ollama `/api/tags`（`models[].name`）响应中的模型名称列表。
+    public static func parseModelIDs(from data: Data) -> [String]? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let dataArray = obj["data"] as? [[String: Any]] {
+            return dataArray.compactMap { $0["id"] as? String }
+        }
+        if let modelsArray = obj["models"] as? [[String: Any]] {
+            return modelsArray.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+        }
+        return nil
+    }
+
+    /// 判断目标模型是否已存在于服务端返回的模型列表中（兼容 Ollama `:latest` 默认标签）。
+    public static func isModelInstalled(_ targetModel: String, in installedModels: [String]) -> Bool {
+        let target = targetModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return false }
+        let targetWithoutLatest = target.hasSuffix(":latest") ? String(target.dropLast(":latest".count)) : target
+        let targetHasExplicitTag = target.contains(":") && !target.hasSuffix(":latest")
+
+        for raw in installedModels {
+            let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if candidate == target {
+                return true
+            }
+            if !targetHasExplicitTag {
+                if candidate == "\(targetWithoutLatest):latest" || candidate == targetWithoutLatest {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     public func proposeOrganizationPlan(_ request: AIPlanningRequest) async throws -> AIActionPlan {
