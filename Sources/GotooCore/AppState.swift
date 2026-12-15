@@ -7,6 +7,18 @@ public enum StatusSeverity: Sendable {
     case error
 }
 
+/// 状态栏内联快捷动作（如废纸篓撤销按钮），会在触发或下一条状态消息到达时自动清除。
+@MainActor
+public struct StatusAction {
+    public let title: String
+    public let handler: @MainActor () -> Void
+
+    public init(title: String, handler: @escaping @MainActor () -> Void) {
+        self.title = title
+        self.handler = handler
+    }
+}
+
 public enum StashOrigin: String, Codable, Sendable {
     case manual
     case autoDetected
@@ -137,6 +149,7 @@ public final class AppState {
     public var stashEntries: [FileEntry] { stashItems.map(\.entry) }
     public private(set) var statusMessage: String = ""
     public private(set) var statusSeverity: StatusSeverity = .info
+    public private(set) var statusAction: StatusAction? = nil
 
     public let clipboardService = ClipboardService()
     public var announcementService: AccessibilityAnnouncementService = .shared
@@ -969,9 +982,10 @@ public final class AppState {
         emit(.layout)
     }
 
-    public func setStatus(_ message: String, severity: StatusSeverity = .info) {
+    public func setStatus(_ message: String, severity: StatusSeverity = .info, action: StatusAction? = nil) {
         statusMessage = message
         statusSeverity = severity
+        statusAction = action
         emit(.status)
 
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -989,6 +1003,12 @@ public final class AppState {
             return
         }
         announcementService.announceStatus(trimmed, severity: severity)
+    }
+
+    public func clearStatusAction() {
+        guard statusAction != nil else { return }
+        statusAction = nil
+        emit(.status)
     }
 
     // MARK: - 标签页与多窗格管理

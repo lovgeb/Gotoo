@@ -1227,23 +1227,29 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         let normalized = sanitized.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
         if !buffer.bracketedPasteMode && normalized.contains("\r") {
             let lineCount = normalized.components(separatedBy: "\r").count
-            let confirmed: Bool
             if let onConfirmMultilinePaste {
-                confirmed = onConfirmMultilinePaste(lineCount)
-            } else if window != nil {
-                let alert = NSAlert()
-                alert.messageText = "确认粘贴多行文本"
-                alert.informativeText = "当前终端未启用 Bracketed Paste 模式，粘贴包含 \(lineCount) 行的文本可能会立即逐行执行命令。是否继续粘贴？"
-                alert.alertStyle = .warning
-                alert.addButton(withTitle: "继续粘贴")
-                alert.addButton(withTitle: "取消")
-                confirmed = (alert.runModal() == .alertFirstButtonReturn)
-            } else {
-                confirmed = true
+                guard onConfirmMultilinePaste(lineCount) else { return }
+            } else if let hostWindow = window {
+                Task { @MainActor [weak self] in
+                    let confirmed = await WindowSheetCoordinator.confirm(
+                        in: hostWindow,
+                        title: "确认粘贴多行文本",
+                        message: "当前终端未启用 Bracketed Paste 模式，粘贴包含 \(lineCount) 行的文本可能会立即逐行执行命令。是否继续粘贴？",
+                        confirmTitle: "继续粘贴",
+                        cancelTitle: "取消",
+                        style: .warning
+                    )
+                    guard confirmed, let self else { return }
+                    self.commitPastedNormalizedString(normalized)
+                }
+                return
             }
-            guard confirmed else { return }
         }
 
+        commitPastedNormalizedString(normalized)
+    }
+
+    private func commitPastedNormalizedString(_ normalized: String) {
         clearSelection()
         scrollToBottom()
         hasPendingUserInput = true

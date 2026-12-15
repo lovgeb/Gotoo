@@ -32,6 +32,7 @@ public final class StatusBarView: NSView {
     private let summaryLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11))
     private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .center)
+    private let messageActionButton = GotooPillButton(title: "", style: .neutral)
     private let aiBriefLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
@@ -52,6 +53,7 @@ public final class StatusBarView: NSView {
     private var lastTotalTasks = 0
     private var lastActiveTaskTooltipSummary: String?
     private var rawStatusText: String = ""
+    private var currentStatusAction: StatusAction?
     private var currentMessageSymbolName: String = ""
     private var lastTaskMilestoneAnnouncementAt: Date?
     private var lastAnnouncedTaskPercent: Int?
@@ -74,12 +76,14 @@ public final class StatusBarView: NSView {
         let btnFont = (tier == .standard) ? DesignTokens.fontMicro(10.5) : scale.microFont
         let taskFont = DesignTokens.fontMonoDigits(tier == .standard ? 10.5 : scale.microSize, weight: .medium)
         aiOrganizeBtn.font = btnFont
+        messageActionButton.font = btnFont
         taskButton.font = taskFont
         for btn in [aiInboxBtn, aiDedupeBtn, aiTimelineBtn] {
             btn.font = btnFont
             btn.needsDisplay = true
         }
         aiOrganizeBtn.needsDisplay = true
+        messageActionButton.needsDisplay = true
         taskButton.needsDisplay = true
         updateMessageAppearance()
         needsLayout = true
@@ -89,6 +93,8 @@ public final class StatusBarView: NSView {
     public var visibleSummaryFrame: NSRect { .zero }
     public var visibleMessageIconFrame: NSRect { messageIconView.isHidden ? .zero : messageIconView.frame }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
+    public var visibleMessageActionButtonFrame: NSRect { messageActionButton.isHidden ? .zero : messageActionButton.frame }
+    public var visibleMessageActionTitleForTesting: String { messageActionButton.isHidden ? "" : messageActionButton.title }
     public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
     public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
@@ -141,6 +147,16 @@ public final class StatusBarView: NSView {
         messageIconView.setAccessibilityElement(true)
         messageLabel.alignment = .center
         messageLabel.setAccessibilityLabel("状态消息")
+        messageActionButton.font = DesignTokens.fontMicro(10.5)
+        messageActionButton.style = .neutral
+        messageActionButton.isToggledOn = true
+        messageActionButton.cornerRadius = 10
+        messageActionButton.compactIconOnly = false
+        messageActionButton.horizontalPadding = 8
+        messageActionButton.verticalPadding = 2
+        messageActionButton.isHidden = true
+        messageActionButton.target = self
+        messageActionButton.action = #selector(triggerStatusAction)
         aiBriefLabel.alignment = .right
         aiBriefLabel.lineBreakMode = .byTruncatingTail
         aiBriefLabel.isHidden = true
@@ -218,7 +234,8 @@ public final class StatusBarView: NSView {
         }
         aiClusterSep.isHidden = true
         for v: NSView in [
-            summaryLabel, messageIconView, messageLabel, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, taskProgress,
+            summaryLabel, messageIconView, messageLabel, messageActionButton, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
+            aiClusterSep, taskProgress,
             taskButton, freeSpaceLabel,
         ] {
             addSubview(v)
@@ -236,6 +253,7 @@ public final class StatusBarView: NSView {
         freeSpaceLabel.textColor = theme.inkSecondary
         aiClusterSep.lineColor = theme.hairline
         aiOrganizeBtn.needsDisplay = true
+        messageActionButton.needsDisplay = true
         aiInboxBtn.needsDisplay = true
         aiDedupeBtn.needsDisplay = true
         aiTimelineBtn.needsDisplay = true
@@ -399,20 +417,40 @@ public final class StatusBarView: NSView {
             if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
                 let iconW: CGFloat = 14
                 let iconGap: CGFloat = 3
-                let maxTextW = max(0, msgMaxW - iconW - iconGap)
+                let hasAction = (currentStatusAction != nil && !messageActionButton.title.isEmpty)
+                let actionGap: CGFloat = 6
+                let desiredActionW: CGFloat = hasAction ? max(40, ceil(messageActionButton.intrinsicContentSize.width)) : 0
+                let showAction = hasAction && (msgMaxW >= iconW + iconGap + 36 + actionGap + desiredActionW)
+                let actionTotalW: CGFloat = showAction ? (actionGap + desiredActionW) : 0
+                let maxTextW = max(0, msgMaxW - iconW - iconGap - actionTotalW)
                 let desiredTextW = ceil(messageLabel.intrinsicContentSize.width) + 8
                 let textW = min(maxTextW, desiredTextW)
-                let groupW = iconW + iconGap + textW
+                let groupW = iconW + iconGap + textW + actionTotalW
                 let groupX = msgX + floor(max(0, (msgMaxW - groupW) / 2))
                 messageIconView.isHidden = false
                 messageIconView.frame = NSRect(x: groupX, y: btnY, width: iconW, height: itemH)
                 messageLabel.isHidden = false
                 messageLabel.frame = NSRect(x: groupX + iconW + iconGap, y: btnY, width: textW, height: itemH)
+                if showAction {
+                    messageActionButton.isHidden = false
+                    messageActionButton.cornerRadius = floor(itemH / 2)
+                    messageActionButton.frame = NSRect(
+                        x: messageLabel.frame.maxX + actionGap,
+                        y: btnY,
+                        width: desiredActionW,
+                        height: itemH
+                    )
+                } else {
+                    messageActionButton.isHidden = true
+                    messageActionButton.frame = .zero
+                }
             } else {
                 messageIconView.isHidden = true
                 messageIconView.frame = .zero
                 messageLabel.isHidden = true
                 messageLabel.frame = .zero
+                messageActionButton.isHidden = true
+                messageActionButton.frame = .zero
             }
         }
 
@@ -501,7 +539,14 @@ public final class StatusBarView: NSView {
         layoutStatusMessage(msgX: msgX, msgMaxW: msgMaxW, btnY: btnY)
     }
 
-    public func update(pane: PaneState?, statusText: String, activeTasks: Int, totalTasks: Int, showHidden: Bool = false) {
+    public func update(
+        pane: PaneState?,
+        statusText: String,
+        activeTasks: Int,
+        totalTasks: Int,
+        showHidden: Bool = false,
+        statusAction: StatusAction? = nil
+    ) {
         if let pane {
             lastPaneSummaryText = PaneItemCountFormatter.format(totalCount: pane.entries.count, selectedEntries: pane.selectedEntries)
 
@@ -553,6 +598,22 @@ public final class StatusBarView: NSView {
             paneSummaryText: lastPaneSummaryText
         )
         rawStatusText = isRedundantSummary ? "" : statusText
+        if rawStatusText.isEmpty {
+            currentStatusAction = nil
+            messageActionButton.title = ""
+            messageActionButton.toolTip = nil
+            messageActionButton.isHidden = true
+        } else if let action = statusAction, !action.title.isEmpty {
+            currentStatusAction = action
+            messageActionButton.title = action.title
+            messageActionButton.toolTip = action.title
+            messageActionButton.setAccessibilityLabel(action.title)
+        } else {
+            currentStatusAction = nil
+            messageActionButton.title = ""
+            messageActionButton.toolTip = nil
+            messageActionButton.isHidden = true
+        }
         updateMessageAppearance()
 
         let previousActiveTasks = lastActiveTasks
@@ -628,6 +689,17 @@ public final class StatusBarView: NSView {
     @objc private func openAIInbox() { onOpenAIInbox?() }
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
+    @objc private func triggerStatusAction() {
+        guard let action = currentStatusAction else { return }
+        currentStatusAction = nil
+        messageActionButton.title = ""
+        messageActionButton.toolTip = nil
+        messageActionButton.isHidden = true
+        messageActionButton.frame = .zero
+        needsLayout = true
+        AppState.shared.clearStatusAction()
+        action.handler()
+    }
     @objc private func openTasks() {
         hoverCoordinator.handleDualModePrimaryClick { [weak self] in
             self?.onOpenTasks?()
@@ -883,6 +955,10 @@ public final class StatusBarView: NSView {
 
     public func clickTaskButtonForTesting() {
         openTasks()
+    }
+
+    public func clickStatusActionForTesting() {
+        triggerStatusAction()
     }
 
     public func rightClickTaskButtonForTesting() {

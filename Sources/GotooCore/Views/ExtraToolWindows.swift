@@ -701,17 +701,21 @@ public enum ConflictDecision: Sendable {
 public final class ConflictResolutionWindowController: NSWindowController {
 
     private var decision: ConflictDecision = .skip
+    private var didFinish = false
     private let applyAllCheck = GotooCheckBox(title: "应用于其余冲突项目", isChecked: false)
 
-    public static func presentModal(
+    public static func presentSheet(
+        in hostWindow: NSWindow?,
         source: URL,
         existing: URL,
         remainingCount: Int
-    ) -> (decision: ConflictDecision, applyToAll: Bool) {
+    ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let ctrl = ConflictResolutionWindowController(source: source, existing: existing, remainingCount: remainingCount)
         if let win = ctrl.window {
-            NSApp.runModal(for: win)
-            win.orderOut(nil)
+            let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
+            if response == .cancel && !ctrl.didFinish {
+                ctrl.decision = .cancel
+            }
         }
         return (ctrl.decision, ctrl.applyAllCheck.isChecked)
     }
@@ -796,7 +800,7 @@ public final class ConflictResolutionWindowController: NSWindowController {
         content.addSubview(applyAllCheck)
 
         let buttons: [(String, Selector, CGFloat, GotooPillButton.Style, String)] = [
-            ("取消", #selector(actCancel), 20, .neutral, ""),
+            ("取消", #selector(actCancel), 20, .neutral, "\u{1b}"),
             ("跳过", #selector(actSkip), 202, .neutral, ""),
             ("保留两者", #selector(actKeepBoth), 292, .accent, "\r"),
             ("覆盖已有", #selector(actOverwrite), 392, .destructive, ""),
@@ -813,10 +817,19 @@ public final class ConflictResolutionWindowController: NSWindowController {
 
     public override func cancelOperation(_ sender: Any?) { actCancel() }
 
-    @objc private func actCancel() { decision = .cancel; NSApp.stopModal() }
-    @objc private func actSkip() { decision = .skip; NSApp.stopModal() }
-    @objc private func actKeepBoth() { decision = .keepBoth; NSApp.stopModal() }
-    @objc private func actOverwrite() { decision = .overwrite; NSApp.stopModal() }
+    private func finish(with choice: ConflictDecision, returnCode: NSApplication.ModalResponse) {
+        guard !didFinish else { return }
+        didFinish = true
+        decision = choice
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: returnCode)
+        }
+    }
+
+    @objc private func actCancel() { finish(with: .cancel, returnCode: .cancel) }
+    @objc private func actSkip() { finish(with: .skip, returnCode: .OK) }
+    @objc private func actKeepBoth() { finish(with: .keepBoth, returnCode: .OK) }
+    @objc private func actOverwrite() { finish(with: .overwrite, returnCode: .OK) }
 }
 
 // MARK: - 3. 图像格式转换与缩放窗口

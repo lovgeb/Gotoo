@@ -469,23 +469,25 @@ public final class BatchRenameWindowController: NSWindowController {
     }
 
     @objc private func savePreset() {
-        let alert = NSAlert()
-        alert.messageText = "保存批量重命名预置"
-        alert.informativeText = "输入预置名称"
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        alert.accessoryView = field
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        ruleChanged()
-        if RenamePresetStore.save(name: name, rule: rule) {
-            reloadPresets()
-            presetPopUp.selectItem(withTitle: name)
-            summaryLabel.stringValue = "已保存预置「\(name)」"
-            summaryLabel.textColor = AppState.shared.resolvedTheme.success
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let name = await WindowSheetCoordinator.promptText(
+                    in: self.window,
+                    title: "保存批量重命名预置",
+                    message: "输入预置名称",
+                    initialValue: "",
+                    placeholder: "预置名称",
+                    confirmTitle: "保存"
+                )
+            else { return }
+            self.ruleChanged()
+            if RenamePresetStore.save(name: name, rule: self.rule) {
+                self.reloadPresets()
+                self.presetPopUp.selectItem(withTitle: name)
+                self.summaryLabel.stringValue = "已保存预置「\(name)」"
+                self.summaryLabel.textColor = AppState.shared.resolvedTheme.success
+            }
         }
     }
 
@@ -627,10 +629,8 @@ public final class BatchRenameWindowController: NSWindowController {
                     self.window?.close()
                 case .failure(let err):
                     self.refreshPreview()
-                    let alert = NSAlert()
-                    alert.messageText = "批量重命名失败"
-                    alert.informativeText = err.message
-                    alert.runModal()
+                    self.summaryLabel.stringValue = "批量重命名失败：\(err.message)"
+                    self.summaryLabel.textColor = AppState.shared.resolvedTheme.danger
                 }
             }
         }

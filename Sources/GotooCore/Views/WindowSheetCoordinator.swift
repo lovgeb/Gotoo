@@ -1,0 +1,279 @@
+import AppKit
+
+/// 统一窗口级 Sheet 协调器：以非阻塞 `NSAlert.beginSheetModal(for:)` 与 `NSWindow.beginSheet(_:)` 替代阻塞主事件循环的 `runModal()`。
+@MainActor
+public final class WindowSheetCoordinator {
+
+    public static let shared = WindowSheetCoordinator()
+
+    public init() {}
+
+    /// 供单元测试注入的确认回调钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var confirmHandlerForTesting:
+        ((_ title: String, _ message: String, _ confirmTitle: String, _ cancelTitle: String, _ style: NSAlert.Style, _ isDestructive: Bool) -> Bool)?
+
+    /// 供单元测试注入的文本输入回调钩子（为 `nil` 时走真实窗口 Sheet）。
+    public static var promptTextHandlerForTesting:
+        ((_ title: String, _ message: String, _ initialValue: String, _ placeholder: String?, _ confirmTitle: String, _ cancelTitle: String) -> String?)?
+
+    /// 以窗口级确认 Sheet 请求用户确认，不阻塞其他 Gotoo 窗口。
+    public static func confirm(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        confirmTitle: String = "确定",
+        cancelTitle: String = "取消",
+        style: NSAlert.Style = .warning,
+        isDestructive: Bool = false
+    ) async -> Bool {
+        if let hook = confirmHandlerForTesting {
+            return hook(title, message, confirmTitle, cancelTitle, style, isDestructive)
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return false
+        }
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
+        let confirmButton = alert.addButton(withTitle: confirmTitle)
+        confirmButton.keyEquivalent = "\r"
+        if isDestructive {
+            confirmButton.hasDestructiveAction = true
+        }
+        let cancelButton = alert.addButton(withTitle: cancelTitle)
+        cancelButton.keyEquivalent = "\u{1b}"
+        alert.window.appearance = AppState.shared.resolvedTheme.appearance
+
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: hostWindow) { response in
+                continuation.resume(returning: response == .alertFirstButtonReturn)
+            }
+        }
+    }
+
+    /// 以 Gotoo 主题化文本输入 Sheet（`GotooCapsuleTextField` + `GotooPillButton`）请求用户输入文本。
+    public static func promptText(
+        in window: NSWindow?,
+        title: String,
+        message: String,
+        initialValue: String = "",
+        placeholder: String? = nil,
+        confirmTitle: String = "确定",
+        cancelTitle: String = "取消",
+        allowEmpty: Bool = false
+    ) async -> String? {
+        if let hook = promptTextHandlerForTesting {
+            let raw = hook(title, message, initialValue, placeholder, confirmTitle, cancelTitle)
+            guard let raw else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !allowEmpty && trimmed.isEmpty { return nil }
+            return trimmed
+        }
+        guard let hostWindow = resolveHostWindow(preferred: window) else {
+            return nil
+        }
+        let controller = TextPromptSheetController(
+            title: title,
+            message: message,
+            initialValue: initialValue,
+            placeholder: placeholder,
+            confirmTitle: confirmTitle,
+            cancelTitle: cancelTitle,
+            allowEmpty: allowEmpty
+        )
+        guard let sheetWindow = controller.window else { return nil }
+        let response = await presentCustomSheet(sheetWindow, in: hostWindow)
+        guard response == .OK else { return nil }
+        let trimmed = controller.submittedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !allowEmpty && trimmed.isEmpty { return nil }
+        return trimmed
+    }
+
+    /// 以窗口级自定义 Sheet 呈现任意 `NSWindow`（自动同步主题外观），不阻塞其他窗口。
+    public static func presentCustomSheet(
+        _ sheetWindow: NSWindow,
+        in hostWindow: NSWindow?
+    ) async -> NSApplication.ModalResponse {
+        guard let target = resolveHostWindow(preferred: hostWindow) else {
+            return .cancel
+        }
+        sheetWindow.appearance = AppState.shared.resolvedTheme.appearance
+        return await withCheckedContinuation { continuation in
+            target.beginSheet(sheetWindow) { response in
+                sheetWindow.orderOut(nil)
+                continuation.resume(returning: response)
+            }
+        }
+    }
+
+    /// 结束当前已附加到宿主窗口的自定义 Sheet。
+    public static func endSheet(_ sheetWindow: NSWindow, returnCode: NSApplication.ModalResponse) {
+        if let parent = sheetWindow.sheetParent {
+            parent.endSheet(sheetWindow, returnCode: returnCode)
+        } else {
+            sheetWindow.orderOut(nil)
+        }
+    }
+
+    private static func resolveHostWindow(preferred: NSWindow?) -> NSWindow? {
+        if let preferred { return preferred }
+        if let key = NSApp?.keyWindow, key.isVisible { return key }
+        if let main = NSApp?.mainWindow, main.isVisible { return main }
+        return NSApp?.windows.first(where: { $0.isVisible && $0.canBecomeMain })
+    }
+}
+
+/// 主题化单行文本输入 Sheet（供 `WindowSheetCoordinator.promptText` 与单元测试验证）。
+@MainActor
+public final class TextPromptSheetController: NSWindowController {
+
+    public let titleLabel = NSTextField(labelWithString: "")
+    public let messageLabel = NSTextField(wrappingLabelWithString: "")
+    public let inputField = GotooCapsuleTextField(frame: .zero)
+    public let cancelButton: GotooPillButton
+    public let confirmButton: GotooPillButton
+
+    public private(set) var submittedText: String?
+    private let allowEmpty: Bool
+    private var didFinish = false
+
+    public init(
+        title: String,
+        message: String,
+        initialValue: String = "",
+        placeholder: String? = nil,
+        confirmTitle: String = "确定",
+        cancelTitle: String = "取消",
+        allowEmpty: Bool = false
+    ) {
+        self.allowEmpty = allowEmpty
+        self.cancelButton = GotooPillButton(title: cancelTitle, style: .neutral)
+        self.confirmButton = GotooPillButton(title: confirmTitle, style: .accent)
+
+        let hasMessage = !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let sheetHeight: CGFloat = hasMessage ? 186 : 148
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: sheetHeight),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = title
+        win.isReleasedWhenClosed = false
+        super.init(window: win)
+        buildUI(
+            title: title,
+            message: message,
+            initialValue: initialValue,
+            placeholder: placeholder
+        )
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func buildUI(
+        title: String,
+        message: String,
+        initialValue: String,
+        placeholder: String?
+    ) {
+        guard let win = window, let content = win.contentView else { return }
+        let theme = AppState.shared.resolvedTheme
+        win.appearance = theme.appearance
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = theme.windowBackground
+        content.wantsLayer = true
+        content.layer?.backgroundColor = theme.windowBackground.cgColor
+
+        let pad: CGFloat = 20
+        let contentW = content.bounds.width - pad * 2
+        let hasMessage = !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        titleLabel.stringValue = title
+        titleLabel.font = DesignTokens.fontTitle(14)
+        titleLabel.textColor = theme.inkPrimary
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.frame = NSRect(x: pad, y: content.bounds.height - 42, width: contentW, height: 22)
+        content.addSubview(titleLabel)
+
+        let inputY: CGFloat
+        if hasMessage {
+            messageLabel.stringValue = message
+            messageLabel.font = DesignTokens.fontSmall(12)
+            messageLabel.textColor = theme.inkSecondary
+            messageLabel.maximumNumberOfLines = 2
+            messageLabel.frame = NSRect(x: pad, y: content.bounds.height - 84, width: contentW, height: 34)
+            content.addSubview(messageLabel)
+            inputY = 62
+        } else {
+            messageLabel.isHidden = true
+            inputY = 62
+        }
+
+        inputField.stringValue = initialValue
+        inputField.placeholderString = placeholder ?? message
+        inputField.font = DesignTokens.fontBody(13)
+        inputField.frame = NSRect(x: pad, y: inputY, width: contentW, height: 30)
+        inputField.applyTheme()
+        inputField.onTextChanged = { [weak self] _ in
+            self?.updateConfirmEnabled()
+        }
+        inputField.onSubmit = { [weak self] _ in
+            self?.confirmAction()
+        }
+        content.addSubview(inputField)
+
+        confirmButton.target = self
+        confirmButton.action = #selector(confirmAction)
+        confirmButton.keyEquivalent = "\r"
+        let confirmW = max(84, ceil(confirmButton.intrinsicContentSize.width) + 12)
+        confirmButton.frame = NSRect(x: content.bounds.width - pad - confirmW, y: 18, width: confirmW, height: 28)
+        content.addSubview(confirmButton)
+
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelAction)
+        cancelButton.keyEquivalent = "\u{1b}"
+        let cancelW = max(76, ceil(cancelButton.intrinsicContentSize.width) + 12)
+        cancelButton.frame = NSRect(x: confirmButton.frame.minX - 10 - cancelW, y: 18, width: cancelW, height: 28)
+        content.addSubview(cancelButton)
+
+        win.initialFirstResponder = inputField.textField
+        updateConfirmEnabled()
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let win = self.window else { return }
+            win.makeFirstResponder(self.inputField.textField)
+            self.inputField.textField.currentEditor()?.selectAll(nil)
+        }
+    }
+
+    private func updateConfirmEnabled() {
+        let trimmed = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        confirmButton.isEnabled = allowEmpty || !trimmed.isEmpty
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        cancelAction()
+    }
+
+    @objc public func confirmAction() {
+        guard !didFinish else { return }
+        let trimmed = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard allowEmpty || !trimmed.isEmpty else { return }
+        didFinish = true
+        submittedText = trimmed
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .OK)
+        }
+    }
+
+    @objc public func cancelAction() {
+        guard !didFinish else { return }
+        didFinish = true
+        submittedText = nil
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: .cancel)
+        }
+    }
+}

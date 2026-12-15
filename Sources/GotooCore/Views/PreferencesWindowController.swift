@@ -4195,26 +4195,38 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .success(let restored):
             let sensitiveItems = SettingsStore.sensitiveImportDescriptions(for: restored)
             if !sensitiveItems.isEmpty {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "确认导入包含网络端点或命令的配置？"
-                alert.informativeText =
+                let message =
                     "该备份文件包含以下可能影响隐私或命令执行的配置项，请确认来源可信后再应用：\n\n• "
                     + sensitiveItems.joined(separator: "\n• ")
-                alert.addButton(withTitle: "确认导入")
-                alert.addButton(withTitle: "取消")
-                guard alert.runModal() == .alertFirstButtonReturn else {
-                    AppState.shared.setStatus("已取消导入配置", severity: .info)
-                    return
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let confirmed = await WindowSheetCoordinator.confirm(
+                        in: self.window,
+                        title: "确认导入包含网络端点或命令的配置？",
+                        message: message,
+                        confirmTitle: "确认导入",
+                        cancelTitle: "取消",
+                        style: .warning
+                    )
+                    guard confirmed else {
+                        AppState.shared.setStatus("已取消导入配置", severity: .info)
+                        return
+                    }
+                    self.applyRestoredSettings(restored)
                 }
+                return
             }
-            AppState.shared.replaceSettings(restored)
-            applyTheme()
-            showPage(selectedPage, preserveScroll: true)
-            AppState.shared.setStatus("已从备份恢复配置", severity: .success)
+            applyRestoredSettings(restored)
         case .failure(let err):
             AppState.shared.setStatus(err.message, severity: .error)
         }
+    }
+
+    private func applyRestoredSettings(_ restored: UserSettings) {
+        AppState.shared.replaceSettings(restored)
+        applyTheme()
+        showPage(selectedPage, preserveScroll: true)
+        AppState.shared.setStatus("已从备份恢复配置", severity: .success)
     }
 
     @objc private func unhideAllSidebarItemsClicked() {

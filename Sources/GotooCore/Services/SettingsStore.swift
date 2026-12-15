@@ -197,7 +197,7 @@ public struct UserSettings: Codable, Sendable {
         get { folderPlacement == .top }
         set { folderPlacement = newValue ? .top : .mixed }
     }
-    public var confirmDelete: Bool = true
+    public var confirmDelete: Bool = false
     public var sameVolumeMove: Bool = true
 
     public var defaultConflictPolicy: ConflictPolicyOption = .ask
@@ -358,7 +358,7 @@ public struct UserSettings: Codable, Sendable {
         rememberFolderSort = try c.decodeIfPresent(Bool.self, forKey: .rememberFolderSort) ?? true
         folderSortPreferences = try c.decodeIfPresent([String: FolderSortPreference].self, forKey: .folderSortPreferences) ?? [:]
         showFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .showFileExtensions) ?? true
-        confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? true
+        confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? false
         sameVolumeMove = try c.decodeIfPresent(Bool.self, forKey: .sameVolumeMove) ?? true
 
         defaultConflictPolicy = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .defaultConflictPolicy) ?? .ask
