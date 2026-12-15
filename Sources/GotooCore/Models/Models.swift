@@ -1799,8 +1799,7 @@ public struct PaneState: Identifiable, Sendable {
                     actions: [.retry, .reconnectCloud(accountID: accountID)]
                 )
             } else if case .failed(let source, _, _, _) = loadState {
-                if case .cloudDirectory = source { loadState = .idle }
-                else if case .cloudSearch = source { loadState = .idle }
+                if case .cloudDirectory = source { loadState = .idle } else if case .cloudSearch = source { loadState = .idle }
             }
         }
     }
@@ -1826,8 +1825,7 @@ public struct PaneState: Identifiable, Sendable {
                     actions: [.retry, .editServer(serverID: serverID)]
                 )
             } else if case .failed(let source, _, _, _) = loadState {
-                if case .webdav = source { loadState = .idle }
-                else if case .sftp = source { loadState = .idle }
+                if case .webdav = source { loadState = .idle } else if case .sftp = source { loadState = .idle }
             }
         }
     }

@@ -3,7 +3,7 @@ import Testing
 @testable import GotooAI
 
 @Suite("GotooAI Localization & Enum Backward Compatibility")
-struct GotooAILocalizationAndEnumCompatibilityTests {
+struct GotooAIL10nEnumCompatibilityTests {
 
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory

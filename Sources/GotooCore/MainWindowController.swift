@@ -4746,8 +4746,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !localURLs.isEmpty {
             let entries = localURLs.map { FileService.makeEntry(for: $0) }
             let expectedCutPaths = isMove && state.clipboardService.mode == .cut ? state.clipboardService.activeCutPaths : []
-            let enqueuedTasks = enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dir) {
-                [weak self] delayedTasks in
+            let enqueuedTasks = enqueueTransferWithConflictCheck(
+                entries: entries,
+                isMove: isMove,
+                destination: dir
+            ) { [weak self] delayedTasks in
                 guard let self, !delayedTasks.isEmpty else { return }
                 self.state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
                 if !expectedCutPaths.isEmpty {

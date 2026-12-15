@@ -538,7 +538,9 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         }
         for appMode in AppearanceMode.allCases {
             list.append(
-                Command(title: "外观：\(appMode.localizedTitle)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)))
+                Command(
+                    title: "外观：\(appMode.localizedTitle)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)
+                ))
         }
         for d in DensityMode.allCases {
             list.append(Command(title: "列表密度：\(d.localizedTitle)", subtitle: "调整行高与排版节奏", icon: "line.3.horizontal", shortcut: "", payload: .density(d)))

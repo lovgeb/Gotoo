@@ -614,7 +614,8 @@ public final class StatusBarView: NSView {
         statusAction: StatusAction? = nil
     ) {
         if let pane {
-            canShowAIOrganize = !pane.isSearching
+            canShowAIOrganize =
+                !pane.isSearching
                 && pane.activeServerID == nil
                 && pane.activeCloudAccountID == nil
                 && pane.currentURL.isFileURL

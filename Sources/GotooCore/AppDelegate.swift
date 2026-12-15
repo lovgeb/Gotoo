@@ -38,7 +38,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var appearanceMenuItems: [(AppearanceMode, NSMenuItem)] = []
     private let layoutSubMenu = NSMenu(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"))
     private var layoutMenuItems: [(PaneLayout, NSMenuItem)] = []
-    private let sidebarSectionsSubMenu = NSMenu(title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
+    private let sidebarSectionsSubMenu = NSMenu(
+        title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"))
     private var sidebarSectionMenuItems: [(SidebarToggleableSection, NSMenuItem)] = []
     private var showHiddenSidebarItemsMenuItem: NSMenuItem?
     private var unhideAllSidebarItemsMenuItem: NSMenuItem?
@@ -212,69 +213,183 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let appMenu = NSMenu(title: "Gotoo")
         appMenu.addItem(makeItem(GotooL10n.text("menu.app.about", defaultValue: "About Gotoo", comment: "About Gotoo menu item"), #selector(showAbout)))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem(GotooL10n.text("menu.app.preferences", defaultValue: "Settings…", comment: "Settings menu item"), #selector(openPreferences), key: ",", mods: [.command], actionID: .openPreferences))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.preferences", defaultValue: "Settings…", comment: "Settings menu item"), #selector(openPreferences), key: ",",
+                mods: [.command], actionID: .openPreferences))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem(GotooL10n.text("menu.app.emptyTrash", defaultValue: "Empty Trash…", comment: "Empty trash menu item"), #selector(emptyTrash), key: "\u{8}", mods: [.command, .shift], actionID: .emptyTrash))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.emptyTrash", defaultValue: "Empty Trash…", comment: "Empty trash menu item"), #selector(emptyTrash), key: "\u{8}",
+                mods: [.command, .shift], actionID: .emptyTrash))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem(GotooL10n.text("menu.app.hide", defaultValue: "Hide Gotoo", comment: "Hide Gotoo menu item"), #selector(NSApplication.hide(_:)), key: "h", mods: [.command], target: app))
-        appMenu.addItem(makeItem(GotooL10n.text("menu.app.hideOthers", defaultValue: "Hide Others", comment: "Hide others menu item"), #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: app))
-        appMenu.addItem(makeItem(GotooL10n.text("menu.app.showAll", defaultValue: "Show All", comment: "Show all menu item"), #selector(NSApplication.unhideAllApplications(_:)), target: app))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.hide", defaultValue: "Hide Gotoo", comment: "Hide Gotoo menu item"), #selector(NSApplication.hide(_:)), key: "h",
+                mods: [.command], target: app))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.hideOthers", defaultValue: "Hide Others", comment: "Hide others menu item"),
+                #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: app))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.showAll", defaultValue: "Show All", comment: "Show all menu item"), #selector(NSApplication.unhideAllApplications(_:)),
+                target: app))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem(GotooL10n.text("menu.app.quit", defaultValue: "Quit Gotoo", comment: "Quit Gotoo menu item"), #selector(NSApplication.terminate(_:)), key: "q", mods: [.command], target: app))
+        appMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.app.quit", defaultValue: "Quit Gotoo", comment: "Quit Gotoo menu item"), #selector(NSApplication.terminate(_:)), key: "q",
+                mods: [.command], target: app))
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         // 1. File menu
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: GotooL10n.text("menu.file", defaultValue: "File", comment: "File menu title"))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newTab", defaultValue: "New Tab", comment: "New tab menu item"), #selector(newTab), key: "t", mods: [.command], actionID: .newTab))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.reopenClosedTab", defaultValue: "Reopen Closed Tab", comment: "Reopen closed tab menu item"), #selector(reopenClosedTab), key: "t", mods: [.command, .shift], actionID: .reopenClosedTab))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item"), #selector(closeTab), key: "w", mods: [.command], actionID: .closeTab))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.newTab", defaultValue: "New Tab", comment: "New tab menu item"), #selector(newTab), key: "t", mods: [.command],
+                actionID: .newTab))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.reopenClosedTab", defaultValue: "Reopen Closed Tab", comment: "Reopen closed tab menu item"),
+                #selector(reopenClosedTab), key: "t", mods: [.command, .shift], actionID: .reopenClosedTab))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.closeTab", defaultValue: "Close Tab", comment: "Close tab menu item"), #selector(closeTab), key: "w",
+                mods: [.command], actionID: .closeTab))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newFolder", defaultValue: "New Folder", comment: "New folder menu item"), #selector(newFolder), key: "n", mods: [.command, .shift], actionID: .newFolder))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newFile", defaultValue: "New File…", comment: "New file menu item"), #selector(newFile), key: "n", mods: [.command, .option], actionID: .newFile))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.newFolderWithSelection", defaultValue: "New Folder with Selection", comment: "New folder with selection menu item"), #selector(newFolderWithSelection), key: "n", mods: [.command, .control], actionID: .newFolderWithSelection))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.newFolder", defaultValue: "New Folder", comment: "New folder menu item"), #selector(newFolder), key: "n",
+                mods: [.command, .shift], actionID: .newFolder))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.newFile", defaultValue: "New File…", comment: "New file menu item"), #selector(newFile), key: "n",
+                mods: [.command, .option], actionID: .newFile))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.newFolderWithSelection", defaultValue: "New Folder with Selection", comment: "New folder with selection menu item"),
+                #selector(newFolderWithSelection), key: "n", mods: [.command, .control], actionID: .newFolderWithSelection))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.open", defaultValue: "Open", comment: "Open menu item"), #selector(openSelected), key: "o", mods: [.command], actionID: .openSelected))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.quickLook", defaultValue: "Quick Look", comment: "Quick Look menu item"), #selector(quickLook), key: " ", mods: [], actionID: .quickLook))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.getInfo", defaultValue: "Get Info", comment: "Get info menu item"), #selector(showInfo), key: "i", mods: [.command], actionID: .showInfo))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l", mods: [.control, .command], actionID: .showOriginal))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.open", defaultValue: "Open", comment: "Open menu item"), #selector(openSelected), key: "o", mods: [.command],
+                actionID: .openSelected))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.quickLook", defaultValue: "Quick Look", comment: "Quick Look menu item"), #selector(quickLook), key: " ", mods: [],
+                actionID: .quickLook))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.getInfo", defaultValue: "Get Info", comment: "Get info menu item"), #selector(showInfo), key: "i", mods: [.command],
+                actionID: .showInfo))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.showOriginal", defaultValue: "Show Original", comment: "Show original menu item"), #selector(showOriginal), key: "l",
+                mods: [.control, .command], actionID: .showOriginal))
         fileMenu.addItem(makeItem(GotooL10n.text("menu.file.share", defaultValue: "Share…", comment: "Share menu item"), #selector(shareSelected)))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.compressZip", defaultValue: "Compress to ZIP", comment: "Compress to ZIP menu item"), #selector(compressSelected)))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.compressOptions", defaultValue: "Compression Options…", comment: "Compression options menu item"), #selector(compressWithOptions)))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.extractSelected", defaultValue: "Extract Selected", comment: "Extract selected menu item"), #selector(extractSelected)))
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.extractToFolder", defaultValue: "Extract to Folder…", comment: "Extract to folder menu item"), #selector(extractToFolder)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.compressZip", defaultValue: "Compress to ZIP", comment: "Compress to ZIP menu item"), #selector(compressSelected)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.compressOptions", defaultValue: "Compression Options…", comment: "Compression options menu item"),
+                #selector(compressWithOptions)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.extractSelected", defaultValue: "Extract Selected", comment: "Extract selected menu item"), #selector(extractSelected)
+            ))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.extractToFolder", defaultValue: "Extract to Folder…", comment: "Extract to folder menu item"),
+                #selector(extractToFolder)))
         fileMenu.addItem(.separator())
-        fileMenu.addItem(makeItem(GotooL10n.text("menu.file.installToApplications", defaultValue: "Install to Applications", comment: "Install to Applications menu item"), #selector(installSelectedPackages)))
+        fileMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.file.installToApplications", defaultValue: "Install to Applications", comment: "Install to Applications menu item"),
+                #selector(installSelectedPackages)))
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
         // 2. Edit menu
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: GotooL10n.text("menu.edit", defaultValue: "Edit", comment: "Edit menu title"))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.undo", defaultValue: "Undo", comment: "Undo menu item"), #selector(smartUndo), key: "z", mods: [.command], actionID: .undo))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.redo", defaultValue: "Redo", comment: "Redo menu item"), #selector(smartRedo), key: "z", mods: [.command, .shift], actionID: .redo))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.undo", defaultValue: "Undo", comment: "Undo menu item"), #selector(smartUndo), key: "z", mods: [.command],
+                actionID: .undo))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.redo", defaultValue: "Redo", comment: "Redo menu item"), #selector(smartRedo), key: "z", mods: [.command, .shift],
+                actionID: .redo))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.cut", defaultValue: "Cut", comment: "Cut menu item"), #selector(smartCut), key: "x", mods: [.command], actionID: .cut))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.copy", defaultValue: "Copy", comment: "Copy menu item"), #selector(smartCopy), key: "c", mods: [.command], actionID: .copy))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.paste", defaultValue: "Paste", comment: "Paste menu item"), #selector(smartPaste), key: "v", mods: [.command], actionID: .paste))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.moveHere", defaultValue: "Move Item Here", comment: "Move item here menu item"), #selector(moveHere), key: "v", mods: [.command, .option], actionID: .moveHere))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b", mods: [.command, .option], actionID: .duplicate))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.cut", defaultValue: "Cut", comment: "Cut menu item"), #selector(smartCut), key: "x", mods: [.command], actionID: .cut)
+        )
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.copy", defaultValue: "Copy", comment: "Copy menu item"), #selector(smartCopy), key: "c", mods: [.command],
+                actionID: .copy))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.paste", defaultValue: "Paste", comment: "Paste menu item"), #selector(smartPaste), key: "v", mods: [.command],
+                actionID: .paste))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.moveHere", defaultValue: "Move Item Here", comment: "Move item here menu item"), #selector(moveHere), key: "v",
+                mods: [.command, .option], actionID: .moveHere))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.duplicate", defaultValue: "Duplicate", comment: "Duplicate menu item"), #selector(duplicateSelected), key: "b",
+                mods: [.command, .option], actionID: .duplicate))
         editMenu.addItem(.separator())
         editMenu.addItem(makeItem(GotooL10n.text("menu.edit.rename", defaultValue: "Rename", comment: "Rename menu item"), #selector(renameSelected)))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.batchRename", defaultValue: "Batch Rename…", comment: "Batch rename menu item"), #selector(batchRename), key: "r", mods: [.command, .option], actionID: .batchRename))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.putBack", defaultValue: "Put Back", comment: "Put back from trash menu item"), #selector(putBackFromTrash), key: "\u{8}", mods: [.command, .control], actionID: .putBack))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.moveToTrash", defaultValue: "Move to Trash", comment: "Move to trash menu item"), #selector(moveToTrash), key: "\u{8}", mods: [.command], actionID: .moveToTrash))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.deleteImmediately", defaultValue: "Delete Immediately…", comment: "Delete immediately menu item"), #selector(deleteDirectly), key: "\u{8}", mods: [.command, .option], actionID: .deleteDirectly))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.batchRename", defaultValue: "Batch Rename…", comment: "Batch rename menu item"), #selector(batchRename), key: "r",
+                mods: [.command, .option], actionID: .batchRename))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.putBack", defaultValue: "Put Back", comment: "Put back from trash menu item"), #selector(putBackFromTrash),
+                key: "\u{8}", mods: [.command, .control], actionID: .putBack))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.moveToTrash", defaultValue: "Move to Trash", comment: "Move to trash menu item"), #selector(moveToTrash),
+                key: "\u{8}", mods: [.command], actionID: .moveToTrash))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.deleteImmediately", defaultValue: "Delete Immediately…", comment: "Delete immediately menu item"),
+                #selector(deleteDirectly), key: "\u{8}", mods: [.command, .option], actionID: .deleteDirectly))
         editMenu.addItem(.separator())
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.selectAll", defaultValue: "Select All", comment: "Select all menu item"), #selector(smartSelectAll), key: "a", mods: [.command], actionID: .selectAll))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.deselectAll", defaultValue: "Deselect All", comment: "Deselect all menu item"), #selector(deselectAll)))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.invertSelection", defaultValue: "Invert Selection", comment: "Invert selection menu item"), #selector(invertSelection), key: "a", mods: [.command, .option, .shift], actionID: .invertSelection))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.selectSameType", defaultValue: "Select Same Type", comment: "Select same type menu item"), #selector(selectSameType), key: "e", mods: [.command, .option], actionID: .selectSameType))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.matchSelect", defaultValue: "Match & Select…", comment: "Match and select menu item"), #selector(matchSelect), key: "f", mods: [.command, .option], actionID: .matchSelect))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.quickFilter", defaultValue: "Inline Quick Filter", comment: "Inline quick filter menu item"), #selector(openQuickFilter), key: "/", mods: [], actionID: .quickFilter))
-        editMenu.addItem(makeItem(GotooL10n.text("menu.edit.focusSearch", defaultValue: "Focus Search Field", comment: "Focus search field menu item"), #selector(focusSearch), key: "f", mods: [.command], actionID: .focusSearch))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.selectAll", defaultValue: "Select All", comment: "Select all menu item"), #selector(smartSelectAll), key: "a",
+                mods: [.command], actionID: .selectAll))
+        editMenu.addItem(
+            makeItem(GotooL10n.text("menu.edit.deselectAll", defaultValue: "Deselect All", comment: "Deselect all menu item"), #selector(deselectAll)))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.invertSelection", defaultValue: "Invert Selection", comment: "Invert selection menu item"),
+                #selector(invertSelection), key: "a", mods: [.command, .option, .shift], actionID: .invertSelection))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.selectSameType", defaultValue: "Select Same Type", comment: "Select same type menu item"), #selector(selectSameType),
+                key: "e", mods: [.command, .option], actionID: .selectSameType))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.matchSelect", defaultValue: "Match & Select…", comment: "Match and select menu item"), #selector(matchSelect),
+                key: "f", mods: [.command, .option], actionID: .matchSelect))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.quickFilter", defaultValue: "Inline Quick Filter", comment: "Inline quick filter menu item"),
+                #selector(openQuickFilter), key: "/", mods: [], actionID: .quickFilter))
+        editMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.edit.focusSearch", defaultValue: "Focus Search Field", comment: "Focus search field menu item"), #selector(focusSearch),
+                key: "f", mods: [.command], actionID: .focusSearch))
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
@@ -284,20 +399,43 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let viewActions: [ShortcutActionID] = [.viewList, .viewIcons, .viewGallery, .viewColumns, .viewSpatial]
         let viewModeFormat = GotooL10n.text("menu.view.modeFormat", defaultValue: "%@ View", comment: "View mode menu item format")
         for (idx, mode) in ViewMode.allCases.enumerated() {
-            let item = makeItem(String(format: viewModeFormat, mode.localizedTitle), #selector(switchView(_:)), key: "\(idx + 1)", mods: [.command], actionID: viewActions[safe: idx])
+            let item = makeItem(
+                String(format: viewModeFormat, mode.localizedTitle), #selector(switchView(_:)), key: "\(idx + 1)", mods: [.command],
+                actionID: viewActions[safe: idx])
             item.tag = idx
             viewMenu.addItem(item)
         }
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomInIcons", defaultValue: "Zoom In Icons", comment: "Zoom in icons menu item"), #selector(zoomInIcons), key: "=", mods: [.command], actionID: .zoomIn))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomOutIcons", defaultValue: "Zoom Out Icons", comment: "Zoom out icons menu item"), #selector(zoomOutIcons), key: "-", mods: [.command], actionID: .zoomOut))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.resetIconZoom", defaultValue: "Reset Icon Size", comment: "Reset icon size menu item"), #selector(resetIconZoom), key: "0", mods: [.command], actionID: .zoomReset))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.zoomInIcons", defaultValue: "Zoom In Icons", comment: "Zoom in icons menu item"), #selector(zoomInIcons), key: "=",
+                mods: [.command], actionID: .zoomIn))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.zoomOutIcons", defaultValue: "Zoom Out Icons", comment: "Zoom out icons menu item"), #selector(zoomOutIcons),
+                key: "-", mods: [.command], actionID: .zoomOut))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.resetIconZoom", defaultValue: "Reset Icon Size", comment: "Reset icon size menu item"), #selector(resetIconZoom),
+                key: "0", mods: [.command], actionID: .zoomReset))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomInText", defaultValue: "Larger Text", comment: "Larger text menu item"), #selector(zoomInText), key: "=", mods: [.command]))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.zoomOutText", defaultValue: "Smaller Text", comment: "Smaller text menu item"), #selector(zoomOutText), key: "-", mods: [.command]))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.resetTextSize", defaultValue: "Actual Size", comment: "Actual text size menu item"), #selector(resetTextSize), key: "0", mods: [.command]))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.zoomInText", defaultValue: "Larger Text", comment: "Larger text menu item"), #selector(zoomInText), key: "=",
+                mods: [.command]))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.zoomOutText", defaultValue: "Smaller Text", comment: "Smaller text menu item"), #selector(zoomOutText), key: "-",
+                mods: [.command]))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.resetTextSize", defaultValue: "Actual Size", comment: "Actual text size menu item"), #selector(resetTextSize),
+                key: "0", mods: [.command]))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.cycleLayout", defaultValue: "Cycle Pane Layout", comment: "Cycle pane layout menu item"), #selector(cycleLayout), key: "d", mods: [.command], actionID: .cycleLayout))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.cycleLayout", defaultValue: "Cycle Pane Layout", comment: "Cycle pane layout menu item"), #selector(cycleLayout),
+                key: "d", mods: [.command], actionID: .cycleLayout))
         layoutSubMenu.removeAllItems()
         layoutMenuItems.removeAll()
         layoutSubMenu.delegate = self
@@ -319,16 +457,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             layoutMenuItems.append((layout, li))
             layoutSubMenu.addItem(li)
         }
-        let layoutMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"), action: nil, keyEquivalent: "")
+        let layoutMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.view.paneLayout", defaultValue: "Pane Layout", comment: "Pane layout submenu title"), action: nil, keyEquivalent: "")
         layoutMenuItem.submenu = layoutSubMenu
         viewMenu.addItem(layoutMenuItem)
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.cyclePane", defaultValue: "Switch Active Pane", comment: "Switch active pane menu item"), #selector(cyclePane), key: "\t", mods: [.control], actionID: .cyclePane))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.swapPanes", defaultValue: "Swap Dual Pane Folders", comment: "Swap dual pane folders menu item"), #selector(swapPanes), key: "\\", mods: [.command], actionID: .swapPanes))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.syncPaneFolder", defaultValue: "Sync Folder to Other Pane", comment: "Sync folder to other pane menu item"), #selector(syncPaneFolder), key: "=", mods: [.command, .option], actionID: .syncPaneFolder))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.maximizePane", defaultValue: "Maximize / Restore Pane", comment: "Maximize or restore pane menu item"), #selector(maximizePane), key: "m", mods: [.command, .shift], actionID: .maximizePane))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.syncBrowsing", defaultValue: "Dual-Pane Sync Browsing", comment: "Dual-pane sync browsing menu item"), #selector(toggleSyncBrowsing), key: "d", mods: [.command, .option], actionID: .toggleSyncBrowsing))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.cyclePane", defaultValue: "Switch Active Pane", comment: "Switch active pane menu item"), #selector(cyclePane),
+                key: "\t", mods: [.control], actionID: .cyclePane))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.swapPanes", defaultValue: "Swap Dual Pane Folders", comment: "Swap dual pane folders menu item"),
+                #selector(swapPanes), key: "\\", mods: [.command], actionID: .swapPanes))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.syncPaneFolder", defaultValue: "Sync Folder to Other Pane", comment: "Sync folder to other pane menu item"),
+                #selector(syncPaneFolder), key: "=", mods: [.command, .option], actionID: .syncPaneFolder))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.maximizePane", defaultValue: "Maximize / Restore Pane", comment: "Maximize or restore pane menu item"),
+                #selector(maximizePane), key: "m", mods: [.command, .shift], actionID: .maximizePane))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.syncBrowsing", defaultValue: "Dual-Pane Sync Browsing", comment: "Dual-pane sync browsing menu item"),
+                #selector(toggleSyncBrowsing), key: "d", mods: [.command, .option], actionID: .toggleSyncBrowsing))
         viewMenu.addItem(.separator())
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleSidebar", defaultValue: "Show/Hide Sidebar", comment: "Toggle sidebar menu item"), #selector(toggleSidebar), key: "s", mods: [.command, .option], actionID: .toggleSidebar))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.toggleSidebar", defaultValue: "Show/Hide Sidebar", comment: "Toggle sidebar menu item"), #selector(toggleSidebar),
+                key: "s", mods: [.command, .option], actionID: .toggleSidebar))
         sidebarSectionsSubMenu.removeAllItems()
         sidebarSectionMenuItems.removeAll()
         sidebarSectionsSubMenu.autoenablesItems = false
@@ -340,19 +497,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             sidebarSectionsSubMenu.addItem(item)
         }
         sidebarSectionsSubMenu.addItem(.separator())
-        let showHiddenItem = makeItem(GotooL10n.text("menu.view.showHiddenSidebarItems", defaultValue: "Show Hidden Items", comment: "Show hidden sidebar items menu item"), #selector(toggleShowHiddenSidebarItems))
+        let showHiddenItem = makeItem(
+            GotooL10n.text("menu.view.showHiddenSidebarItems", defaultValue: "Show Hidden Items", comment: "Show hidden sidebar items menu item"),
+            #selector(toggleShowHiddenSidebarItems))
         showHiddenSidebarItemsMenuItem = showHiddenItem
         sidebarSectionsSubMenu.addItem(showHiddenItem)
-        let unhideAllItem = makeItem(GotooL10n.text("menu.view.unhideAllSidebarItems", defaultValue: "Restore All Hidden Items", comment: "Restore all hidden sidebar items menu item"), #selector(unhideAllSidebarItems))
+        let unhideAllItem = makeItem(
+            GotooL10n.text("menu.view.unhideAllSidebarItems", defaultValue: "Restore All Hidden Items", comment: "Restore all hidden sidebar items menu item"),
+            #selector(unhideAllSidebarItems))
         unhideAllSidebarItemsMenuItem = unhideAllItem
         sidebarSectionsSubMenu.addItem(unhideAllItem)
-        let sidebarSectionsMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"), action: nil, keyEquivalent: "")
+        let sidebarSectionsMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.view.sidebarSections", defaultValue: "Sidebar Sections", comment: "Sidebar sections submenu title"), action: nil,
+            keyEquivalent: "")
         sidebarSectionsMenuItem.submenu = sidebarSectionsSubMenu
         viewMenu.addItem(sidebarSectionsMenuItem)
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.togglePreview", defaultValue: "Show/Hide Preview Inspector", comment: "Toggle preview inspector menu item"), #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleRightTerminal", defaultValue: "Show/Hide Right Terminal", comment: "Toggle right terminal menu item"), #selector(toggleRightTerminal), key: "`", mods: [.control, .shift], actionID: .toggleRightTerminal))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleStash", defaultValue: "Show/Hide Stash Shelf", comment: "Toggle stash shelf menu item"), #selector(toggleStash), key: "s", mods: [.command, .shift], actionID: .toggleStash))
-        viewMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleHidden", defaultValue: "Show/Hide Hidden Files", comment: "Toggle hidden files menu item"), #selector(toggleHidden), key: ".", mods: [.command, .shift], actionID: .toggleHidden))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.togglePreview", defaultValue: "Show/Hide Preview Inspector", comment: "Toggle preview inspector menu item"),
+                #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.toggleRightTerminal", defaultValue: "Show/Hide Right Terminal", comment: "Toggle right terminal menu item"),
+                #selector(toggleRightTerminal), key: "`", mods: [.control, .shift], actionID: .toggleRightTerminal))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.toggleStash", defaultValue: "Show/Hide Stash Shelf", comment: "Toggle stash shelf menu item"), #selector(toggleStash),
+                key: "s", mods: [.command, .shift], actionID: .toggleStash))
+        viewMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.toggleHidden", defaultValue: "Show/Hide Hidden Files", comment: "Toggle hidden files menu item"),
+                #selector(toggleHidden), key: ".", mods: [.command, .shift], actionID: .toggleHidden))
         viewMenu.addItem(.separator())
 
         sortSubMenu.removeAllItems()
@@ -386,7 +561,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         sortDescMenuItem = descItem
         sortSubMenu.addItem(descItem)
 
-        sortSubMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleSortDirection", defaultValue: "Reverse Sort Order", comment: "Reverse sort order menu item"), #selector(toggleSortDirection), key: "r", mods: [.control, .command], actionID: .toggleSortDirection))
+        sortSubMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.toggleSortDirection", defaultValue: "Reverse Sort Order", comment: "Reverse sort order menu item"),
+                #selector(toggleSortDirection), key: "r", mods: [.control, .command], actionID: .toggleSortDirection))
         sortSubMenu.addItem(.separator())
 
         let folderPlacementTitle = GotooL10n.text("menu.view.folderPlacement", defaultValue: "Folder Placement", comment: "Folder placement submenu title")
@@ -402,15 +580,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         sortSubMenu.addItem(placeParent)
 
         sortSubMenu.addItem(.separator())
-        let remItem = makeItem(GotooL10n.text("menu.view.rememberFolderSort", defaultValue: "Remember Sort per Folder", comment: "Remember sort per folder menu item"), #selector(toggleRememberFolderSort))
+        let remItem = makeItem(
+            GotooL10n.text("menu.view.rememberFolderSort", defaultValue: "Remember Sort per Folder", comment: "Remember sort per folder menu item"),
+            #selector(toggleRememberFolderSort))
         rememberFolderSortMenuItem = remItem
         sortSubMenu.addItem(remItem)
-        sortSubMenu.addItem(makeItem(GotooL10n.text("menu.view.saveSortAsDefault", defaultValue: "Use Current Sort as Default", comment: "Save current sort as default menu item"), #selector(saveCurrentSortAsDefault)))
-        let resetSortItem = makeItem(GotooL10n.text("menu.view.resetFolderSort", defaultValue: "Reset Folder to Default Sort", comment: "Reset folder sort menu item"), #selector(resetFolderSortToDefault))
+        sortSubMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.saveSortAsDefault", defaultValue: "Use Current Sort as Default", comment: "Save current sort as default menu item"),
+                #selector(saveCurrentSortAsDefault)))
+        let resetSortItem = makeItem(
+            GotooL10n.text("menu.view.resetFolderSort", defaultValue: "Reset Folder to Default Sort", comment: "Reset folder sort menu item"),
+            #selector(resetFolderSortToDefault))
         resetFolderSortMenuItem = resetSortItem
         sortSubMenu.addItem(resetSortItem)
 
-        let sortMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"), action: nil, keyEquivalent: "")
+        let sortMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.view.sort", defaultValue: "Sort By", comment: "Sort submenu title"), action: nil, keyEquivalent: "")
         sortMenuItem.submenu = sortSubMenu
         viewMenu.addItem(sortMenuItem)
 
@@ -424,18 +610,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             groupSubMenu.addItem(gi)
         }
         groupSubMenu.addItem(.separator())
-        groupSubMenu.addItem(makeItem(GotooL10n.text("menu.view.toggleGroupByKind", defaultValue: "Group / Ungroup by Kind", comment: "Toggle group by kind menu item"), #selector(toggleGroupByKind), key: "g", mods: [.control, .command], actionID: .toggleGroupByKind))
+        groupSubMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.toggleGroupByKind", defaultValue: "Group / Ungroup by Kind", comment: "Toggle group by kind menu item"),
+                #selector(toggleGroupByKind), key: "g", mods: [.control, .command], actionID: .toggleGroupByKind))
 
-        let groupMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"), action: nil, keyEquivalent: "")
+        let groupMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.view.group", defaultValue: "Group By", comment: "Group submenu title"), action: nil, keyEquivalent: "")
         groupMenuItem.submenu = groupSubMenu
         viewMenu.addItem(groupMenuItem)
 
         viewMenu.addItem(.separator())
 
-        let darkItem = makeItem(GotooL10n.text("menu.view.toggleDarkMode", defaultValue: "Toggle Dark Mode", comment: "Toggle dark mode menu item"), #selector(toggleDarkMode), key: "d", mods: [.command, .shift], actionID: .toggleDarkMode)
+        let darkItem = makeItem(
+            GotooL10n.text("menu.view.toggleDarkMode", defaultValue: "Toggle Dark Mode", comment: "Toggle dark mode menu item"), #selector(toggleDarkMode),
+            key: "d", mods: [.command, .shift], actionID: .toggleDarkMode)
         viewMenu.addItem(darkItem)
 
-        let themeMenuItem = NSMenuItem(title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"), action: nil, keyEquivalent: "")
+        let themeMenuItem = NSMenuItem(
+            title: GotooL10n.text("menu.view.themeAndAppearance", defaultValue: "Theme & Appearance", comment: "Theme submenu title"), action: nil,
+            keyEquivalent: "")
         themeSubMenu.delegate = self
         themeSubMenu.removeAllItems()
         themePresetMenuItems.removeAll()
@@ -463,67 +657,187 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         // 4. Go menu
         let goMenuItem = NSMenuItem()
         let goMenu = NSMenu(title: GotooL10n.text("menu.go", defaultValue: "Go", comment: "Go menu title"))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.back", defaultValue: "Back", comment: "Back menu item"), #selector(goBack), key: "[", mods: [.command], actionID: .goBack))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.forward", defaultValue: "Forward", comment: "Forward menu item"), #selector(goForward), key: "]", mods: [.command], actionID: .goForward))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.enclosingFolder", defaultValue: "Enclosing Folder", comment: "Enclosing folder menu item"), #selector(goUp), key: "\u{F700}", mods: [.command], actionID: .goUp))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.refresh", defaultValue: "Refresh", comment: "Refresh menu item"), #selector(refresh), key: "r", mods: [.command], actionID: .refresh))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.back", defaultValue: "Back", comment: "Back menu item"), #selector(goBack), key: "[", mods: [.command],
+                actionID: .goBack))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.forward", defaultValue: "Forward", comment: "Forward menu item"), #selector(goForward), key: "]", mods: [.command],
+                actionID: .goForward))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.enclosingFolder", defaultValue: "Enclosing Folder", comment: "Enclosing folder menu item"), #selector(goUp),
+                key: "\u{F700}", mods: [.command], actionID: .goUp))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.refresh", defaultValue: "Refresh", comment: "Refresh menu item"), #selector(refresh), key: "r", mods: [.command],
+                actionID: .refresh))
         goMenu.addItem(.separator())
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.home", defaultValue: "Home", comment: "Home menu item"), #selector(goHome), key: "h", mods: [.command, .shift], actionID: .goHome))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d", mods: [.control, .command], actionID: .goDesktop))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.documents", defaultValue: "Documents", comment: "Documents menu item"), #selector(goDocuments), key: "o", mods: [.command, .shift], actionID: .goDocuments))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.downloads", defaultValue: "Downloads", comment: "Downloads menu item"), #selector(goDownloads), key: "l", mods: [.command, .option], actionID: .goDownloads))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.applications", defaultValue: "Applications", comment: "Applications menu item"), #selector(goApplications), key: "a", mods: [.command, .shift], actionID: .goApplications))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.utilities", defaultValue: "Utilities", comment: "Utilities menu item"), #selector(goUtilities), key: "u", mods: [.command, .shift], actionID: .goUtilities))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.computer", defaultValue: "Computer", comment: "Computer menu item"), #selector(goComputer), key: "c", mods: [.command, .shift], actionID: .goComputer))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.home", defaultValue: "Home", comment: "Home menu item"), #selector(goHome), key: "h", mods: [.command, .shift],
+                actionID: .goHome))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.desktop", defaultValue: "Desktop", comment: "Desktop menu item"), #selector(goDesktop), key: "d",
+                mods: [.control, .command], actionID: .goDesktop))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.documents", defaultValue: "Documents", comment: "Documents menu item"), #selector(goDocuments), key: "o",
+                mods: [.command, .shift], actionID: .goDocuments))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.downloads", defaultValue: "Downloads", comment: "Downloads menu item"), #selector(goDownloads), key: "l",
+                mods: [.command, .option], actionID: .goDownloads))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.applications", defaultValue: "Applications", comment: "Applications menu item"), #selector(goApplications), key: "a",
+                mods: [.command, .shift], actionID: .goApplications))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.utilities", defaultValue: "Utilities", comment: "Utilities menu item"), #selector(goUtilities), key: "u",
+                mods: [.command, .shift], actionID: .goUtilities))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.computer", defaultValue: "Computer", comment: "Computer menu item"), #selector(goComputer), key: "c",
+                mods: [.command, .shift], actionID: .goComputer))
         goMenu.addItem(makeItem(GotooL10n.text("menu.go.trash", defaultValue: "Trash", comment: "Trash menu item"), #selector(goTrash)))
         goMenu.addItem(.separator())
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.editPath", defaultValue: "Edit Path", comment: "Edit path menu item"), #selector(focusPath), key: "l", mods: [.command], actionID: .focusPath))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g", mods: [.command, .shift]))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.connectServer", defaultValue: "Connect to Server…", comment: "Connect to server menu item"), #selector(connectServer), key: "k", mods: [.command, .shift], actionID: .connectServer))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.connectCloudDrive", defaultValue: "Connect to Cloud Drive…", comment: "Connect to cloud drive menu item"), #selector(connectCloudDrive), key: "k", mods: [.command, .option, .shift], actionID: .connectCloudDrive))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.ejectTempDisks", defaultValue: "Eject Temporary Disks", comment: "Eject temporary disks menu item"), #selector(ejectAllAppDiskImages), key: "e", mods: [.command, .shift], actionID: .ejectAllAppDiskImages))
-        goMenu.addItem(makeItem(GotooL10n.text("menu.go.commandPalette", defaultValue: "Command Palette (Go to Anything)", comment: "Command palette menu item"), #selector(openPalette), key: "k", mods: [.command], actionID: .commandPalette))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.editPath", defaultValue: "Edit Path", comment: "Edit path menu item"), #selector(focusPath), key: "l", mods: [.command],
+                actionID: .focusPath))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.goToFolder", defaultValue: "Go to Folder…", comment: "Go to folder menu item"), #selector(focusPath), key: "g",
+                mods: [.command, .shift]))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.connectServer", defaultValue: "Connect to Server…", comment: "Connect to server menu item"), #selector(connectServer),
+                key: "k", mods: [.command, .shift], actionID: .connectServer))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.connectCloudDrive", defaultValue: "Connect to Cloud Drive…", comment: "Connect to cloud drive menu item"),
+                #selector(connectCloudDrive), key: "k", mods: [.command, .option, .shift], actionID: .connectCloudDrive))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.ejectTempDisks", defaultValue: "Eject Temporary Disks", comment: "Eject temporary disks menu item"),
+                #selector(ejectAllAppDiskImages), key: "e", mods: [.command, .shift], actionID: .ejectAllAppDiskImages))
+        goMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.go.commandPalette", defaultValue: "Command Palette (Go to Anything)", comment: "Command palette menu item"),
+                #selector(openPalette), key: "k", mods: [.command], actionID: .commandPalette))
         goMenuItem.submenu = goMenu
         mainMenu.addItem(goMenuItem)
 
         // 5. Tools menu
         let toolsMenuItem = NSMenuItem()
         let toolsMenu = NSMenu(title: GotooL10n.text("menu.tools", defaultValue: "Tools", comment: "Tools menu title"))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.openTerminal", defaultValue: "Open Terminal Here", comment: "Open terminal here menu item"), #selector(openTerminal), key: "`", mods: [.control], actionID: .openTerminal))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.newTerminalTab", defaultValue: "New Terminal Tab", comment: "New terminal tab menu item"), #selector(newTerminalSession), key: "t", mods: [.control, .shift], actionID: .newTerminalSession))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.closeTerminalTab", defaultValue: "Close Terminal Tab", comment: "Close terminal tab menu item"), #selector(closeTerminalSession), key: "w", mods: [.control, .shift], actionID: .closeTerminalSession))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.sshQuickConnect", defaultValue: "SSH Quick Connect…", comment: "SSH quick connect menu item"), #selector(sshQuickConnect), key: "s", mods: [.control, .shift], actionID: .sshQuickConnect))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.openExternalTerminal", defaultValue: "Open in External Terminal", comment: "Open in external terminal menu item"), #selector(openExternalTerminal)))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.refreshTailscale", defaultValue: "Refresh Tailscale Servers", comment: "Refresh Tailscale servers menu item"), #selector(refreshTailscale)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.openTerminal", defaultValue: "Open Terminal Here", comment: "Open terminal here menu item"), #selector(openTerminal),
+                key: "`", mods: [.control], actionID: .openTerminal))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.newTerminalTab", defaultValue: "New Terminal Tab", comment: "New terminal tab menu item"),
+                #selector(newTerminalSession), key: "t", mods: [.control, .shift], actionID: .newTerminalSession))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.closeTerminalTab", defaultValue: "Close Terminal Tab", comment: "Close terminal tab menu item"),
+                #selector(closeTerminalSession), key: "w", mods: [.control, .shift], actionID: .closeTerminalSession))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.sshQuickConnect", defaultValue: "SSH Quick Connect…", comment: "SSH quick connect menu item"),
+                #selector(sshQuickConnect), key: "s", mods: [.control, .shift], actionID: .sshQuickConnect))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.openExternalTerminal", defaultValue: "Open in External Terminal", comment: "Open in external terminal menu item"),
+                #selector(openExternalTerminal)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.refreshTailscale", defaultValue: "Refresh Tailscale Servers", comment: "Refresh Tailscale servers menu item"),
+                #selector(refreshTailscale)))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.taskQueue", defaultValue: "Task Queue", comment: "Task queue menu item"), #selector(showTasks), key: "l", mods: [.command, .shift], actionID: .showTasks))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.calcHash", defaultValue: "Calculate File Hash…", comment: "Calculate file hash menu item"), #selector(calcHash), key: "h", mods: [.command, .option], actionID: .calcHash))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.convertImages", defaultValue: "Convert Image Format & Size…", comment: "Convert images menu item"), #selector(convertImages)))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.rotateImageLeft", defaultValue: "Rotate Selected Images Left 90°", comment: "Rotate images left menu item"), #selector(rotateImageLeft)))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.rotateImageRight", defaultValue: "Rotate Selected Images Right 90°", comment: "Rotate images right menu item"), #selector(rotateImageRight)))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.syncSelect", defaultValue: "Dual-Pane Sync Select…", comment: "Sync select menu item"), #selector(syncSelect)))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.folderSync", defaultValue: "Folder Sync Studio…", comment: "Folder sync studio menu item"), #selector(showFolderSync), key: "s", mods: [.command, .option, .shift], actionID: .folderSync))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.taskQueue", defaultValue: "Task Queue", comment: "Task queue menu item"), #selector(showTasks), key: "l",
+                mods: [.command, .shift], actionID: .showTasks))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.calcHash", defaultValue: "Calculate File Hash…", comment: "Calculate file hash menu item"), #selector(calcHash),
+                key: "h", mods: [.command, .option], actionID: .calcHash))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.convertImages", defaultValue: "Convert Image Format & Size…", comment: "Convert images menu item"),
+                #selector(convertImages)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.rotateImageLeft", defaultValue: "Rotate Selected Images Left 90°", comment: "Rotate images left menu item"),
+                #selector(rotateImageLeft)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.rotateImageRight", defaultValue: "Rotate Selected Images Right 90°", comment: "Rotate images right menu item"),
+                #selector(rotateImageRight)))
+        toolsMenu.addItem(
+            makeItem(GotooL10n.text("menu.tools.syncSelect", defaultValue: "Dual-Pane Sync Select…", comment: "Sync select menu item"), #selector(syncSelect)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.folderSync", defaultValue: "Folder Sync Studio…", comment: "Folder sync studio menu item"),
+                #selector(showFolderSync), key: "s", mods: [.command, .option, .shift], actionID: .folderSync))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiOrganize", defaultValue: "AI Organize Current Folder…", comment: "AI organize menu item"), #selector(aiOrganizeFolder), key: "o", mods: [.command, .option], actionID: .aiOrganize))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiDedupe", defaultValue: "Visual & Byte Dedupe Studio…", comment: "AI dedupe studio menu item"), #selector(aiDedupeStudio), key: "u", mods: [.command, .option], actionID: .aiDedupe))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiAutoInbox", defaultValue: "AI Auto-Inbox…", comment: "AI auto-inbox menu item"), #selector(aiAutoInbox), key: "i", mods: [.command, .option], actionID: .aiAutoInbox))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.aiTimeline", defaultValue: "Action Timeline (Time-Travel Undo)…", comment: "AI timeline menu item"), #selector(aiTimeline), key: "t", mods: [.command, .option], actionID: .aiTimeline))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.aiOrganize", defaultValue: "AI Organize Current Folder…", comment: "AI organize menu item"),
+                #selector(aiOrganizeFolder), key: "o", mods: [.command, .option], actionID: .aiOrganize))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.aiDedupe", defaultValue: "Visual & Byte Dedupe Studio…", comment: "AI dedupe studio menu item"),
+                #selector(aiDedupeStudio), key: "u", mods: [.command, .option], actionID: .aiDedupe))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.aiAutoInbox", defaultValue: "AI Auto-Inbox…", comment: "AI auto-inbox menu item"), #selector(aiAutoInbox), key: "i",
+                mods: [.command, .option], actionID: .aiAutoInbox))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.aiTimeline", defaultValue: "Action Timeline (Time-Travel Undo)…", comment: "AI timeline menu item"),
+                #selector(aiTimeline), key: "t", mods: [.command, .option], actionID: .aiTimeline))
         toolsMenu.addItem(.separator())
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.saveWorkspace", defaultValue: "Save Current Workspace…", comment: "Save workspace menu item"), #selector(saveWorkspace)))
-        toolsMenu.addItem(makeItem(GotooL10n.text("menu.tools.saveTabGroup", defaultValue: "Save Current Tab Group…", comment: "Save tab group menu item"), #selector(saveTabGroup)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.saveWorkspace", defaultValue: "Save Current Workspace…", comment: "Save workspace menu item"),
+                #selector(saveWorkspace)))
+        toolsMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.tools.saveTabGroup", defaultValue: "Save Current Tab Group…", comment: "Save tab group menu item"), #selector(saveTabGroup)
+            ))
         toolsMenuItem.submenu = toolsMenu
         mainMenu.addItem(toolsMenuItem)
 
         // 6. Window menu
         let winMenuItem = NSMenuItem()
         let winMenu = NSMenu(title: GotooL10n.text("menu.window", defaultValue: "Window", comment: "Window menu title"))
-        winMenu.addItem(makeItem(GotooL10n.text("menu.window.minimize", defaultValue: "Minimize", comment: "Minimize window menu item"), #selector(NSWindow.performMiniaturize(_:)), key: "m", mods: [.command], target: nil))
-        winMenu.addItem(makeItem(GotooL10n.text("menu.window.zoom", defaultValue: "Zoom", comment: "Zoom window menu item"), #selector(NSWindow.performZoom(_:)), target: nil))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.minimize", defaultValue: "Minimize", comment: "Minimize window menu item"),
+                #selector(NSWindow.performMiniaturize(_:)), key: "m", mods: [.command], target: nil))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.zoom", defaultValue: "Zoom", comment: "Zoom window menu item"), #selector(NSWindow.performZoom(_:)), target: nil))
         winMenu.addItem(.separator())
-        winMenu.addItem(makeItem(GotooL10n.text("menu.window.nextTab", defaultValue: "Next Tab", comment: "Next tab menu item"), #selector(nextTab), key: "]", mods: [.command, .shift], actionID: .nextTab))
-        winMenu.addItem(makeItem(GotooL10n.text("menu.window.previousTab", defaultValue: "Previous Tab", comment: "Previous tab menu item"), #selector(previousTab), key: "[", mods: [.command, .shift], actionID: .previousTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.nextTab", defaultValue: "Next Tab", comment: "Next tab menu item"), #selector(nextTab), key: "]",
+                mods: [.command, .shift], actionID: .nextTab))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.previousTab", defaultValue: "Previous Tab", comment: "Previous tab menu item"), #selector(previousTab), key: "[",
+                mods: [.command, .shift], actionID: .previousTab))
         winMenu.addItem(.separator())
-        winMenu.addItem(makeItem(GotooL10n.text("menu.window.bringAllToFront", defaultValue: "Bring All to Front", comment: "Bring all to front menu item"), #selector(NSApplication.arrangeInFront(_:)), target: app))
+        winMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.window.bringAllToFront", defaultValue: "Bring All to Front", comment: "Bring all to front menu item"),
+                #selector(NSApplication.arrangeInFront(_:)), target: app))
         winMenuItem.submenu = winMenu
         mainMenu.addItem(winMenuItem)
         app.windowsMenu = winMenu
@@ -531,11 +845,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         // 7. 帮助菜单
         let helpMenuItem = NSMenuItem()
         let helpMenu = NSMenu(title: GotooL10n.text("menu.help.title", defaultValue: "Help", comment: "Help menu title"))
-        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.documentation", defaultValue: "Gotoo Documentation", comment: "Documentation menu item"), #selector(openDocumentation)))
-        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.reportIssue", defaultValue: "Report Issue (GitHub Issues)…", comment: "GitHub Issues menu item"), #selector(openGitHubIssues)))
+        helpMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.help.documentation", defaultValue: "Gotoo Documentation", comment: "Documentation menu item"), #selector(openDocumentation)
+            ))
+        helpMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.help.reportIssue", defaultValue: "Report Issue (GitHub Issues)…", comment: "GitHub Issues menu item"),
+                #selector(openGitHubIssues)))
         helpMenu.addItem(.separator())
-        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.exportDiagnostics", defaultValue: "Export Diagnostics…", comment: "Export diagnostics menu item"), #selector(exportDiagnostics)))
-        helpMenu.addItem(makeItem(GotooL10n.text("menu.help.openDataDirectory", defaultValue: "Open Data Directory", comment: "Open data directory menu item"), #selector(openDataDirectory)))
+        helpMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.help.exportDiagnostics", defaultValue: "Export Diagnostics…", comment: "Export diagnostics menu item"),
+                #selector(exportDiagnostics)))
+        helpMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.help.openDataDirectory", defaultValue: "Open Data Directory", comment: "Open data directory menu item"),
+                #selector(openDataDirectory)))
         helpMenuItem.submenu = helpMenu
         mainMenu.addItem(helpMenuItem)
         app.helpMenu = helpMenu
@@ -649,7 +975,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     ),
                     hiddenCount
                 )
-                : GotooL10n.text("menu.view.unhideAllSidebarItems", defaultValue: "Restore All Hidden Items", comment: "Restore all hidden sidebar items menu item")
+                : GotooL10n.text(
+                    "menu.view.unhideAllSidebarItems", defaultValue: "Restore All Hidden Items", comment: "Restore all hidden sidebar items menu item")
             unhideAllSidebarItemsMenuItem?.isEnabled = hiddenCount > 0
         }
     }
@@ -937,7 +1264,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let format =
             visible
             ? GotooL10n.text("status.sidebarSection.shown", defaultValue: "Shown sidebar section \"%@\"", comment: "Status message when sidebar section shown")
-            : GotooL10n.text("status.sidebarSection.hidden", defaultValue: "Hidden sidebar section \"%@\"", comment: "Status message when sidebar section hidden")
+            : GotooL10n.text(
+                "status.sidebarSection.hidden", defaultValue: "Hidden sidebar section \"%@\"", comment: "Status message when sidebar section hidden")
         state.setStatus(String(format: format, sec.displayTitle), severity: .info)
     }
     @objc private func toggleShowHiddenSidebarItems() {
@@ -1053,7 +1381,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 let host = self?.mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
                 _ = await WindowSheetCoordinator.confirm(
                     in: host,
-                    title: GotooL10n.text("diagnostics.alert.exportFailed.title", defaultValue: "Failed to Export Diagnostics", comment: "Export diagnostics failed title"),
+                    title: GotooL10n.text(
+                        "diagnostics.alert.exportFailed.title", defaultValue: "Failed to Export Diagnostics", comment: "Export diagnostics failed title"),
                     message: errText,
                     confirmTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"),
                     cancelTitle: GotooL10n.text("common.close", defaultValue: "Close", comment: "Close button title"),
@@ -1074,20 +1403,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let hostWindow = mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = GotooL10n.text("settings.recovery.alert.title", defaultValue: "Failed to Parse Settings, Restored Defaults", comment: "Settings recovery alert title")
+        alert.messageText = GotooL10n.text(
+            "settings.recovery.alert.title", defaultValue: "Failed to Parse Settings, Restored Defaults", comment: "Settings recovery alert title")
         alert.window.appearance = state.resolvedTheme.appearance
         if let backupURL = failure.backupURL {
             alert.informativeText = String(
                 format: GotooL10n.text(
                     "settings.recovery.alert.messageWithBackup",
-                    defaultValue: "An error occurred while reading settings.json. Gotoo started with default settings and backed up the corrupted file as:\n%@\n\nYou can inspect the backup file to manually restore custom settings.",
+                    defaultValue:
+                        "An error occurred while reading settings.json. Gotoo started with default settings and backed up the corrupted file as:\n%@\n\nYou can inspect the backup file to manually restore custom settings.",
                     comment: "Settings recovery alert message with backup"
                 ),
                 backupURL.lastPathComponent
             )
             alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"))
-            alert.addButton(withTitle: GotooL10n.text("settings.recovery.button.revealBackup", defaultValue: "Reveal Backup in Finder", comment: "Reveal backup button"))
-            alert.addButton(withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
+            alert.addButton(
+                withTitle: GotooL10n.text("settings.recovery.button.revealBackup", defaultValue: "Reveal Backup in Finder", comment: "Reveal backup button"))
+            alert.addButton(
+                withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
             if let hostWindow {
                 alert.beginSheetModal(for: hostWindow) { [weak self] response in
                     if response == .alertSecondButtonReturn {
@@ -1099,7 +1432,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             } else {
                 state.setStatus(
                     String(
-                        format: GotooL10n.text("settings.recovery.status.backedUp", defaultValue: "Settings parse failed; backed up to %@", comment: "Settings backed up status"),
+                        format: GotooL10n.text(
+                            "settings.recovery.status.backedUp", defaultValue: "Settings parse failed; backed up to %@", comment: "Settings backed up status"),
                         backupURL.lastPathComponent
                     ),
                     severity: .error
@@ -1108,11 +1442,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         } else {
             alert.informativeText = GotooL10n.text(
                 "settings.recovery.alert.messageNoBackup",
-                defaultValue: "An error occurred while reading settings.json. Gotoo started with default settings. You can open the data folder to inspect the configuration file.",
+                defaultValue:
+                    "An error occurred while reading settings.json. Gotoo started with default settings. You can open the data folder to inspect the configuration file.",
                 comment: "Settings recovery alert message without backup"
             )
             alert.addButton(withTitle: GotooL10n.text("common.ok", defaultValue: "OK", comment: "OK button title"))
-            alert.addButton(withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
+            alert.addButton(
+                withTitle: GotooL10n.text("settings.recovery.button.openDataDir", defaultValue: "Open Data Folder", comment: "Open data folder button"))
             if let hostWindow {
                 alert.beginSheetModal(for: hostWindow) { [weak self] response in
                     if response == .alertSecondButtonReturn {
@@ -1121,7 +1457,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 }
             } else {
                 state.setStatus(
-                    GotooL10n.text("settings.recovery.status.reset", defaultValue: "Settings parse failed; restored default settings", comment: "Settings reset status"),
+                    GotooL10n.text(
+                        "settings.recovery.status.reset", defaultValue: "Settings parse failed; restored default settings", comment: "Settings reset status"),
                     severity: .error
                 )
             }
@@ -1133,7 +1470,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let copyableInfo = DiagnosticsService.aboutCopyableSummary()
         let aboutSummary = GotooL10n.text(
             "about.credits.summary",
-            defaultValue: "Local-first intelligent file workspace built with pure Swift 6 + AppKit.\n\nCore capabilities: multi-pane workspace, 5 view modes (including ⌘5 Spatial Semantic View), Stash Shelf, background transfer queue, direct Cloud & remote server connections, local semantic search, reviewable file organization, Auto-Inbox, similar image deduplication, and one-click undo.\nPrivacy: files and indexes are processed locally by default, and all batch changes require your approval first.",
+            defaultValue:
+                "Local-first intelligent file workspace built with pure Swift 6 + AppKit.\n\nCore capabilities: multi-pane workspace, 5 view modes (including ⌘5 Spatial Semantic View), Stash Shelf, background transfer queue, direct Cloud & remote server connections, local semantic search, reviewable file organization, Auto-Inbox, similar image deduplication, and one-click undo.\nPrivacy: files and indexes are processed locally by default, and all batch changes require your approval first.",
             comment: "About panel credits body"
         )
         let creditsText = "\(copyableInfo)\n\n\(aboutSummary)"
