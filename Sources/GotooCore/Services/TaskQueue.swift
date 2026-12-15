@@ -387,7 +387,7 @@ public final class TaskQueue {
                         TaskQueue.shared.emitChange()
                     }
                 } catch {
-                    failures.append("\(fileName)：\(error.localizedDescription)")
+                    failures.append("\(fileName)：\(UserFacingErrorMapper.map(error).message)")
                 }
             } else {
                 if FileService.isSameFile(src, target) {
@@ -428,7 +428,7 @@ public final class TaskQueue {
                         do {
                             try fm.removeItem(at: src)
                         } catch {
-                            failures.append("\(fileName) 无法移除源文件：\(error.localizedDescription)")
+                            failures.append("\(fileName) 无法移除源文件：\(UserFacingErrorMapper.map(error).message)")
                             continue
                         }
                     }

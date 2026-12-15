@@ -200,7 +200,7 @@ public enum ImageToolsService {
                     targetURL = source
                 } catch {
                     try? FileManager.default.removeItem(at: tempURL)
-                    return .failure(FileOpError(message: error.localizedDescription))
+                    return .failure(FileOpError.from(error, action: "处理图片"))
                 }
             } else {
                 let ext = source.pathExtension.isEmpty ? "png" : source.pathExtension
@@ -257,7 +257,7 @@ public enum ImageToolsService {
         do {
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "处理图片"))
         }
         guard let dest = CGImageDestinationCreateWithURL(destination as CFURL, utTypeIdentifier, 1, nil) else {
             return .failure(FileOpError(message: "不支持的目标图像格式"))

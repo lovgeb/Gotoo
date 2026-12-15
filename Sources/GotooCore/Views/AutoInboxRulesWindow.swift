@@ -23,7 +23,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     private let tabSeg = GotooSegmentedPill(titles: ["待审", "规则"])
     private let scanNowBtn = GotooPillButton(title: "立即扫描规则", symbol: "arrow.clockwise", style: .neutral)
-    private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的 AST 规则扫描监听目录")
+    private let scanNowIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "立即按已启用的规则扫描监听目录")
     private let dismissAllIconBtn = IconToolButton(symbol: "trash", tooltip: "清空待审建议（不会删除原文件）")
     private let inlineStatusLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontSmall(10.5), alignment: .right)
     private let footerDivider = HairlineView(frame: .zero)
@@ -34,7 +34,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let pendingCard = GotooCardView(frame: .zero)
     private let pendingTable = NSTableView(frame: .zero)
     private let emptyPendingBox: PanelEmptyOverlayView
-    private let approveAllBtn = GotooPillButton(title: "全部送入 Ghost-Diff 审批", style: .accent)
+    private let approveAllBtn = GotooPillButton(title: "全部预览并审批", style: .accent)
     private let dismissAllBtn = GotooPillButton(title: "清空待审", style: .neutral)
 
     // Tab 1: Natural Language Rules
@@ -163,7 +163,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         approveAllBtn.horizontalPadding = 7
         approveAllBtn.verticalPadding = 2
         approveAllBtn.symbolPointSize = 10
-        approveAllBtn.toolTip = "将所有待审建议汇总送入 Ghost-Diff 预览确认"
+        approveAllBtn.toolTip = "将所有待审建议汇总至变更预览窗口确认"
         approveAllBtn.isHidden = true
         approveAllBtn.target = self
         approveAllBtn.action = #selector(approveAllPending)
@@ -334,7 +334,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private func buildStandaloneUI(theme: ResolvedTheme) {
         tabSeg.configure(titles: ["待审收件箱", "自动监控规则"])
         scanNowBtn.controlSize = .small
-        scanNowBtn.toolTip = "立即按已启用的 AST 规则扫描监听目录"
+        scanNowBtn.toolTip = "立即按已启用的规则扫描监听目录"
         scanNowBtn.target = self
         scanNowBtn.action = #selector(scanAllNow)
 
@@ -366,7 +366,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             emptyPendingBox.trailingAnchor.constraint(lessThanOrEqualTo: pendingCard.contentContainer.trailingAnchor, constant: -16),
         ])
 
-        approveAllBtn.toolTip = "将所有待审建议汇总送入 Ghost-Diff 预览确认"
+        approveAllBtn.toolTip = "将所有待审建议汇总至变更预览窗口确认"
         approveAllBtn.target = self
         approveAllBtn.action = #selector(approveAllPending)
         dismissAllBtn.toolTip = "清空当前待审建议（不会删除原文件）"
@@ -665,7 +665,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
         astPreviewLbl.textColor = theme.accent
-        astPreviewLbl.stringValue = "AST 预览：" + WatchRuleCompiler.describeAST(compiled.ast)
+        astPreviewLbl.stringValue = "规则预览：" + WatchRuleCompiler.describeAST(compiled.ast)
         updateAstPreviewVisibility()
     }
 
@@ -694,7 +694,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             inlineStatusLabel.stringValue = "扫描中…"
             inlineStatusLabel.isHidden = false
         } else {
-            statusLabel.stringValue = "正在按 AST 确定性规则扫描监听目录…"
+            statusLabel.stringValue = "正在按已启用的自动规则扫描监听目录…"
         }
         Task { [weak self] in
             guard let self else { return }

@@ -123,7 +123,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         thresholdSlider.doubleValue = 86
         thresholdSlider.isContinuous = true
         thresholdSlider.trackFillColor = theme.accent
-        thresholdSlider.toolTip = "调整 Vision 视觉近似判定阈值（越高越严格）"
+        thresholdSlider.toolTip = "调整相似图片判定阈值（越高越严格）"
         thresholdSlider.target = self
         thresholdSlider.action = #selector(sliderChanged)
 
@@ -202,7 +202,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         sendToDiffBtn.verticalPadding = 2
         sendToDiffBtn.symbolPointSize = 9.5
         sendToDiffBtn.isHidden = true
-        sendToDiffBtn.toolTip = "将已勾选项送入 Ghost-Diff 安全预览后再移入废纸篓"
+        sendToDiffBtn.toolTip = "将已勾选项送入变更预览确认后再移入废纸篓"
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
         sendToDiffBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -316,7 +316,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         cancelBtn.target = self
         cancelBtn.action = #selector(closeWindow)
         sendToDiffBtn.keyEquivalent = "\r"
-        sendToDiffBtn.toolTip = "将已勾选项送入 Ghost-Diff 安全预览后再移入废纸篓"
+        sendToDiffBtn.toolTip = "将已勾选项送入变更预览确认后再移入废纸篓"
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
 

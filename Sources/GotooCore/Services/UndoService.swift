@@ -132,7 +132,7 @@ public final class UndoService: @unchecked Sendable {
                 for (movedFrom, movedTo) in inversePairs.reversed() {
                     try? fm.moveItem(at: movedTo, to: movedFrom)
                 }
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(FileOpError.from(error, action: "撤销操作"))
             }
 
         case .createdCopies(let urls, let label):
@@ -150,7 +150,7 @@ public final class UndoService: @unchecked Sendable {
                 for pair in trashedPairs.reversed() {
                     try? fm.moveItem(at: pair.trashed, to: pair.original)
                 }
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(FileOpError.from(error, action: "撤销操作"))
             }
 
         case .trashed(let pairs, let label):
@@ -167,7 +167,7 @@ public final class UndoService: @unchecked Sendable {
                 for (from, to) in restored.reversed() {
                     try? fm.moveItem(at: to, to: from)
                 }
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(FileOpError.from(error, action: "撤销操作"))
             }
         }
     }

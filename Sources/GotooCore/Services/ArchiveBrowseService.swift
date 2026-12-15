@@ -366,12 +366,12 @@ public enum ArchiveBrowseService {
                     }
                 }
             } catch {
-                return .failure(FileOpError(message: "拒绝解压：无法验证已解压条目「\(item.lastPathComponent)」：\(error.localizedDescription)"))
+                return .failure(FileOpError.from(error, action: "校验已解压条目「\(item.lastPathComponent)」"))
             }
         }
 
         if let enumerationError {
-            return .failure(FileOpError(message: "拒绝解压：校验已解压目录时发生错误：\(enumerationError.localizedDescription)"))
+            return .failure(FileOpError.from(enumerationError, action: "校验已解压目录"))
         }
 
         return .success(())
@@ -506,14 +506,14 @@ public enum ArchiveBrowseService {
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
 
         let stagingDir: URL
         do {
             stagingDir = try makeStagingDirectory(appropriateFor: destination)
         } catch {
-            return .failure(FileOpError(message: "无法创建临时暂存目录：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
         }
         defer { try? fm.removeItem(at: stagingDir) }
 
@@ -546,7 +546,7 @@ public enum ArchiveBrowseService {
         do {
             try moveVerifiedContents(from: stagingDir, to: destination)
         } catch {
-            return .failure(FileOpError(message: "移动已校验的解压文件失败：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "移动已解压文件"))
         }
 
         return .success(safePaths.count)

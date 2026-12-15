@@ -566,7 +566,7 @@ public final class Pan123Client: Sendable {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -734,7 +734,7 @@ public final class Pan123Client: Sendable {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 

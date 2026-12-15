@@ -40,7 +40,7 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
                         stateBox.fail(FileOpError(message: "无法获取本地 OAuth 回调端口"))
                     }
                 case .failed(let error):
-                    stateBox.fail(FileOpError(message: "OAuth 本地监听启动失败：\(error.localizedDescription)"))
+                    stateBox.fail(FileOpError.from(error, action: "启动本地登录回调监听"))
                 case .cancelled:
                     stateBox.fail(FileOpError(message: "OAuth 本地监听已取消"))
                 default:
@@ -906,7 +906,7 @@ public final class GoogleDriveClient: Sendable {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -958,7 +958,7 @@ public final class GoogleDriveClient: Sendable {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 

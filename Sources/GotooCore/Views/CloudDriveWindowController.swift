@@ -31,8 +31,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private let googleNameField = GotooCapsuleTextField(frame: .zero)
     private let googleClientIDField = GotooCapsuleTextField(frame: .zero)
     private let googleClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
-    private let googleOAuthBtn = GotooPillButton(title: "使用浏览器授权 (OAuth PKCE)", symbol: "safari", style: .neutral)
-    private let googleManualToggleBtn = GotooPillButton(title: "手动授权码 / Bearer Token（备用）", symbol: "chevron.right", style: .ghost)
+    private let googleOAuthBtn = GotooPillButton(title: "在浏览器中登录 Google", symbol: "safari", style: .neutral)
+    private let googleManualToggleBtn = GotooPillButton(title: "手动填写访问凭证（高级）", symbol: "chevron.right", style: .ghost)
     private let googleManualBox = NSView(frame: .zero)
     private let googleAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
     private let googleRefreshTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
@@ -42,13 +42,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private let panNameField = GotooCapsuleTextField(frame: .zero)
     private let panClientIDField = GotooCapsuleTextField(frame: .zero)
     private let panClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
-    private let panAuthBtn = GotooPillButton(title: "获取 Token 并测试连接", symbol: "checkmark.shield", style: .neutral)
-    private let panManualToggleBtn = GotooPillButton(title: "直接填写 Bearer Token（备用）", symbol: "chevron.right", style: .ghost)
+    private let panAuthBtn = GotooPillButton(title: "登录并测试连接", symbol: "checkmark.shield", style: .neutral)
+    private let panManualToggleBtn = GotooPillButton(title: "手动填写访问凭证（高级）", symbol: "chevron.right", style: .ghost)
     private let panManualBox = NSView(frame: .zero)
     private let panAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
 
     // 高级自定义端点
-    private let advancedToggleBtn = GotooPillButton(title: "高级选项（自定义 Base URL）", symbol: "chevron.right", style: .ghost)
+    private let advancedToggleBtn = GotooPillButton(title: "高级选项（自定义服务器地址）", symbol: "chevron.right", style: .ghost)
     private let advancedBox = NSView(frame: .zero)
     private let customBaseURLField = GotooCapsuleTextField(frame: .zero)
 
@@ -273,8 +273,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildGoogleForm() {
         googleNameField.stringValue = "我的 Google Drive"
         googleNameField.placeholderString = "例如：我的 Google Drive"
-        googleClientIDField.placeholderString = "OAuth Client ID（例如 xxx.apps.googleusercontent.com）"
-        googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
+        googleClientIDField.placeholderString = "应用 ID（例如 xxx.apps.googleusercontent.com）"
+        googleClientSecretField.placeholderString = "可选应用密钥（安全保存在系统钥匙串）"
 
         googleOAuthBtn.target = self
         googleOAuthBtn.action = #selector(startGoogleOAuthClicked)
@@ -287,12 +287,12 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleManualToggleBtn.target = self
         googleManualToggleBtn.action = #selector(toggleGoogleManualSection)
 
-        googleAccessTokenField.placeholderString = "直接粘贴 Access Token (ya29.xxx)"
-        googleRefreshTokenField.placeholderString = "可选 Refresh Token (1//0gxxx)"
+        googleAccessTokenField.placeholderString = "直接粘贴访问凭证"
+        googleRefreshTokenField.placeholderString = "可选：长期刷新凭证"
 
-        googleManualBox.addSubview(makeFormLabel("Access Token"))
+        googleManualBox.addSubview(makeFormLabel("访问凭证"))
         googleManualBox.addSubview(googleAccessTokenField)
-        googleManualBox.addSubview(makeFormLabel("Refresh Token"))
+        googleManualBox.addSubview(makeFormLabel("刷新凭证"))
         googleManualBox.addSubview(googleRefreshTokenField)
 
         for v: NSView in [
@@ -306,8 +306,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildPanForm() {
         panNameField.stringValue = "我的 123云盘"
         panNameField.placeholderString = "例如：我的 123云盘"
-        panClientIDField.placeholderString = "123云盘开放平台 Client ID"
-        panClientSecretField.placeholderString = "123云盘开放平台 Client Secret（存系统钥匙串）"
+        panClientIDField.placeholderString = "123云盘开放平台应用 ID"
+        panClientSecretField.placeholderString = "123云盘开放平台应用密钥（安全保存在系统钥匙串）"
 
         panAuthBtn.target = self
         panAuthBtn.action = #selector(authenticatePan123Clicked)
@@ -320,8 +320,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         panManualToggleBtn.target = self
         panManualToggleBtn.action = #selector(togglePanManualSection)
 
-        panAccessTokenField.placeholderString = "可选：直接粘贴开放平台 Bearer Token"
-        panManualBox.addSubview(makeFormLabel("Access Token"))
+        panAccessTokenField.placeholderString = "可选：直接粘贴访问凭证"
+        panManualBox.addSubview(makeFormLabel("访问凭证"))
         panManualBox.addSubview(panAccessTokenField)
 
         for v: NSView in [
@@ -341,8 +341,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         advancedToggleBtn.target = self
         advancedToggleBtn.action = #selector(toggleAdvancedSection)
 
-        customBaseURLField.placeholderString = "可选自定义 Base URL（留空使用官方 API 端点）"
-        advancedBox.addSubview(makeFormLabel("Base URL"))
+        customBaseURLField.placeholderString = "可选自定义服务器地址（留空使用官方默认地址）"
+        advancedBox.addSubview(makeFormLabel("服务器地址"))
         advancedBox.addSubview(customBaseURLField)
     }
 
@@ -675,13 +675,14 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let raw = customBaseURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return true }
         do {
-            _ = try CloudURLValidator.validateBaseURL(raw, purpose: "自定义 Base URL")
+            _ = try CloudURLValidator.validateBaseURL(raw, purpose: "自定义服务器地址")
             return true
         } catch let err as FileOpError {
-            setStatus("自定义 Base URL 无效：\(err.message)", kind: .error)
+            setStatus("自定义服务器地址无效：\(err.message)", kind: .error)
             return false
         } catch {
-            setStatus("自定义 Base URL 无效：\(error.localizedDescription)", kind: .error)
+            let mapped = UserFacingErrorMapper.map(error, action: "校验自定义服务器地址")
+            setStatus(mapped.inlineSummary, kind: .error)
             return false
         }
     }
@@ -752,7 +753,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         guard validateCustomBaseURLIfPresent() else { return }
         let clientID = googleClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clientID.isEmpty else {
-            setStatus("请先填写 Google OAuth Client ID", kind: .error)
+            setStatus("请先填写 Google 应用 ID", kind: .error)
             return
         }
         let accountID = editingAccountID ?? UUID()
@@ -763,7 +764,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         service.googleClient.saveClientSecret(secret.isEmpty ? nil : secret, accountID: accountID)
 
         authTask?.cancel()
-        setStatus("正在打开浏览器进行 Google OAuth PKCE 授权…", kind: .info, spinning: true)
+        setStatus("正在打开浏览器登录 Google 账号…", kind: .info, spinning: true)
         quotaLabel.stringValue = ""
 
         authTask = Task { @MainActor [weak self] in
@@ -810,7 +811,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let service = AppState.shared.cloudDriveService
 
         authTask?.cancel()
-        setStatus("正在向 123云盘开放平台申请 Access Token…", kind: .info, spinning: true)
+        setStatus("正在验证 123云盘账号信息…", kind: .info, spinning: true)
         quotaLabel.stringValue = ""
 
         authTask = Task { @MainActor [weak self] in
@@ -825,7 +826,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             case .failure(let err):
                 self.setStatus("123云盘认证失败：\(err.message)", kind: .error)
             case .success:
-                self.setStatus("已获取 Token，正在读取配额…", kind: .info, spinning: true)
+                self.setStatus("登录成功，正在读取云盘空间配额…", kind: .info, spinning: true)
                 let quotaRes = await service.fetchQuota(account: draft)
                 if Task.isCancelled { return }
                 switch quotaRes {
@@ -837,7 +838,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                     self.updateQuotaPreview(quota)
                     self.setStatus("✓ 123云盘连接并验证成功", kind: .success)
                 case .failure(let err):
-                    self.setStatus("✓ Token 有效，但读取配额失败：\(err.message)", kind: .warning)
+                    self.setStatus("✓ 登录凭证有效，但读取空间配额失败：\(err.message)", kind: .warning)
                 }
             }
         }
@@ -865,7 +866,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 service.googleClient.saveClientSecret(secret, accountID: accountID)
             }
             guard service.hasCredentialsOrToken(for: draft) else {
-                setStatus("请先完成浏览器 OAuth 授权或填写 Access Token", kind: .error)
+                setStatus("请先在浏览器中完成登录，或在高级选项中填写访问凭证", kind: .error)
                 return
             }
             runQuotaCheck(for: draft)
@@ -883,7 +884,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             } else if service.hasCredentialsOrToken(for: draft) {
                 runQuotaCheck(for: draft)
             } else {
-                setStatus("请先填写 123云盘 Client ID/Secret 或 Access Token", kind: .error)
+                setStatus("请先填写 123云盘应用 ID 与密钥，或填写访问凭证", kind: .error)
             }
         }
     }
@@ -934,7 +935,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             }
 
             guard service.hasCredentialsOrToken(for: draft) else {
-                setStatus("请先点击「使用浏览器授权」或在备用栏填写 Access Token", kind: .error)
+                setStatus("请先点击「在浏览器中登录 Google」，或在高级选项中填写访问凭证", kind: .error)
                 return
             }
             finalizeSave(account: draft)
@@ -957,7 +958,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             }
 
             guard !clientID.isEmpty && !clientSecret.isEmpty else {
-                setStatus("请填写 123云盘 Client ID 与 Client Secret，或填写 Access Token", kind: .error)
+                setStatus("请填写 123云盘应用 ID 与密钥，或填写访问凭证", kind: .error)
                 return
             }
 

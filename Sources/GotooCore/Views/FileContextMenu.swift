@@ -320,7 +320,7 @@ public final class FileContextMenu: NSObject {
             menu.addItem(.separator())
             let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
             let copyPathSub = NSMenu()
-            add(copyPathSub, "复制路径 (POSIX)", #selector(actCopyPosix), enabled: true)
+            add(copyPathSub, "复制完整路径", #selector(actCopyPosix), enabled: true)
             add(copyPathSub, "复制终端转义路径", #selector(actCopyShell), enabled: true)
             add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
             add(copyPathSub, "复制 File URL", #selector(actCopyURL), enabled: true)

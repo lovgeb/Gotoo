@@ -5,8 +5,27 @@ import Foundation
 
 public struct FileOpError: Error, Sendable {
     public let message: String
+    public let recoverySuggestion: String?
+    public let technicalDetail: String?
+
     public var localizedDescription: String { message }
-    public init(message: String) { self.message = message }
+
+    public var inlineSummary: String {
+        guard let recoverySuggestion, !recoverySuggestion.isEmpty else {
+            return message
+        }
+        return "\(message)。\(recoverySuggestion)"
+    }
+
+    public init(message: String, recoverySuggestion: String? = nil, technicalDetail: String? = nil) {
+        self.message = message
+        self.recoverySuggestion = recoverySuggestion
+        self.technicalDetail = technicalDetail
+    }
+
+    public static func from(_ error: Error, action: String? = nil) -> FileOpError {
+        UserFacingErrorMapper.fileOpError(from: error, action: action)
+    }
 }
 
 public typealias OpResult = Result<Void, FileOpError>
@@ -848,7 +867,7 @@ public enum FileService {
             try fm.createDirectory(at: target, withIntermediateDirectories: false)
             return .success(target)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -865,7 +884,7 @@ public enum FileService {
             try content.write(to: target, options: .atomic)
             return .success(target)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -943,7 +962,7 @@ public enum FileService {
             }
             return .success(target)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -984,7 +1003,7 @@ public enum FileService {
             if moved.isEmpty {
                 try? fm.removeItem(at: targetFolder)
             }
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1010,7 +1029,7 @@ public enum FileService {
             try fm.moveItem(at: url, to: target)
             return .success(target)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1071,7 +1090,7 @@ public enum FileService {
             for entry in staged.reversed() where itemExistsAtPath(entry.temp.path, fm: fm) {
                 try? fm.moveItem(at: entry.temp, to: entry.original)
             }
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1090,7 +1109,7 @@ public enum FileService {
                     try fm.trashItem(at: url, resultingItemURL: nil)
                 }
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -1108,7 +1127,7 @@ public enum FileService {
                     trashed.append((url, res))
                 }
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         if failures.isEmpty {
@@ -1157,7 +1176,7 @@ public enum FileService {
                 }
                 copied.append((src, target))
             } catch {
-                failures.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(src.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         if failures.isEmpty {
@@ -1212,7 +1231,7 @@ public enum FileService {
                 }
                 moved.append((src, target))
             } catch {
-                failures.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(src.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         if failures.isEmpty {
@@ -1240,7 +1259,7 @@ public enum FileService {
                 try fm.copyItem(at: entry.url, to: target)
                 created.append(target)
             } catch {
-                failures.append("\(entry.name)：\(error.localizedDescription)")
+                failures.append("\(entry.name)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         return failures.isEmpty ? .success(created) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -1261,7 +1280,7 @@ public enum FileService {
             try URL.writeBookmarkData(bookmark, to: aliasURL)
             return .success(aliasURL)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1273,7 +1292,7 @@ public enum FileService {
             try fm.createSymbolicLink(at: linkURL, withDestinationURL: entry.url)
             return .success(linkURL)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1288,7 +1307,7 @@ public enum FileService {
             try fm.linkItem(at: entry.url, to: linkURL)
             return .success(linkURL)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1305,7 +1324,7 @@ public enum FileService {
             try fm.setAttributes([.posixPermissions: NSNumber(value: nextPerms)], ofItemAtPath: entry.url.path)
             return .success(!isExec)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1316,7 +1335,7 @@ public enum FileService {
             do {
                 try fm.setAttributes([.modificationDate: date], ofItemAtPath: entry.url.path)
             } catch {
-                failures.append("\(entry.name)：\(error.localizedDescription)")
+                failures.append("\(entry.name)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -1348,7 +1367,7 @@ public enum FileService {
             }
             return .success(movedCount)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1386,7 +1405,7 @@ public enum FileService {
             }
             return .success(liftedCount)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1506,7 +1525,7 @@ public enum FileService {
             keepTemp = true
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1533,7 +1552,7 @@ public enum FileService {
                 }
                 return .success(())
             } catch {
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(FileOpError.from(error))
             }
         }
         if vals?.isDirectory != true {
@@ -1586,7 +1605,7 @@ public enum FileService {
             return .success(())
         } catch {
             if createdFreshDest { try? fm.removeItem(at: destination) }
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1628,7 +1647,7 @@ public enum FileService {
             }
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1642,7 +1661,7 @@ public enum FileService {
             try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: mode & 0o777)], ofItemAtPath: url.path)
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1794,7 +1813,7 @@ public enum FileService {
                     crc32: String(format: "%08x", finalCRC)
                 ))
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -1821,7 +1840,7 @@ public enum FileService {
             do {
                 try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -2050,7 +2069,7 @@ public enum FileService {
             return .success(())
         } catch {
             errPipe.fileHandleForReading.readabilityHandler = nil
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -2067,14 +2086,14 @@ public enum FileService {
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         } catch {
-            return .failure(FileOpError(message: "无法创建解压目录：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "创建解压目录"))
         }
 
         let stagingDir: URL
         do {
             stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destination)
         } catch {
-            return .failure(FileOpError(message: "无法创建临时暂存目录：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "创建临时暂存目录"))
         }
         defer { try? fm.removeItem(at: stagingDir) }
 
@@ -2125,7 +2144,7 @@ public enum FileService {
             return .success(())
         } catch {
             errPipe.fileHandleForReading.readabilityHandler = nil
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
     }
 
@@ -2267,10 +2286,10 @@ public enum FileService {
             return .conflict
         }
         if let dlError = values.ubiquitousItemDownloadingError {
-            return .error(dlError.localizedDescription)
+            return .error(UserFacingErrorMapper.map(dlError, action: "下载云端文件").message)
         }
         if let ulError = values.ubiquitousItemUploadingError {
-            return .error(ulError.localizedDescription)
+            return .error(UserFacingErrorMapper.map(ulError, action: "上传云端文件").message)
         }
         if values.ubiquitousItemIsDownloading == true {
             return .downloading(nil)
@@ -2394,7 +2413,7 @@ public enum FileService {
                 var mutableURL = url
                 try mutableURL.setResourceValues(vals)
             } catch {
-                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)")
             }
         }
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
@@ -2446,7 +2465,7 @@ public enum FileService {
         do {
             items = try fm.contentsOfDirectory(at: target, includingPropertiesForKeys: nil, options: [])
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
         var removedCount = 0
         var firstError: String?
@@ -2458,7 +2477,7 @@ public enum FileService {
                 }
             } catch {
                 if firstError == nil {
-                    firstError = "\(item.lastPathComponent)：\(error.localizedDescription)"
+                    firstError = "\(item.lastPathComponent)：\(UserFacingErrorMapper.map(error).message)"
                 }
             }
         }

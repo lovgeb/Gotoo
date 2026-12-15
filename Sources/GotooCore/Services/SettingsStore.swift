@@ -653,7 +653,7 @@ public enum SettingsStore {
             try data.write(to: url, options: .atomic)
             return .success(())
         } catch {
-            return .failure(FileOpError(message: "导出配置失败：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "导出配置"))
         }
     }
 
@@ -705,7 +705,7 @@ public enum SettingsStore {
             let decoded = try decoder.decode(UserSettings.self, from: data)
             return .success(sanitizeImportedSettings(decoded))
         } catch {
-            return .failure(FileOpError(message: "导入配置失败：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "导入配置"))
         }
     }
 }

@@ -259,7 +259,7 @@ public enum TerminalService {
                     try process.run()
                     return .success("已在 \(displayName) 中打开 \(folderName)")
                 } catch {
-                    return .failure(FileOpError(message: "启动 \(displayName) 失败：\(error.localizedDescription)"))
+                    return .failure(FileOpError.from(error, action: "启动 \(displayName)"))
                 }
 
             case .runShellCommand(let command, let workingDirectory):
@@ -273,7 +273,7 @@ public enum TerminalService {
                     try process.run()
                     return .success("已执行自定义终端命令（\(folderName)）")
                 } catch {
-                    return .failure(FileOpError(message: "执行自定义终端命令失败：\(error.localizedDescription)"))
+                    return .failure(FileOpError.from(error, action: "执行自定义终端命令"))
                 }
             }
         }
@@ -346,7 +346,7 @@ public enum TerminalService {
             NSWorkspace.shared.open([scriptURL], withApplicationAt: appURL, configuration: cfg)
             return .success("已在 \(displayName) 中打开 SSH：\(spec.displayTitle)")
         } catch {
-            return .failure(FileOpError(message: "外部终端启动 SSH 失败：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "在外部终端启动远程连接"))
         }
     }
 }

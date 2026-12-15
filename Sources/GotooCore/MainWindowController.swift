@@ -103,6 +103,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
+    private var indexActivityObserverID: UUID?
 
     private struct PaneAIRequestKey: Equatable, Sendable {
         let directoryPath: String
@@ -456,6 +457,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.dismissHoverMenus()
         workspacePopover?.closePopover()
         stashShelf.dismissAllHoverPanels()
+        if let id = indexActivityObserverID {
+            state.aiCoordinator.removeIndexActivityObserver(id)
+            indexActivityObserverID = nil
+        }
     }
 
     private func trafficLightsTrailingX() -> CGFloat {
@@ -1440,7 +1445,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return await self.state.aiCoordinator.searchSemantic(query: query, scopeDirectory: nil, limit: 8)
         }
 
-        state.aiCoordinator.onIndexActivityChanged = { [weak self] active in
+        indexActivityObserverID = state.aiCoordinator.addIndexActivityObserver { [weak self] active in
             self?.toolbarView.setAIActivity(active)
         }
         state.aiCoordinator.onInboxUpdated = { [weak self] count in
@@ -4017,12 +4022,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             refresh()
         case .failure(let err):
-            state.setStatus(err.message, severity: .error)
-            let errAlert = NSAlert()
-            errAlert.alertStyle = .warning
-            errAlert.messageText = "移到废纸篓失败"
-            errAlert.informativeText = err.message
-            errAlert.runModal()
+            state.setStatus(err.inlineSummary, severity: .error)
+            UserFacingErrorMapper.presentAlert(title: "移到废纸篓失败", error: err)
         }
     }
 
@@ -4047,7 +4048,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             reloadVisiblePanesMatching(url: FileService.defaultTrashURL())
             state.rebuildSidebarNodes()
         case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+            state.setStatus(err.inlineSummary, severity: .error)
         }
     }
 
@@ -4089,12 +4090,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             refresh()
         case .failure(let err):
-            state.setStatus(err.message, severity: .error)
-            let errAlert = NSAlert()
-            errAlert.alertStyle = .warning
-            errAlert.messageText = "永久删除失败"
-            errAlert.informativeText = err.message
-            errAlert.runModal()
+            state.setStatus(err.inlineSummary, severity: .error)
+            UserFacingErrorMapper.presentAlert(title: "永久删除失败", error: err)
         }
     }
 
@@ -4253,7 +4250,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("已捕获剪贴板图片至暂存架：\(url.lastPathComponent)", severity: .success)
                 return
             } catch {
-                state.setStatus("写入剪贴板图片失败：\(error.localizedDescription)", severity: .error)
+                let mapped = UserFacingErrorMapper.map(error, action: "写入剪贴板图片")
+                state.setStatus(mapped.inlineSummary, severity: .error)
                 return
             }
         }
@@ -7288,7 +7286,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let refreshed = FileService.makeEntry(for: entry.url)
                 previewPanel.setEntries([refreshed])
             } catch {
-                state.setStatus("触发云端下载失败：\(error.localizedDescription)", severity: .error)
+                let mapped = UserFacingErrorMapper.map(error, action: "触发云端下载")
+                state.setStatus(mapped.inlineSummary, severity: .error)
             }
             return
         }
@@ -7356,7 +7355,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 try FileService.materializeCloudItem(at: entry.url)
                 succeeded += 1
             } catch {
-                lastError = error.localizedDescription
+                lastError = UserFacingErrorMapper.map(error).message
             }
         }
         if let lastError {
@@ -7393,7 +7392,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 try FileService.evictCloudItem(at: entry.url)
                 evicted += 1
             } catch {
-                lastError = error.localizedDescription
+                lastError = UserFacingErrorMapper.map(error).message
             }
         }
         if let lastError {
@@ -7682,14 +7681,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 self.state.setStatus("已安全推出磁盘：\(volumeName)", severity: .success)
             } catch {
-                let msg = "无法推出磁盘: \(error.localizedDescription)"
-                self.state.setStatus(msg, severity: .error)
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "无法推出磁盘「\(volumeName)」"
-                alert.informativeText = msg
-                alert.addButton(withTitle: "好")
-                alert.runModal()
+                let mapped = UserFacingErrorMapper.map(error, action: "推出磁盘「\(volumeName)」")
+                self.state.setStatus(mapped.inlineSummary, severity: .error)
+                UserFacingErrorMapper.presentAlert(title: "无法推出磁盘「\(volumeName)」", mapped: mapped)
             }
         }
     }

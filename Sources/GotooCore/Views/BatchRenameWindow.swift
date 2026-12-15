@@ -627,10 +627,7 @@ public final class BatchRenameWindowController: NSWindowController {
                     self.window?.close()
                 case .failure(let err):
                     self.refreshPreview()
-                    let alert = NSAlert()
-                    alert.messageText = "批量重命名失败"
-                    alert.informativeText = err.message
-                    alert.runModal()
+                    UserFacingErrorMapper.presentAlert(title: "批量重命名失败", error: err)
                 }
             }
         }

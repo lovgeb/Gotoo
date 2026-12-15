@@ -161,7 +161,7 @@ public enum NetworkService {
             }
             return .success(entries)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "读取远程目录"))
         }
     }
 
@@ -302,7 +302,7 @@ public enum NetworkService {
             }
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "新建远程目录"))
         }
     }
 
@@ -322,7 +322,7 @@ public enum NetworkService {
             }
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "删除远程项目"))
         }
     }
 
@@ -351,7 +351,7 @@ public enum NetworkService {
             }
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "移动或重命名远程项目"))
         }
     }
 
@@ -408,7 +408,7 @@ public enum NetworkService {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
             return .success(())
         } catch {
-            return .failure(FileOpError(message: "修改私钥权限失败：\(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "修改私钥权限"))
         }
     }
 
@@ -683,7 +683,7 @@ public enum NetworkService {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "执行远程命令"))
         }
     }
 
@@ -785,7 +785,7 @@ public enum NetworkService {
         do {
             try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "创建下载目标目录"))
         }
         onProgress?(0.05, 0, 0)
         let res = runSFTPBatch(
@@ -1081,7 +1081,7 @@ public enum NetworkService {
         do {
             try process.run()
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "测试远程连接"))
         }
         if sem.wait(timeout: .now() + 8.0) == .timedOut {
             process.terminate()
@@ -1395,7 +1395,7 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
-            finish(.failure(FileOpError(message: error.localizedDescription)))
+            finish(.failure(FileOpError.from(error, action: "传输文件")))
             return
         }
         if destinationURL == nil {

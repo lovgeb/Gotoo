@@ -329,7 +329,7 @@ public enum FolderSyncService {
                     succeeded += 1
                 } catch {
                     failed += 1
-                    errors.append("\(item.relativePath): \(error.localizedDescription)")
+                    errors.append("\(item.relativePath)：\(UserFacingErrorMapper.map(error).message)")
                 }
 
             case .trashLeft:
@@ -359,7 +359,7 @@ public enum FolderSyncService {
                     succeeded += 1
                 } catch {
                     failed += 1
-                    errors.append("\(item.relativePath): \(error.localizedDescription)")
+                    errors.append("\(item.relativePath)：\(UserFacingErrorMapper.map(error).message)")
                 }
 
             case .skip:
@@ -469,7 +469,7 @@ public enum FolderSyncService {
         do {
             try fm.createDirectory(at: targetParent, withIntermediateDirectories: true)
         } catch {
-            return .failure(FileOpError(message: "\(relativePath): \(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "同步「\(relativePath)」"))
         }
 
         if case .failure(let err) = validateContainedPath(segments: segments, under: sourceRoot, relativePath: relativePath) {
@@ -500,7 +500,7 @@ public enum FolderSyncService {
                 try fm.trashItem(at: targetURL, resultingItemURL: &trashedURL)
             } catch {
                 try? fm.removeItem(at: stagingURL)
-                return .failure(FileOpError(message: "\(relativePath): \(error.localizedDescription)"))
+                return .failure(FileOpError.from(error, action: "同步「\(relativePath)」"))
             }
             if case .failure(let err) = validateContainedPath(segments: segments, under: targetRoot, relativePath: relativePath) {
                 try? fm.removeItem(at: stagingURL)
@@ -515,7 +515,7 @@ public enum FolderSyncService {
             if let trashed = trashedURL as URL? {
                 try? fm.moveItem(at: trashed, to: targetURL)
             }
-            return .failure(FileOpError(message: "\(relativePath): \(error.localizedDescription)"))
+            return .failure(FileOpError.from(error, action: "同步「\(relativePath)」"))
         }
 
         if targetExists, let trashedPath = trashedURL?.path {

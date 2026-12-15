@@ -53,7 +53,8 @@ public enum AIPlanExecutor {
                             ))
                         seq += 1
                     } catch {
-                        errors.append("\(dst.lastPathComponent)：\(error.localizedDescription)")
+                        let mapped = UserFacingErrorMapper.map(error)
+                        errors.append("\(dst.lastPathComponent)：\(mapped.message)")
                     }
                 }
 
@@ -118,7 +119,8 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 } catch {
-                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                    let mapped = UserFacingErrorMapper.map(error)
+                    errors.append("\(src.lastPathComponent)：\(mapped.message)")
                 }
 
             case .moveToTrash:
@@ -133,7 +135,8 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 } catch {
-                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                    let mapped = UserFacingErrorMapper.map(error)
+                    errors.append("\(src.lastPathComponent)：\(mapped.message)")
                 }
 
             case .updateFinderTags:
@@ -149,7 +152,8 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 } catch {
-                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                    let mapped = UserFacingErrorMapper.map(error)
+                    errors.append("\(src.lastPathComponent)：\(mapped.message)")
                 }
 
             case .updateFinderComment:
@@ -232,7 +236,7 @@ public final class GhostDiffWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Ghost-Diff 预演审批 — \(plan.origin.displayTitle)"
+        window.title = "变更预览与审批 — \(plan.origin.displayTitle)"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true

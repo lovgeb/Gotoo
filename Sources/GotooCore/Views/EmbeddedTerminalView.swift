@@ -1233,7 +1233,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             } else if window != nil {
                 let alert = NSAlert()
                 alert.messageText = "确认粘贴多行文本"
-                alert.informativeText = "当前终端未启用 Bracketed Paste 模式，粘贴包含 \(lineCount) 行的文本可能会立即逐行执行命令。是否继续粘贴？"
+                alert.informativeText = "当前终端暂不支持多行安全粘贴，直接粘贴包含 \(lineCount) 行的文本可能会立即逐行执行命令。是否继续粘贴？"
                 alert.alertStyle = .warning
                 alert.addButton(withTitle: "继续粘贴")
                 alert.addButton(withTitle: "取消")
@@ -2601,7 +2601,8 @@ public final class EmbeddedTerminalPanelView: NSView {
                 rows: session.buffer.rows
             )
         } catch {
-            let msg = Data("\r\n[Gotoo Terminal] 启动失败: \(error.localizedDescription)\r\n".utf8)
+            let mapped = UserFacingErrorMapper.map(error, action: "启动终端")
+            let msg = Data("\r\n[Gotoo 终端] \(mapped.message)\r\n".utf8)
             session.buffer.feed(msg)
             session.isExited = true
             if activeSession?.id == session.id {
@@ -2657,7 +2658,8 @@ public final class EmbeddedTerminalPanelView: NSView {
             )
         } catch {
             started = false
-            let msg = Data("\r\n[Gotoo SSH] 启动失败: \(error.localizedDescription)\r\n".utf8)
+            let mapped = UserFacingErrorMapper.map(error, action: "启动远程连接")
+            let msg = Data("\r\n[Gotoo 远程终端] \(mapped.message)\r\n".utf8)
             session.buffer.feed(msg)
             session.isExited = true
             if activeSession?.id == session.id {

@@ -248,13 +248,13 @@ public final class MatchSelectWindowController: NSWindowController {
         formCard.frame = NSRect(x: 16, y: 54, width: W - 32, height: 138)
         content.addSubview(formCard)
 
-        let hint = NSTextField(labelWithString: "支持语法：ext:swift  -排除词  /正则/  size:>1MB  modified:7d")
+        let hint = NSTextField(labelWithString: "常用筛选：按后缀（ext:png）、排除词（-草稿）、大小（size:>1MB）、时间（modified:7d）")
         hint.font = DesignTokens.fontSmall(11)
         hint.textColor = theme.inkSecondary
         hint.frame = NSRect(x: 28, y: 164, width: W - 56, height: 16)
         content.addSubview(hint)
 
-        queryField.placeholderString = "例如：ext:png -thumb 或 /report_\\d+/"
+        queryField.placeholderString = "例如：ext:png -缩略图 或输入关键词"
         queryField.font = DesignTokens.fontBody(13)
         queryField.frame = NSRect(x: 28, y: 120, width: W - 56, height: 28)
         queryField.onSubmit = { [weak self] _ in self?.apply() }
@@ -481,7 +481,7 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private let sshKeyLabel = NSTextField.gotooOpticallyCenteredLabel("SSH 私钥", font: DesignTokens.fontSmall(11.5), alignment: .right)
     private let sshKeyPopUp = GotooPopUpButton(frame: .zero)
     private let sshPermLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(10.5), alignment: .left)
-    private let sshFixPermBtn = GotooPillButton(title: "修复为 0600", style: .accent)
+    private let sshFixPermBtn = GotooPillButton(title: "修复权限", style: .accent)
     let statusLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11), alignment: .left)
     let testConnectionBtn = GotooPillButton(title: "测试连接", style: .neutral, tooltip: "探测服务器连通性与认证状态")
     public private(set) var lastValidationError: String?
@@ -782,11 +782,10 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
     private func reloadSSHKeys(selecting path: String?) {
         sshCandidates = NetworkService.discoverSSHIdentityFiles()
         selectedSSHKeyPath = path
-        var titles = ["不使用私钥（密码 / ssh-agent）"]
+        var titles = ["不使用私钥（改用密码或系统代理）"]
         for cand in sshCandidates {
-            let permStr = cand.posixPermissions.map { String(format: "%04o", $0) } ?? "—"
             let badge = cand.isPermissionsSecure ? "安全" : "权限过宽"
-            titles.append("~/.ssh/\(cand.name)  [\(permStr) · \(badge)]")
+            titles.append("~/.ssh/\(cand.name)  [\(badge)]")
         }
         if let path, !path.isEmpty, !sshCandidates.contains(where: { $0.path == path }) {
             let name = URL(fileURLWithPath: path).lastPathComponent
@@ -820,14 +819,13 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
             return
         }
         let perm = FileService.readPOSIXPermissions(for: URL(fileURLWithPath: keyPath))
-        let permStr = perm.map { String(format: "%04o", $0) } ?? "未知"
         let secure = perm.map { ($0 & 0o077) == 0 } ?? false
         if secure {
-            sshPermLabel.stringValue = "✓ 私钥权限 \(permStr) 符合 OpenSSH 安全规范"
+            sshPermLabel.stringValue = "✓ 私钥文件权限安全（仅当前用户可读）"
             sshPermLabel.textColor = theme.success
             sshFixPermBtn.isHidden = true
         } else {
-            sshPermLabel.stringValue = "⚠ 权限 \(permStr) 过宽，OpenSSH 将拒绝连接"
+            sshPermLabel.stringValue = "⚠ 私钥文件权限过宽，远程服务器将拒绝连接"
             sshPermLabel.textColor = theme.warning
             sshFixPermBtn.isHidden = false
         }
