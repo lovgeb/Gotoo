@@ -3307,11 +3307,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(selectedPage, preserveScroll: true)
     }
 
-    private func addRowLabels(title: String, subtitle: String?, in container: NSView, x: CGFloat, y: CGFloat, rowH: CGFloat, textW: CGFloat, theme: ResolvedTheme) {
-        // 保留签名占位（实际布局统一走 addRowLabelsFlipped）
-        _ = (title, subtitle, container, x, y, rowH, textW, theme)
-    }
-
     private func addRowLabelsFlipped(
         title: String,
         subtitle: String?,
