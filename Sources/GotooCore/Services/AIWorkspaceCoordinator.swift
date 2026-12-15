@@ -15,9 +15,14 @@ public final class AIWorkspaceCoordinator {
     private var indexGeneration: UInt64 = 0
     private var activeInboxEvalTask: Task<Void, Never>?
     private var inboxEvalPending = false
-    private var inboxWatchers: [DirectoryWatcher] = []
+    private var pendingInboxEvalDirectories: Set<String>?
+    private var inboxWatchersByPath: [String: DirectoryWatcher] = [:]
     public var onIndexActivityChanged: ((Bool) -> Void)?
     public var onInboxUpdated: ((Int) -> Void)?
+
+    public var watchedAutoInboxDirectories: Set<String> {
+        Set(inboxWatchersByPath.keys)
+    }
 
     public init(databaseURL: URL = SQLiteDatabase.defaultDatabaseURL) {
         if let db = try? SQLiteDatabase(url: databaseURL) {
@@ -202,32 +207,66 @@ public final class AIWorkspaceCoordinator {
         return parts.joined(separator: " · ")
     }
 
-    public func refreshAutoInboxWatchers(settings: AISettings) {
+    public func refreshAutoInboxWatchers(settings: AISettings, evaluateNewlyWatched: Bool = false) {
         guard !isSnapshotMode, let inboxEngine else { return }
-        inboxWatchers.forEach { $0.stop() }
-        inboxWatchers.removeAll()
 
         let rules = ((try? inboxEngine.listRules()) ?? []).filter(\.isEnabled)
-        let dirs = Array(Set(rules.map(\.watchDirectory)))
-        for dirPath in dirs {
-            let watcher = DirectoryWatcher()
-            watcher.onChange = { [weak self] in
-                self?.evaluateEnabledRules(settings: settings)
+        let enabledPaths = Set(rules.map { URL(fileURLWithPath: $0.watchDirectory).standardizedFileURL.path })
+        let previousPaths = Set(inboxWatchersByPath.keys)
+
+        for obsoletePath in previousPaths.subtracting(enabledPaths) {
+            inboxWatchersByPath[obsoletePath]?.stop()
+            inboxWatchersByPath.removeValue(forKey: obsoletePath)
+        }
+
+        var newlyWatchedPaths: Set<String> = []
+        for dirPath in enabledPaths {
+            if let existing = inboxWatchersByPath[dirPath] {
+                existing.onChange = { [weak self] in
+                    self?.evaluateEnabledRules(settings: settings)
+                }
+                if !existing.isWatching {
+                    existing.watch(url: URL(fileURLWithPath: dirPath))
+                }
+            } else {
+                let watcher = DirectoryWatcher()
+                watcher.onChange = { [weak self] in
+                    self?.evaluateEnabledRules(settings: settings)
+                }
+                watcher.watch(url: URL(fileURLWithPath: dirPath))
+                inboxWatchersByPath[dirPath] = watcher
+                newlyWatchedPaths.insert(dirPath)
             }
-            watcher.watch(url: URL(fileURLWithPath: dirPath))
-            inboxWatchers.append(watcher)
         }
         onInboxUpdated?(inboxEngine.pendingCount())
+        if evaluateNewlyWatched && !newlyWatchedPaths.isEmpty {
+            evaluateEnabledRules(settings: settings, onlyDirectories: newlyWatchedPaths)
+        }
     }
 
-    public func evaluateEnabledRules(settings: AISettings) {
+    public func evaluateEnabledRules(settings: AISettings, onlyDirectories: Set<String>? = nil) {
         guard let inboxEngine else { return }
+        let normalizedFilter = onlyDirectories.map { Set($0.map { URL(fileURLWithPath: $0).standardizedFileURL.path }) }
         if activeInboxEvalTask != nil {
-            inboxEvalPending = true
+            if !inboxEvalPending {
+                inboxEvalPending = true
+                pendingInboxEvalDirectories = normalizedFilter
+            } else if let existing = pendingInboxEvalDirectories, let next = normalizedFilter {
+                pendingInboxEvalDirectories = existing.union(next)
+            } else {
+                pendingInboxEvalDirectories = nil
+            }
             return
         }
         activeInboxEvalTask = Task.detached(priority: .utility) { [weak self] in
-            let rules = ((try? inboxEngine.listRules()) ?? []).filter(\.isEnabled)
+            let rules = ((try? inboxEngine.listRules()) ?? []).filter { rule in
+                guard rule.isEnabled else { return false }
+                if let normalizedFilter {
+                    let ruleDir = URL(fileURLWithPath: rule.watchDirectory).standardizedFileURL.path
+                    return normalizedFilter.contains(ruleDir)
+                }
+                return true
+            }
             for rule in rules {
                 let res = await inboxEngine.evaluateRule(rule, settings: settings)
                 for autoPlan in res.autoPlans {
@@ -240,8 +279,10 @@ public final class AIWorkspaceCoordinator {
                 self.onInboxUpdated?(count)
                 self.activeInboxEvalTask = nil
                 if self.inboxEvalPending {
+                    let nextDirs = self.pendingInboxEvalDirectories
                     self.inboxEvalPending = false
-                    self.evaluateEnabledRules(settings: settings)
+                    self.pendingInboxEvalDirectories = nil
+                    self.evaluateEnabledRules(settings: settings, onlyDirectories: nextDirs)
                 }
             }
         }

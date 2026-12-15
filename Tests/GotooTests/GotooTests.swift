@@ -9524,4 +9524,197 @@ struct GotooTests {
         #expect(sanitized.contains("[REDACTED]"))
         #expect(sanitized.contains("<redacted-path>"))
     }
+
+    @Test("AIPlanExecutor reports succeededOperationIDs for succeeded ops and omits unchecked or failed ops")
+    func aiPlanExecutorSucceededOperationIDs() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcMove = dir.appendingPathComponent("move_ok.txt")
+        let srcUnchecked = dir.appendingPathComponent("unchecked.txt")
+        let srcConflict = dir.appendingPathComponent("conflict_src.txt")
+        let dstConflict = dir.appendingPathComponent("conflict_dst.txt")
+        let dstSubDir = dir.appendingPathComponent("Sorted", isDirectory: true)
+        try Data("ok".utf8).write(to: srcMove)
+        try Data("skip".utf8).write(to: srcUnchecked)
+        try Data("c1".utf8).write(to: srcConflict)
+        try Data("c2".utf8).write(to: dstConflict)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("exec-report.sqlite"))
+        let journal = TransactionJournal(database: db)
+
+        let opCreateDir = AIFileOperation(kind: .createDirectory, destinationURL: dstSubDir, rationale: "新建目录", isApproved: true)
+        let opMoveOK = AIFileOperation(
+            kind: .move,
+            sourceURL: srcMove,
+            destinationURL: dstSubDir.appendingPathComponent("move_ok.txt"),
+            rationale: "成功移动",
+            isApproved: true
+        )
+        let opUnchecked = AIFileOperation(
+            kind: .move,
+            sourceURL: srcUnchecked,
+            destinationURL: dstSubDir.appendingPathComponent("unchecked.txt"),
+            rationale: "未勾选",
+            isApproved: false
+        )
+        let opConflict = AIFileOperation(
+            kind: .move,
+            sourceURL: srcConflict,
+            destinationURL: dstConflict,
+            rationale: "目标冲突应失败",
+            isApproved: true
+        )
+
+        let plan = AIActionPlan(
+            origin: .autoInbox(ruleName: "批量审批"),
+            title: "部分审批测试",
+            summary: "验证逐条成功 ID 回报",
+            operations: [opCreateDir, opMoveOK, opUnchecked, opConflict]
+        )
+
+        let report = AIPlanExecutor.execute(plan: plan, journal: journal)
+        #expect(report.succeededOperationIDs.contains(opCreateDir.id))
+        #expect(report.succeededOperationIDs.contains(opMoveOK.id))
+        #expect(!report.succeededOperationIDs.contains(opUnchecked.id))
+        #expect(!report.succeededOperationIDs.contains(opConflict.id))
+        #expect(report.succeededCount == 2)
+        #expect(FileManager.default.fileExists(atPath: srcUnchecked.path))
+        #expect(FileManager.default.fileExists(atPath: srcConflict.path))
+    }
+
+    @MainActor
+    @Test("AIWorkspaceCoordinator starts and stops DirectoryWatchers reactively when rules change")
+    func aiWorkspaceCoordinatorReactiveWatchers() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDirA = dir.appendingPathComponent("WatchA", isDirectory: true)
+        let watchDirB = dir.appendingPathComponent("WatchB", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: watchDirB, withIntermediateDirectories: true)
+
+        let coordinator = AIWorkspaceCoordinator(databaseURL: dir.appendingPathComponent("watchers.sqlite"))
+        let engine = try #require(coordinator.inboxEngine)
+        let settings = AISettings()
+
+        let ruleA = WatchRuleCompiler.compile(prompt: "监控 \(watchDirA.path) 中的 dmg 移入废纸篓")
+        let ruleB = WatchRuleCompiler.compile(prompt: "监控 \(watchDirB.path) 中的 pdf 归档到 \(dir.path)/Sorted")
+        try engine.saveRule(ruleA)
+        coordinator.refreshAutoInboxWatchers(settings: settings)
+        #expect(coordinator.watchedAutoInboxDirectories == [watchDirA.standardizedFileURL.path])
+
+        // Adding a second enabled rule starts a watcher for WatchB
+        try engine.saveRule(ruleB)
+        coordinator.refreshAutoInboxWatchers(settings: settings)
+        #expect(
+            coordinator.watchedAutoInboxDirectories == [
+                watchDirA.standardizedFileURL.path,
+                watchDirB.standardizedFileURL.path,
+            ]
+        )
+
+        // Toggling ruleA off stops WatchA's watcher while keeping WatchB
+        try engine.toggleRule(id: ruleA.id, enabled: false)
+        coordinator.refreshAutoInboxWatchers(settings: settings)
+        #expect(coordinator.watchedAutoInboxDirectories == [watchDirB.standardizedFileURL.path])
+
+        // Deleting ruleB stops the last watcher
+        try engine.deleteRule(id: ruleB.id)
+        coordinator.refreshAutoInboxWatchers(settings: settings)
+        #expect(coordinator.watchedAutoInboxDirectories.isEmpty)
+    }
+
+    @MainActor
+    @Test("AutoInboxRulesWindowController supports installer Trash preset, Skip, in-place Edit, mode switch, and onRulesChanged")
+    func autoInboxWindowSkipEditAndModeSwitch() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        let fileA = watchDir.appendingPathComponent("installer_a.dmg")
+        let fileB = watchDir.appendingPathComponent("installer_b.dmg")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("inbox-ui.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        let ctrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
+
+        var rulesChangedCount = 0
+        var pendingChangedCount = 0
+        ctrl.onRulesChanged = { rulesChangedCount += 1 }
+        ctrl.onPendingChanged = { pendingChangedCount += 1 }
+
+        // 1. Installer preset previews "→ 废纸篓"
+        ctrl.applyInstallerPresetForTesting()
+        #expect(ctrl.astPreviewTextForTesting.contains("→ 废纸篓"))
+
+        // 2. Add rule fires onRulesChanged
+        ctrl.promptTextForTesting = "监控 \(watchDir.path) 中的 dmg 移入废纸篓"
+        ctrl.submitPromptForTesting()
+        #expect(rulesChangedCount == 1)
+        let addedRules = try engine.listRules()
+        #expect(addedRules.count == 1)
+        let originalRuleID = addedRules[0].id
+        #expect(addedRules[0].ast.actionKind == .moveToTrash)
+        #expect(addedRules[0].executionMode == .reviewFirst)
+
+        // 3. Edit rule in place preserves UUID without creating duplicates
+        ctrl.editRuleRowForTesting(0)
+        ctrl.promptTextForTesting = "监控 \(watchDir.path) 中的 dmg/pkg 安装包移入废纸篓"
+        ctrl.submitPromptForTesting()
+        #expect(rulesChangedCount == 2)
+        let editedRules = try engine.listRules()
+        #expect(editedRules.count == 1)
+        #expect(editedRules[0].id == originalRuleID)
+        #expect(editedRules[0].ast.extensions.contains("pkg"))
+
+        // 4. Switching Trash rule to autoWithJournal asks confirmation; declining keeps reviewFirst, confirming persists autoWithJournal
+        var confirmationPrompts = 0
+        ctrl.confirmAutoTrashMode = { _ in
+            confirmationPrompts += 1
+            return false
+        }
+        ctrl.switchRuleModeRowForTesting(0)
+        #expect(confirmationPrompts == 1)
+        #expect(try engine.listRules().first?.executionMode == .reviewFirst)
+        #expect(rulesChangedCount == 2)
+
+        ctrl.confirmAutoTrashMode = { _ in
+            confirmationPrompts += 1
+            return true
+        }
+        ctrl.switchRuleModeRowForTesting(0)
+        #expect(confirmationPrompts == 2)
+        #expect(try engine.listRules().first?.executionMode == .autoWithJournal)
+        #expect(rulesChangedCount == 3)
+
+        // Switch back to reviewFirst (no extra trash-auto confirmation needed) and evaluate pending items
+        ctrl.switchRuleModeRowForTesting(0)
+        #expect(try engine.listRules().first?.executionMode == .reviewFirst)
+        #expect(rulesChangedCount == 4)
+
+        let ruleForEval = try #require(try engine.listRules().first)
+        let evalRes = await engine.evaluateRule(ruleForEval)
+        #expect(evalRes.queued.count == 2)
+        ctrl.reloadData()
+
+        // 5. Skipping a single pending row removes only that suggestion without touching the file on disk
+        ctrl.skipPendingRowForTesting(0)
+        #expect(pendingChangedCount == 1)
+        #expect(engine.pendingCount() == 1)
+        #expect(FileManager.default.fileExists(atPath: fileA.path))
+        #expect(FileManager.default.fileExists(atPath: fileB.path))
+
+        // 6. Toggle and delete both fire onRulesChanged
+        ctrl.toggleRuleRowForTesting(0, enabled: false)
+        #expect(rulesChangedCount == 5)
+        #expect(try engine.listRules().first?.isEnabled == false)
+
+        ctrl.deleteRuleRowForTesting(0)
+        #expect(rulesChangedCount == 6)
+        #expect(try engine.listRules().isEmpty)
+    }
 }

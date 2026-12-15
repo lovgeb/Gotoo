@@ -1052,4 +1052,107 @@ struct GotooAITests {
         #expect(resp?.contains(#"\"rejected_sensitive\":3"#) == true)
         #expect(resp?.contains(#"\"rejected_out_of_scope\":2"#) == true)
     }
+
+    @Test("WatchRuleCompiler compiles Trash rules and AutoInboxEngine emits moveToTrash plans")
+    func watchRuleCompilerTrashAndAutoInboxPlan() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let downloadsDir = dir.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+
+        // 1. Built-in installer preset compiles to .moveToTrash and describes "→ 废纸篓"
+        let presetPrompt = "把 ~/Downloads 中超过 30 天的 dmg/pkg 安装包移入废纸篓"
+        let presetRule = WatchRuleCompiler.compile(prompt: presetPrompt)
+        #expect(presetRule.ast.actionKind == .moveToTrash)
+        #expect(presetRule.ast.extensions.contains("dmg"))
+        #expect(presetRule.ast.extensions.contains("pkg"))
+        #expect(presetRule.ast.minAgeDays == 30)
+        #expect(WatchRuleCompiler.describeAST(presetRule.ast).contains("→ 废纸篓"))
+
+        // 2. English Trash keyword compiles to .moveToTrash, while explicit destination keeps .moveToFolder
+        let enTrash = WatchRuleCompiler.compile(prompt: "Move dmg older than 14 days in \(downloadsDir.path) to trash")
+        #expect(enTrash.ast.actionKind == .moveToTrash)
+        #expect(enTrash.ast.minAgeDays == 14)
+
+        let explicitMove = WatchRuleCompiler.compile(prompt: "清理 \(downloadsDir.path) 中的 dmg 到 ~/Archive/Installers")
+        #expect(explicitMove.ast.actionKind == .moveToFolder)
+
+        // 3. AutoInboxEngine.evaluateRule emits .moveToTrash plan for old matched installers and skips fresh ones
+        let oldDmg = downloadsDir.appendingPathComponent("old_app.dmg")
+        let freshDmg = downloadsDir.appendingPathComponent("fresh_app.dmg")
+        try Data("old".utf8).write(to: oldDmg)
+        try Data("fresh".utf8).write(to: freshDmg)
+        let fortyDaysAgo = Date().addingTimeInterval(-40 * 86400)
+        try FileManager.default.setAttributes([.modificationDate: fortyDaysAgo], ofItemAtPath: oldDmg.path)
+
+        let rulePrompt = "监控 \(downloadsDir.path) 中超过 30 天的 dmg/pkg 安装包移入废纸篓"
+        let trashRule = WatchRuleCompiler.compile(prompt: rulePrompt)
+        #expect(trashRule.ast.actionKind == .moveToTrash)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("trash-inbox.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        try engine.saveRule(trashRule)
+
+        let reloadedRules = try engine.listRules()
+        #expect(reloadedRules.count == 1)
+        #expect(reloadedRules[0].ast.actionKind == .moveToTrash)
+
+        let evalRes = await engine.evaluateRule(trashRule)
+        #expect(evalRes.queued.count == 1)
+        let queuedItem = try #require(evalRes.queued.first)
+        #expect(queuedItem.matchedURL.lastPathComponent == "old_app.dmg")
+        #expect(queuedItem.proposedPlan.operations.count == 1)
+        #expect(queuedItem.proposedPlan.operations[0].kind == .moveToTrash)
+        #expect(queuedItem.proposedPlan.operations[0].sourceURL?.standardizedFileURL.path == oldDmg.standardizedFileURL.path)
+    }
+
+    @Test("AutoInboxEngine dismissSucceededPendingItems dismisses only fully succeeded items")
+    func autoInboxPartialPendingDismissal() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+        let fileA = watchDir.appendingPathComponent("a.dmg")
+        let fileB = watchDir.appendingPathComponent("b.dmg")
+        let fileC = watchDir.appendingPathComponent("c.dmg")
+        try Data("a".utf8).write(to: fileA)
+        try Data("b".utf8).write(to: fileB)
+        try Data("c".utf8).write(to: fileC)
+
+        let rule = WatchRuleCompiler.compile(prompt: "监控 \(watchDir.path) 中的 dmg 移入废纸篓")
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("partial-dismiss.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        try engine.saveRule(rule)
+
+        let res = await engine.evaluateRule(rule)
+        #expect(res.queued.count == 3)
+
+        let itemA = try #require(res.queued.first(where: { $0.matchedURL.lastPathComponent == "a.dmg" }))
+        let itemB = try #require(res.queued.first(where: { $0.matchedURL.lastPathComponent == "b.dmg" }))
+        let itemC = try #require(res.queued.first(where: { $0.matchedURL.lastPathComponent == "c.dmg" }))
+
+        let opA = try #require(itemA.proposedPlan.operations.first?.id)
+        let opB = try #require(itemB.proposedPlan.operations.first?.id)
+        let opC = try #require(itemC.proposedPlan.operations.first?.id)
+
+        let mapping: [UUID: [UUID]] = [
+            itemA.id: [opA],
+            itemB.id: [opB],
+            itemC.id: [opC, UUID()],
+        ]
+        // Only opA and opC succeeded; opB was unchecked/failed, and itemC has a second unexecuted op
+        let dismissed = try engine.dismissSucceededPendingItems(
+            itemOperationIDs: mapping,
+            succeededOperationIDs: [opA, opC]
+        )
+        #expect(dismissed == [itemA.id])
+
+        let remaining = try engine.listPendingItems()
+        let remainingIDs = Set(remaining.map(\.id))
+        #expect(!remainingIDs.contains(itemA.id))
+        #expect(remainingIDs.contains(itemB.id))
+        #expect(remainingIDs.contains(itemC.id))
+    }
 }

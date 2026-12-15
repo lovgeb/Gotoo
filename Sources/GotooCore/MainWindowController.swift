@@ -93,7 +93,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var isRepositioningDockedDialog = false
     private struct PendingGhostDiffRequest {
         let plan: AIActionPlan
-        let onAfterApprove: (@MainActor @Sendable () -> Void)?
+        let onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)?
     }
 
     private var fileInfoWindow: FileInfoWindowController?
@@ -1445,6 +1445,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         state.aiCoordinator.onInboxUpdated = { [weak self] count in
             self?.state.cachedPendingInboxCount = count
+            self?.autoInboxWindow?.reloadData()
         }
 
         SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
@@ -6094,7 +6095,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         preferencesWindow?.window?.makeKeyAndOrderFront(nil)
     }
 
-    public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)? = nil) {
+    public func presentGhostDiff(for plan: AIActionPlan, onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)? = nil) {
         let allowedRoots = PrivacyGuard.enforcedAllowedRoots(for: plan, settings: state.settings.ai)
         let validated = PrivacyGuard.validatePlan(plan, settings: state.settings.ai, allowedRoots: allowedRoots)
         guard !validated.operations.isEmpty else {
@@ -6122,7 +6123,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func showGhostDiffWindow(for validated: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)?) {
+    private func showGhostDiffWindow(for validated: AIActionPlan, onAfterApprove: (@MainActor @Sendable (AIPlanExecutor.ExecutionReport) -> Void)?) {
         let ctrl = GhostDiffWindowController(plan: validated)
         ctrl.onApprove = { [weak self] approvedPlan in
             guard let self else { return }
@@ -6137,7 +6138,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    onAfterApprove?()
+                    onAfterApprove?(report)
                     if report.errors.isEmpty {
                         self.state.setStatus("已执行 \(report.succeededCount) 项变更并写入时间轴（可随时回滚）", severity: .success)
                     } else {
@@ -6471,7 +6472,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else {
             let ctrl = DedupeStudioWindowController(directory: dir, precomputedGroups: precomputedGroups, embedded: true)
             ctrl.onProposePlan = { [weak self] plan in
-                self?.presentGhostDiff(for: plan) {
+                self?.presentGhostDiff(for: plan) { _ in
                     self?.timelineWindow?.reload()
                 }
             }
@@ -6513,16 +6514,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let ctrl = AutoInboxRulesWindowController(engine: engine, embedded: true)
             ctrl.switchTab(tabIndex)
             ctrl.onProposePlan = { [weak self] plan in
-                self?.presentGhostDiff(for: plan) {
+                self?.presentGhostDiff(for: plan) { _ in
                     self?.timelineWindow?.reload()
                 }
             }
-            ctrl.onProposePendingPlan = { [weak self, weak engine] plan, itemIDs in
-                self?.presentGhostDiff(for: plan) {
+            ctrl.onProposePendingPlan = { [weak self, weak engine] plan, itemOperationIDs in
+                self?.presentGhostDiff(for: plan) { report in
                     guard let self, let engine else { return }
-                    for id in itemIDs {
-                        try? engine.dismissPendingItem(id: id)
-                    }
+                    try? engine.dismissSucceededPendingItems(
+                        itemOperationIDs: itemOperationIDs,
+                        succeededOperationIDs: report.succeededOperationIDs
+                    )
                     self.state.cachedPendingInboxCount = engine.pendingCount()
                     self.autoInboxWindow?.reloadData()
                     self.timelineWindow?.reload()
@@ -6531,7 +6533,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ctrl.onPendingChanged = { [weak self] in
                 guard let self else { return }
                 self.state.cachedPendingInboxCount = engine.pendingCount()
-                self.state.aiCoordinator.refreshAutoInboxWatchers(settings: self.state.settings.ai)
+            }
+            ctrl.onRulesChanged = { [weak self] in
+                guard let self else { return }
+                self.state.cachedPendingInboxCount = engine.pendingCount()
+                self.state.aiCoordinator.refreshAutoInboxWatchers(
+                    settings: self.state.settings.ai,
+                    evaluateNewlyWatched: true
+                )
             }
             ctrl.onRequestClose = { [weak self] in
                 self?.hideBottomAIPanel()
@@ -7953,7 +7962,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self?.stashShelf.dismissAllHoverPanels()
                     guard let self else { return }
                     let plan = self.stashSmartClassifier.buildActionPlan(from: chosen)
-                    self.presentGhostDiff(for: plan) { [weak self] in
+                    self.presentGhostDiff(for: plan) { [weak self] _ in
                         guard let self else { return }
                         let fm = FileManager.default
                         for s in chosen where !fm.fileExists(atPath: s.entry.url.path) {

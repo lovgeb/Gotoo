@@ -183,6 +183,22 @@ public final class AutoInboxEngine: Sendable {
         try db.execute("DELETE FROM pending_inbox_items WHERE item_id = ?;", bindings: [.text(id.uuidString)])
     }
 
+    @discardableResult
+    public func dismissSucceededPendingItems(
+        itemOperationIDs: [UUID: [UUID]],
+        succeededOperationIDs: Set<UUID>
+    ) throws -> [UUID] {
+        var dismissed: [UUID] = []
+        for (itemID, opIDs) in itemOperationIDs {
+            guard !opIDs.isEmpty, opIDs.allSatisfy({ succeededOperationIDs.contains($0) }) else {
+                continue
+            }
+            try dismissPendingItem(id: itemID)
+            dismissed.append(itemID)
+        }
+        return dismissed
+    }
+
     public func dismissAllPending() throws {
         try db.execute("DELETE FROM pending_inbox_items;")
     }
@@ -204,7 +220,8 @@ public final class AutoInboxEngine: Sendable {
         }
 
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: watchURL)
-        let destRoot = expandDestinationPrefix(rule.ast.destinationTemplate)
+        let shouldCheckDestLoop = rule.ast.actionKind != .moveToTrash
+        let destRoot = shouldCheckDestLoop ? expandDestinationPrefix(rule.ast.destinationTemplate) : ""
         let watchLower = watchURL.path.lowercased()
         let destRootLower = destRoot.lowercased()
         let destRootPrefixLower = destRootLower.hasSuffix("/") ? destRootLower : destRootLower + "/"
@@ -245,7 +262,7 @@ public final class AutoInboxEngine: Sendable {
             }
 
             // 死循环保护：解析符号链接后，若文件本身或目标位于规则目标目录树内（且与监听目录不同），跳过
-            if destRootLower != watchLower {
+            if shouldCheckDestLoop && destRootLower != watchLower {
                 let stdLower = std.path.lowercased()
                 let resLower = resolved.path.lowercased()
                 if stdLower == destRootLower || stdLower.hasPrefix(destRootPrefixLower) || resLower == destRootLower || resLower.hasPrefix(destRootPrefixLower)
@@ -348,6 +365,24 @@ public final class AutoInboxEngine: Sendable {
         let dateComps = gregorian.dateComponents([.year, .month], from: modDate)
         let year = String(format: "%04d", dateComps.year ?? 1970)
         let month = String(format: "%02d", dateComps.month ?? 1)
+        if rule.ast.actionKind == .moveToTrash {
+            return PrivacyGuard.validatePlan(
+                AIActionPlan(
+                    origin: .autoInbox(ruleName: rule.name),
+                    title: "收件箱清理：\(fileURL.lastPathComponent)",
+                    summary: "规则「\(rule.name)」建议移入废纸篓",
+                    providerName: "AutoInbox AST 规则",
+                    operations: [
+                        AIFileOperation(
+                            kind: .moveToTrash,
+                            sourceURL: fileURL,
+                            rationale: "命中规则「\(rule.name)」",
+                            confidence: 0.94
+                        )
+                    ]
+                ), settings: settings)
+        }
+
         if rule.ast.actionKind == .addFinderTag {
             let tag = rule.ast.tagName ?? "蓝色"
             let existingTags = (try? fileURL.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []

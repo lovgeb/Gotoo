@@ -456,6 +456,7 @@ public enum WatchActionKind: String, Codable, Sendable {
     case moveToFolder
     case renameAndMove
     case addFinderTag
+    case moveToTrash
 }
 
 public struct WatchRuleAST: Codable, Sendable, Equatable {

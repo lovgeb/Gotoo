@@ -10,12 +10,15 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public let rootView = NSView(frame: .zero)
     public let embeddedHeaderAccessoryView = NSView(frame: .zero)
     public var onProposePlan: ((AIActionPlan) -> Void)?
-    public var onProposePendingPlan: ((AIActionPlan, [UUID]) -> Void)?
+    public var onProposePendingPlan: ((AIActionPlan, [UUID: [UUID]]) -> Void)?
     public var onPendingChanged: (() -> Void)?
+    public var onRulesChanged: (() -> Void)?
     public var onUserDidMove: (() -> Void)?
     public var onRequestClose: (() -> Void)?
+    var confirmAutoTrashMode: ((WatchRule) -> Bool)?
     private var pendingItems: [PendingInboxItem] = []
     private var rules: [WatchRule] = []
+    private var editingRule: WatchRule?
     private var activeTabIndex: Int = 0
     private var hasCompiledMessage = false
 
@@ -46,7 +49,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let astPreviewHairline = HairlineView(frame: .zero)
     private let promptField = GotooCapsuleTextField(frame: .zero)
     private let execModePop = GotooPopUpButton(frame: .zero)
+    private let cancelEditBtn = GotooPillButton(title: "取消", style: .ghost)
     private let addRuleBtn = GotooPillButton(title: "编译并添加", style: .accent)
+    private let ruleActionStack = NSStackView(frame: .zero)
     private let astPreviewLbl = NSTextField(labelWithString: "输入一句自然语言即可编译为低功耗确定性过滤规则")
     private let rulesTable = NSTableView(frame: .zero)
     private let emptyRulesBox = NSView(frame: .zero)
@@ -239,6 +244,16 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: 0)
         execModePop.toolTip = "规则命中后的处理方式"
 
+        cancelEditBtn.font = DesignTokens.fontMicro(10.5)
+        cancelEditBtn.cornerRadius = 5
+        cancelEditBtn.horizontalPadding = 7
+        cancelEditBtn.verticalPadding = 2
+        cancelEditBtn.toolTip = "取消编辑当前规则 (Esc)"
+        cancelEditBtn.target = self
+        cancelEditBtn.action = #selector(cancelEditingRuleAction)
+        cancelEditBtn.isHidden = true
+        cancelEditBtn.translatesAutoresizingMaskIntoConstraints = false
+
         addRuleBtn.title = "添加"
         addRuleBtn.symbolName = "plus"
         addRuleBtn.font = DesignTokens.fontMicro(10.5)
@@ -249,8 +264,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         addRuleBtn.toolTip = "将自然语言编译为本地监控规则 (↵)"
         addRuleBtn.target = self
         addRuleBtn.action = #selector(addRuleClicked)
+        addRuleBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        for v: NSView in [promptField, execModePop, addRuleBtn] {
+        ruleActionStack.orientation = .horizontal
+        ruleActionStack.alignment = .centerY
+        ruleActionStack.spacing = 4
+        ruleActionStack.setViews([cancelEditBtn, addRuleBtn], in: .leading)
+
+        for v: NSView in [promptField, execModePop, ruleActionStack] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rulesInputStrip.addSubview(v)
         }
@@ -293,13 +314,14 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             promptField.heightAnchor.constraint(equalToConstant: 24),
 
             execModePop.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
-            execModePop.trailingAnchor.constraint(equalTo: addRuleBtn.leadingAnchor, constant: -6),
+            execModePop.trailingAnchor.constraint(equalTo: ruleActionStack.leadingAnchor, constant: -6),
             execModePop.widthAnchor.constraint(equalToConstant: 104),
             execModePop.heightAnchor.constraint(equalToConstant: 22),
 
-            addRuleBtn.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
-            addRuleBtn.trailingAnchor.constraint(equalTo: rulesInputStrip.trailingAnchor, constant: -10),
+            cancelEditBtn.heightAnchor.constraint(equalToConstant: 22),
             addRuleBtn.heightAnchor.constraint(equalToConstant: 22),
+            ruleActionStack.centerYAnchor.constraint(equalTo: rulesInputStrip.centerYAnchor),
+            ruleActionStack.trailingAnchor.constraint(equalTo: rulesInputStrip.trailingAnchor, constant: -10),
 
             rulesInputHairline.leadingAnchor.constraint(equalTo: rulesInputStrip.leadingAnchor),
             rulesInputHairline.trailingAnchor.constraint(equalTo: rulesInputStrip.trailingAnchor),
@@ -394,10 +416,23 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         promptField.onTextChanged = { [weak self] _ in self?.promptTextChanged() }
         promptField.onSubmit = { [weak self] _ in self?.addRuleClicked() }
         execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: 0)
+        cancelEditBtn.controlSize = .small
+        cancelEditBtn.toolTip = "取消编辑当前规则 (Esc)"
+        cancelEditBtn.target = self
+        cancelEditBtn.action = #selector(cancelEditingRuleAction)
+        cancelEditBtn.isHidden = true
+        cancelEditBtn.translatesAutoresizingMaskIntoConstraints = false
+
         addRuleBtn.controlSize = .small
         addRuleBtn.toolTip = "将自然语言编译为本地监控规则 (↵)"
         addRuleBtn.target = self
         addRuleBtn.action = #selector(addRuleClicked)
+        addRuleBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        ruleActionStack.orientation = .horizontal
+        ruleActionStack.alignment = .centerY
+        ruleActionStack.spacing = 6
+        ruleActionStack.setViews([cancelEditBtn, addRuleBtn], in: .leading)
         astPreviewLbl.font = DesignTokens.fontSmall(11)
         astPreviewLbl.textColor = theme.inkTertiary
         astPreviewLbl.lineBreakMode = .byTruncatingTail
@@ -420,7 +455,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             emptyRulesBox.trailingAnchor.constraint(lessThanOrEqualTo: rulesCard.contentContainer.trailingAnchor, constant: -12),
         ])
 
-        for v: NSView in [promptField, execModePop, addRuleBtn, astPreviewLbl, rulesCard] {
+        for v: NSView in [promptField, execModePop, ruleActionStack, astPreviewLbl, rulesCard] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rulesContainer.addSubview(v)
         }
@@ -436,12 +471,13 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             promptField.trailingAnchor.constraint(equalTo: execModePop.leadingAnchor, constant: -8),
             promptField.heightAnchor.constraint(equalToConstant: 28),
             execModePop.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
-            execModePop.trailingAnchor.constraint(equalTo: addRuleBtn.leadingAnchor, constant: -8),
+            execModePop.trailingAnchor.constraint(equalTo: ruleActionStack.leadingAnchor, constant: -8),
             execModePop.widthAnchor.constraint(equalToConstant: 145),
             execModePop.heightAnchor.constraint(equalToConstant: 28),
-            addRuleBtn.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
+            cancelEditBtn.heightAnchor.constraint(equalToConstant: 28),
             addRuleBtn.heightAnchor.constraint(equalToConstant: 28),
-            addRuleBtn.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
+            ruleActionStack.centerYAnchor.constraint(equalTo: promptField.centerYAnchor),
+            ruleActionStack.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
             astPreviewLbl.topAnchor.constraint(equalTo: promptField.bottomAnchor, constant: 6),
             astPreviewLbl.leadingAnchor.constraint(equalTo: rulesContainer.leadingAnchor),
             astPreviewLbl.trailingAnchor.constraint(equalTo: rulesContainer.trailingAnchor),
@@ -581,6 +617,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         presetInstallerBtn.needsDisplay = true
         tabSeg.needsDisplay = true
         approveAllBtn.needsDisplay = true
+        cancelEditBtn.needsDisplay = true
         addRuleBtn.needsDisplay = true
         execModePop.needsDisplay = true
         pendingTable.reloadData()
@@ -640,7 +677,60 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     public override func cancelOperation(_ sender: Any?) {
+        if editingRule != nil {
+            cancelEditingRule()
+            return
+        }
         DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
+    }
+
+    private func updateEditingButtonState() {
+        let isEditing = editingRule != nil
+        cancelEditBtn.isHidden = !isEditing
+        if isEmbedded {
+            addRuleBtn.title = isEditing ? "保存" : "添加"
+            addRuleBtn.symbolName = isEditing ? "checkmark" : "plus"
+        } else {
+            addRuleBtn.title = isEditing ? "保存修改" : "编译并添加"
+            addRuleBtn.symbolName = nil
+        }
+        addRuleBtn.toolTip = isEditing ? "保存对当前监控规则的修改 (↵)" : "将自然语言编译为本地监控规则 (↵)"
+        addRuleBtn.needsDisplay = true
+        cancelEditBtn.needsDisplay = true
+    }
+
+    private func beginEditingRule(_ rule: WatchRule) {
+        editingRule = rule
+        promptField.stringValue = rule.naturalPrompt
+        execModePop.selectItem(withTitle: rule.executionMode.rawValue)
+        updateEditingButtonState()
+        promptTextChanged()
+        window?.makeFirstResponder(promptField)
+    }
+
+    private func cancelEditingRule() {
+        editingRule = nil
+        promptField.stringValue = ""
+        execModePop.selectItem(at: 0)
+        updateEditingButtonState()
+        promptTextChanged()
+    }
+
+    @objc private func cancelEditingRuleAction() {
+        cancelEditingRule()
+    }
+
+    private func confirmAutoExecuteTrash(for rule: WatchRule) -> Bool {
+        if let confirmAutoTrashMode {
+            return confirmAutoTrashMode(rule)
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "确认开启废纸篓规则自动执行？"
+        alert.informativeText = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
+        alert.addButton(withTitle: "开启自动执行")
+        alert.addButton(withTitle: "保持先审后行")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func applyInvoicePreset() {
@@ -664,8 +754,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             return
         }
         let compiled = WatchRuleCompiler.compile(prompt: p)
+        let prefix = editingRule != nil ? "编辑预览：" : "AST 预览："
         astPreviewLbl.textColor = theme.accent
-        astPreviewLbl.stringValue = "AST 预览：" + WatchRuleCompiler.describeAST(compiled.ast)
+        astPreviewLbl.stringValue = prefix + WatchRuleCompiler.describeAST(compiled.ast)
         updateAstPreviewVisibility()
     }
 
@@ -673,18 +764,41 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let prompt = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { return }
         let mode = RuleExecutionMode(rawValue: execModePop.titleOfSelectedItem ?? "") ?? .reviewFirst
-        let rule = WatchRuleCompiler.compile(
+        let fallbackDir = editingRule.map { URL(fileURLWithPath: $0.watchDirectory) } ?? AppState.shared.activePane?.currentURL
+        let compiled = WatchRuleCompiler.compile(
             prompt: prompt,
-            defaultWatchDirectory: AppState.shared.activePane?.currentURL,
+            defaultWatchDirectory: fallbackDir,
             executionMode: mode
         )
-        _ = try? engine.saveRule(rule)
+        if mode == .autoWithJournal && compiled.ast.actionKind == .moveToTrash && editingRule?.executionMode != .autoWithJournal {
+            guard confirmAutoExecuteTrash(for: compiled) else { return }
+        }
+        let wasEditing = editingRule != nil
+        let ruleToSave: WatchRule
+        if let existing = editingRule {
+            ruleToSave = WatchRule(
+                id: existing.id,
+                name: compiled.name,
+                naturalPrompt: compiled.naturalPrompt,
+                watchDirectory: compiled.watchDirectory,
+                ast: compiled.ast,
+                executionMode: mode,
+                isEnabled: existing.isEnabled,
+                createdAt: existing.createdAt
+            )
+        } else {
+            ruleToSave = compiled
+        }
+        try? engine.saveRule(ruleToSave)
+        editingRule = nil
         promptField.stringValue = ""
+        updateEditingButtonState()
         hasCompiledMessage = true
         astPreviewLbl.textColor = AppState.shared.resolvedTheme.accent
-        astPreviewLbl.stringValue = "已编译规则：\(WatchRuleCompiler.describeAST(rule.ast))"
+        astPreviewLbl.stringValue = "\(wasEditing ? "已更新规则" : "已编译规则")：\(WatchRuleCompiler.describeAST(ruleToSave.ast))"
         updateAstPreviewVisibility()
         reloadData()
+        onRulesChanged?()
     }
 
     @objc private func scanAllNow() {
@@ -723,7 +837,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     @objc private func approveAllPending() {
         guard !pendingItems.isEmpty else { return }
         let ops = pendingItems.flatMap { $0.proposedPlan.operations }
-        let itemIDs = pendingItems.map(\.id)
+        let itemOperationIDs = Dictionary(
+            uniqueKeysWithValues: pendingItems.map { ($0.id, $0.proposedPlan.operations.map(\.id)) }
+        )
         let combined = AIActionPlan(
             origin: .autoInbox(ruleName: "收件箱批量审批"),
             title: "智能收件箱批量审批（\(pendingItems.count) 项）",
@@ -733,7 +849,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         )
         if !isEmbedded { close() }
         if let onProposePendingPlan {
-            onProposePendingPlan(combined, itemIDs)
+            onProposePendingPlan(combined, itemOperationIDs)
         } else {
             onProposePlan?(combined)
         }
@@ -748,23 +864,107 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     @objc private func approveSinglePending(_ sender: NSButton) {
         guard let item = pendingItems[safe: sender.tag] else { return }
         if let onProposePendingPlan {
-            onProposePendingPlan(item.proposedPlan, [item.id])
+            onProposePendingPlan(item.proposedPlan, [item.id: item.proposedPlan.operations.map(\.id)])
         } else {
             onProposePlan?(item.proposedPlan)
         }
     }
 
+    @objc private func skipSinglePending(_ sender: NSButton) {
+        guard let item = pendingItems[safe: sender.tag] else { return }
+        try? engine.dismissPendingItem(id: item.id)
+        reloadData()
+        onPendingChanged?()
+    }
+
+    @objc private func editRuleRow(_ sender: NSButton) {
+        guard let rule = rules[safe: sender.tag] else { return }
+        beginEditingRule(rule)
+    }
+
+    @objc private func switchRuleModeRow(_ sender: NSButton) {
+        guard var rule = rules[safe: sender.tag] else { return }
+        let nextMode: RuleExecutionMode = (rule.executionMode == .reviewFirst) ? .autoWithJournal : .reviewFirst
+        if nextMode == .autoWithJournal && rule.ast.actionKind == .moveToTrash {
+            guard confirmAutoExecuteTrash(for: rule) else { return }
+        }
+        rule.executionMode = nextMode
+        try? engine.saveRule(rule)
+        if editingRule?.id == rule.id {
+            editingRule = rule
+            execModePop.selectItem(withTitle: nextMode.rawValue)
+        }
+        reloadData()
+        onRulesChanged?()
+    }
+
     @objc private func deleteRuleRow(_ sender: NSButton) {
         guard let rule = rules[safe: sender.tag] else { return }
+        if editingRule?.id == rule.id {
+            cancelEditingRule()
+        }
         try? engine.deleteRule(id: rule.id)
         reloadData()
         onPendingChanged?()
+        onRulesChanged?()
     }
 
     @objc private func toggleRuleRow(_ sender: GotooToggleSwitch) {
         guard let rule = rules[safe: sender.tag] else { return }
         try? engine.toggleRule(id: rule.id, enabled: sender.isOn)
+        if var existing = editingRule, existing.id == rule.id {
+            existing.isEnabled = sender.isOn
+            editingRule = existing
+        }
         reloadData()
+        onRulesChanged?()
+    }
+
+    var astPreviewTextForTesting: String { astPreviewLbl.stringValue }
+    var promptTextForTesting: String {
+        get { promptField.stringValue }
+        set {
+            promptField.stringValue = newValue
+            promptTextChanged()
+        }
+    }
+
+    func applyInstallerPresetForTesting() {
+        applyInstallerPreset()
+    }
+
+    func submitPromptForTesting() {
+        addRuleClicked()
+    }
+
+    func skipPendingRowForTesting(_ row: Int) {
+        let btn = NSButton()
+        btn.tag = row
+        skipSinglePending(btn)
+    }
+
+    func editRuleRowForTesting(_ row: Int) {
+        let btn = NSButton()
+        btn.tag = row
+        editRuleRow(btn)
+    }
+
+    func switchRuleModeRowForTesting(_ row: Int) {
+        let btn = NSButton()
+        btn.tag = row
+        switchRuleModeRow(btn)
+    }
+
+    func toggleRuleRowForTesting(_ row: Int, enabled: Bool) {
+        let sw = GotooToggleSwitch(isOn: enabled)
+        sw.tag = row
+        toggleRuleRow(sw)
+    }
+
+    func deleteRuleRowForTesting(_ row: Int) {
+        let btn = NSButton()
+        btn.tag = row
+        deleteRuleRow(btn)
     }
 }
 
@@ -779,7 +979,14 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
             guard let item = pendingItems[safe: row] else { return nil }
             let cell = Reuse.cell(tableView, InboxPendingCell.self)
             cell.configure(
-                item: item, row: row, isLastRow: row == pendingItems.count - 1, target: self, approveAction: #selector(approveSinglePending(_:)), theme: theme)
+                item: item,
+                row: row,
+                isLastRow: row == pendingItems.count - 1,
+                target: self,
+                skipAction: #selector(skipSinglePending(_:)),
+                approveAction: #selector(approveSinglePending(_:)),
+                theme: theme
+            )
             return cell
         }
         guard let rule = rules[safe: row] else { return nil }
@@ -791,6 +998,8 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
             isLastRow: row == rules.count - 1,
             target: self,
             toggleAction: #selector(toggleRuleRow(_:)),
+            modeAction: #selector(switchRuleModeRow(_:)),
+            editAction: #selector(editRuleRow(_:)),
             deleteAction: #selector(deleteRuleRow(_:)),
             theme: theme
         )
@@ -802,6 +1011,7 @@ extension AutoInboxRulesWindowController: NSTableViewDataSource, NSTableViewDele
 private final class InboxPendingCell: NSTableCellView {
     private let titleLbl = NSTextField(labelWithString: "")
     private let subLbl = NSTextField(labelWithString: "")
+    private let skipBtn = GotooPillButton(title: "跳过", style: .ghost, tooltip: "跳过此条建议（不改动原文件）")
     private let reviewBtn = GotooPillButton(title: "审阅 Diff", style: .accent)
     private let divider = HairlineView(frame: .zero)
 
@@ -811,8 +1021,12 @@ private final class InboxPendingCell: NSTableCellView {
         titleLbl.lineBreakMode = .byTruncatingMiddle
         subLbl.font = DesignTokens.fontSmall(10.5)
         subLbl.lineBreakMode = .byTruncatingTail
+        skipBtn.controlSize = .small
+        skipBtn.font = DesignTokens.fontMicro(10.5)
+        skipBtn.horizontalPadding = 7
+        skipBtn.verticalPadding = 2
         reviewBtn.controlSize = .small
-        for v: NSView in [titleLbl, subLbl, reviewBtn, divider] { addSubview(v) }
+        for v: NSView in [titleLbl, subLbl, skipBtn, reviewBtn, divider] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -821,19 +1035,33 @@ private final class InboxPendingCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
-        reviewBtn.frame = NSRect(x: w - 86, y: floor((h - 22) / 2), width: 74, height: 22)
-        titleLbl.frame = NSRect(x: 12, y: floor(h * 0.5), width: max(80, w - 106), height: 15)
-        subLbl.frame = NSRect(x: 12, y: 3, width: max(80, w - 106), height: 14)
+        let btnY = floor((h - 22) / 2)
+        reviewBtn.frame = NSRect(x: w - 86, y: btnY, width: 74, height: 22)
+        skipBtn.frame = NSRect(x: reviewBtn.frame.minX - 54, y: btnY, width: 48, height: 22)
+        let textW = max(80, skipBtn.frame.minX - 20)
+        titleLbl.frame = NSRect(x: 12, y: floor(h * 0.5), width: textW, height: 15)
+        subLbl.frame = NSRect(x: 12, y: 3, width: textW, height: 14)
         divider.frame = NSRect(x: 12, y: 0, width: max(0, w - 24), height: 0.5)
     }
 
-    func configure(item: PendingInboxItem, row: Int, isLastRow: Bool, target: AnyObject?, approveAction: Selector, theme: ResolvedTheme) {
+    func configure(
+        item: PendingInboxItem,
+        row: Int,
+        isLastRow: Bool,
+        target: AnyObject?,
+        skipAction: Selector,
+        approveAction: Selector,
+        theme: ResolvedTheme
+    ) {
         titleLbl.stringValue = item.matchedURL.lastPathComponent
         titleLbl.textColor = theme.inkPrimary
         subLbl.stringValue = "规则「\(item.ruleName)」· \(item.proposedPlan.summary)"
         subLbl.textColor = theme.inkTertiary
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
+        skipBtn.tag = row
+        skipBtn.target = target
+        skipBtn.action = skipAction
         reviewBtn.tag = row
         reviewBtn.target = target
         reviewBtn.action = approveAction
@@ -845,8 +1073,9 @@ private final class InboxPendingCell: NSTableCellView {
 private final class InboxRuleCell: NSTableCellView {
     private let toggle = GotooToggleSwitch(isOn: false)
     private let titleLbl = NSTextField(labelWithString: "")
-    private let modeBadge = GotooStatusBadge(frame: .zero)
+    private let modeBtn = GotooPillButton(title: "", style: .neutral, tooltip: "点击切换执行模式（先审后行 / 自动执行并记账）")
     private let astLbl = NSTextField(labelWithString: "")
+    private let editBtn = GotooPillButton(title: "", symbol: "pencil", style: .ghost, compactIconOnly: true, tooltip: "编辑规则")
     private let deleteBtn = GotooPillButton(title: "", symbol: "trash", style: .ghost, compactIconOnly: true, tooltip: "删除规则")
     private let divider = HairlineView(frame: .zero)
 
@@ -854,10 +1083,16 @@ private final class InboxRuleCell: NSTableCellView {
         super.init(frame: frameRect)
         titleLbl.font = DesignTokens.fontMedium(12)
         titleLbl.lineBreakMode = .byTruncatingTail
+        modeBtn.controlSize = .small
+        modeBtn.font = DesignTokens.fontMicro(10)
+        modeBtn.cornerRadius = 5
+        modeBtn.horizontalPadding = 6
+        modeBtn.verticalPadding = 1
         astLbl.font = DesignTokens.fontSmall(10.5)
         astLbl.lineBreakMode = .byTruncatingTail
+        editBtn.controlSize = .small
         deleteBtn.controlSize = .small
-        for v: NSView in [toggle, titleLbl, modeBadge, astLbl, deleteBtn, divider] { addSubview(v) }
+        for v: NSView in [toggle, titleLbl, modeBtn, astLbl, editBtn, deleteBtn, divider] { addSubview(v) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -866,13 +1101,15 @@ private final class InboxRuleCell: NSTableCellView {
         super.layout()
         let w = bounds.width
         let h = bounds.height
+        let iconBtnY = floor((h - 24) / 2)
         toggle.frame = NSRect(x: 12, y: floor((h - 19) / 2), width: 34, height: 19)
-        deleteBtn.frame = NSRect(x: w - 36, y: floor((h - 24) / 2), width: 24, height: 24)
-        titleLbl.frame = NSRect(x: 54, y: floor(h * 0.5), width: max(80, w - 98), height: 15)
-        let badgeW = max(54, modeBadge.intrinsicContentSize.width)
-        modeBadge.frame = NSRect(x: 54, y: 3, width: badgeW, height: 16)
-        let astX = modeBadge.frame.maxX + 6
-        astLbl.frame = NSRect(x: astX, y: 4, width: max(60, deleteBtn.frame.minX - astX - 8), height: 14)
+        deleteBtn.frame = NSRect(x: w - 36, y: iconBtnY, width: 24, height: 24)
+        editBtn.frame = NSRect(x: deleteBtn.frame.minX - 28, y: iconBtnY, width: 24, height: 24)
+        titleLbl.frame = NSRect(x: 54, y: floor(h * 0.5), width: max(80, editBtn.frame.minX - 62), height: 15)
+        let badgeW = max(72, ceil(modeBtn.intrinsicContentSize.width))
+        modeBtn.frame = NSRect(x: 54, y: 2, width: badgeW, height: 18)
+        let astX = modeBtn.frame.maxX + 6
+        astLbl.frame = NSRect(x: astX, y: 4, width: max(60, editBtn.frame.minX - astX - 8), height: 14)
         divider.frame = NSRect(x: 54, y: 0, width: max(0, w - 66), height: 0.5)
     }
 
@@ -883,6 +1120,8 @@ private final class InboxRuleCell: NSTableCellView {
         isLastRow: Bool,
         target: AnyObject?,
         toggleAction: Selector,
+        modeAction: Selector,
+        editAction: Selector,
         deleteAction: Selector,
         theme: ResolvedTheme
     ) {
@@ -894,13 +1133,21 @@ private final class InboxRuleCell: NSTableCellView {
         titleLbl.stringValue = rule.naturalPrompt
         titleLbl.textColor = rule.isEnabled ? theme.inkPrimary : theme.inkTertiary
 
-        let modeTint = (rule.executionMode == .reviewFirst) ? theme.warning : theme.accent
-        modeBadge.configure(text: rule.executionMode.rawValue, tint: modeTint)
+        modeBtn.title = rule.executionMode.rawValue
+        modeBtn.style = (rule.executionMode == .autoWithJournal) ? .accent : .neutral
+        modeBtn.tag = row
+        modeBtn.target = target
+        modeBtn.action = modeAction
+
         astLbl.stringValue = astSummary.replacingOccurrences(of: " · →", with: " →")
         astLbl.textColor = theme.inkTertiary
 
         divider.isHidden = isLastRow
         divider.lineColor = theme.hairline.scalingAlpha(by: 0.95)
+
+        editBtn.tag = row
+        editBtn.target = target
+        editBtn.action = editAction
 
         deleteBtn.tag = row
         deleteBtn.target = target
