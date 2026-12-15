@@ -694,6 +694,7 @@ public enum ConflictDecision: Sendable {
     case overwrite
     case keepBoth
     case skip
+    case merge
     case cancel
 }
 
@@ -708,7 +709,29 @@ public final class ConflictResolutionWindowController: NSWindowController {
         existing: URL,
         remainingCount: Int
     ) -> (decision: ConflictDecision, applyToAll: Bool) {
-        let ctrl = ConflictResolutionWindowController(source: source, existing: existing, remainingCount: remainingCount)
+        let srcEntry = FileService.makeEntry(for: source)
+        let dstEntry = FileService.makeEntry(for: existing)
+        return presentModal(
+            sourceEntry: srcEntry,
+            existingEntry: dstEntry,
+            remainingCount: remainingCount,
+            allowMerge: srcEntry.isDirectory && dstEntry.isDirectory
+        )
+    }
+
+    public static func presentModal(
+        sourceEntry: FileEntry,
+        existingEntry: FileEntry,
+        remainingCount: Int,
+        allowMerge: Bool? = nil
+    ) -> (decision: ConflictDecision, applyToAll: Bool) {
+        let canMerge = allowMerge ?? (sourceEntry.isDirectory && existingEntry.isDirectory)
+        let ctrl = ConflictResolutionWindowController(
+            sourceEntry: sourceEntry,
+            existingEntry: existingEntry,
+            remainingCount: remainingCount,
+            allowMerge: canMerge
+        )
         if let win = ctrl.window {
             NSApp.runModal(for: win)
             win.orderOut(nil)
@@ -716,9 +739,10 @@ public final class ConflictResolutionWindowController: NSWindowController {
         return (ctrl.decision, ctrl.applyAllCheck.isChecked)
     }
 
-    private init(source: URL, existing: URL, remainingCount: Int) {
+    private init(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool) {
+        let width: CGFloat = allowMerge ? 560 : 500
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 270),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 270),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
@@ -726,12 +750,12 @@ public final class ConflictResolutionWindowController: NSWindowController {
         win.title = "存在同名项目"
         win.isReleasedWhenClosed = false
         super.init(window: win)
-        buildUI(source: source, existing: existing, remainingCount: remainingCount)
+        buildUI(sourceEntry: sourceEntry, existingEntry: existingEntry, remainingCount: remainingCount, allowMerge: allowMerge)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func buildUI(source: URL, existing: URL, remainingCount: Int) {
+    private func buildUI(sourceEntry: FileEntry, existingEntry: FileEntry, remainingCount: Int, allowMerge: Bool) {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
         win.appearance = theme.appearance
@@ -741,19 +765,18 @@ public final class ConflictResolutionWindowController: NSWindowController {
         content.layer?.backgroundColor = theme.windowBackground.cgColor
 
         let W = content.bounds.width
-        let header = NSTextField(labelWithString: "目标目录已存在「\(existing.lastPathComponent)」，请选择处理方式：")
+        let header = NSTextField(labelWithString: "目标目录已存在「\(existingEntry.name)」，请选择处理方式：")
         header.font = DesignTokens.fontTitle(13.5)
         header.textColor = theme.inkPrimary
         header.lineBreakMode = .byTruncatingMiddle
         header.frame = NSRect(x: 20, y: 230, width: W - 40, height: 20)
         content.addSubview(header)
 
-        let srcEntry = FileService.makeEntry(for: source)
-        let dstEntry = FileService.makeEntry(for: existing)
-        let srcNewer = (srcEntry.modificationDate ?? .distantPast) > (dstEntry.modificationDate ?? .distantPast)
+        let srcNewer = (sourceEntry.modificationDate ?? .distantPast) > (existingEntry.modificationDate ?? .distantPast)
+        let cardW = floor((W - 56) / 2)
 
         func makeCard(title: String, entry: FileEntry, highlightNewer: Bool, x: CGFloat) {
-            let card = BackgroundView(frame: NSRect(x: x, y: 86, width: 222, height: 128))
+            let card = BackgroundView(frame: NSRect(x: x, y: 86, width: cardW, height: 128))
             card.cornerRadius = DesignTokens.radiusPanel
             card.borderWidth = highlightNewer ? 1.0 : 0.5
             card.backgroundColor = theme.surfaceRaised
@@ -763,7 +786,7 @@ public final class ConflictResolutionWindowController: NSWindowController {
             let tl = NSTextField(labelWithString: badge)
             tl.font = DesignTokens.fontMicro(10.5)
             tl.textColor = highlightNewer ? theme.accent : theme.inkSecondary
-            tl.frame = NSRect(x: 12, y: 104, width: 198, height: 14)
+            tl.frame = NSRect(x: 12, y: 104, width: cardW - 24, height: 14)
             card.addSubview(tl)
 
             let icon = NSImageView(frame: NSRect(x: 12, y: 52, width: 40, height: 40))
@@ -774,39 +797,50 @@ public final class ConflictResolutionWindowController: NSWindowController {
             nl.font = DesignTokens.fontMedium(12)
             nl.textColor = theme.inkPrimary
             nl.lineBreakMode = .byTruncatingMiddle
-            nl.frame = NSRect(x: 60, y: 74, width: 150, height: 16)
+            nl.frame = NSRect(x: 60, y: 74, width: cardW - 72, height: 16)
             card.addSubview(nl)
 
             let ml = NSTextField(labelWithString: "大小：\(entry.formattedSize)\n修改：\(entry.formattedDate)")
             ml.font = DesignTokens.fontMonoDigits(10.5)
             ml.textColor = theme.inkSecondary
             ml.maximumNumberOfLines = 2
-            ml.frame = NSRect(x: 12, y: 12, width: 198, height: 34)
+            ml.frame = NSRect(x: 12, y: 12, width: cardW - 24, height: 34)
             card.addSubview(ml)
 
             content.addSubview(card)
         }
 
-        makeCard(title: "源文件", entry: srcEntry, highlightNewer: srcNewer, x: 20)
-        makeCard(title: "已有目标", entry: dstEntry, highlightNewer: !srcNewer, x: 258)
+        makeCard(title: "源文件", entry: sourceEntry, highlightNewer: srcNewer, x: 20)
+        makeCard(title: "已有目标", entry: existingEntry, highlightNewer: !srcNewer, x: 36 + cardW)
 
         applyAllCheck.title = remainingCount > 0 ? "对全部 \(remainingCount + 1) 个冲突应用相同操作" : "全部应用相同操作"
         applyAllCheck.isHidden = remainingCount <= 0
-        applyAllCheck.frame = NSRect(x: 20, y: 54, width: 320, height: 20)
+        applyAllCheck.frame = NSRect(x: 20, y: 54, width: W - 40, height: 20)
         content.addSubview(applyAllCheck)
 
-        let buttons: [(String, Selector, CGFloat, GotooPillButton.Style, String)] = [
-            ("取消", #selector(actCancel), 20, .neutral, ""),
-            ("跳过", #selector(actSkip), 202, .neutral, ""),
-            ("保留两者", #selector(actKeepBoth), 292, .accent, "\r"),
-            ("覆盖已有", #selector(actOverwrite), 392, .destructive, ""),
-        ]
-        for (title, sel, x, style, keyEq) in buttons {
+        let buttons: [(String, Selector, CGFloat, CGFloat, GotooPillButton.Style, String)]
+        if allowMerge {
+            buttons = [
+                ("取消", #selector(actCancel), 20, 74, .neutral, ""),
+                ("跳过", #selector(actSkip), 160, 76, .neutral, ""),
+                ("保留两者", #selector(actKeepBoth), 244, 88, .neutral, ""),
+                ("合并", #selector(actMerge), 340, 88, .accent, "\r"),
+                ("覆盖已有", #selector(actOverwrite), 436, 104, .destructive, ""),
+            ]
+        } else {
+            buttons = [
+                ("取消", #selector(actCancel), 20, 88, .neutral, ""),
+                ("跳过", #selector(actSkip), 202, 88, .neutral, ""),
+                ("保留两者", #selector(actKeepBoth), 292, 88, .accent, "\r"),
+                ("覆盖已有", #selector(actOverwrite), 392, 88, .destructive, ""),
+            ]
+        }
+        for (title, sel, x, width, style, keyEq) in buttons {
             let b = GotooPillButton(title: title, style: style)
             b.target = self
             b.action = sel
             if !keyEq.isEmpty { b.keyEquivalent = keyEq }
-            b.frame = NSRect(x: x, y: 14, width: 88, height: 28)
+            b.frame = NSRect(x: x, y: 14, width: width, height: 28)
             content.addSubview(b)
         }
     }
@@ -816,6 +850,7 @@ public final class ConflictResolutionWindowController: NSWindowController {
     @objc private func actCancel() { decision = .cancel; NSApp.stopModal() }
     @objc private func actSkip() { decision = .skip; NSApp.stopModal() }
     @objc private func actKeepBoth() { decision = .keepBoth; NSApp.stopModal() }
+    @objc private func actMerge() { decision = .merge; NSApp.stopModal() }
     @objc private func actOverwrite() { decision = .overwrite; NSApp.stopModal() }
 }
 

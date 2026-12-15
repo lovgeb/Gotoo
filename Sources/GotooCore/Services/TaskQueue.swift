@@ -1,8 +1,61 @@
 import AppKit
+import Darwin
 import Foundation
 
-/// 后台任务队列（复制 / 移动 / 压缩 / 解压）。
-/// 完整实现 FIFO 调度、并发限制（maxConcurrent）、取消、真实子任务回调与任务窗状态刷新。
+/// 协作式暂停门控：供本地流式拷贝与批量远程子任务在块/文件边界安全暂停，取消时立即唤醒避免死锁。
+public final class TransferPauseGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var paused = false
+    private var cancelled = false
+
+    public init() {}
+
+    public func pause() {
+        condition.lock()
+        if !cancelled {
+            paused = true
+        }
+        condition.unlock()
+    }
+
+    public func resume() {
+        condition.lock()
+        paused = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    public func cancel() {
+        condition.lock()
+        cancelled = true
+        paused = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    public func reset() {
+        condition.lock()
+        paused = false
+        cancelled = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// 阻塞后台工作线程直至恢复或取消；若已取消返回 `false`。
+    @discardableResult
+    public func waitIfPaused() -> Bool {
+        condition.lock()
+        while paused && !cancelled {
+            condition.wait()
+        }
+        let shouldContinue = !cancelled
+        condition.unlock()
+        return shouldContinue
+    }
+}
+
+/// 后台任务队列（复制 / 移动 / 压缩 / 解压 / 远程下载与上传）。
+/// 完整实现 FIFO 调度、并发限制（maxConcurrent）、暂停/继续、失败重试、滚动 EMA 速率与 ETA 及错误抽屉。
 @MainActor
 public final class TaskQueue {
 
@@ -20,15 +73,188 @@ public final class TaskQueue {
     public enum State: Sendable {
         case waiting
         case running
+        case paused
         case finished
         case cancelled
         case failed(String)
 
         public var isActive: Bool {
             switch self {
-            case .waiting, .running: return true
+            case .waiting, .running, .paused: return true
             default: return false
             }
+        }
+    }
+
+    public struct TaskErrorEntry: Sendable, Equatable, Identifiable {
+        public let id: UUID
+        public let itemName: String
+        public let sourcePath: String?
+        public let message: String
+        public let timestamp: Date
+
+        public init(
+            id: UUID = UUID(),
+            itemName: String,
+            sourcePath: String? = nil,
+            message: String,
+            timestamp: Date = Date()
+        ) {
+            self.id = id
+            self.itemName = itemName
+            self.sourcePath = sourcePath
+            self.message = message
+            self.timestamp = timestamp
+        }
+    }
+
+    public enum TransferDescriptor: Sendable {
+        case localTransfer(
+            items: [FileEntry],
+            kind: Kind,
+            destination: URL,
+            conflictPolicy: ConflictPolicy,
+            archiveFormat: ArchiveFormat,
+            archiveName: String?,
+            excludePatterns: [String],
+            password: String?
+        )
+        case remoteSync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult)
+        case remoteAsync(work: @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)
+        case custom(work: @Sendable () -> OpResult)
+    }
+
+    /// 传输速率与 ETA 统计器：在任务实际开始时初始化，扣除暂停耗时，采用滚动 EMA 平滑吞吐量。
+    public final class TransferAccumulator: @unchecked Sendable {
+        public let lock = NSLock()
+        public private(set) var startedAt: Date
+        public private(set) var copied: Int64 = 0
+        public private(set) var lastEmit = Date(timeIntervalSince1970: 0)
+        private var lastSampleAt: Date
+        private var lastSampleBytes: Int64 = 0
+        private var emaBytesPerSecond: Double = 0
+        private var pauseStartedAt: Date?
+        private var accumulatedPausedDuration: TimeInterval = 0
+        private let emaAlpha: Double = 0.25
+
+        public init(startedAt: Date = Date()) {
+            self.startedAt = startedAt
+            self.lastSampleAt = startedAt
+        }
+
+        public func beginPause(at now: Date = Date()) {
+            lock.withLock {
+                if pauseStartedAt == nil {
+                    pauseStartedAt = now
+                }
+            }
+        }
+
+        public func endPause(at now: Date = Date()) {
+            lock.withLock {
+                if let start = pauseStartedAt {
+                    accumulatedPausedDuration += max(0, now.timeIntervalSince(start))
+                    pauseStartedAt = nil
+                    lastSampleAt = now
+                }
+            }
+        }
+
+        public func activeElapsed(at now: Date = Date()) -> TimeInterval {
+            lock.withLock {
+                activeElapsedLocked(at: now)
+            }
+        }
+
+        public func recordProgress(
+            bytesCompleted: Int64,
+            totalBytes: Int64,
+            now: Date = Date(),
+            throttleInterval: TimeInterval = 0.08,
+            forceEmit: Bool = false
+        ) -> (shouldEmit: Bool, speed: Double, etaSeconds: TimeInterval?) {
+            lock.withLock {
+                copied = max(0, bytesCompleted)
+                let speed = updateSpeedLocked(bytesCompleted: copied, now: now)
+                let eta = computeETALocked(bytesCompleted: copied, totalBytes: totalBytes, speed: speed)
+                let shouldEmit = forceEmit || now.timeIntervalSince(lastEmit) >= throttleInterval
+                if shouldEmit {
+                    lastEmit = now
+                }
+                return (shouldEmit, speed, eta)
+            }
+        }
+
+        public func recordDelta(
+            _ delta: Int64,
+            totalBytes: Int64,
+            now: Date = Date(),
+            throttleInterval: TimeInterval = 0.06
+        ) -> (bytesCompleted: Int64, shouldEmit: Bool, speed: Double, etaSeconds: TimeInterval?) {
+            lock.withLock {
+                copied += max(0, delta)
+                let speed = updateSpeedLocked(bytesCompleted: copied, now: now)
+                let eta = computeETALocked(bytesCompleted: copied, totalBytes: totalBytes, speed: speed)
+                if now.timeIntervalSince(lastEmit) >= throttleInterval {
+                    lastEmit = now
+                    return (copied, true, speed, eta)
+                }
+                return (copied, false, speed, eta)
+            }
+        }
+
+        public func snapshot(totalBytes: Int64, now: Date = Date()) -> (bytesCompleted: Int64, speed: Double, etaSeconds: TimeInterval?) {
+            lock.withLock {
+                let speed = updateSpeedLocked(bytesCompleted: copied, now: now)
+                let eta = computeETALocked(bytesCompleted: copied, totalBytes: totalBytes, speed: speed)
+                return (copied, speed, eta)
+            }
+        }
+
+        private func activeElapsedLocked(at now: Date) -> TimeInterval {
+            let currentPause = pauseStartedAt.map { max(0, now.timeIntervalSince($0)) } ?? 0
+            return max(0, now.timeIntervalSince(startedAt) - accumulatedPausedDuration - currentPause)
+        }
+
+        private func updateSpeedLocked(bytesCompleted: Int64, now: Date) -> Double {
+            let dt = now.timeIntervalSince(lastSampleAt)
+            let deltaBytes = bytesCompleted - lastSampleBytes
+            if pauseStartedAt == nil && dt >= 0.05 && deltaBytes > 0 {
+                let instant = Double(deltaBytes) / dt
+                emaBytesPerSecond = emaBytesPerSecond <= 0 ? instant : (emaAlpha * instant + (1 - emaAlpha) * emaBytesPerSecond)
+                lastSampleAt = now
+                lastSampleBytes = bytesCompleted
+            }
+            if emaBytesPerSecond > 0 {
+                return emaBytesPerSecond
+            }
+            let elapsed = activeElapsedLocked(at: now)
+            return (elapsed >= 0.05 && bytesCompleted > 0) ? Double(bytesCompleted) / elapsed : 0
+        }
+
+        private func computeETALocked(bytesCompleted: Int64, totalBytes: Int64, speed: Double) -> TimeInterval? {
+            guard totalBytes > 0, bytesCompleted < totalBytes, speed > 1.0 else {
+                return nil
+            }
+            return Double(totalBytes - bytesCompleted) / speed
+        }
+
+        public static func formatETA(_ seconds: TimeInterval?) -> String {
+            guard let seconds, seconds.isFinite, seconds >= 0 else { return "—" }
+            if seconds < 1 {
+                return "<1 秒"
+            }
+            let total = Int(ceil(seconds))
+            if total < 60 {
+                return "\(total) 秒"
+            }
+            let hours = total / 3600
+            let mins = (total % 3600) / 60
+            let secs = total % 60
+            if hours > 0 {
+                return "\(hours) 小时 \(mins) 分"
+            }
+            return secs > 0 ? "\(mins) 分 \(secs) 秒" : "\(mins) 分"
         }
     }
 
@@ -44,20 +270,37 @@ public final class TaskQueue {
         public var bytesCompleted: Int64 = 0
         public var bytesTotal: Int64 = 0
         public var bytesPerSecond: Double = 0
+        public var etaSeconds: TimeInterval?
+        public var activeDurationSeconds: TimeInterval?
         public var startedAt: Date?
         public var finishedAt: Date?
+        public var errorEntries: [TaskErrorEntry] = []
+        public let pauseGate = TransferPauseGate()
 
         private let lock = NSLock()
         private var _isCancelled: Bool = false
+        private var _isPaused: Bool = false
         private var _activeProcess: Process?
         private var _cancelHook: (() -> Void)?
+        private var _pauseHook: (() -> Void)?
+        private var _resumeHook: (() -> Void)?
         private var _completedPairs: [(from: URL, to: URL)] = []
+        private var _failedSourceURLs: [URL] = []
+        private var _stagedErrorEntries: [TaskErrorEntry] = []
+        private var _transferDescriptor: TransferDescriptor?
+        private var _accumulator: TransferAccumulator?
+        fileprivate var hasRunningSlot: Bool = false
         fileprivate var workClosure: (@Sendable (TaskItem) -> OpResult)?
         fileprivate var asyncWorkClosure: (@Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult)?
 
         public var isCancelled: Bool {
             get { lock.withLock { _isCancelled } }
             set { lock.withLock { _isCancelled = newValue } }
+        }
+
+        public var isPaused: Bool {
+            get { lock.withLock { _isPaused } }
+            set { lock.withLock { _isPaused = newValue } }
         }
 
         public var activeProcess: Process? {
@@ -70,9 +313,49 @@ public final class TaskQueue {
             set { lock.withLock { _cancelHook = newValue } }
         }
 
+        public var pauseHook: (() -> Void)? {
+            get { lock.withLock { _pauseHook } }
+            set { lock.withLock { _pauseHook = newValue } }
+        }
+
+        public var resumeHook: (() -> Void)? {
+            get { lock.withLock { _resumeHook } }
+            set { lock.withLock { _resumeHook = newValue } }
+        }
+
         public var completedPairs: [(from: URL, to: URL)] {
             get { lock.withLock { _completedPairs } }
             set { lock.withLock { _completedPairs = newValue } }
+        }
+
+        public var failedSourceURLs: [URL] {
+            get { lock.withLock { _failedSourceURLs } }
+            set { lock.withLock { _failedSourceURLs = newValue } }
+        }
+
+        public var stagedErrorEntries: [TaskErrorEntry] {
+            get { lock.withLock { _stagedErrorEntries } }
+            set { lock.withLock { _stagedErrorEntries = newValue } }
+        }
+
+        public var transferDescriptor: TransferDescriptor? {
+            get { lock.withLock { _transferDescriptor } }
+            set { lock.withLock { _transferDescriptor = newValue } }
+        }
+
+        public var accumulator: TransferAccumulator? {
+            get { lock.withLock { _accumulator } }
+            set { lock.withLock { _accumulator = newValue } }
+        }
+
+        public var canRetry: Bool {
+            guard transferDescriptor != nil else { return false }
+            switch state {
+            case .failed, .cancelled:
+                return true
+            default:
+                return false
+            }
         }
 
         public init(kind: Kind, title: String, destination: URL, sourceDirectories: [URL] = []) {
@@ -82,12 +365,81 @@ public final class TaskQueue {
             self.sourceDirectories = sourceDirectories
         }
 
+        /// 将 `URLSessionTask` 的暂停、继续与取消生命周期安全绑定到当前任务项。
+        public func bindURLSessionTask(_ sessionTask: URLSessionTask) {
+            let previousCancel = cancelHook
+            cancelHook = {
+                sessionTask.cancel()
+                previousCancel?()
+            }
+            let previousPause = pauseHook
+            pauseHook = {
+                sessionTask.suspend()
+                previousPause?()
+            }
+            let previousResume = resumeHook
+            resumeHook = {
+                sessionTask.resume()
+                previousResume?()
+            }
+            if isCancelled {
+                sessionTask.cancel()
+            } else if isPaused {
+                sessionTask.suspend()
+            }
+        }
+
+        /// 将外部子进程（如 sftp / zip）绑定到当前任务项，自动同步已取消或已暂停状态。
+        public func bindSubprocess(_ process: Process) {
+            activeProcess = process
+            if isCancelled {
+                process.terminate()
+            } else if isPaused && process.isRunning && process.processIdentifier > 0 {
+                _ = kill(process.processIdentifier, SIGSTOP)
+            }
+        }
+
+        public func releaseRetainedPayloads() {
+            workClosure = nil
+            asyncWorkClosure = nil
+            errorEntries = []
+            lock.withLock {
+                _transferDescriptor = nil
+                _activeProcess = nil
+                _cancelHook = nil
+                _pauseHook = nil
+                _resumeHook = nil
+                _completedPairs = []
+                _failedSourceURLs = []
+                _stagedErrorEntries = []
+                _accumulator = nil
+            }
+        }
+
+        public var etaText: String {
+            switch state {
+            case .paused:
+                return "已暂停"
+            case .running:
+                if let etaSeconds {
+                    return TransferAccumulator.formatETA(etaSeconds)
+                }
+                return bytesTotal > 0 ? "计算中…" : "—"
+            default:
+                return "—"
+            }
+        }
+
         public var transferSummary: String {
             guard bytesTotal > 0 else { return detailText }
             let doneStr = ByteCountFormatter.string(fromByteCount: bytesCompleted, countStyle: .file)
             let totalStr = ByteCountFormatter.string(fromByteCount: bytesTotal, countStyle: .file)
             if bytesPerSecond > 1024 {
                 let speedStr = ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file)
+                if let etaSeconds {
+                    let eta = TransferAccumulator.formatETA(etaSeconds)
+                    return "\(doneStr) / \(totalStr) · \(speedStr)/s · 剩余 \(eta)"
+                }
                 return "\(doneStr) / \(totalStr) · \(speedStr)/s"
             }
             return "\(doneStr) / \(totalStr)"
@@ -98,6 +450,8 @@ public final class TaskQueue {
             case .waiting: return "等待中"
             case .running:
                 return bytesTotal > 0 ? transferSummary : detailText
+            case .paused:
+                return bytesTotal > 0 ? "已暂停 · \(transferSummary)" : "已暂停"
             case .finished: return "已完成"
             case .cancelled: return "已取消"
             case .failed(let message): return "失败：\(message)"
@@ -105,9 +459,30 @@ public final class TaskQueue {
         }
 
         public var durationText: String {
+            if let activeDurationSeconds {
+                return String(format: "%.1f 秒", activeDurationSeconds)
+            }
+            if let acc = accumulator {
+                return String(format: "%.1f 秒", acc.activeElapsed())
+            }
             guard let startedAt else { return "—" }
             let end = finishedAt ?? Date()
-            return String(format: "%.1f 秒", end.timeIntervalSince(startedAt))
+            return String(format: "%.1f 秒", max(0, end.timeIntervalSince(startedAt)))
+        }
+
+        public var formattedErrorLog: String {
+            if !errorEntries.isEmpty {
+                return errorEntries.map { entry in
+                    if let path = entry.sourcePath, !path.isEmpty {
+                        return "• [\(entry.itemName)] \(entry.message)\n  路径：\(path)"
+                    }
+                    return "• [\(entry.itemName)] \(entry.message)"
+                }.joined(separator: "\n")
+            }
+            if case .failed(let message) = state {
+                return "• [\(title)] \(message)"
+            }
+            return ""
         }
     }
 
@@ -145,6 +520,20 @@ public final class TaskQueue {
         tasks.filter { $0.state.isActive }.count
     }
 
+    public var pausedCount: Int {
+        tasks.filter {
+            if case .paused = $0.state { return true }
+            return false
+        }.count
+    }
+
+    public var failedCount: Int {
+        tasks.filter {
+            if case .failed = $0.state { return true }
+            return false
+        }.count
+    }
+
     // MARK: - 入队
 
     @discardableResult
@@ -170,45 +559,17 @@ public final class TaskQueue {
             }
         }
         let task = TaskItem(kind: kind, title: title, destination: destination, sourceDirectories: sourceDirs)
-
-        task.workClosure = { taskItem in
-            switch kind {
-            case .copy:
-                return Self.runPerItemTransfer(urls: urls, destination: destination, isMove: false, conflictPolicy: conflictPolicy, task: taskItem)
-            case .move:
-                return Self.runPerItemTransfer(urls: urls, destination: destination, isMove: true, conflictPolicy: conflictPolicy, task: taskItem)
-            case .compress:
-                let baseName = archiveName ?? (items.count == 1 ? items[0].name : "GotooArchive")
-                let ext = archiveFormat.fileExtension
-                let rawFileName = baseName.hasSuffix(".\(ext)") ? baseName : "\(baseName).\(ext)"
-                let archiveURL = FileService.uniqueTarget(destination, rawFileName)
-                return FileService.compress(
-                    items,
-                    to: archiveURL,
-                    format: archiveFormat,
-                    excludePatterns: excludePatterns,
-                    password: password,
-                    processHandler: { proc in
-                        taskItem.activeProcess = proc
-                        if taskItem.isCancelled { proc.terminate() }
-                    }
-                )
-            case .extract:
-                guard let first = items.first else { return .success(()) }
-                let stem = Self.stripArchiveExtensions(first.name)
-                let targetDir = FileService.uniqueTarget(destination, stem)
-                return FileService.extract(
-                    first,
-                    to: targetDir,
-                    processHandler: { proc in
-                        taskItem.activeProcess = proc
-                        if taskItem.isCancelled { proc.terminate() }
-                    }
-                )
-            case .download, .upload:
-                return .success(())
-            }
-        }
+        task.transferDescriptor = .localTransfer(
+            items: items,
+            kind: kind,
+            destination: destination,
+            conflictPolicy: conflictPolicy,
+            archiveFormat: archiveFormat,
+            archiveName: archiveName,
+            excludePatterns: excludePatterns,
+            password: password
+        )
+        prepareExecutionClosures(for: task, overrideLocalURLs: nil)
 
         tasks.append(task)
         emitChange()
@@ -216,7 +577,7 @@ public final class TaskQueue {
         return task
     }
 
-    /// 将远程下载/上传任务加入统一并发任务队列，支持流式字节进度汇报与取消钩子。
+    /// 将远程下载/上传任务加入统一并发任务队列，支持流式字节进度汇报、暂停/继续与重试。
     @discardableResult
     public func enqueueRemoteTransfer(
         kind: Kind,
@@ -225,31 +586,8 @@ public final class TaskQueue {
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) -> OpResult
     ) -> TaskItem {
         let task = TaskItem(kind: kind, title: title, destination: destination)
-        let accumulator = TransferAccumulator()
-        task.workClosure = { [weak self] taskItem in
-            let report: @Sendable (Double, Int64, Int64) -> Void = { [weak self] ratio, done, total in
-                let now = Date()
-                let elapsed = max(0.05, now.timeIntervalSince(accumulator.startedAt))
-                let speed = done > 0 ? Double(done) / elapsed : 0
-                let shouldEmit = accumulator.lock.withLock { () -> Bool in
-                    if ratio < 1.0 && now.timeIntervalSince(accumulator.lastEmit) < 0.08 {
-                        return false
-                    }
-                    accumulator.copied = done
-                    accumulator.lastEmit = now
-                    return true
-                }
-                guard shouldEmit else { return }
-                DispatchQueue.main.async {
-                    taskItem.progress = ratio
-                    taskItem.bytesCompleted = done
-                    taskItem.bytesTotal = total
-                    taskItem.bytesPerSecond = speed
-                    self?.emitChange()
-                }
-            }
-            return work(taskItem, report)
-        }
+        task.transferDescriptor = .remoteSync(work: work)
+        prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
         emitChange()
         pump()
@@ -265,7 +603,8 @@ public final class TaskQueue {
         work: @escaping @Sendable (TaskItem, @escaping @Sendable (Double, Int64, Int64) -> Void) async -> OpResult
     ) -> TaskItem {
         let task = TaskItem(kind: kind, title: title, destination: destination)
-        task.asyncWorkClosure = work
+        task.transferDescriptor = .remoteAsync(work: work)
+        prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
         emitChange()
         pump()
@@ -281,11 +620,113 @@ public final class TaskQueue {
         work: @escaping @Sendable () -> OpResult
     ) -> TaskItem {
         let task = TaskItem(kind: kind, title: title, destination: destination)
-        task.workClosure = { _ in work() }
+        task.transferDescriptor = .custom(work: work)
+        prepareExecutionClosures(for: task, overrideLocalURLs: nil)
         tasks.append(task)
         emitChange()
         pump()
         return task
+    }
+
+    private func prepareExecutionClosures(for task: TaskItem, overrideLocalURLs: [URL]?) {
+        guard let descriptor = task.transferDescriptor else { return }
+        switch descriptor {
+        case .localTransfer(
+            let items,
+            let kind,
+            let destination,
+            let conflictPolicy,
+            let archiveFormat,
+            let archiveName,
+            let excludePatterns,
+            let password
+        ):
+            let urls = (overrideLocalURLs?.isEmpty == false) ? (overrideLocalURLs ?? items.map(\.url)) : items.map(\.url)
+            task.asyncWorkClosure = nil
+            task.workClosure = { taskItem in
+                switch kind {
+                case .copy:
+                    return Self.runPerItemTransfer(urls: urls, destination: destination, isMove: false, conflictPolicy: conflictPolicy, task: taskItem)
+                case .move:
+                    return Self.runPerItemTransfer(urls: urls, destination: destination, isMove: true, conflictPolicy: conflictPolicy, task: taskItem)
+                case .compress:
+                    let baseName = archiveName ?? (items.count == 1 ? items[0].name : "GotooArchive")
+                    let ext = archiveFormat.fileExtension
+                    let rawFileName = baseName.hasSuffix(".\(ext)") ? baseName : "\(baseName).\(ext)"
+                    let archiveURL = FileService.uniqueTarget(destination, rawFileName)
+                    return FileService.compress(
+                        items,
+                        to: archiveURL,
+                        format: archiveFormat,
+                        excludePatterns: excludePatterns,
+                        password: password,
+                        processHandler: { proc in
+                            taskItem.activeProcess = proc
+                            if taskItem.isCancelled {
+                                proc.terminate()
+                            } else if taskItem.isPaused && proc.isRunning && proc.processIdentifier > 0 {
+                                _ = kill(proc.processIdentifier, SIGSTOP)
+                            }
+                        }
+                    )
+                case .extract:
+                    guard let first = items.first else { return .success(()) }
+                    let stem = Self.stripArchiveExtensions(first.name)
+                    let targetDir = FileService.uniqueTarget(destination, stem)
+                    return FileService.extract(
+                        first,
+                        to: targetDir,
+                        processHandler: { proc in
+                            taskItem.activeProcess = proc
+                            if taskItem.isCancelled {
+                                proc.terminate()
+                            } else if taskItem.isPaused && proc.isRunning && proc.processIdentifier > 0 {
+                                _ = kill(proc.processIdentifier, SIGSTOP)
+                            }
+                        }
+                    )
+                case .download, .upload:
+                    return .success(())
+                }
+            }
+        case .remoteSync(let work):
+            task.asyncWorkClosure = nil
+            task.workClosure = { [weak self] taskItem in
+                let report = Self.makeProgressReporter(queue: self, task: taskItem)
+                return work(taskItem, report)
+            }
+        case .remoteAsync(let work):
+            task.workClosure = nil
+            task.asyncWorkClosure = work
+        case .custom(let work):
+            task.asyncWorkClosure = nil
+            task.workClosure = { _ in work() }
+        }
+    }
+
+    private nonisolated static func makeProgressReporter(
+        queue: TaskQueue?,
+        task: TaskItem
+    ) -> @Sendable (Double, Int64, Int64) -> Void {
+        return { [weak queue, weak task] ratio, done, total in
+            guard let task else { return }
+            let accumulator = task.accumulator ?? TransferAccumulator()
+            let sample = accumulator.recordProgress(
+                bytesCompleted: done,
+                totalBytes: total,
+                forceEmit: ratio >= 1.0
+            )
+            guard sample.shouldEmit else { return }
+            Task { @MainActor [weak queue, weak task] in
+                guard let task, case .running = task.state else { return }
+                task.progress = ratio
+                task.bytesCompleted = done
+                task.bytesTotal = total
+                task.bytesPerSecond = sample.speed
+                task.etaSeconds = sample.etaSeconds
+                queue?.emitChange()
+            }
+        }
     }
 
     private nonisolated static func stripArchiveExtensions(_ name: String) -> String {
@@ -294,13 +735,6 @@ public final class TaskQueue {
             return String(name.dropLast(ext.count))
         }
         return (name as NSString).deletingPathExtension
-    }
-
-    private final class TransferAccumulator: @unchecked Sendable {
-        let lock = NSLock()
-        var copied: Int64 = 0
-        var lastEmit = Date(timeIntervalSince1970: 0)
-        let startedAt = Date()
     }
 
     private nonisolated static func runPerItemTransfer(
@@ -316,13 +750,24 @@ public final class TaskQueue {
             return .failure(FileOpError(message: "目标目录不存在：\(destination.path)"))
         }
 
-        let sameVolumeFlags = urls.map { isMove && FileService.areOnSameVolume($0, destination) }
+        let sameVolumeFlags = urls.map { url -> Bool in
+            guard isMove && FileService.areOnSameVolume(url, destination) else { return false }
+            if conflictPolicy == .merge {
+                let candidate = destination.appendingPathComponent(url.lastPathComponent)
+                if FileService.isRealDirectory(url) && FileService.isRealDirectory(candidate) {
+                    return false
+                }
+            }
+            return true
+        }
         let allSameVolumeMoves = sameVolumeFlags.allSatisfy { $0 }
         let totalBytes: Int64 = allSameVolumeMoves ? 0 : max(0, FileService.totalByteSize(of: urls))
         let totalCount = Double(urls.count)
-        let acc = TransferAccumulator()
+        let acc = task?.accumulator ?? TransferAccumulator()
         var transferred: [(from: URL, to: URL)] = []
         var failures: [String] = []
+        var failedEntries: [TaskErrorEntry] = []
+        var failedURLs: [URL] = []
 
         if totalBytes > 0 {
             DispatchQueue.main.async {
@@ -333,12 +778,20 @@ public final class TaskQueue {
         }
 
         for (index, src) in urls.enumerated() {
+            if let task, !task.pauseGate.waitIfPaused() {
+                task.completedPairs = transferred
+                return .failure(FileOpError(message: "任务已取消"))
+            }
             if let task, task.isCancelled {
                 task.completedPairs = transferred
                 return .failure(FileOpError(message: "任务已取消"))
             }
+            let fileName = src.lastPathComponent
             if FileService.isSelfOrDescendant(source: src, destination: destination) {
-                failures.append("\(src.lastPathComponent)：不能将文件夹\(isMove ? "移动" : "复制")到自身或子目录内")
+                let msg = "不能将文件夹\(isMove ? "移动" : "复制")到自身或子目录内"
+                failures.append("\(fileName)：\(msg)")
+                failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: msg))
+                failedURLs.append(src)
                 continue
             }
             let isSameParent = FileDragDrop.isSameParentDirectory(src, destination: destination)
@@ -346,15 +799,27 @@ public final class TaskQueue {
                 continue
             }
             let target: URL
+            var shouldMergeDirectories = false
             if !isMove && isSameParent {
-                target = FileService.uniqueCopyName(destination, src.lastPathComponent, fm)
-            } else if let resolved = FileService.resolveTarget(destination: destination, name: src.lastPathComponent, policy: conflictPolicy, fm: fm) {
+                target = FileService.uniqueCopyName(destination, fileName, fm)
+            } else if conflictPolicy == .merge {
+                let candidate = destination.appendingPathComponent(fileName)
+                if FileService.itemExistsAtPath(candidate.path, fm: fm) {
+                    if FileService.isRealDirectory(src) && FileService.isRealDirectory(candidate) {
+                        target = candidate
+                        shouldMergeDirectories = true
+                    } else {
+                        target = FileService.uniqueTarget(destination, fileName, fm)
+                    }
+                } else {
+                    target = candidate
+                }
+            } else if let resolved = FileService.resolveTarget(destination: destination, name: fileName, policy: conflictPolicy, fm: fm) {
                 target = resolved
             } else {
                 continue
             }
 
-            let fileName = src.lastPathComponent
             let sameVolume = sameVolumeFlags[index]
 
             if sameVolume {
@@ -388,69 +853,82 @@ public final class TaskQueue {
                     }
                 } catch {
                     failures.append("\(fileName)：\(error.localizedDescription)")
+                    failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: error.localizedDescription))
+                    failedURLs.append(src)
                 }
             } else {
                 if FileService.isSameFile(src, target) {
                     continue
                 }
-                let copyRes = FileService.copyItemWithProgress(
-                    from: src,
-                    to: target,
-                    isCancelled: { task?.isCancelled ?? false },
-                    onBytesCopied: { delta in
-                        let now = Date()
-                        let (bytesDone, shouldEmit, speed) = acc.lock.withLock { () -> (Int64, Bool, Double) in
-                            acc.copied += delta
-                            let elapsed = now.timeIntervalSince(acc.startedAt)
-                            let rate = elapsed > 0.05 ? Double(acc.copied) / elapsed : 0
-                            if now.timeIntervalSince(acc.lastEmit) >= 0.06 {
-                                acc.lastEmit = now
-                                return (acc.copied, true, rate)
-                            }
-                            return (acc.copied, false, rate)
-                        }
-                        if shouldEmit && totalBytes > 0 {
-                            let prog = min(1.0, Double(bytesDone) / Double(totalBytes))
-                            DispatchQueue.main.async {
-                                guard let task, case .running = task.state else { return }
-                                task.bytesCompleted = bytesDone
-                                task.bytesPerSecond = speed
-                                task.progress = prog
-                                task.detailText = fileName
-                                TaskQueue.shared.emitChange()
-                            }
+                let onBytesCopied: @Sendable (Int64) -> Void = { delta in
+                    let sample = acc.recordDelta(delta, totalBytes: totalBytes)
+                    if sample.shouldEmit && totalBytes > 0 {
+                        let prog = min(1.0, Double(sample.bytesCompleted) / Double(totalBytes))
+                        DispatchQueue.main.async {
+                            guard let task, case .running = task.state else { return }
+                            task.bytesCompleted = sample.bytesCompleted
+                            task.bytesPerSecond = sample.speed
+                            task.etaSeconds = sample.etaSeconds
+                            task.progress = prog
+                            task.detailText = fileName
+                            TaskQueue.shared.emitChange()
                         }
                     }
-                )
+                }
+                let copyRes: OpResult
+                if shouldMergeDirectories {
+                    copyRes = FileService.mergeDirectoryStreaming(
+                        from: src,
+                        to: target,
+                        fileConflictPolicy: .keepBoth,
+                        isCancelled: { task?.isCancelled ?? false },
+                        waitIfPaused: { task?.pauseGate.waitIfPaused() ?? true },
+                        onBytesCopied: onBytesCopied
+                    )
+                } else {
+                    copyRes = FileService.copyItemWithProgress(
+                        from: src,
+                        to: target,
+                        isCancelled: { task?.isCancelled ?? false },
+                        waitIfPaused: { task?.pauseGate.waitIfPaused() ?? true },
+                        onBytesCopied: onBytesCopied
+                    )
+                }
                 switch copyRes {
                 case .success:
                     if isMove {
                         do {
                             try fm.removeItem(at: src)
                         } catch {
-                            failures.append("\(fileName) 无法移除源文件：\(error.localizedDescription)")
+                            let msg = "无法移除源文件：\(error.localizedDescription)"
+                            failures.append("\(fileName) \(msg)")
+                            failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: msg))
+                            failedURLs.append(src)
                             continue
                         }
                     }
                     transferred.append((from: src, to: target))
-                    let done = acc.lock.withLock { acc.copied }
-                    let prog = totalBytes > 0 ? min(1.0, Double(done) / Double(totalBytes)) : Double(index + 1) / totalCount
-                    let elapsed = Date().timeIntervalSince(acc.startedAt)
-                    let speed = elapsed > 0.05 ? Double(done) / elapsed : 0
+                    let snap = acc.snapshot(totalBytes: totalBytes)
+                    let prog = totalBytes > 0 ? min(1.0, Double(snap.bytesCompleted) / Double(totalBytes)) : Double(index + 1) / totalCount
                     DispatchQueue.main.async {
                         guard let task, case .running = task.state else { return }
-                        task.bytesCompleted = done
-                        task.bytesPerSecond = speed
+                        task.bytesCompleted = snap.bytesCompleted
+                        task.bytesPerSecond = snap.speed
+                        task.etaSeconds = snap.etaSeconds
                         task.progress = prog
                         task.detailText = "\(index + 1)/\(urls.count) · \(fileName)"
                         TaskQueue.shared.emitChange()
                     }
                 case .failure(let err):
                     failures.append("\(fileName)：\(err.message)")
+                    failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: err.message))
+                    failedURLs.append(src)
                 }
             }
         }
         task?.completedPairs = transferred
+        task?.stagedErrorEntries = failedEntries
+        task?.failedSourceURLs = failedURLs
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
@@ -458,7 +936,8 @@ public final class TaskQueue {
     public func pump() {
         while runningCount < maxConcurrent,
             let next = tasks.first(where: {
-                if case .waiting = $0.state { return true }; return false
+                if case .waiting = $0.state { return true }
+                return false
             })
         {
             start(next)
@@ -466,45 +945,31 @@ public final class TaskQueue {
     }
 
     private func start(_ task: TaskItem) {
+        let now = Date()
+        let accumulator = TransferAccumulator(startedAt: now)
+        task.accumulator = accumulator
+        task.activeDurationSeconds = nil
+        task.etaSeconds = nil
+
         if let asyncClosure = task.asyncWorkClosure {
             runningCount += 1
+            task.hasRunningSlot = true
             task.state = .running
-            task.startedAt = Date()
+            task.startedAt = now
             task.detailText = "执行中…"
             emitChange()
 
-            let accumulator = TransferAccumulator()
-            let report: @Sendable (Double, Int64, Int64) -> Void = { [weak self, weak task] ratio, done, total in
-                let now = Date()
-                let elapsed = max(0.05, now.timeIntervalSince(accumulator.startedAt))
-                let speed = done > 0 ? Double(done) / elapsed : 0
-                let shouldEmit = accumulator.lock.withLock { () -> Bool in
-                    if ratio < 1.0 && now.timeIntervalSince(accumulator.lastEmit) < 0.08 {
-                        return false
-                    }
-                    accumulator.copied = done
-                    accumulator.lastEmit = now
-                    return true
-                }
-                guard shouldEmit else { return }
-                Task { @MainActor [weak self, weak task] in
-                    guard let self, let task, case .running = task.state else { return }
-                    task.progress = ratio
-                    task.bytesCompleted = done
-                    task.bytesTotal = total
-                    task.bytesPerSecond = speed
-                    self.emitChange()
-                }
-            }
-
+            let report = Self.makeProgressReporter(queue: self, task: task)
             let asyncTask = Task { [weak self] in
                 let result = await asyncClosure(task, report)
                 await MainActor.run { [weak self] in
                     self?.completeTask(task, result: result)
                 }
             }
+            let existingCancel = task.cancelHook
             task.cancelHook = {
                 asyncTask.cancel()
+                existingCancel?()
             }
             if task.isCancelled {
                 asyncTask.cancel()
@@ -515,12 +980,15 @@ public final class TaskQueue {
         guard let closure = task.workClosure else {
             task.state = .finished
             task.progress = 1
+            task.finishedAt = now
+            task.releaseRetainedPayloads()
             emitChange()
             return
         }
         runningCount += 1
+        task.hasRunningSlot = true
         task.state = .running
-        task.startedAt = Date()
+        task.startedAt = now
         task.detailText = "执行中…"
         emitChange()
 
@@ -533,11 +1001,21 @@ public final class TaskQueue {
     }
 
     private func completeTask(_ task: TaskItem, result: OpResult) {
+        let now = Date()
+        if let acc = task.accumulator {
+            task.activeDurationSeconds = acc.activeElapsed(at: now)
+        }
         task.workClosure = nil
         task.asyncWorkClosure = nil
         task.activeProcess = nil
         task.cancelHook = nil
-        task.finishedAt = Date()
+        task.pauseHook = nil
+        task.resumeHook = nil
+        task.accumulator = nil
+        task.isPaused = false
+        task.etaSeconds = nil
+        task.finishedAt = now
+
         if task.isCancelled {
             task.state = .cancelled
             task.detailText = "已取消"
@@ -548,16 +1026,33 @@ public final class TaskQueue {
                 task.state = .finished
                 task.detailText = "已完成"
                 let pairs = task.completedPairs
+                task.completedPairs = []
                 if !pairs.isEmpty && (task.kind == .move || task.kind == .copy) {
                     onTransferCompleted?(task.kind, pairs)
                 }
+                task.transferDescriptor = nil
             case .failure(let err):
+                let pairs = task.completedPairs
+                task.completedPairs = []
+                if !pairs.isEmpty && (task.kind == .move || task.kind == .copy) {
+                    onTransferCompleted?(task.kind, pairs)
+                }
+                let staged = task.stagedErrorEntries
+                if !staged.isEmpty {
+                    task.errorEntries = staged
+                } else {
+                    task.errorEntries = [TaskErrorEntry(itemName: task.title, sourcePath: nil, message: err.message, timestamp: now)]
+                }
+                task.stagedErrorEntries = []
                 task.state = .failed(err.message)
                 task.detailText = err.message
                 onTaskFailed?(task, err.message)
             }
         }
-        runningCount = max(0, runningCount - 1)
+        if task.hasRunningSlot {
+            task.hasRunningSlot = false
+            runningCount = max(0, runningCount - 1)
+        }
         pruneCompletedIfNeeded()
         emitChange()
         onDestinationUpdated?(task.destination)
@@ -575,12 +1070,109 @@ public final class TaskQueue {
         if finishedIndices.count > 100 {
             let excess = finishedIndices.count - 100
             let toRemove = Set(finishedIndices.prefix(excess))
+            for idx in toRemove {
+                tasks[idx].releaseRetainedPayloads()
+            }
             tasks = tasks.enumerated().compactMap { toRemove.contains($0.offset) ? nil : $0.element }
         }
     }
 
+    // MARK: - 暂停 / 继续 / 重试 / 取消
+
+    public func pause(_ task: TaskItem) {
+        switch task.state {
+        case .running:
+            task.isPaused = true
+            task.pauseGate.pause()
+            task.accumulator?.beginPause()
+            task.state = .paused
+            task.detailText = "已暂停"
+            task.pauseHook?()
+            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
+                _ = kill(proc.processIdentifier, SIGSTOP)
+            }
+            emitChange()
+        case .waiting:
+            task.isPaused = true
+            task.pauseGate.pause()
+            task.state = .paused
+            task.detailText = "已暂停"
+            emitChange()
+        default:
+            break
+        }
+    }
+
+    public func resume(_ task: TaskItem) {
+        guard case .paused = task.state, !task.isCancelled else { return }
+        task.isPaused = false
+        task.pauseGate.resume()
+        if task.hasRunningSlot {
+            task.accumulator?.endPause()
+            task.state = .running
+            task.detailText = "执行中…"
+            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
+                _ = kill(proc.processIdentifier, SIGCONT)
+            }
+            task.resumeHook?()
+            emitChange()
+        } else {
+            task.state = .waiting
+            task.detailText = "等待队列"
+            emitChange()
+            pump()
+        }
+    }
+
+    public func pauseAll() {
+        for task in tasks {
+            switch task.state {
+            case .running, .waiting:
+                pause(task)
+            default:
+                break
+            }
+        }
+    }
+
+    public func resumeAll() {
+        for task in tasks {
+            if case .paused = task.state {
+                resume(task)
+            }
+        }
+    }
+
+    @discardableResult
+    public func retry(_ task: TaskItem) -> Bool {
+        guard task.canRetry else { return false }
+        let retryURLs = task.failedSourceURLs
+        task.isCancelled = false
+        task.isPaused = false
+        task.pauseGate.reset()
+        task.progress = 0
+        task.bytesCompleted = 0
+        task.bytesPerSecond = 0
+        task.etaSeconds = nil
+        task.activeDurationSeconds = nil
+        task.startedAt = nil
+        task.finishedAt = nil
+        task.errorEntries = []
+        task.stagedErrorEntries = []
+        task.completedPairs = []
+        task.failedSourceURLs = []
+        task.detailText = "等待重试"
+        task.state = .waiting
+        prepareExecutionClosures(for: task, overrideLocalURLs: retryURLs.isEmpty ? nil : retryURLs)
+        emitChange()
+        pump()
+        return true
+    }
+
     public func cancel(_ task: TaskItem) {
         task.isCancelled = true
+        task.isPaused = false
+        task.pauseGate.cancel()
         switch task.state {
         case .waiting:
             task.state = .cancelled
@@ -588,8 +1180,27 @@ public final class TaskQueue {
             task.detailText = "已取消"
             emitChange()
             pump()
+        case .paused:
+            if task.hasRunningSlot {
+                if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
+                    _ = kill(proc.processIdentifier, SIGCONT)
+                    proc.terminate()
+                }
+                task.cancelHook?()
+                task.detailText = "正在取消…"
+                emitChange()
+            } else {
+                task.state = .cancelled
+                task.finishedAt = Date()
+                task.detailText = "已取消"
+                emitChange()
+                pump()
+            }
         case .running:
-            task.activeProcess?.terminate()
+            if let proc = task.activeProcess, proc.isRunning, proc.processIdentifier > 0 {
+                _ = kill(proc.processIdentifier, SIGCONT)
+                proc.terminate()
+            }
             task.cancelHook?()
             task.detailText = "正在取消…"
             emitChange()
@@ -605,26 +1216,38 @@ public final class TaskQueue {
     }
 
     public func clearFinished() {
+        for task in tasks where !task.state.isActive {
+            task.releaseRetainedPayloads()
+        }
         tasks.removeAll { !$0.state.isActive }
         emitChange()
     }
 }
 
-/// 任务列表窗口（带进度条、取消与全部停止按钮）。
+/// 任务列表窗口（带进度条、ETA、暂停/继续/重试/取消操作与可折叠错误详情抽屉）。
 @MainActor
 public final class TaskListWindowController: NSWindowController {
 
     private let queue = TaskQueue.shared
     private let listCard = GotooCardView(frame: .zero)
     private let table = NSTableView(frame: .zero)
+    private let errorDrawerCard = GotooCardView(frame: .zero)
+    private let errorHeaderLabel = NSTextField(labelWithString: "错误详情")
+    private let copyErrorsButton = GotooPillButton(title: "复制错误", style: .neutral)
+    private let closeDrawerButton = GotooPillButton(title: "收起", style: .ghost)
+    private let errorScrollView = NSScrollView(frame: .zero)
+    private let errorTextView = NSTextView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let pauseAllButton = GotooPillButton(title: "全部暂停", style: .neutral)
     private let stopAllButton = GotooPillButton(title: "全部停止", style: .destructive)
     private let clearButton = GotooPillButton(title: "清除已完成", style: .neutral)
     private var listenerID: UUID?
+    private var isErrorDrawerVisible = false
+    private var selectedTaskID: UUID?
 
     public init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 380),
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 440),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -635,7 +1258,7 @@ public final class TaskListWindowController: NSWindowController {
         window.appearance = theme.appearance
         window.titlebarAppearsTransparent = true
         window.backgroundColor = theme.windowBackground
-        window.minSize = NSSize(width: 520, height: 260)
+        window.minSize = NSSize(width: 640, height: 300)
         super.init(window: window)
         buildUI()
         listenerID = queue.addChangeListener { [weak self] in
@@ -653,6 +1276,26 @@ public final class TaskListWindowController: NSWindowController {
         }
     }
 
+    public var isErrorDrawerVisibleForTesting: Bool { isErrorDrawerVisible }
+    public var selectedErrorDrawerTextForTesting: String { errorTextView.string }
+    public var tableColumnIdentifiersForTesting: [String] { table.tableColumns.map(\.identifier.rawValue) }
+
+    public func selectAndRevealTask(_ taskID: UUID) {
+        selectedTaskID = taskID
+        if let idx = queue.tasks.firstIndex(where: { $0.id == taskID }) {
+            table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+            table.scrollRowToVisible(idx)
+            updateErrorDrawer(for: queue.tasks[idx])
+        }
+    }
+
+    public func copySelectedErrorsToPasteboard() {
+        let text = errorTextView.string
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     private func buildUI() {
         guard let content = window?.contentView else { return }
         let theme = AppState.shared.resolvedTheme
@@ -668,12 +1311,13 @@ public final class TaskListWindowController: NSWindowController {
         table.delegate = self
 
         let cols: [(String, String, CGFloat)] = [
-            ("kind", "类型", 56),
-            ("title", "任务", 246),
-            ("progress", "进度", 120),
-            ("state", "状态", 116),
-            ("time", "耗时", 68),
-            ("action", "", 40),
+            ("kind", "类型", 52),
+            ("title", "任务", 206),
+            ("progress", "进度", 104),
+            ("eta", "剩余时间", 76),
+            ("state", "状态", 138),
+            ("time", "耗时", 60),
+            ("action", "操作", 76),
         ]
         for (id, title, width) in cols {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
@@ -682,7 +1326,6 @@ public final class TaskListWindowController: NSWindowController {
             table.addTableColumn(col)
         }
 
-        listCard.frame = NSRect(x: 14, y: 50, width: content.bounds.width - 28, height: content.bounds.height - 62)
         listCard.autoresizingMask = [.width, .height]
         content.addSubview(listCard)
 
@@ -694,11 +1337,52 @@ public final class TaskListWindowController: NSWindowController {
         scroll.autoresizingMask = [.width, .height]
         listCard.contentContainer.addSubview(scroll)
 
+        // 可折叠错误详情抽屉
+        errorDrawerCard.isHidden = true
+        errorDrawerCard.autoresizingMask = [.width, .maxYMargin]
+        content.addSubview(errorDrawerCard)
+
+        errorHeaderLabel.font = DesignTokens.fontMedium(11.5)
+        errorHeaderLabel.textColor = theme.danger
+        errorHeaderLabel.autoresizingMask = [.width, .minYMargin]
+        errorDrawerCard.contentContainer.addSubview(errorHeaderLabel)
+
+        copyErrorsButton.target = self
+        copyErrorsButton.action = #selector(copyErrors)
+        copyErrorsButton.autoresizingMask = [.minXMargin, .minYMargin]
+        errorDrawerCard.contentContainer.addSubview(copyErrorsButton)
+
+        closeDrawerButton.target = self
+        closeDrawerButton.action = #selector(closeErrorDrawer)
+        closeDrawerButton.autoresizingMask = [.minXMargin, .minYMargin]
+        errorDrawerCard.contentContainer.addSubview(closeDrawerButton)
+
+        errorTextView.isEditable = false
+        errorTextView.isSelectable = true
+        errorTextView.drawsBackground = false
+        errorTextView.font = DesignTokens.fontMonoDigits(11)
+        errorTextView.textColor = theme.inkPrimary
+        errorTextView.textContainerInset = NSSize(width: 6, height: 4)
+        errorTextView.autoresizingMask = [.width]
+
+        errorScrollView.documentView = errorTextView
+        errorScrollView.hasVerticalScroller = true
+        errorScrollView.drawsBackground = false
+        errorScrollView.borderType = .noBorder
+        errorScrollView.autoresizingMask = [.width, .height]
+        errorDrawerCard.contentContainer.addSubview(errorScrollView)
+
         summaryLabel.font = DesignTokens.fontSmall()
         summaryLabel.textColor = theme.inkSecondary
-        summaryLabel.frame = NSRect(x: 16, y: 17, width: 320, height: 16)
+        summaryLabel.frame = NSRect(x: 16, y: 17, width: 340, height: 16)
         summaryLabel.autoresizingMask = [.maxXMargin, .maxYMargin]
         content.addSubview(summaryLabel)
+
+        pauseAllButton.target = self
+        pauseAllButton.action = #selector(togglePauseAll)
+        pauseAllButton.frame = NSRect(x: content.bounds.width - 316, y: 11, width: 92, height: 26)
+        pauseAllButton.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(pauseAllButton)
 
         stopAllButton.target = self
         stopAllButton.action = #selector(stopAll)
@@ -712,13 +1396,77 @@ public final class TaskListWindowController: NSWindowController {
         clearButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(clearButton)
 
+        layoutPanels()
         refresh()
     }
 
+    private func layoutPanels() {
+        guard let content = window?.contentView else { return }
+        let w = content.bounds.width
+        let h = content.bounds.height
+        let drawerH: CGFloat = isErrorDrawerVisible ? 128 : 0
+        let drawerGap: CGFloat = isErrorDrawerVisible ? 8 : 0
+
+        listCard.frame = NSRect(
+            x: 14,
+            y: 50 + drawerH + drawerGap,
+            width: w - 28,
+            height: max(120, h - 62 - drawerH - drawerGap)
+        )
+        errorDrawerCard.isHidden = !isErrorDrawerVisible
+        if isErrorDrawerVisible {
+            errorDrawerCard.frame = NSRect(x: 14, y: 50, width: w - 28, height: drawerH)
+            let inner = errorDrawerCard.contentContainer.bounds
+            errorHeaderLabel.frame = NSRect(x: 10, y: inner.height - 26, width: max(120, inner.width - 170), height: 18)
+            copyErrorsButton.frame = NSRect(x: inner.width - 150, y: inner.height - 28, width: 78, height: 22)
+            closeDrawerButton.frame = NSRect(x: inner.width - 66, y: inner.height - 28, width: 56, height: 22)
+            errorScrollView.frame = NSRect(x: 4, y: 6, width: inner.width - 8, height: max(40, inner.height - 36))
+            errorTextView.frame = NSRect(x: 0, y: 0, width: errorScrollView.contentSize.width, height: max(40, inner.height - 36))
+        }
+    }
+
+    private func updateErrorDrawer(for task: TaskQueue.TaskItem?) {
+        guard let task, case .failed = task.state else {
+            if isErrorDrawerVisible {
+                isErrorDrawerVisible = false
+                errorTextView.string = ""
+                layoutPanels()
+            }
+            return
+        }
+        let log = task.formattedErrorLog
+        let count = max(1, task.errorEntries.count)
+        errorHeaderLabel.stringValue = "错误详情（\(count) 项）· \(task.title)"
+        errorTextView.string = log
+        if !isErrorDrawerVisible {
+            isErrorDrawerVisible = true
+            layoutPanels()
+        }
+    }
+
     public func refresh() {
+        let prevSelectedID = selectedTaskID
         table.reloadData()
+        if let prevSelectedID, let idx = queue.tasks.firstIndex(where: { $0.id == prevSelectedID }) {
+            table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+            updateErrorDrawer(for: queue.tasks[idx])
+        } else if isErrorDrawerVisible {
+            updateErrorDrawer(for: nil)
+        }
+
         let active = queue.activeCount
-        summaryLabel.stringValue = "共 \(queue.tasks.count) 个任务 · \(active) 个进行/等待中 · 最大并发 \(queue.maxConcurrent)"
+        let paused = queue.pausedCount
+        let failed = queue.failedCount
+        var parts = ["共 \(queue.tasks.count) 个任务", "\(active) 个进行/等待中"]
+        if paused > 0 { parts.append("\(paused) 个已暂停") }
+        if failed > 0 { parts.append("\(failed) 个失败") }
+        parts.append("最大并发 \(queue.maxConcurrent)")
+        summaryLabel.stringValue = parts.joined(separator: " · ")
+
+        let allActivePaused = active > 0 && paused == active
+        pauseAllButton.title = allActivePaused ? "全部继续" : "全部暂停"
+        pauseAllButton.isEnabled = active > 0
+        stopAllButton.isEnabled = active > 0
     }
 
     public func applyTheme() {
@@ -729,7 +1477,13 @@ public final class TaskListWindowController: NSWindowController {
         win.backgroundColor = theme.windowBackground
         content.layer?.backgroundColor = theme.windowBackground.cgColor
         listCard.applyTheme()
+        errorDrawerCard.applyTheme()
+        errorHeaderLabel.textColor = theme.danger
+        errorTextView.textColor = theme.inkPrimary
+        copyErrorsButton.applyTheme()
+        closeDrawerButton.applyTheme()
         summaryLabel.textColor = theme.inkSecondary
+        pauseAllButton.applyTheme()
         stopAllButton.applyTheme()
         clearButton.applyTheme()
         table.reloadData()
@@ -737,6 +1491,34 @@ public final class TaskListWindowController: NSWindowController {
 
     @objc private func clear() { queue.clearFinished() }
     @objc private func stopAll() { queue.cancelAll() }
+    @objc private func copyErrors() { copySelectedErrorsToPasteboard() }
+    @objc private func closeErrorDrawer() {
+        isErrorDrawerVisible = false
+        layoutPanels()
+    }
+
+    @objc private func togglePauseAll() {
+        if queue.activeCount > 0 && queue.pausedCount == queue.activeCount {
+            queue.resumeAll()
+        } else {
+            queue.pauseAll()
+        }
+    }
+
+    @objc private func primaryActionRow(_ sender: NSButton) {
+        guard let task = queue.tasks[safe: sender.tag] else { return }
+        switch task.state {
+        case .running, .waiting:
+            queue.pause(task)
+        case .paused:
+            queue.resume(task)
+        case .failed, .cancelled:
+            _ = queue.retry(task)
+        case .finished:
+            break
+        }
+    }
+
     @objc private func cancelRow(_ sender: NSButton) {
         guard let task = queue.tasks[safe: sender.tag] else { return }
         queue.cancel(task)
@@ -746,6 +1528,17 @@ public final class TaskListWindowController: NSWindowController {
 extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
 
     public func numberOfRows(in tableView: NSTableView) -> Int { queue.tasks.count }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        let row = table.selectedRow
+        guard let task = queue.tasks[safe: row] else {
+            selectedTaskID = nil
+            updateErrorDrawer(for: nil)
+            return
+        }
+        selectedTaskID = task.id
+        updateErrorDrawer(for: task)
+    }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let task = queue.tasks[safe: row] else { return nil }
@@ -762,9 +1555,9 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
                 cell = reused
                 bar = existingBar
             } else {
-                cell = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 30))
+                cell = NSView(frame: NSRect(x: 0, y: 0, width: 104, height: 30))
                 cell.identifier = cellID
-                bar = NSProgressIndicator(frame: NSRect(x: 6, y: 8, width: 108, height: 14))
+                bar = NSProgressIndicator(frame: NSRect(x: 6, y: 8, width: 92, height: 14))
                 bar.style = .bar
                 bar.minValue = 0
                 bar.maxValue = 1
@@ -783,28 +1576,64 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
         }
 
         if colID == "action" {
-            let cellID = NSUserInterfaceItemIdentifier("task-action")
+            let cellID = NSUserInterfaceItemIdentifier("task-action-v2")
             let cell: NSView
-            let btn: NSButton
+            let primaryBtn: NSButton
+            let cancelBtn: NSButton
             if let reused = tableView.makeView(withIdentifier: cellID, owner: nil),
-                let existingBtn = reused.subviews.first as? NSButton
+                reused.subviews.count >= 2,
+                let p = reused.subviews[0] as? NSButton,
+                let c = reused.subviews[1] as? NSButton
             {
                 cell = reused
-                btn = existingBtn
+                primaryBtn = p
+                cancelBtn = c
             } else {
-                cell = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 30))
+                cell = NSView(frame: NSRect(x: 0, y: 0, width: 76, height: 30))
                 cell.identifier = cellID
-                btn = NSButton(
+                primaryBtn = NSButton(
+                    image: NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: "暂停") ?? NSImage(),
+                    target: self,
+                    action: #selector(primaryActionRow(_:))
+                )
+                primaryBtn.isBordered = false
+                primaryBtn.frame = NSRect(x: 8, y: 5, width: 24, height: 20)
+                cell.addSubview(primaryBtn)
+
+                cancelBtn = NSButton(
                     image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "取消") ?? NSImage(),
                     target: self,
                     action: #selector(cancelRow(_:))
                 )
-                btn.isBordered = false
-                btn.frame = NSRect(x: 8, y: 5, width: 22, height: 20)
-                cell.addSubview(btn)
+                cancelBtn.isBordered = false
+                cancelBtn.toolTip = "取消任务"
+                cancelBtn.frame = NSRect(x: 38, y: 5, width: 24, height: 20)
+                cell.addSubview(cancelBtn)
             }
-            btn.tag = row
-            btn.isHidden = !task.state.isActive
+
+            primaryBtn.tag = row
+            cancelBtn.tag = row
+
+            switch task.state {
+            case .running, .waiting:
+                primaryBtn.image = NSImage(systemSymbolName: "pause.circle.fill", accessibilityDescription: "暂停")
+                primaryBtn.toolTip = "暂停任务"
+                primaryBtn.isHidden = false
+                cancelBtn.isHidden = false
+            case .paused:
+                primaryBtn.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "继续")
+                primaryBtn.toolTip = "继续任务"
+                primaryBtn.isHidden = false
+                cancelBtn.isHidden = false
+            case .failed, .cancelled:
+                primaryBtn.image = NSImage(systemSymbolName: "arrow.clockwise.circle.fill", accessibilityDescription: "重试")
+                primaryBtn.toolTip = "重试任务"
+                primaryBtn.isHidden = !task.canRetry
+                cancelBtn.isHidden = true
+            case .finished:
+                primaryBtn.isHidden = true
+                cancelBtn.isHidden = true
+            }
             return cell
         }
 
@@ -830,6 +1659,7 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
 
         switch colID {
         case "kind": cell.textField?.stringValue = task.kind.rawValue
+        case "eta": cell.textField?.stringValue = task.etaText
         case "state": cell.textField?.stringValue = task.stateText
         case "time": cell.textField?.stringValue = task.durationText
         default: cell.textField?.stringValue = task.title
@@ -838,7 +1668,7 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
         switch task.state {
         case .failed: cell.textField?.textColor = theme.danger
         case .finished: cell.textField?.textColor = theme.inkTertiary
-        case .cancelled: cell.textField?.textColor = theme.warning
+        case .cancelled, .paused: cell.textField?.textColor = theme.warning
         default: cell.textField?.textColor = theme.inkPrimary
         }
         return cell

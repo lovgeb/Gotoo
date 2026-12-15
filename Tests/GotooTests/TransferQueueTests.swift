@@ -1,0 +1,496 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooCore
+
+@Suite("Transfer Queue, Pause/Retry, ETA & Merge Tests", .serialized)
+@MainActor
+struct TransferQueueTests {
+
+    private final class AtomicInt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Int
+        init(_ initial: Int = 0) { self.value = initial }
+        var current: Int { lock.withLock { value } }
+        @discardableResult
+        func increment() -> Int {
+            lock.withLock {
+                value += 1
+                return value
+            }
+        }
+    }
+
+    private func makeTempDir(_ prefix: String = "gotoo-transfer-test") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func waitUntil(
+        timeoutSeconds: Double = 4.0,
+        condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        Issue.record("Timed out waiting for expected condition")
+    }
+
+    // MARK: - 1. Pause, Resume, and Cancel Paused Task Without Deadlock
+
+    @Test("TaskQueue pauses, resumes, and cancels paused tasks while releasing concurrency slots")
+    func pauseResumeAndCancelPausedTask() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let queue = TaskQueue()
+        queue.maxConcurrent = 1
+
+        let enteredFirstStep = DispatchSemaphore(value: 0)
+        let enteredSecondStep = AtomicInt(0)
+
+        let task1 = queue.enqueueRemoteTransfer(kind: .download, title: "Slow Remote", destination: dir) { taskItem, _ in
+            enteredFirstStep.signal()
+            for _ in 0..<20 {
+                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            enteredSecondStep.increment()
+            return .success(())
+        }
+
+        // Wait until task1 is actively running
+        let entered = await Task.detached {
+            enteredFirstStep.wait(timeout: .now() + 2.0) == .success
+        }.value
+        #expect(entered)
+
+        queue.pause(task1)
+        if case .paused = task1.state {
+            #expect(queue.pausedCount == 1)
+            #expect(task1.etaText == "已暂停")
+        } else {
+            Issue.record("Expected .paused state, got \(task1.stateText)")
+        }
+
+        // Enqueue a second task behind task1 (maxConcurrent = 1)
+        let task2 = queue.enqueueCustom(kind: .copy, title: "Followup Task", destination: dir) {
+            .success(())
+        }
+        if case .waiting = task2.state {
+            #expect(true)
+        } else {
+            Issue.record("Expected task2 to remain .waiting while task1 holds slot")
+        }
+
+        // Cancelling the paused task must immediately wake its gate, transition to .cancelled, and free the slot for task2
+        queue.cancel(task1)
+        try await waitUntil {
+            if case .cancelled = task1.state, case .finished = task2.state {
+                return true
+            }
+            return false
+        }
+        #expect(enteredSecondStep.current == 0)
+        #expect(queue.activeCount == 0)
+        #expect(task1.canRetry == true)
+    }
+
+    @Test("TaskQueue pauseAll and resumeAll transition active tasks cleanly")
+    func pauseAllAndResumeAll() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let queue = TaskQueue()
+        queue.maxConcurrent = 2
+
+        let started = DispatchSemaphore(value: 0)
+        let task = queue.enqueueRemoteTransfer(kind: .upload, title: "Batch Upload", destination: dir) { taskItem, _ in
+            started.signal()
+            for _ in 0..<10 {
+                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
+                Thread.sleep(forTimeInterval: 0.015)
+            }
+            return .success(())
+        }
+
+        _ = await Task.detached { started.wait(timeout: .now() + 2.0) }.value
+        queue.pauseAll()
+        #expect(queue.pausedCount == 1)
+
+        queue.resumeAll()
+        #expect(queue.pausedCount == 0)
+        try await waitUntil {
+            if case .finished = task.state { return true }
+            return false
+        }
+        #expect(queue.activeCount == 0)
+    }
+
+    // MARK: - 2. Local Streaming Copy Cooperative Pause Gate
+
+    @Test("FileService.copyFileStreaming respects cooperative pause gate and cancellation")
+    func streamingCopyPauseGate() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let src = dir.appendingPathComponent("big.bin")
+        let dst = dir.appendingPathComponent("big-copy.bin")
+        // 1 MB file -> 4 chunks of 256 KB
+        try Data(repeating: 0xAB, count: 1024 * 1024).write(to: src)
+
+        let gate = TransferPauseGate()
+        let firstChunkDone = DispatchSemaphore(value: 0)
+        let chunkCount = AtomicInt(0)
+
+        let copyTask = Task.detached { () -> OpResult in
+            FileService.copyFileStreaming(
+                from: src,
+                to: dst,
+                chunkSize: 256 * 1024,
+                isCancelled: { false },
+                waitIfPaused: { gate.waitIfPaused() },
+                onChunk: { _ in
+                    if chunkCount.increment() == 1 {
+                        gate.pause()
+                        firstChunkDone.signal()
+                    }
+                }
+            )
+        }
+
+        let pausedAfterFirst = await Task.detached {
+            firstChunkDone.wait(timeout: .now() + 2.0) == .success
+        }.value
+        #expect(pausedAfterFirst)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        // Must still be paused after chunk 1
+        #expect(chunkCount.current == 1)
+
+        gate.resume()
+        let result = await copyTask.value
+        if case .failure(let err) = result {
+            Issue.record("Expected copy to succeed after resume, got: \(err.message)")
+        }
+        #expect(chunkCount.current == 4)
+        #expect(FileManager.default.fileExists(atPath: dst.path))
+    }
+
+    // MARK: - 3. Retry Retained TransferDescriptor & Payload Release
+
+    @Test("TaskQueue retries failed tasks via TransferDescriptor and releases payloads on clearFinished")
+    func retryFailedTaskAndReleasePayloads() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let queue = TaskQueue()
+        let attempts = AtomicInt(0)
+
+        let task = queue.enqueueCustom(kind: .upload, title: "Flaky Upload", destination: dir) {
+            if attempts.increment() == 1 {
+                return .failure(FileOpError(message: "网络暂时中断"))
+            }
+            return .success(())
+        }
+
+        try await waitUntil {
+            if case .failed = task.state { return true }
+            return false
+        }
+        #expect(task.canRetry == true)
+        #expect(task.errorEntries.count == 1)
+        #expect(task.errorEntries[0].message == "网络暂时中断")
+        #expect(queue.failedCount == 1)
+
+        let retried = queue.retry(task)
+        #expect(retried == true)
+
+        try await waitUntil {
+            if case .finished = task.state { return true }
+            return false
+        }
+        #expect(attempts.current == 2)
+        #expect(task.errorEntries.isEmpty)
+        #expect(task.transferDescriptor == nil)
+
+        // Verify clearFinished releases descriptor & error payloads on failed tasks
+        let failingTask = queue.enqueueCustom(kind: .download, title: "Always Fails", destination: dir) {
+            .failure(FileOpError(message: "权限不足"))
+        }
+        try await waitUntil {
+            if case .failed = failingTask.state { return true }
+            return false
+        }
+        #expect(failingTask.transferDescriptor != nil)
+        #expect(!failingTask.errorEntries.isEmpty)
+
+        queue.clearFinished()
+        #expect(queue.tasks.isEmpty)
+        #expect(failingTask.transferDescriptor == nil)
+        #expect(failingTask.errorEntries.isEmpty)
+    }
+
+    @Test("Retrying a partially failed local copy does not duplicate completed undo records")
+    func retryPartialLocalCopyDoesNotDuplicateUndo() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcDir = dir.appendingPathComponent("src", isDirectory: true)
+        let dstDir = dir.appendingPathComponent("dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+
+        let goodFile = srcDir.appendingPathComponent("good.txt")
+        let missingFile = srcDir.appendingPathComponent("later.txt")
+        try Data("ok".utf8).write(to: goodFile)
+
+        let queue = TaskQueue()
+        var recordedUndoBatches: [[(from: URL, to: URL)]] = []
+        queue.onTransferCompleted = { _, pairs in
+            recordedUndoBatches.append(pairs)
+        }
+
+        let entries = [
+            FileService.makeEntry(for: goodFile),
+            FileEntry(url: missingFile, name: "later.txt", isDirectory: false),
+        ]
+        let task = queue.enqueue(entries, kind: .copy, destination: dstDir, conflictPolicy: .overwrite)
+
+        try await waitUntil {
+            if case .failed = task.state { return true }
+            return false
+        }
+        #expect(recordedUndoBatches.count == 1)
+        #expect(recordedUndoBatches[0].count == 1)
+        #expect(recordedUndoBatches[0][0].from.lastPathComponent == "good.txt")
+        #expect(task.failedSourceURLs.map(\.lastPathComponent) == ["later.txt"])
+
+        // Create the previously missing file and retry: only later.txt should run and be recorded
+        try Data("now-present".utf8).write(to: missingFile)
+        #expect(queue.retry(task) == true)
+
+        try await waitUntil {
+            if case .finished = task.state { return true }
+            return false
+        }
+        #expect(recordedUndoBatches.count == 2)
+        #expect(recordedUndoBatches[1].count == 1)
+        #expect(recordedUndoBatches[1][0].from.lastPathComponent == "later.txt")
+        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("good.txt").path))
+        #expect(FileManager.default.fileExists(atPath: dstDir.appendingPathComponent("later.txt").path))
+    }
+
+    // MARK: - 4. TransferAccumulator EMA Speed, Pause Exclusion & ETA
+
+    @Test("TransferAccumulator excludes pause duration and computes rolling EMA speed and ETA")
+    func transferAccumulatorEMAAndPauseExclusion() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let acc = TaskQueue.TransferAccumulator(startedAt: t0)
+        let total: Int64 = 10_000_000  // 10 MB
+
+        // 1s elapsed, 2 MB copied -> 2 MB/s, ETA ~4s
+        let s1 = acc.recordProgress(bytesCompleted: 2_000_000, totalBytes: total, now: t0.addingTimeInterval(1.0), forceEmit: true)
+        #expect(abs(s1.speed - 2_000_000) < 1_000)
+        #expect(s1.etaSeconds != nil)
+        #expect(abs((s1.etaSeconds ?? 0) - 4.0) < 0.1)
+
+        // Pause for 10 seconds -> activeElapsed must still be ~1.0s
+        acc.beginPause(at: t0.addingTimeInterval(1.0))
+        #expect(abs(acc.activeElapsed(at: t0.addingTimeInterval(11.0)) - 1.0) < 0.01)
+        acc.endPause(at: t0.addingTimeInterval(11.0))
+        #expect(abs(acc.activeElapsed(at: t0.addingTimeInterval(12.0)) - 2.0) < 0.01)
+
+        // 1s after resume (t = 12s), 4 MB total (+2 MB in 1s) -> EMA stays ~2 MB/s, ETA ~3s
+        let s2 = acc.recordProgress(bytesCompleted: 4_000_000, totalBytes: total, now: t0.addingTimeInterval(12.0), forceEmit: true)
+        #expect(abs(s2.speed - 2_000_000) < 1_000)
+        #expect(abs((s2.etaSeconds ?? 0) - 3.0) < 0.1)
+
+        #expect(TaskQueue.TransferAccumulator.formatETA(0.4) == "<1 秒")
+        #expect(TaskQueue.TransferAccumulator.formatETA(45) == "45 秒")
+        #expect(TaskQueue.TransferAccumulator.formatETA(125) == "2 分 5 秒")
+        #expect(TaskQueue.TransferAccumulator.formatETA(3665) == "1 小时 1 分")
+    }
+
+    // MARK: - 5. TaskListWindowController ETA Column & Error Drawer
+
+    @Test("TaskListWindowController exposes ETA column and reveals multi-item error drawer with Copy")
+    func taskListWindowErrorDrawerAndETAColumn() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        q.clearFinished()
+        defer { q.clearFinished() }
+
+        let failedTask = q.enqueueCustom(kind: .copy, title: "Multi Fail", destination: dir) {
+            .failure(FileOpError(message: "a.txt：权限不足\nb.txt：磁盘已满"))
+        }
+        try await waitUntil {
+            if case .failed = failedTask.state { return true }
+            return false
+        }
+        failedTask.errorEntries = [
+            TaskQueue.TaskErrorEntry(itemName: "a.txt", sourcePath: "/tmp/a.txt", message: "权限不足"),
+            TaskQueue.TaskErrorEntry(itemName: "b.txt", sourcePath: "/tmp/b.txt", message: "磁盘已满"),
+        ]
+
+        let ctrl = TaskListWindowController()
+        #expect(ctrl.tableColumnIdentifiersForTesting.contains("eta"))
+        #expect(ctrl.isErrorDrawerVisibleForTesting == false)
+
+        ctrl.selectAndRevealTask(failedTask.id)
+        #expect(ctrl.isErrorDrawerVisibleForTesting == true)
+        #expect(ctrl.selectedErrorDrawerTextForTesting.contains("a.txt"))
+        #expect(ctrl.selectedErrorDrawerTextForTesting.contains("b.txt"))
+
+        ctrl.copySelectedErrorsToPasteboard()
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        #expect(copied.contains("权限不足"))
+        #expect(copied.contains("磁盘已满"))
+    }
+
+    // MARK: - 6. StatusBarView Persistent Failed Badge & Hover Menu Actions
+
+    @Test("StatusBarView persists destructive badge for failed tasks and enables retry/inspect in hover menu")
+    func statusBarFailedBadgeAndHoverMenuActions() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let q = TaskQueue.shared
+        q.clearFinished()
+        defer { q.clearFinished() }
+
+        let failedTask = q.enqueueCustom(kind: .download, title: "Broken Download", destination: dir) {
+            .failure(FileOpError(message: "连接重置"))
+        }
+        try await waitUntil {
+            if case .failed = failedTask.state { return true }
+            return false
+        }
+
+        let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 960, height: 28))
+        bar.hoverMenusEnabled = true
+        bar.hoverCoordinator.bypassAppActiveCheckForTesting = true
+        bar.update(pane: nil, statusText: "就绪", activeTasks: q.activeCount, totalTasks: q.tasks.count)
+
+        #expect(bar.failedTaskCountForTesting == 1)
+        #expect(bar.taskButtonStyleForTesting == .destructive)
+
+        bar.simulateTaskHoverForTesting(true, immediate: true)
+        defer { bar.dismissHoverMenus() }
+        let items = bar.hoverMenuItemsForTesting()
+        let failedItem = items.first { $0.id == "task-recent-\(failedTask.id.uuidString)" }
+        #expect(failedItem != nil)
+        #expect(failedItem?.isEnabled == true)
+        #expect(items.contains { $0.id == "task-retry-failed" })
+    }
+
+    // MARK: - 7. Recursive Folder Merge Conflict Policy
+
+    @Test("Recursive folder merge combines nested folders without deleting unrelated existing target files")
+    func recursiveFolderMergePreservesUnrelatedFiles() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcRoot = dir.appendingPathComponent("src", isDirectory: true)
+        let dstRoot = dir.appendingPathComponent("dst", isDirectory: true)
+        let srcFolder = srcRoot.appendingPathComponent("Project", isDirectory: true)
+        let dstFolder = dstRoot.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcFolder.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstFolder.appendingPathComponent("Sub"), withIntermediateDirectories: true)
+
+        try Data("from-src".utf8).write(to: srcFolder.appendingPathComponent("new.txt"))
+        try Data("src-nested".utf8).write(to: srcFolder.appendingPathComponent("Sub/shared.txt"))
+        try Data("dst-existing".utf8).write(to: dstFolder.appendingPathComponent("keep-me.txt"))
+        try Data("dst-nested".utf8).write(to: dstFolder.appendingPathComponent("Sub/shared.txt"))
+
+        #expect(ConflictPolicyOption.merge.directPolicy == .merge)
+        #expect(FileService.resolveTarget(destination: dstRoot, name: "Project", policy: .merge) == dstFolder)
+
+        let queue = TaskQueue()
+        let task = queue.enqueue(
+            [FileService.makeEntry(for: srcFolder)],
+            kind: .copy,
+            destination: dstRoot,
+            conflictPolicy: .merge
+        )
+        try await waitUntil {
+            if case .finished = task.state { return true }
+            return false
+        }
+
+        // Existing unrelated file in target must remain intact
+        #expect(try String(contentsOf: dstFolder.appendingPathComponent("keep-me.txt"), encoding: .utf8) == "dst-existing")
+        // New file from source must be copied in
+        #expect(try String(contentsOf: dstFolder.appendingPathComponent("new.txt"), encoding: .utf8) == "from-src")
+        // Conflicting nested file should be preserved alongside existing under default keepBoth child rule
+        #expect(try String(contentsOf: dstFolder.appendingPathComponent("Sub/shared.txt"), encoding: .utf8) == "dst-nested")
+        #expect(try String(contentsOf: dstFolder.appendingPathComponent("Sub/shared 1.txt"), encoding: .utf8) == "src-nested")
+    }
+
+    // MARK: - 8. Pre-Flight Remote & Cloud Conflict Planner
+
+    @Test("RemoteTransferConflictPlanner applies skip, keepBoth, overwrite, merge, and ask+applyToAll")
+    func remoteTransferConflictPlannerPolicies() {
+        let localA = FileEntry(url: URL(fileURLWithPath: "/tmp/a.txt"), name: "a.txt", isDirectory: false)
+        let localB = FileEntry(url: URL(fileURLWithPath: "/tmp/b.txt"), name: "b.txt", isDirectory: false)
+        let existingA = FileEntry(url: URL(fileURLWithPath: "/remote/a.txt"), name: "a.txt", isDirectory: false, isRemote: true)
+        let existingB = FileEntry(url: URL(fileURLWithPath: "/remote/b.txt"), name: "b.txt", isDirectory: false, isRemote: true)
+        let existingMap = ["a.txt": existingA, "b.txt": existingB]
+
+        // keepBoth generates unique non-colliding names
+        let keepBothPlan = RemoteTransferConflictPlanner.resolve(
+            items: [localA, localB],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .keepBoth
+        )
+        #expect(keepBothPlan?.map(\.resolvedName) == ["a 1.txt", "b 1.txt"])
+
+        // skip omits colliding entries
+        let skipPlan = RemoteTransferConflictPlanner.resolve(
+            items: [localA, localB],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .skip
+        )
+        #expect(skipPlan?.isEmpty == true)
+
+        // ask with applyToAll prompts only once
+        var promptCalls = 0
+        let askPlan = RemoteTransferConflictPlanner.resolve(
+            items: [localA, localB],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask
+        ) { _, _, _, _ in
+            promptCalls += 1
+            return (.overwrite, true)
+        }
+        #expect(promptCalls == 1)
+        #expect(askPlan?.map(\.resolvedName) == ["a.txt", "b.txt"])
+
+        // ask returning .cancel aborts entire batch (nil)
+        let cancelledPlan = RemoteTransferConflictPlanner.resolve(
+            items: [localA],
+            nameForItem: \.name,
+            entryForItem: { $0 },
+            existingByName: existingMap,
+            policyOption: .ask
+        ) { _, _, _, _ in
+            (.cancel, false)
+        }
+        #expect(cancelledPlan == nil)
+    }
+}

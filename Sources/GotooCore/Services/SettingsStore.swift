@@ -6,6 +6,7 @@ public enum ConflictPolicyOption: String, CaseIterable, Codable, Sendable {
     case keepBoth = "保留两者"
     case overwrite = "覆盖已有"
     case skip = "跳过冲突"
+    case merge = "合并文件夹"
 
     public var directPolicy: ConflictPolicy? {
         switch self {
@@ -13,6 +14,7 @@ public enum ConflictPolicyOption: String, CaseIterable, Codable, Sendable {
         case .keepBoth: return .keepBoth
         case .overwrite: return .overwrite
         case .skip: return .skip
+        case .merge: return .merge
         }
     }
 }
