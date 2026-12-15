@@ -26,12 +26,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var onRetryLoad: (() -> Void)?
+    public var onOpenSystemSettings: (() -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
     public let galleryView = FileGalleryView(frame: .zero)
     public let columnsView = FileColumnsView(frame: .zero)
     public let spatialView = SpatialCanvasView(frame: .zero)
+    public let errorOverlayView = DirectoryErrorOverlayView(frame: .zero)
     public var cutPaths: Set<String> = [] {
         didSet {
             listView.cutPaths = cutPaths
@@ -73,6 +76,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
         folderBriefBar.setTypographyTier(tier)
+        errorOverlayView.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -89,6 +93,18 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             v.isHidden = true
             addSubview(v)
         }
+        errorOverlayView.isHidden = true
+        errorOverlayView.onOpenSystemSettings = { [weak self] in
+            if let handler = self?.onOpenSystemSettings {
+                handler()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
+        }
+        errorOverlayView.onRetry = { [weak self] in
+            self?.onRetryLoad?()
+        }
+        addSubview(errorOverlayView)
 
         // 行内快速筛选条
         quickFilterBar.cornerRadius = 0
@@ -209,6 +225,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.onFocused = { [weak self] in self?.onFocused?() }
         columnsView.onDropURLs = { [weak self] u, d, c in self?.onDropURLs?(u, d, c) }
         columnsView.onNavigateToSidebar = { [weak self] in self?.onNavigateToSidebar?() ?? false }
+        columnsView.onOpenSystemSettings = { [weak self] in
+            if let handler = self?.onOpenSystemSettings {
+                handler()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
+        }
 
         spatialView.onOpen = { [weak self] e in self?.onOpen?(e) }
         spatialView.onSelectionChanged = { [weak self] s in self?.onSelectionChanged?(s) }
@@ -257,7 +280,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
         }
         let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH))
-        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
+        for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, errorOverlayView] {
             v.frame = contentFrame
         }
     }
@@ -304,6 +327,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.currentDirectory = pane.currentURL
         showMode(pane.viewMode, pushEntries: false)
         pushEntriesToActiveView()
+        errorOverlayView.configure(error: pane.localLoadError)
         needsLayout = true
     }
 
@@ -521,6 +545,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.applyTheme()
         spatialView.applyTheme()
         folderBriefBar.applyTheme()
+        errorOverlayView.applyTheme()
         applyQuickFilterTheme()
     }
 

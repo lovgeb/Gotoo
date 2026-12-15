@@ -20,6 +20,7 @@ public final class FileColumnsView: NSView {
     public var onRequestQuickFilter: (() -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var onOpenSystemSettings: (() -> Void)?
 
     public override var acceptsFirstResponder: Bool { true }
 
@@ -368,7 +369,7 @@ public final class FileColumnsView: NSView {
         let expectedPath = directory.standardizedFileURL.path
 
         let task = Task { @MainActor [weak self] in
-            let updated = await FileService.loadEntriesAsync(
+            let loadResult = await FileService.loadEntriesResultAsync(
                 at: directory,
                 showHidden: showHidden,
                 sortKey: currentSortKey,
@@ -389,29 +390,46 @@ public final class FileColumnsView: NSView {
                 return
             }
 
-            let finalUpdated: [FileEntry]
-            if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
-                finalUpdated = FileService.sortEntries(
-                    updated,
-                    by: self.sortKey,
+            switch loadResult {
+            case .success(let updated):
+                let finalUpdated: [FileEntry]
+                if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
+                    finalUpdated = FileService.sortEntries(
+                        updated,
+                        by: self.sortKey,
+                        ascending: self.sortAscending,
+                        folderPlacement: self.folderPlacement
+                    )
+                } else {
+                    finalUpdated = updated
+                }
+
+                if depth == 0 {
+                    self.rootEntries = finalUpdated
+                }
+                col.setLoadError(nil)
+                col.replaceEntries(
+                    finalUpdated,
+                    selecting: url,
+                    sortKey: self.sortKey,
                     ascending: self.sortAscending,
+                    groupBy: self.groupBy,
                     folderPlacement: self.folderPlacement
                 )
-            } else {
-                finalUpdated = updated
+            case .failure(let error):
+                if depth == 0 {
+                    self.rootEntries = []
+                }
+                col.replaceEntries(
+                    [],
+                    selecting: nil,
+                    sortKey: self.sortKey,
+                    ascending: self.sortAscending,
+                    groupBy: self.groupBy,
+                    folderPlacement: self.folderPlacement
+                )
+                col.setLoadError(error)
             }
-
-            if depth == 0 {
-                self.rootEntries = finalUpdated
-            }
-            col.replaceEntries(
-                finalUpdated,
-                selecting: url,
-                sortKey: self.sortKey,
-                ascending: self.sortAscending,
-                groupBy: self.groupBy,
-                folderPlacement: self.folderPlacement
-            )
             self.layoutColumns()
             self.updateActiveColumnFlags()
             if let selected = col.selectedEntry {
@@ -450,6 +468,14 @@ public final class FileColumnsView: NSView {
         }
     }
 
+    public func reloadSubcolumnsWithPermissionErrors() {
+        for (depth, col) in columnViews.enumerated() where depth >= 1 {
+            if col.loadError?.isPermissionDenied == true, let dir = col.directoryURL, dir.isFileURL {
+                reloadColumnQuietly(at: depth, directory: dir)
+            }
+        }
+    }
+
     private func reloadColumnQuietly(at depth: Int, directory: URL) {
         let expectedPath = directory.standardizedFileURL.path
         guard let col = columnViews[safe: depth],
@@ -468,7 +494,7 @@ public final class FileColumnsView: NSView {
         columnReloadTasks[depth]?.task.cancel()
         let taskID = UUID()
         let task = Task { @MainActor [weak self] in
-            let updated = await FileService.loadEntriesAsync(
+            let loadResult = await FileService.loadEntriesResultAsync(
                 at: directory,
                 showHidden: showHidden,
                 sortKey: currentSortKey,
@@ -489,35 +515,54 @@ public final class FileColumnsView: NSView {
                 return
             }
 
-            let finalUpdated: [FileEntry]
-            if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
-                finalUpdated = FileService.sortEntries(
-                    updated,
-                    by: self.sortKey,
-                    ascending: self.sortAscending,
-                    folderPlacement: self.folderPlacement
-                )
-            } else {
-                finalUpdated = updated
-            }
-            guard !FileEntry.listContentEquals(finalUpdated, col.entries) else { return }
+            switch loadResult {
+            case .success(let updated):
+                let finalUpdated: [FileEntry]
+                if self.sortKey != currentSortKey || self.sortAscending != currentAscending || self.folderPlacement != currentPlacement {
+                    finalUpdated = FileService.sortEntries(
+                        updated,
+                        by: self.sortKey,
+                        ascending: self.sortAscending,
+                        folderPlacement: self.folderPlacement
+                    )
+                } else {
+                    finalUpdated = updated
+                }
+                guard col.loadError != nil || !FileEntry.listContentEquals(finalUpdated, col.entries) else { return }
 
-            if depth == 0 {
-                self.rootEntries = finalUpdated
-            }
-            let prevSelected = col.selectedEntry?.url
-            let prevMulti = Set(col.selectedEntries.map(\.url))
-            col.replaceEntries(
-                finalUpdated,
-                selecting: prevSelected,
-                sortKey: self.sortKey,
-                ascending: self.sortAscending,
-                groupBy: self.groupBy,
-                folderPlacement: self.folderPlacement,
-                scrollToSelection: false
-            )
-            if prevMulti.count > 1 {
-                col.select(urls: prevMulti, scrollToSelection: false)
+                if depth == 0 {
+                    self.rootEntries = finalUpdated
+                }
+                col.setLoadError(nil)
+                let prevSelected = col.selectedEntry?.url
+                let prevMulti = Set(col.selectedEntries.map(\.url))
+                col.replaceEntries(
+                    finalUpdated,
+                    selecting: prevSelected,
+                    sortKey: self.sortKey,
+                    ascending: self.sortAscending,
+                    groupBy: self.groupBy,
+                    folderPlacement: self.folderPlacement,
+                    scrollToSelection: false
+                )
+                if prevMulti.count > 1 {
+                    col.select(urls: prevMulti, scrollToSelection: false)
+                }
+            case .failure(let error):
+                guard col.loadError != error || !col.entries.isEmpty else { return }
+                if depth == 0 {
+                    self.rootEntries = []
+                }
+                col.replaceEntries(
+                    [],
+                    selecting: nil,
+                    sortKey: self.sortKey,
+                    ascending: self.sortAscending,
+                    groupBy: self.groupBy,
+                    folderPlacement: self.folderPlacement,
+                    scrollToSelection: false
+                )
+                col.setLoadError(error)
             }
             self.pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
             if depth == self.activeColumnDepth {
@@ -588,6 +633,10 @@ public final class FileColumnsView: NSView {
         columnViews.map(\.isActiveColumn)
     }
 
+    var columnLoadErrorsForTesting: [DirectoryLoadError?] {
+        columnViews.map(\.loadError)
+    }
+
     func selectURLsForTesting(_ urls: Set<URL>, inColumn depth: Int) {
         layoutSubtreeIfNeeded()
         guard !urls.isEmpty, let col = columnViews[safe: depth] else { return }
@@ -630,7 +679,7 @@ public final class FileColumnsView: NSView {
         }
     }
 
-    private func appendColumn(entries: [FileEntry], title: String, depth: Int, directoryURL: URL?) {
+    private func appendColumn(entries: [FileEntry], title: String, depth: Int, directoryURL: URL?, loadError: DirectoryLoadError? = nil) {
         let col = MillerColumnView(
             entries: entries,
             depth: depth,
@@ -638,11 +687,22 @@ public final class FileColumnsView: NSView {
             sortKey: sortKey,
             ascending: sortAscending,
             groupBy: groupBy,
-            folderPlacement: folderPlacement
+            folderPlacement: folderPlacement,
+            loadError: loadError
         )
         col.isActiveColumn = (depth == activeColumnDepth)
         col.cutPaths = cutPaths
         col.setTypographyTier(typographyTier)
+        col.onOpenSystemSettings = { [weak self] in
+            if let handler = self?.onOpenSystemSettings {
+                handler()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
+        }
+        col.onRetryColumn = { [weak self] colDepth, dir in
+            self?.reloadColumn(at: colDepth, directory: dir, selecting: nil)
+        }
         col.onSelectionChanged = { [weak self] entries, colDepth in
             self?.handleSelection(entries, atDepth: colDepth)
         }
@@ -751,7 +811,7 @@ public final class FileColumnsView: NSView {
             for col in columnViews { col.refreshRowHighlights() }
 
             selectionLoadTask = Task { @MainActor [weak self] in
-                let children = await FileService.loadEntriesAsync(
+                let loadResult = await FileService.loadEntriesResultAsync(
                     at: targetURL,
                     showHidden: showHidden,
                     sortKey: currentSortKey,
@@ -766,21 +826,26 @@ public final class FileColumnsView: NSView {
                     }
                 }
                 guard !Task.isCancelled, self.loadToken == token else { return }
-                let latestSortKey = self.sortKey
-                let latestAscending = self.sortAscending
-                let latestPlacement = self.folderPlacement
-                let finalChildren: [FileEntry]
-                if latestSortKey != currentSortKey || latestAscending != currentAscending || latestPlacement != currentPlacement {
-                    finalChildren = FileService.sortEntries(
-                        children,
-                        by: latestSortKey,
-                        ascending: latestAscending,
-                        folderPlacement: latestPlacement
-                    )
-                } else {
-                    finalChildren = children
+                switch loadResult {
+                case .success(let children):
+                    let latestSortKey = self.sortKey
+                    let latestAscending = self.sortAscending
+                    let latestPlacement = self.folderPlacement
+                    let finalChildren: [FileEntry]
+                    if latestSortKey != currentSortKey || latestAscending != currentAscending || latestPlacement != currentPlacement {
+                        finalChildren = FileService.sortEntries(
+                            children,
+                            by: latestSortKey,
+                            ascending: latestAscending,
+                            folderPlacement: latestPlacement
+                        )
+                    } else {
+                        finalChildren = children
+                    }
+                    self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL, loadError: nil)
+                case .failure(let error):
+                    self.appendColumn(entries: [], title: targetName, depth: depth + 1, directoryURL: targetURL, loadError: error)
                 }
-                self.appendColumn(entries: finalChildren, title: targetName, depth: depth + 1, directoryURL: targetURL)
                 self.updateActiveColumnFlags()
                 for col in self.columnViews { col.refreshRowHighlights() }
                 self.scrollToRevealColumn(at: depth + 1)
@@ -987,7 +1052,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onCancelOrClearSelection: (() -> Void)?
     var onRequestQuickFilter: (() -> Void)?
     var onDropURLs: (([URL], URL, Bool) -> Void)?
+    var onOpenSystemSettings: (() -> Void)?
+    var onRetryColumn: ((Int, URL) -> Void)?
     var directoryURL: URL?
+    private(set) var loadError: DirectoryLoadError?
     var columnDepth: Int { depth }
     var cutPaths: Set<String> = [] {
         didSet {
@@ -1016,6 +1084,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
         table.reloadData()
         refreshRowHighlights()
+        errorOverlay.setTypographyTier(tier)
     }
 
     private enum DisplayRow {
@@ -1034,6 +1103,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private let table = MillerTableView()
     private let bottomFadeScrim = BottomFadeScrimView(frame: .zero)
     private let rightHairline = HairlineView(frame: .zero)
+    private let errorOverlay = DirectoryErrorOverlayView(frame: .zero, compact: true)
     private var isSuppressingSelectCallback = false
     private var dropHighlightRow: Int?
     private var dropHighlightColumn: Bool = false
@@ -1125,7 +1195,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         sortKey: SortKey,
         ascending: Bool,
         groupBy: GroupByKey,
-        folderPlacement: FolderPlacement
+        folderPlacement: FolderPlacement,
+        loadError: DirectoryLoadError? = nil
     ) {
         self.entries = entries
         self.depth = depth
@@ -1134,6 +1205,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         self.sortAscending = ascending
         self.groupBy = groupBy
         self.folderPlacement = folderPlacement
+        self.loadError = loadError
         super.init(frame: .zero)
         rebuildDisplayRows(with: entries)
         setup()
@@ -1239,10 +1311,29 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             return self.table.rect(ofRow: self.table.numberOfRows - 1).maxY
         }
         addSubview(bottomFadeScrim)
+        errorOverlay.onOpenSystemSettings = { [weak self] in
+            if let handler = self?.onOpenSystemSettings {
+                handler()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
+        }
+        errorOverlay.onRetry = { [weak self] in
+            guard let self, let dir = self.directoryURL else { return }
+            self.onRetryColumn?(self.depth, dir)
+        }
+        errorOverlay.configure(error: loadError)
+        addSubview(errorOverlay)
         addSubview(rightHairline)
         applyTheme()
         table.reloadData()
         bottomFadeScrim.refreshVisibility()
+    }
+
+    func setLoadError(_ error: DirectoryLoadError?) {
+        loadError = error
+        errorOverlay.configure(error: error)
+        needsLayout = true
     }
 
     override func layout() {
@@ -1252,6 +1343,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         scrollView.frame = NSRect(x: 0, y: bottomSafeInset, width: scrollW, height: max(0, bounds.height - bottomSafeInset))
         scrollView.layoutSubtreeIfNeeded()
         bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: scrollW, height: min(12, scrollView.frame.height))
+        errorOverlay.frame = NSRect(x: 0, y: 0, width: scrollW, height: bounds.height)
         rightHairline.frame = NSRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height)
         let colW = max(80, floor(scrollView.contentSize.width))
         if let col = table.tableColumns.first {
@@ -1277,6 +1369,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         refreshRowHighlights()
         updateColumnDropBorder(force: true)
         bottomFadeScrim.refreshVisibility()
+        errorOverlay.applyTheme()
     }
 
     func focusTable() {

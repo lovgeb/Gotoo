@@ -87,7 +87,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
         } else {
             NSApp.activate()
+            if Self.shouldPresentPermissionOnboarding(
+                hasCompletedOnboarding: state.settings.hasCompletedPermissionOnboarding,
+                hasFullDiskAccess: FileService.hasFullDiskAccess()
+            ) {
+                controller.presentPermissionOnboardingSheet()
+            }
         }
+    }
+
+    public static func shouldPresentPermissionOnboarding(
+        hasCompletedOnboarding: Bool,
+        hasFullDiskAccess: Bool,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if environment["GOTOO_SNAPSHOT"] != nil || environment["XCTestConfigurationFilePath"] != nil {
+            return false
+        }
+        return !hasCompletedOnboarding && !hasFullDiskAccess
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
