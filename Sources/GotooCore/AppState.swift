@@ -156,8 +156,15 @@ public final class AppState {
     public private(set) var isRefreshingTailscale = false
     public private(set) var sshConfigHosts: [SSHConfigHostEntry] = []
     public private(set) var cachedFinderFavorites: [FinderFavoriteEntry] = []
+    public private(set) var settingsLoadFailure: SettingsLoadResult?
     private var lastTailscaleRefresh: Date?
     private var tailscalePollTask: Task<Void, Never>?
+
+    public func consumeSettingsLoadFailure() -> SettingsLoadResult? {
+        let failure = settingsLoadFailure
+        settingsLoadFailure = nil
+        return failure
+    }
 
     private enum ObserverEntry {
         case single(id: UUID, topic: ChangeTopic, callback: () -> Void)
@@ -206,7 +213,15 @@ public final class AppState {
     ) {
         self.settingsURL = settingsURL
         self.monitorVolumes = monitorVolumes
-        let loaded = initialSettings ?? SettingsStore.load(from: settingsURL)
+        let loaded: UserSettings
+        if let initialSettings {
+            loaded = initialSettings
+            self.settingsLoadFailure = nil
+        } else {
+            let loadResult = SettingsStore.loadWithStatus(from: settingsURL)
+            loaded = loadResult.settings
+            self.settingsLoadFailure = loadResult.didFailDecode ? loadResult : nil
+        }
         self.settings = loaded
         DesignTokens.configureFonts(
             uiFontFamily: loaded.uiFontFamily,
