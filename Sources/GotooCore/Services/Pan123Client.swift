@@ -12,6 +12,14 @@ public final class Pan123Client: Sendable {
         ".123684.com",
         ".123952.com",
     ]
+    public static let allowedDownloadDomainSuffixes: [String] = [
+        ".123pan.com",
+        ".123pan.cn",
+        ".123684.com",
+        ".123952.com",
+        ".123865.com",
+        ".123912.com",
+    ]
     public static let defaultSliceSize: Int64 = 16 * 1024 * 1024
     public static let maxBatchFileIDCount: Int = 100
     private static let maxPaginationPages = 50
@@ -537,6 +545,7 @@ public final class Pan123Client: Sendable {
                 let sliceRes = try await uploadSliceWithAuthAndRetry(
                     account: account,
                     sliceURL: sliceURL,
+                    allowedHosts: allowedHosts,
                     boundary: boundary,
                     bodyData: multipartBody,
                     onProgress: { ratio, _, _ in
@@ -573,6 +582,7 @@ public final class Pan123Client: Sendable {
     private func uploadSliceWithAuthAndRetry(
         account: CloudDriveAccount,
         sliceURL: URL,
+        allowedHosts: Set<String>,
         boundary: String,
         bodyData: Data,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
@@ -596,6 +606,8 @@ public final class Pan123Client: Sendable {
                 req,
                 bodyData: bodyData,
                 fromFile: nil,
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: Self.allowedUploadDomainSuffixes,
                 onProgress: onProgress,
                 onTaskCreated: onTaskCreated
             )
@@ -722,12 +734,22 @@ public final class Pan123Client: Sendable {
             guard !trimmedDownloadURL.isEmpty, let downloadURL = URL(string: trimmedDownloadURL) else {
                 return .failure(FileOpError(message: "123云盘返回的下载地址无效"))
             }
-            try CloudURLValidator.validate(downloadURL, purpose: "123云盘下载地址")
+            let baseURLString = resolvedBaseURLString(for: account)
+            let baseURL = try CloudURLValidator.validateBaseURL(baseURLString, purpose: "123云盘 API 地址")
+            let allowedHosts: Set<String> = baseURL.host.map { Set([CloudURLValidator.normalizedHost($0)]) } ?? []
+            try CloudURLValidator.validate(
+                downloadURL,
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: Self.allowedDownloadDomainSuffixes,
+                purpose: "123云盘下载地址"
+            )
             // CDN 签名直链严禁附带 Authorization 或 Platform 头
             let cleanRequest = URLRequest(url: downloadURL, timeoutInterval: 120)
             return await transport.download(
                 cleanRequest,
                 to: destination,
+                allowedHosts: allowedHosts,
+                allowedDomainSuffixes: Self.allowedDownloadDomainSuffixes,
                 onProgress: onProgress,
                 onTaskCreated: onTaskCreated
             )

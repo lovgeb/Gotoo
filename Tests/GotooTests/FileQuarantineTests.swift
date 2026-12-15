@@ -299,7 +299,10 @@ struct FileQuarantineTests {
 
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockCloudDownloadProtocol.self]
-        let transport = URLSessionCloudTransport(configuration: config)
+        let transport = URLSessionCloudTransport(
+            configuration: config,
+            dnsResolver: { _ in ["93.184.216.34"] }
+        )
         let url = URL(string: "https://cdn.example.com/cloud-file.bin?auth_key=secret-token")!
         let request = URLRequest(url: url, timeoutInterval: 10)
         let dest = dir.appendingPathComponent("downloaded-cloud.bin")

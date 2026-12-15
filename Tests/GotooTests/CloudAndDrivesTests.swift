@@ -20,6 +20,8 @@ private final class MockCloudTransport: CloudHTTPTransport, @unchecked Sendable 
         let request: URLRequest
         let bodyData: Data?
         let fileURL: URL?
+        let allowedHosts: Set<String>
+        let allowedDomainSuffixes: [String]
     }
 
     private let lock = NSLock()
@@ -37,7 +39,16 @@ private final class MockCloudTransport: CloudHTTPTransport, @unchecked Sendable 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let index = lock.withLock { () -> Int in
             let idx = _recorded.count
-            _recorded.append(RecordedRequest(kind: .send, request: request, bodyData: request.httpBody, fileURL: nil))
+            _recorded.append(
+                RecordedRequest(
+                    kind: .send,
+                    request: request,
+                    bodyData: request.httpBody,
+                    fileURL: nil,
+                    allowedHosts: [],
+                    allowedDomainSuffixes: []
+                )
+            )
             return idx
         }
         guard let handler = sendHandler else {
@@ -52,8 +63,35 @@ private final class MockCloudTransport: CloudHTTPTransport, @unchecked Sendable 
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> OpResult {
+        await download(
+            request,
+            to: destination,
+            allowedHosts: [],
+            allowedDomainSuffixes: [],
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    func download(
+        _ request: URLRequest,
+        to destination: URL,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> OpResult {
         lock.withLock {
-            _recorded.append(RecordedRequest(kind: .download, request: request, bodyData: nil, fileURL: nil))
+            _recorded.append(
+                RecordedRequest(
+                    kind: .download,
+                    request: request,
+                    bodyData: nil,
+                    fileURL: nil,
+                    allowedHosts: allowedHosts,
+                    allowedDomainSuffixes: allowedDomainSuffixes
+                )
+            )
         }
         guard let handler = downloadHandler else {
             return .failure(FileOpError(message: "MockCloudTransport.downloadHandler not configured"))
@@ -68,9 +106,38 @@ private final class MockCloudTransport: CloudHTTPTransport, @unchecked Sendable 
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
+        await upload(
+            request,
+            bodyData: bodyData,
+            fromFile: fileURL,
+            allowedHosts: [],
+            allowedDomainSuffixes: [],
+            onProgress: onProgress,
+            onTaskCreated: onTaskCreated
+        )
+    }
+
+    func upload(
+        _ request: URLRequest,
+        bodyData: Data?,
+        fromFile fileURL: URL?,
+        allowedHosts: Set<String>,
+        allowedDomainSuffixes: [String],
+        onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
+        onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
+    ) async -> Result<(Data, HTTPURLResponse), FileOpError> {
         let index = lock.withLock { () -> Int in
             let idx = _recorded.count
-            _recorded.append(RecordedRequest(kind: .upload, request: request, bodyData: bodyData, fileURL: fileURL))
+            _recorded.append(
+                RecordedRequest(
+                    kind: .upload,
+                    request: request,
+                    bodyData: bodyData,
+                    fileURL: fileURL,
+                    allowedHosts: allowedHosts,
+                    allowedDomainSuffixes: allowedDomainSuffixes
+                )
+            )
             return idx
         }
         guard let handler = uploadHandler else {
@@ -1388,7 +1455,7 @@ struct CloudAndDrivesTests {
                     object: [
                         "code": 0,
                         "message": "ok",
-                        "data": ["downloadUrl": "https://cdn.presigned.test/file?token=signed"],
+                        "data": ["downloadUrl": "https://cdn.123pan.com/file?token=signed"],
                     ]
                 )
             }
@@ -1407,7 +1474,7 @@ struct CloudAndDrivesTests {
         let cdnRequestHeaders = LockedBox<[String: String]>([:])
         transport.downloadHandler = { request, destination, onProgress in
             cdnRequestHeaders.withLock { $0 = request.allHTTPHeaderFields ?? [:] }
-            #expect(request.url?.absoluteString == "https://cdn.presigned.test/file?token=signed")
+            #expect(request.url?.absoluteString == "https://cdn.123pan.com/file?token=signed")
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
             #expect(request.value(forHTTPHeaderField: "Platform") == nil)
             let bytes = Data("cdn-body".utf8)
@@ -2106,7 +2173,7 @@ struct CloudAndDrivesTests {
             case "/api/v1/file/download_info":
                 return try MockCloudTransport.jsonResponse(
                     url: url,
-                    object: ["code": 0, "message": "ok", "data": ["downloadUrl": "https://cdn.e2e.test/701"]]
+                    object: ["code": 0, "message": "ok", "data": ["downloadUrl": "https://cdn.123pan.com/701"]]
                 )
             case "/upload/v2/file/create":
                 return try MockCloudTransport.jsonResponse(
@@ -3115,10 +3182,11 @@ struct CloudAndDrivesTests {
     }
 
     @Test("CloudUploadTransferDelegate and CloudDownloadTransferDelegate block non-HTTPS redirects and strip Authorization cross-origin")
-    func transferDelegatesGuardRedirectsAndStripCrossOriginAuth() throws {
+    func transferDelegatesGuardRedirectsAndStripCrossOriginAuth() async throws {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
 
+        let publicDNS: CloudURLValidator.DNSResolver = { _ in ["93.184.216.34"] }
         let originURL = try #require(URL(string: "https://drive.mock.test/api/v1/resource"))
         var originalReq = URLRequest(url: originURL)
         originalReq.setValue("Bearer super-secret-token", forHTTPHeaderField: "Authorization")
@@ -3128,88 +3196,381 @@ struct CloudAndDrivesTests {
             delegate: CloudUploadTransferDelegate,
             statusCode: Int = 302,
             to targetString: String
-        ) throws -> URLRequest? {
+        ) async throws -> URLRequest? {
             let targetURL = try #require(URL(string: targetString))
             var nextReq = URLRequest(url: targetURL)
             nextReq.setValue("Bearer super-secret-token", forHTTPHeaderField: "Authorization")
             let resp = MockCloudTransport.httpResponse(url: originURL, statusCode: statusCode, headers: ["Location": targetString])
-            let resultBox = LockedBox<URLRequest?>(nil)
-            delegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
-                resultBox.withLock { $0 = req }
+            return await withCheckedContinuation { continuation in
+                delegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
+                    continuation.resume(returning: req)
+                }
             }
-            return resultBox.current
         }
 
         func evaluateDownloadRedirect(
             delegate: CloudDownloadTransferDelegate,
             statusCode: Int = 302,
             to targetString: String
-        ) throws -> URLRequest? {
+        ) async throws -> URLRequest? {
             let targetURL = try #require(URL(string: targetString))
             var nextReq = URLRequest(url: targetURL)
             nextReq.setValue("Bearer super-secret-token", forHTTPHeaderField: "Authorization")
             let resp = MockCloudTransport.httpResponse(url: originURL, statusCode: statusCode, headers: ["Location": targetString])
-            let resultBox = LockedBox<URLRequest?>(nil)
-            delegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
-                resultBox.withLock { $0 = req }
+            return await withCheckedContinuation { continuation in
+                delegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
+                    continuation.resume(returning: req)
+                }
             }
-            return resultBox.current
         }
 
-        let uploadDelegate = CloudUploadTransferDelegate(onProgress: { _, _, _ in }, completion: { _ in })
+        let uploadDelegate = CloudUploadTransferDelegate(dnsResolver: publicDNS, onProgress: { _, _, _ in }, completion: { _ in })
 
         // 308 Resume Incomplete stays suppressed
-        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, statusCode: 308, to: "https://drive.mock.test/next") == nil)
+        #expect(try await evaluateUploadRedirect(delegate: uploadDelegate, statusCode: 308, to: "https://drive.mock.test/next") == nil)
 
         // Same-origin HTTPS redirect preserves Authorization
-        let uploadSameOrigin = try evaluateUploadRedirect(delegate: uploadDelegate, to: "https://drive.mock.test/api/v2/resource")
+        let uploadSameOrigin = try await evaluateUploadRedirect(delegate: uploadDelegate, to: "https://drive.mock.test/api/v2/resource")
         #expect(uploadSameOrigin?.url?.absoluteString == "https://drive.mock.test/api/v2/resource")
         #expect(uploadSameOrigin?.value(forHTTPHeaderField: "Authorization") == "Bearer super-secret-token")
 
         // Cross-origin HTTPS redirect strips Authorization
-        let uploadCrossOrigin = try evaluateUploadRedirect(delegate: uploadDelegate, to: "https://cdn.other.test/upload/target")
+        let uploadCrossOrigin = try await evaluateUploadRedirect(delegate: uploadDelegate, to: "https://cdn.other.test/upload/target")
         #expect(uploadCrossOrigin?.url?.absoluteString == "https://cdn.other.test/upload/target")
         #expect(uploadCrossOrigin?.value(forHTTPHeaderField: "Authorization") == nil)
 
         // Non-HTTPS, file://, and loopback redirects are rejected
-        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, to: "http://drive.mock.test/api/v2/resource") == nil)
-        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, to: "file:///etc/passwd") == nil)
-        #expect(try evaluateUploadRedirect(delegate: uploadDelegate, to: "https://127.0.0.1:8443/steal") == nil)
+        #expect(try await evaluateUploadRedirect(delegate: uploadDelegate, to: "http://drive.mock.test/api/v2/resource") == nil)
+        #expect(try await evaluateUploadRedirect(delegate: uploadDelegate, to: "file:///etc/passwd") == nil)
+        #expect(try await evaluateUploadRedirect(delegate: uploadDelegate, to: "https://127.0.0.1:8443/steal") == nil)
 
         // Host-restricted upload delegate blocks disallowed host
         let restrictedUploadDelegate = CloudUploadTransferDelegate(
             allowedRedirectHosts: ["drive.mock.test"],
+            dnsResolver: publicDNS,
             onProgress: { _, _, _ in },
             completion: { _ in }
         )
-        #expect(try evaluateUploadRedirect(delegate: restrictedUploadDelegate, to: "https://evil.other.test/steal") == nil)
+        #expect(try await evaluateUploadRedirect(delegate: restrictedUploadDelegate, to: "https://evil.other.test/steal") == nil)
 
         // Download delegate checks
         let downloadDest = FileManager.default.temporaryDirectory.appendingPathComponent("redirect-guard-dl-\(UUID().uuidString)")
         let downloadDelegate = CloudDownloadTransferDelegate(
             destinationURL: downloadDest,
+            dnsResolver: publicDNS,
             onProgress: { _, _, _ in },
             completion: { _ in }
         )
 
-        let downloadSameOrigin = try evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://drive.mock.test/download/v2")
+        let downloadSameOrigin = try await evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://drive.mock.test/download/v2")
         #expect(downloadSameOrigin?.value(forHTTPHeaderField: "Authorization") == "Bearer super-secret-token")
 
-        let downloadCrossOrigin = try evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://cdn.other.test/download/v2")
+        let downloadCrossOrigin = try await evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://cdn.other.test/download/v2")
         #expect(downloadCrossOrigin?.url?.absoluteString == "https://cdn.other.test/download/v2")
         #expect(downloadCrossOrigin?.value(forHTTPHeaderField: "Authorization") == nil)
 
-        #expect(try evaluateDownloadRedirect(delegate: downloadDelegate, to: "http://cdn.other.test/download/v2") == nil)
-        #expect(try evaluateDownloadRedirect(delegate: downloadDelegate, to: "file:///etc/passwd") == nil)
-        #expect(try evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://127.0.0.1/download") == nil)
+        #expect(try await evaluateDownloadRedirect(delegate: downloadDelegate, to: "http://cdn.other.test/download/v2") == nil)
+        #expect(try await evaluateDownloadRedirect(delegate: downloadDelegate, to: "file:///etc/passwd") == nil)
+        #expect(try await evaluateDownloadRedirect(delegate: downloadDelegate, to: "https://127.0.0.1/download") == nil)
 
         let restrictedDownloadDelegate = CloudDownloadTransferDelegate(
             destinationURL: downloadDest,
             allowedRedirectHosts: ["drive.mock.test"],
+            dnsResolver: publicDNS,
             onProgress: { _, _, _ in },
             completion: { _ in }
         )
-        #expect(try evaluateDownloadRedirect(delegate: restrictedDownloadDelegate, to: "https://evil.other.test/download") == nil)
+        #expect(try await evaluateDownloadRedirect(delegate: restrictedDownloadDelegate, to: "https://evil.other.test/download") == nil)
+    }
+
+    @Test("CloudURLValidator.validateWithDNS rejects loopback, private, link-local, CGNAT, multicast, empty, and mixed DNS records")
+    func cloudURLValidatorDNSValidation() async throws {
+        let targetURL = try #require(URL(string: "https://cdn.123pan.com/download/object"))
+
+        let rejectedRecords: [[String]] = [
+            ["127.0.0.1"],
+            ["169.254.169.254"],
+            ["10.0.0.1"],
+            ["172.16.0.1"],
+            ["192.168.1.1"],
+            ["100.64.0.1"],
+            ["224.0.0.1"],
+            ["0.0.0.0"],
+            ["::1"],
+            ["fe80::1"],
+            ["fc00::1"],
+            ["::ffff:127.0.0.1"],
+            ["::ffff:10.0.0.1"],
+            [],
+            ["93.184.216.34", "10.0.0.1"],
+            ["93.184.216.34", "127.0.0.1"],
+            ["93.184.216.34", "fe80::1"],
+            ["2001:4860:4860::8888", "::1"],
+        ]
+
+        for records in rejectedRecords {
+            do {
+                _ = try await CloudURLValidator.validateWithDNS(
+                    targetURL,
+                    dnsResolver: { _ in records }
+                )
+                Issue.record("Expected CloudURLValidator.validateWithDNS to reject DNS records \(records)")
+            } catch is FileOpError {
+                // Expected
+            }
+        }
+
+        // Public IPv4 + IPv6 records succeed
+        let validated = try await CloudURLValidator.validateWithDNS(
+            targetURL,
+            dnsResolver: { _ in ["93.184.216.34", "2001:4860:4860::8888"] }
+        )
+        #expect(validated == targetURL)
+
+        // allowLoopbackForTesting allows loopback DNS responses, still rejects link-local and private IPs
+        let loopbackURL = try #require(URL(string: "https://localhost:8443/mock"))
+        #expect(
+            try await CloudURLValidator.validateWithDNS(
+                loopbackURL,
+                allowLoopbackForTesting: true,
+                dnsResolver: { _ in ["127.0.0.1", "::1"] }
+            ) == loopbackURL
+        )
+        for forbiddenWhenLoopbackEnabled in [["169.254.169.254"], ["10.0.0.1"], ["fe80::1"]] {
+            do {
+                _ = try await CloudURLValidator.validateWithDNS(
+                    targetURL,
+                    allowLoopbackForTesting: true,
+                    dnsResolver: { _ in forbiddenWhenLoopbackEnabled }
+                )
+                Issue.record("Expected non-loopback private/link-local DNS \(forbiddenWhenLoopbackEnabled) to be rejected even with allowLoopbackForTesting")
+            } catch is FileOpError {
+                // Expected
+            }
+        }
+    }
+
+    @Test("Pan123Client.downloadFile enforces base host and download domain suffix allowlist and passes allowlists to transport.download")
+    func pan123DownloadEnforcesExplicitDomainAllowlist() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = Pan123Client(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(
+            provider: .cloud123,
+            displayName: "123测试盘",
+            customBaseURL: "https://pan123.mock.test"
+        )
+        client.saveToken(CloudOAuthToken(accessToken: "pan-dl-allowlist-tok", expiresAt: Date().addingTimeInterval(3600)), accountID: account.id)
+
+        let disallowedURLs = [
+            "https://evil.attacker.example/file.bin",
+            "https://123pan.com.evil.example/file.bin",
+            "https://cdn.presigned.test/file.bin",
+            "https://not123pan.com/file.bin",
+        ]
+        for badURL in disallowedURLs {
+            transport.sendHandler = { request, _ in
+                try MockCloudTransport.jsonResponse(
+                    url: request.url!,
+                    object: ["code": 0, "message": "ok", "data": ["downloadUrl": badURL]]
+                )
+            }
+            let res = await client.downloadFile(
+                account: account,
+                fileID: "900",
+                filename: "out.bin",
+                to: dir.appendingPathComponent("rejected.bin")
+            )
+            switch res {
+            case .success:
+                Issue.record("Expected Pan123Client.downloadFile to reject disallowed host \(badURL)")
+            case .failure(let err):
+                #expect(!err.message.isEmpty)
+            }
+        }
+        #expect(transport.recordedRequests.filter { $0.kind == .download }.isEmpty)
+
+        let allowedURLs = [
+            "https://pan123.mock.test/direct/file.bin",
+            "https://cdn.123pan.com/direct/file.bin",
+            "https://cdn.123pan.cn/direct/file.bin",
+            "https://dl.123684.com/direct/file.bin",
+            "https://dl.123952.com/direct/file.bin",
+            "https://dl.123865.com/direct/file.bin",
+            "https://dl.123912.com/direct/file.bin",
+        ]
+        transport.downloadHandler = { _, destination, onProgress in
+            let data = Data("ok".utf8)
+            try? data.write(to: destination)
+            onProgress(1.0, Int64(data.count), Int64(data.count))
+            return .success(())
+        }
+        for goodURL in allowedURLs {
+            transport.sendHandler = { request, _ in
+                try MockCloudTransport.jsonResponse(
+                    url: request.url!,
+                    object: ["code": 0, "message": "ok", "data": ["downloadUrl": goodURL]]
+                )
+            }
+            let res = await client.downloadFile(
+                account: account,
+                fileID: "901",
+                filename: "ok.bin",
+                to: dir.appendingPathComponent("ok.bin")
+            )
+            if case .failure(let err) = res {
+                Issue.record("Expected Pan123Client.downloadFile to accept \(goodURL), got: \(err.message)")
+            }
+        }
+        let downloadRecords = transport.recordedRequests.filter { $0.kind == .download }
+        #expect(downloadRecords.count == allowedURLs.count)
+        for record in downloadRecords {
+            #expect(record.allowedHosts == ["pan123.mock.test"])
+            #expect(record.allowedDomainSuffixes == Pan123Client.allowedDownloadDomainSuffixes)
+        }
+    }
+
+    @Test("Transfer delegates and URLSessionCloudTransport cancel redirects resolving to non-public IPs and enforce pre-flight DNS and allowlists")
+    func transferDelegatesAndTransportEnforceDNSValidation() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let stubDNS: CloudURLValidator.DNSResolver = { host in
+            switch host {
+            case "loopback.123pan.com":
+                return ["127.0.0.1"]
+            case "metadata.123pan.com":
+                return ["169.254.169.254"]
+            case "private.123pan.com":
+                return ["10.0.0.1"]
+            case "linklocal.123pan.com":
+                return ["fe80::1"]
+            case "mixed.123pan.com":
+                return ["93.184.216.34", "10.0.0.1"]
+            case "empty.123pan.com":
+                return []
+            default:
+                return ["93.184.216.34"]
+            }
+        }
+
+        let originURL = try #require(URL(string: "https://open-api.123pan.com/api/v1/file/download_info"))
+        var originalReq = URLRequest(url: originURL)
+        originalReq.setValue("Bearer secret-tok", forHTTPHeaderField: "Authorization")
+        let dummyTask = session.dataTask(with: originalReq)
+
+        let downloadDelegate = CloudDownloadTransferDelegate(
+            destinationURL: dir.appendingPathComponent("dns-dl.bin"),
+            allowedRedirectHosts: ["open-api.123pan.com"],
+            allowedRedirectDomainSuffixes: Pan123Client.allowedDownloadDomainSuffixes,
+            dnsResolver: stubDNS,
+            onProgress: { _, _, _ in },
+            completion: { _ in }
+        )
+        let uploadDelegate = CloudUploadTransferDelegate(
+            allowedRedirectHosts: ["open-api.123pan.com"],
+            allowedRedirectDomainSuffixes: Pan123Client.allowedUploadDomainSuffixes,
+            dnsResolver: stubDNS,
+            onProgress: { _, _, _ in },
+            completion: { _ in }
+        )
+
+        let blockedTargets = [
+            "https://loopback.123pan.com/file",
+            "https://metadata.123pan.com/file",
+            "https://private.123pan.com/file",
+            "https://linklocal.123pan.com/file",
+            "https://mixed.123pan.com/file",
+            "https://empty.123pan.com/file",
+            "https://evil.other.example/file",
+        ]
+        for target in blockedTargets {
+            let targetURL = try #require(URL(string: target))
+            let nextReq = URLRequest(url: targetURL)
+            let resp = MockCloudTransport.httpResponse(url: originURL, statusCode: 302, headers: ["Location": target])
+
+            let dlRedirect: URLRequest? = await withCheckedContinuation { continuation in
+                downloadDelegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
+                    continuation.resume(returning: req)
+                }
+            }
+            #expect(dlRedirect == nil)
+
+            let ulRedirect: URLRequest? = await withCheckedContinuation { continuation in
+                uploadDelegate.urlSession(session, task: dummyTask, willPerformHTTPRedirection: resp, newRequest: nextReq) { req in
+                    continuation.resume(returning: req)
+                }
+            }
+            #expect(ulRedirect == nil)
+        }
+
+        // Pre-flight DNS and allowlist rejection on URLSessionCloudTransport.send / download / upload
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DNSPreFlightMockURLProtocol.self]
+        let countBefore = DNSPreFlightMockURLProtocol.requestCount
+
+        let transport = URLSessionCloudTransport(
+            configuration: config,
+            allowedHosts: ["open-api.123pan.com"],
+            allowedDomainSuffixes: [".123pan.com"],
+            dnsResolver: stubDNS
+        )
+
+        do {
+            _ = try await transport.send(URLRequest(url: URL(string: "https://private.123pan.com/api")!))
+            Issue.record("Expected URLSessionCloudTransport.send to reject private DNS target")
+        } catch is FileOpError {
+            // Expected
+        }
+
+        let dlPrivate = await transport.download(
+            URLRequest(url: URL(string: "https://mixed.123pan.com/file")!),
+            to: dir.appendingPathComponent("blocked-dl.bin"),
+            allowedHosts: ["open-api.123pan.com"],
+            allowedDomainSuffixes: Pan123Client.allowedDownloadDomainSuffixes,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        if case .success = dlPrivate {
+            Issue.record("Expected URLSessionCloudTransport.download to reject mixed DNS target")
+        }
+
+        let dlDisallowed = await transport.download(
+            URLRequest(url: URL(string: "https://evil.other.example/file")!),
+            to: dir.appendingPathComponent("blocked-host.bin"),
+            allowedHosts: ["open-api.123pan.com"],
+            allowedDomainSuffixes: Pan123Client.allowedDownloadDomainSuffixes,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        if case .success = dlDisallowed {
+            Issue.record("Expected URLSessionCloudTransport.download to reject disallowed host")
+        }
+
+        let ulPrivate = await transport.upload(
+            URLRequest(url: URL(string: "https://linklocal.123pan.com/upload")!),
+            bodyData: Data("payload".utf8),
+            fromFile: nil,
+            allowedHosts: ["open-api.123pan.com"],
+            allowedDomainSuffixes: Pan123Client.allowedUploadDomainSuffixes,
+            onProgress: { _, _, _ in },
+            onTaskCreated: { _ in }
+        )
+        if case .success = ulPrivate {
+            Issue.record("Expected URLSessionCloudTransport.upload to reject link-local DNS target")
+        }
+
+        #expect(DNSPreFlightMockURLProtocol.requestCount == countBefore)
     }
 
     // MARK: - 9. Shared Transfer Sessions, Batch Cloud APIs, Single-Flight Refresh & Benchmarks
@@ -3251,7 +3612,8 @@ struct CloudAndDrivesTests {
         }
         defer { SharedTransferMockURLProtocol.setHandler(nil) }
 
-        let transport = URLSessionCloudTransport(configuration: config)
+        let publicDNS: CloudURLValidator.DNSResolver = { _ in ["93.184.216.34"] }
+        let transport = URLSessionCloudTransport(configuration: config, dnsResolver: publicDNS)
         let initialSessionID = ObjectIdentifier(transport.sharedTransferSession)
 
         // 1. Sequential uploads share one URLSession and preserve HTTP 308 without following redirect
@@ -3319,32 +3681,34 @@ struct CloudAndDrivesTests {
         #expect(transport.activeTransferHandlerCount == 0)
 
         // 3. Direct verification of CloudUploadTransferDelegate 308 redirect suppression vs 302 redirect
-        let uploadDelegate = CloudUploadTransferDelegate(onProgress: { _, _, _ in }, completion: { _ in })
+        let uploadDelegate = CloudUploadTransferDelegate(dnsResolver: publicDNS, onProgress: { _, _, _ in }, completion: { _ in })
         let dummyURL = URL(string: "https://transfer.mock.test/upload/chunk")!
         let redirectTarget = URLRequest(url: URL(string: "https://transfer.mock.test/redirected")!)
         let dummyTask = transport.sharedTransferSession.dataTask(with: dummyURL)
 
-        let suppressed308 = LockedBox<Bool>(false)
-        uploadDelegate.urlSession(
-            transport.sharedTransferSession,
-            task: dummyTask,
-            willPerformHTTPRedirection: MockCloudTransport.httpResponse(url: dummyURL, statusCode: 308),
-            newRequest: redirectTarget
-        ) { nextReq in
-            suppressed308.withLock { $0 = (nextReq == nil) }
+        let suppressed308: Bool = await withCheckedContinuation { continuation in
+            uploadDelegate.urlSession(
+                transport.sharedTransferSession,
+                task: dummyTask,
+                willPerformHTTPRedirection: MockCloudTransport.httpResponse(url: dummyURL, statusCode: 308),
+                newRequest: redirectTarget
+            ) { nextReq in
+                continuation.resume(returning: nextReq == nil)
+            }
         }
-        #expect(suppressed308.current == true)
+        #expect(suppressed308 == true)
 
-        let followed302 = LockedBox<Bool>(false)
-        uploadDelegate.urlSession(
-            transport.sharedTransferSession,
-            task: dummyTask,
-            willPerformHTTPRedirection: MockCloudTransport.httpResponse(url: dummyURL, statusCode: 302),
-            newRequest: redirectTarget
-        ) { nextReq in
-            followed302.withLock { $0 = (nextReq?.url == redirectTarget.url) }
+        let followed302: Bool = await withCheckedContinuation { continuation in
+            uploadDelegate.urlSession(
+                transport.sharedTransferSession,
+                task: dummyTask,
+                willPerformHTTPRedirection: MockCloudTransport.httpResponse(url: dummyURL, statusCode: 302),
+                newRequest: redirectTarget
+            ) { nextReq in
+                continuation.resume(returning: nextReq?.url == redirectTarget.url)
+            }
         }
-        #expect(followed302.current == true)
+        #expect(followed302 == true)
 
         // 4. Task.cancel() cancels an active transfer immediately and maps NSURLErrorCancelled
         let taskCreated = LockedBox<Bool>(false)
@@ -3753,7 +4117,7 @@ struct CloudAndDrivesTests {
 
         let cancelConfig = URLSessionConfiguration.ephemeral
         cancelConfig.protocolClasses = [CancelHookMockURLProtocol.self]
-        let realTransport = URLSessionCloudTransport(configuration: cancelConfig)
+        let realTransport = URLSessionCloudTransport(configuration: cancelConfig, dnsResolver: { _ in ["93.184.216.34"] })
         let service = CloudDriveService(
             transport: realTransport,
             secretStore: secrets,
@@ -3968,6 +4332,22 @@ private final class CancelHookMockURLProtocol: URLProtocol, @unchecked Sendable 
 
     override func startLoading() {
         // Intentionally hang until TaskQueue.TaskItem.cancelHook cancels the active URLSessionTask
+    }
+
+    override func stopLoading() {}
+}
+
+private final class DNSPreFlightMockURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let countBox = LockedBox<Int>(0)
+
+    static var requestCount: Int { countBox.current }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.countBox.withLock { $0 += 1 }
+        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
     }
 
     override func stopLoading() {}
