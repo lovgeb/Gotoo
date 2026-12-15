@@ -3098,7 +3098,7 @@ struct ComprehensiveOptimizationTests {
             return out
         }
 
-        // Verify all 12 Settings page descriptors resolve valid SF Symbols
+        // Verify all 9 Settings page descriptors resolve valid SF Symbols
         for page in PreferencesPageID.allCases {
             #expect(
                 NSImage(systemSymbolName: page.symbolName, accessibilityDescription: nil) != nil,
@@ -3118,7 +3118,7 @@ struct ComprehensiveOptimizationTests {
             let prefs = PreferencesWindowController(restoreLastCategory: false)
             defer { prefs.close() }
             prefs.showPage(.general)
-            prefs.settingsSearchFieldForTesting.stringValue = "插件"
+            prefs.settingsSearchFieldForTesting.stringValue = "终端"
 
             let content = try #require(prefs.window?.contentView)
             content.layoutSubtreeIfNeeded()
@@ -3266,7 +3266,7 @@ struct ComprehensiveOptimizationTests {
             #expect(checkedCells >= 8)
 
             // 4. Verify search hit cells render crisp SF Symbols inside bounds
-            prefs.applySettingsSearchForTesting("插件")
+            prefs.applySettingsSearchForTesting("终端")
             content.layoutSubtreeIfNeeded()
             let searchRep = try makeExact2xRep(for: content)
             let searchSymbols: [GotooCenteredSymbolView] = findViews(in: sidebarTable)

@@ -127,8 +127,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var indexStatusLabel: NSTextField?
     private var serviceHubIndexStatusLabel: NSTextField?
     private var mcpStatusLabel: NSTextField?
-    private var pluginRegistryURLField: GotooCapsuleTextField?
-    private var pluginRegistryDebounce: DispatchWorkItem?
     private var defaultFileManagerStatusLabel: NSTextField?
     private var setDefaultFileManagerBtn: GotooPillButton?
     private var restoreFinderDefaultBtn: GotooPillButton?
@@ -221,10 +219,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             guard let self,
                 !self.isApplyingSidebarToggle,
                 self.window?.isVisible == true,
-                (self.selectedPage == .locations || self.selectedPage == .remoteHosts || self.selectedPage == .interface)
+                self.selectedPage == .locations
             else { return }
-            guard !self.isEditingTailscaleTextField() else { return }
-            self.showPage(self.selectedPage, preserveScroll: true)
+            self.showPage(.locations, preserveScroll: true)
         }
     }
 
@@ -503,18 +500,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshServiceStatusCard() {
         let settings = AppState.shared.settings
         let ts = AppState.shared.tailscaleStatus
-        var parts: [String] = []
+        var parts: [String] = ["AI 就绪"]
         if ts.state.isRunning {
             parts.append("Tailscale 在线")
         } else if settings.tailscaleEmbeddedEnabled {
             parts.append("Tailscale \(ts.state.statusDescription)")
         } else {
-            parts.append("AI 就绪")
-        }
-        if settings.pluginSystem.enabled {
-            parts.append("插件开")
-        } else {
-            parts.append("插件关")
+            parts.append("MCP 就绪")
         }
         serviceStatusCard.statusSummaryText = parts.joined(separator: " · ")
         if case .error = ts.state {
@@ -629,7 +621,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let nextY: CGFloat
         switch page {
         case .serviceHub:
-            nextY = buildServiceHubPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
+            nextY = buildServiceHubPage(in: bodyDoc, width: docW, startY: contentTop, theme: theme)
         case .general:
             nextY = buildGeneralPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
         case .locations:
@@ -646,12 +638,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             nextY = contentTop
         case .ai:
             nextY = buildAIPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        case .plugins:
-            nextY = buildPluginsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        case .notifications:
-            nextY = buildNotificationsPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
-        case .developer:
-            nextY = buildDeveloperPage(in: bodyDoc, width: docW, startY: contentTop, settings: settings, theme: theme)
         }
 
         bodyDocContentHeight = nextY + 24
@@ -700,8 +686,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sshDefaultUsernameDebounce = nil
         aiIgnoreDebounce?.cancel()
         aiIgnoreDebounce = nil
-        pluginRegistryDebounce?.cancel()
-        pluginRegistryDebounce = nil
         hiddenPatternsField = nil
         customTerminalCommandField = nil
         sshDefaultUsernameField = nil
@@ -715,7 +699,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         indexStatusLabel = nil
         serviceHubIndexStatusLabel = nil
         mcpStatusLabel = nil
-        pluginRegistryURLField = nil
         defaultFileManagerStatusLabel = nil
         setDefaultFileManagerBtn = nil
         restoreFinderDefaultBtn = nil
@@ -735,7 +718,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - 页签：服务中枢
 
-    private func buildServiceHubPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
+    private func buildServiceHubPage(in doc: NSView, width: CGFloat, startY: CGFloat, theme: ResolvedTheme) -> CGFloat {
         var y = startY
         let cardX: CGFloat = 24
         let cardW = width - 48
@@ -780,26 +763,50 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
-        let pluginStateDesc =
-            settings.pluginSystem.enabled
-            ? (settings.pluginSystem.allowCommunityPlugins ? "已启用插件系统 · 开放 GitHub 社区源" : "已启用插件系统 · 仅限本地插件")
-            : "插件系统已停用"
-        let pluginLbl = NSTextField(labelWithString: pluginStateDesc)
-        pluginLbl.font = DesignTokens.fontSmall(11)
-        pluginLbl.textColor = settings.pluginSystem.enabled ? theme.accent : theme.inkTertiary
-        pluginLbl.lineBreakMode = .byTruncatingTail
+        y = addSettingGroup(
+            [
+                .statusAction(title: "本地 AI 与语义索引", statusLabel: aiIdxLbl, buttons: [reindexBtn, goAIBtn]),
+                .statusAction(title: "Tailscale 组网服务", statusLabel: tsLbl, buttons: [goTSBtn]),
+                .statusAction(title: "Gotoo MCP 外部代理接口", statusLabel: mcpLbl, buttons: [copyMCPBtn]),
+            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        let goPluginsBtn = GotooPillButton(title: "插件与社区…", symbol: "puzzlepiece.extension", style: .neutral)
-        goPluginsBtn.controlSize = .small
-        goPluginsBtn.target = self
-        goPluginsBtn.action = #selector(openPluginsPageFromHubClicked)
+        y = addSectionHeading("数据目录与 MCP 诊断", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        let openSupportBtn = GotooPillButton(title: "配置目录", style: .neutral)
+        openSupportBtn.controlSize = .small
+        openSupportBtn.identifier = NSUserInterfaceItemIdentifier("datadir:support")
+        openSupportBtn.target = self
+        openSupportBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let openIndexDirBtn = GotooPillButton(title: "语义索引", style: .neutral)
+        openIndexDirBtn.controlSize = .small
+        openIndexDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:index")
+        openIndexDirBtn.target = self
+        openIndexDirBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let openPendingDirBtn = GotooPillButton(title: "MCP 待审", style: .neutral)
+        openPendingDirBtn.controlSize = .small
+        openPendingDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:pending")
+        openPendingDirBtn.target = self
+        openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
+
+        let copyMCPDiagBtn = GotooPillButton(title: "复制 MCP 配置", symbol: "doc.on.doc", style: .neutral)
+        copyMCPDiagBtn.controlSize = .small
+        copyMCPDiagBtn.target = self
+        copyMCPDiagBtn.action = #selector(copyMCPConfig)
 
         y = addSettingGroup(
             [
-                .statusAction(title: "本地 AI 与语义索引", statusLabel: aiIdxLbl, buttons: [goAIBtn, reindexBtn]),
-                .statusAction(title: "Tailscale 组网服务", statusLabel: tsLbl, buttons: [goTSBtn]),
-                .statusAction(title: "Gotoo MCP 外部代理接口", statusLabel: mcpLbl, buttons: [copyMCPBtn]),
-                .statusAction(title: "插件运行时与社区", statusLabel: pluginLbl, buttons: [goPluginsBtn]),
+                .action(
+                    title: "配置与索引数据目录",
+                    subtitle: (SettingsStore.defaultDirectory.path as NSString).abbreviatingWithTildeInPath,
+                    buttons: [openIndexDirBtn, openSupportBtn]
+                ),
+                .action(
+                    title: "MCP 待审队列与命令行诊断",
+                    subtitle: "在访达中检查 Ghost-Diff 待审 JSON · \(mcpExe) --mcp-stdio",
+                    buttons: [copyMCPDiagBtn, openPendingDirBtn]
+                ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
@@ -1176,7 +1183,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("位置高亮与侧栏分组", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSectionHeading("位置高亮与容量展示", to: doc, x: cardX, y: y, width: cardW, theme: theme)
         y = addSettingGroup(
             [
                 .segmented(
@@ -1199,18 +1206,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     AppState.shared.updateSettings { $0.volumeSpaceDisplay = m }
                     AppState.shared.rebuildSidebarNodes()
                     AppState.shared.applyDensity(AppState.shared.settings.density)
-                },
-                .toggle(title: "在侧栏显示「云端存储」分组", subtitle: nil, isOn: settings.showCloudLocations) { [weak self] visible in
-                    self?.setSidebarSectionVisibleFromPreferences(.cloud, visible: visible)
-                },
-                .toggle(title: "在侧栏显示「磁盘卷」分组", subtitle: nil, isOn: settings.showVolumesSection) { [weak self] visible in
-                    self?.setSidebarSectionVisibleFromPreferences(.volumes, visible: visible)
-                },
-                .toggle(title: "在侧栏显示「远程服务器」分组", subtitle: nil, isOn: settings.showRemoteLocations) { [weak self] visible in
-                    self?.setSidebarSectionVisibleFromPreferences(.remoteServers, visible: visible)
-                },
-                .toggle(title: "在侧栏显示「Tailscale」分组", subtitle: nil, isOn: settings.showTailscaleInSidebar) { [weak self] visible in
-                    self?.setSidebarSectionVisibleFromPreferences(.tailscale, visible: visible)
                 },
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -1484,6 +1479,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     subtitle: resolvedEditorPath,
                     buttons: [browseEditorBtn]
                 ),
+            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
+
+        y = addSectionHeading("无障碍语音播报", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        y = addSettingGroup(
+            [
+                .toggle(
+                    title: "播报非必要后台状态更新（VoiceOver）",
+                    subtitle: "关闭后将静音目录简报、任务中间进度、命令面板筛选与 AI 后台微光等低优先级提示；错误与关键完成提示仍会播报",
+                    isOn: settings.enableBackgroundAccessibilityAnnouncements
+                ) { _ in
+                    AppState.shared.updateSettings { $0.enableBackgroundAccessibilityAnnouncements.toggle() }
+                }
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         return y
@@ -2057,7 +2064,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let modes = TailscaleConnectionMode.allCases
         let modeIdx = modes.firstIndex(of: settings.tailscaleConnectionMode) ?? 0
-        var remoteTopRows: [SettingRow] = [
+        let remoteTopRows: [SettingRow] = [
             .statusAction(title: "当前服务状态", statusLabel: statusLbl, buttons: statusButtons),
             .popup(
                 title: "连接模式",
@@ -2070,40 +2077,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 AppState.shared.refreshTailscaleAndSSHAsync(force: true)
                 self?.showPage(.remoteHosts, preserveScroll: true)
             },
-            .toggle(
-                title: "在侧栏显示「远程服务器」分组",
-                subtitle: "控制左侧边栏是否展示已保存服务器与 ~/.ssh/config 远程主机",
-                isOn: settings.showRemoteLocations
-            ) { [weak self] visible in
-                self?.setSidebarSectionVisibleFromPreferences(.remoteServers, visible: visible)
-            },
-            .toggle(
-                title: "在侧栏显示「Tailscale」分组",
-                subtitle: "在左侧边栏展示远程 Tailscale 设备（自动过滤本机与同机伴生节点）",
-                isOn: settings.showTailscaleInSidebar
-            ) { [weak self] visible in
-                self?.setSidebarSectionVisibleFromPreferences(.tailscale, visible: visible)
-            },
-            .toggle(
-                title: "在侧栏显示已隐藏的单条项目",
-                subtitle: "开启后以半透明方式显示已单独隐藏的主机/设备，右键可取消隐藏",
-                isOn: settings.showHiddenSidebarItems
-            ) { [weak self] visible in
-                self?.setShowHiddenSidebarItemsFromPreferences(visible)
-            },
         ]
-        if !settings.hiddenSidebarItemIDs.isEmpty {
-            let restoreAllBtn = GotooPillButton(title: "全部恢复显示", style: .neutral)
-            restoreAllBtn.controlSize = .small
-            restoreAllBtn.target = self
-            restoreAllBtn.action = #selector(unhideAllSidebarItemsClicked)
-            remoteTopRows.append(
-                .action(
-                    title: "已单独隐藏的侧栏项目",
-                    subtitle: "当前隐藏了 \(settings.hiddenSidebarItemIDs.count) 项，可开启上方开关查看或一键全部恢复",
-                    buttons: [restoreAllBtn]
-                ))
-        }
         y = addSettingGroup(remoteTopRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         y = addSectionHeading("内置 Tailscale 服务（不依赖独立 Tailscale.app）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
@@ -2502,335 +2476,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
-        return y
-    }
-
-    // MARK: - 页签：插件与社区
-
-    private func buildPluginsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
-        var y = startY
-        let cardX: CGFloat = 24
-        let cardW = width - 48
-
-        y = addSectionHeading("插件系统与安全策略", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let revealDirBtn = GotooPillButton(title: "在访达中显示", symbol: "folder", style: .neutral)
-        revealDirBtn.controlSize = .small
-        revealDirBtn.target = self
-        revealDirBtn.action = #selector(revealPluginsDirClicked)
-
-        let pluginsShortPath = (SettingsStore.defaultPluginsDirectory.path as NSString).abbreviatingWithTildeInPath
-
-        y = addSettingGroup(
-            [
-                .toggle(
-                    title: "启用 Gotoo 插件系统",
-                    subtitle: "允许加载本地或社区插件扩展预览区背景、AI 角色伴侣与外部 MCP 工具",
-                    isOn: settings.pluginSystem.enabled
-                ) { [weak self] on in
-                    AppState.shared.updateSettings { $0.pluginSystem.enabled = on }
-                    self?.refreshServiceStatusCard()
-                },
-                .toggle(
-                    title: "允许从 GitHub 开放社区安装插件",
-                    subtitle: "从社区注册表拉取经 SHA-256 校验与权限声明审核的插件包（禁止跳过 Ghost-Diff 删改文件）",
-                    isOn: settings.pluginSystem.allowCommunityPlugins
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.allowCommunityPlugins.toggle() }
-                },
-                .action(
-                    title: "本地插件存储目录",
-                    subtitle: pluginsShortPath,
-                    buttons: [revealDirBtn]
-                ),
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("GitHub 开放社区源", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let regField = GotooCapsuleTextField()
-        regField.font = DesignTokens.fontMonoDigits(11.5)
-        regField.placeholderString = PluginSystemSettings.defaultRegistryURL
-        regField.stringValue = settings.pluginSystem.registryURL
-        regField.onTextChanged = { [weak self] _ in
-            self?.scheduleCommitPluginRegistryURL()
-        }
-        regField.onEndEditing = { [weak self] _ in
-            self?.pluginRegistryDebounce?.cancel()
-            self?.commitPluginRegistryURL()
-        }
-        self.pluginRegistryURLField = regField
-
-        let resetRegBtn = GotooPillButton(title: "恢复官方源", style: .neutral)
-        resetRegBtn.controlSize = .small
-        resetRegBtn.target = self
-        resetRegBtn.action = #selector(resetPluginRegistryURLClicked)
-
-        let openDevBtn = GotooPillButton(title: "开发者调试…", symbol: "hammer", style: .neutral)
-        openDevBtn.controlSize = .small
-        openDevBtn.target = self
-        openDevBtn.action = #selector(openPluginsDeveloperPageClicked)
-
-        y = addSettingGroup(
-            [
-                .textField(
-                    title: "社区注册表 URL",
-                    subtitle: "类似 Obsidian / Raycast 开放社区模式，开发者通过 GitHub PR 提交上架，App 内直接搜索安装",
-                    field: regField
-                ),
-                .action(
-                    title: "社区源操作与开发入口",
-                    subtitle: "支持自定义企业/镜像注册表 URL，或在开发者页直接挂载本地未打包插件目录热重载",
-                    buttons: [openDevBtn, resetRegBtn]
-                ),
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("扩展槽位与首批官方示范插件路线", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let openSpecBtn = GotooPillButton(title: "打开规范文档", symbol: "doc.text", style: .neutral)
-        openSpecBtn.controlSize = .small
-        openSpecBtn.target = self
-        openSpecBtn.action = #selector(openPluginArchSpecClicked)
-
-        y = addSettingGroup(
-            [
-                .info(
-                    title: "预览区治愈画布槽 (slot.preview.background)",
-                    subtitle: "支持治愈系漫画/插画背景：空态完整展示、昼夜切换、选中文件时自动柔和淡化护眼",
-                    valueText: "规划中"
-                ),
-                .info(
-                    title: "预览区 ↔ 右下角灵动伴侣槽 (slot.companion.adaptive)",
-                    subtitle: "AI 角色在空态居中陪伴，选中文件时自动位移停靠至窗格右下角（含喝水/起身提醒、待办与角色自定义）",
-                    valueText: "规划中"
-                ),
-                .info(
-                    title: "MCP 与命令扩展槽 (slot.mcp.tools)",
-                    subtitle: "插件可声明外部 MCP Server 并注册 ⌘K 命令，所有磁盘写动作强制汇入 Ghost-Diff 审批",
-                    valueText: "规划中"
-                ),
-                .action(
-                    title: "架构与社区贡献规范",
-                    subtitle: "docs/plugin-architecture-spec.md · 三层混合引擎、manifest.json 与 GitHub PR 上架规范",
-                    buttons: [openSpecBtn]
-                ),
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        return y
-    }
-
-    // MARK: - 页签：通知与提醒
-
-    private func buildNotificationsPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
-        var y = startY
-        let cardX: CGFloat = 24
-        let cardW = width - 48
-
-        y = addSectionHeading("文件与任务通知", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        y = addSettingGroup(
-            [
-                .toggle(
-                    title: "批量文件任务完成时发送提醒",
-                    subtitle: "跨卷复制、云端传输与归档压缩队列完成后展示通知",
-                    isOn: settings.notifications.notifyOnTaskCompletion
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.notifyOnTaskCompletion.toggle() }
-                },
-                .toggle(
-                    title: "安装包自动安装完成后发送提醒",
-                    subtitle: "自动打开 DMG/ZIP 并复制到「应用程序」后提示安装结果",
-                    isOn: settings.notifications.notifyOnAutoInstall
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.notifyOnAutoInstall.toggle() }
-                },
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("插件智能提醒路由（起身 / 喝水 / 待办）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        y = addSettingGroup(
-            [
-                .toggle(
-                    title: "允许插件发送定时与智能提醒",
-                    subtitle: "控制 AI 角色伴侣的喝水提醒、久坐起身提示与待办到期通知",
-                    isOn: settings.notifications.allowPluginReminders
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.allowPluginReminders.toggle() }
-                },
-                .segmented(
-                    title: "提醒呈现方式",
-                    subtitle: "决定插件提醒优先通过角色气泡、macOS 系统通知中心还是静默角标展示",
-                    titles: ReminderDeliveryStyle.allCases.map(\.rawValue),
-                    selectedIndex: ReminderDeliveryStyle.allCases.firstIndex(of: settings.notifications.reminderDeliveryStyle) ?? 0
-                ) { idx in
-                    guard let style = ReminderDeliveryStyle.allCases[safe: idx] else { return }
-                    AppState.shared.updateSettings { $0.notifications.reminderDeliveryStyle = style }
-                },
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("免打扰时段", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let hourItems = (0..<24).map { String(format: "%02d:00", $0) }
-        y = addSettingGroup(
-            [
-                .toggle(
-                    title: "启用免打扰时段",
-                    subtitle: "在指定时段内自动静音非紧急插件提醒（手动触发的操作提示不受影响）",
-                    isOn: settings.notifications.quietHoursEnabled
-                ) { _ in
-                    AppState.shared.updateSettings { $0.notifications.quietHoursEnabled.toggle() }
-                },
-                .popup(
-                    title: "免打扰开始时间",
-                    subtitle: "每晚或专注开始时刻",
-                    items: hourItems,
-                    selectedIndex: min(23, max(0, settings.notifications.quietHoursStartHour))
-                ) { idx, _ in
-                    AppState.shared.updateSettings { $0.notifications.quietHoursStartHour = min(23, max(0, idx)) }
-                },
-                .popup(
-                    title: "免打扰结束时间",
-                    subtitle: "次日恢复智能提醒时刻",
-                    items: hourItems,
-                    selectedIndex: min(23, max(0, settings.notifications.quietHoursEndHour))
-                ) { idx, _ in
-                    AppState.shared.updateSettings { $0.notifications.quietHoursEndHour = min(23, max(0, idx)) }
-                },
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("无障碍语音播报", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        y = addSettingGroup(
-            [
-                .toggle(
-                    title: "播报非必要后台状态更新（VoiceOver）",
-                    subtitle: "关闭后将静音目录简报、任务中间进度、命令面板筛选与 AI 后台微光等低优先级提示；错误与关键完成提示仍会播报",
-                    isOn: settings.enableBackgroundAccessibilityAnnouncements
-                ) { _ in
-                    AppState.shared.updateSettings { $0.enableBackgroundAccessibilityAnnouncements.toggle() }
-                }
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        return y
-    }
-
-    // MARK: - 页签：开发者
-
-    private func buildDeveloperPage(in doc: NSView, width: CGFloat, startY: CGFloat, settings: UserSettings, theme: ResolvedTheme) -> CGFloat {
-        var y = startY
-        let cardX: CGFloat = 24
-        let cardW = width - 48
-
-        y = addSectionHeading("插件开发与调试", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        y = addSettingGroup(
-            [
-                .toggle(
-                    title: "启用插件开发者模式",
-                    subtitle: "允许挂载本地未打包插件目录并在文件变更时手动或自动重载",
-                    isOn: settings.pluginSystem.developerModeEnabled
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.developerModeEnabled.toggle() }
-                },
-                .toggle(
-                    title: "允许 WKWebView 审查器（Inspect Element）",
-                    subtitle: "在插件微件内启用右键「检查元素」与控制台断点调试",
-                    isOn: settings.pluginSystem.enableWebViewInspector
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.enableWebViewInspector.toggle() }
-                },
-                .toggle(
-                    title: "输出详细插件运行时日志",
-                    subtitle: "记录 Bridge 消息往返、权限拦截与资源加载耗时，便于排查第三方插件问题",
-                    isOn: settings.pluginSystem.verbosePluginLogging
-                ) { _ in
-                    AppState.shared.updateSettings { $0.pluginSystem.verbosePluginLogging.toggle() }
-                },
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("本地开发插件目录（热重载调试）", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let addDevPluginBtn = GotooPillButton(title: "添加本地目录…", symbol: "plus", style: .neutral)
-        addDevPluginBtn.controlSize = .small
-        addDevPluginBtn.target = self
-        addDevPluginBtn.action = #selector(addLocalDevPluginDirClicked)
-
-        var devPluginRows: [SettingRow] = [
-            .action(
-                title: "未打包插件目录",
-                subtitle: settings.pluginSystem.localDevPluginPaths.isEmpty
-                    ? "尚未挂载本地插件工程目录（需包含 manifest.json）"
-                    : "已挂载 \(settings.pluginSystem.localDevPluginPaths.count) 个本地插件工程目录",
-                buttons: [addDevPluginBtn]
-            )
-        ]
-        for rawPath in settings.pluginSystem.localDevPluginPaths {
-            let stdPath = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath).standardizedFileURL.path
-            let shortPath = (stdPath as NSString).abbreviatingWithTildeInPath
-            devPluginRows.append(
-                .customView(height: 36) { [weak self] rowView, rowW, t in
-                    let removeBtn = GotooPillButton(title: "移除", style: .destructive)
-                    removeBtn.controlSize = .small
-                    removeBtn.frame = NSRect(x: rowW - 14 - 52, y: floor((36 - 22) / 2), width: 52, height: 22)
-                    removeBtn.identifier = NSUserInterfaceItemIdentifier("devplugin:\(stdPath)")
-                    removeBtn.target = self
-                    removeBtn.action = #selector(self?.deleteManageItemClicked(_:))
-                    rowView.addSubview(removeBtn)
-
-                    let textW = max(100, removeBtn.frame.minX - 24)
-                    self?.addRowLabelsFlipped(
-                        title: shortPath,
-                        subtitle: nil,
-                        in: rowView,
-                        x: 14,
-                        rowH: 36,
-                        textW: textW,
-                        theme: t
-                    )
-                })
-        }
-        y = addSettingGroup(devPluginRows, to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
-        y = addSectionHeading("数据目录与 MCP 诊断", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let openSupportBtn = GotooPillButton(title: "配置目录", style: .neutral)
-        openSupportBtn.controlSize = .small
-        openSupportBtn.identifier = NSUserInterfaceItemIdentifier("datadir:support")
-        openSupportBtn.target = self
-        openSupportBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let openPluginsDirBtn = GotooPillButton(title: "插件目录", style: .neutral)
-        openPluginsDirBtn.controlSize = .small
-        openPluginsDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:plugins")
-        openPluginsDirBtn.target = self
-        openPluginsDirBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let openIndexDirBtn = GotooPillButton(title: "语义索引", style: .neutral)
-        openIndexDirBtn.controlSize = .small
-        openIndexDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:index")
-        openIndexDirBtn.target = self
-        openIndexDirBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let openPendingDirBtn = GotooPillButton(title: "MCP 待审", style: .neutral)
-        openPendingDirBtn.controlSize = .small
-        openPendingDirBtn.identifier = NSUserInterfaceItemIdentifier("datadir:pending")
-        openPendingDirBtn.target = self
-        openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
-
-        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
-        let copyMCPBtn = GotooPillButton(title: "复制 MCP 配置", symbol: "doc.on.doc", style: .neutral)
-        copyMCPBtn.controlSize = .small
-        copyMCPBtn.target = self
-        copyMCPBtn.action = #selector(copyMCPConfig)
-
-        y = addSettingGroup(
-            [
-                .action(
-                    title: "配置与插件存储目录",
-                    subtitle: (SettingsStore.defaultDirectory.path as NSString).abbreviatingWithTildeInPath,
-                    buttons: [openPluginsDirBtn, openSupportBtn]
-                ),
-                .action(
-                    title: "语义索引与 Ghost-Diff 待审队列",
-                    subtitle: "在访达中直接检查 SQLite 索引库与外部 Agent 投递的待审 JSON",
-                    buttons: [openPendingDirBtn, openIndexDirBtn]
-                ),
-                .action(
-                    title: "Gotoo MCP stdio 诊断命令",
-                    subtitle: "\(mcpExe) --mcp-stdio",
-                    buttons: [copyMCPBtn]
-                ),
-            ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
-
         return y
     }
 
@@ -3603,83 +3248,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(.ai)
     }
 
-    @objc private func openPluginsPageFromHubClicked() {
-        showPage(.plugins)
-    }
-
-    @objc private func revealPluginsDirClicked() {
-        let dir = SettingsStore.defaultPluginsDirectory
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        NSWorkspace.shared.activateFileViewerSelecting([dir])
-    }
-
-    private func scheduleCommitPluginRegistryURL() {
-        pluginRegistryDebounce?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.commitPluginRegistryURL()
-        }
-        pluginRegistryDebounce = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
-    }
-
-    private func commitPluginRegistryURL() {
-        guard let pluginRegistryURLField else { return }
-        let clean = pluginRegistryURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolved = clean.isEmpty ? PluginSystemSettings.defaultRegistryURL : clean
-        AppState.shared.updateSettings { $0.pluginSystem.registryURL = resolved }
-    }
-
-    @objc private func resetPluginRegistryURLClicked() {
-        pluginRegistryDebounce?.cancel()
-        AppState.shared.updateSettings { $0.pluginSystem.registryURL = PluginSystemSettings.defaultRegistryURL }
-        showPage(.plugins, preserveScroll: true)
-    }
-
-    @objc private func openPluginsDeveloperPageClicked() {
-        showPage(.developer)
-    }
-
-    @objc private func openPluginArchSpecClicked() {
-        let fm = FileManager.default
-        var candidates: [URL] = []
-        if let bundleSpec = Bundle.main.url(forResource: "plugin-architecture-spec", withExtension: "md") {
-            candidates.append(bundleSpec)
-        }
-        let repoRootFromFile = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        candidates.append(repoRootFromFile.appendingPathComponent("docs/plugin-architecture-spec.md"))
-        candidates.append(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("docs/plugin-architecture-spec.md"))
-
-        if let existing = candidates.first(where: { fm.fileExists(atPath: $0.path) }) {
-            NSWorkspace.shared.open(existing)
-        } else {
-            AppState.shared.setStatus("规范文档位于源码仓库 docs/plugin-architecture-spec.md", severity: .info)
-        }
-    }
-
-    @objc private func addLocalDevPluginDirClicked() {
-        let panel = NSOpenPanel()
-        panel.title = "挂载本地插件工程目录"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.directoryURL = SettingsStore.defaultPluginsDirectory
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        let paths = panel.urls.map { $0.standardizedFileURL.path }
-        AppState.shared.updateSettings { $0.pluginSystem.addLocalDevPluginPaths(paths) }
-        showPage(.developer, preserveScroll: true)
-    }
-
     @objc private func openSupportSubdirClicked(_ sender: NSButton) {
         let fm = FileManager.default
         let rawID = sender.identifier?.rawValue ?? "datadir:support"
         let target: URL
         switch rawID {
-        case "datadir:plugins":
-            target = SettingsStore.defaultPluginsDirectory
         case "datadir:index":
             target = SQLiteDatabase.defaultDatabaseURL.deletingLastPathComponent()
         case "datadir:pending":
@@ -4169,10 +3742,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let path = String(raw.dropFirst("autostash:".count))
             AppState.shared.updateSettings { $0.removeAutoStashDirectory(path) }
             showPage(.general, preserveScroll: true)
-        } else if raw.hasPrefix("devplugin:") {
-            let path = String(raw.dropFirst("devplugin:".count))
-            AppState.shared.updateSettings { $0.pluginSystem.removeLocalDevPluginPath(path) }
-            showPage(.developer, preserveScroll: true)
         }
     }
 

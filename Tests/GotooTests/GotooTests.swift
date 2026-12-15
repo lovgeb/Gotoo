@@ -7966,9 +7966,20 @@ struct GotooTests {
     }
 
     @MainActor
-    @Test("PreferencesWindowController Rex-style cross-page search and new pages render expected controls")
+    @Test("PreferencesWindowController 9-page catalog, cross-page search, Service Hub diagnostics, and single-page sidebar toggles")
     func preferencesRexSearchAndNewPages() {
+        #expect(PreferencesPageID.allCases.count == 9)
+        #expect(PreferencesPageID.sidebarGroups.count == 3)
+        #expect(PreferencesPageID(rawValue: "plugins") == nil)
+        #expect(PreferencesPageID(rawValue: "notifications") == nil)
+        #expect(PreferencesPageID(rawValue: "developer") == nil)
+
         let prefs = PreferencesWindowController(restoreLastCategory: false)
+
+        // Status card never shows unwired plugin badges
+        let statusSummary = prefs.serviceStatusCardForTesting.statusSummaryText
+        #expect(!statusSummary.contains("插件开"))
+        #expect(!statusSummary.contains("插件关"))
 
         // Verify cross-page search index hits & navigation
         prefs.applySettingsSearchForTesting("终端")
@@ -7976,44 +7987,65 @@ struct GotooTests {
         prefs.selectSearchHitForTesting(at: 0)
         #expect(prefs.selectedPageID == .terminal)
 
+        // Removed unwired pages return zero search hits
+        prefs.applySettingsSearchForTesting("插件")
+        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
+
         prefs.applySettingsSearchForTesting("喝水")
-        #expect(prefs.searchResultPageIDsForTesting.contains(.notifications))
-        prefs.selectSearchHitForTesting(at: 0)
-        #expect(prefs.selectedPageID == .notifications)
+        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
 
         prefs.applySettingsSearchForTesting("治愈")
-        #expect(prefs.searchResultPageIDsForTesting.contains(.plugins))
+        #expect(prefs.searchResultPageIDsForTesting.isEmpty)
+
+        // Relocated diagnostic actions jump to Service Hub
+        prefs.applySettingsSearchForTesting("MCP")
+        #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
         prefs.selectSearchHitForTesting(at: 0)
-        #expect(prefs.selectedPageID == .plugins)
+        #expect(prefs.selectedPageID == .serviceHub)
+
+        prefs.applySettingsSearchForTesting("数据目录")
+        #expect(prefs.searchResultPageIDsForTesting.first == .serviceHub)
+        prefs.selectSearchHitForTesting(at: 0)
+        #expect(prefs.selectedPageID == .serviceHub)
 
         prefs.applySettingsSearchForTesting("")
         #expect(prefs.searchResultPageIDsForTesting.isEmpty)
 
-        // Verify new pages render expected sections and controls
+        // Verify Service Hub renders overview + relocated diagnostics without plugin controls
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
         #expect(hubTexts.contains("运行总览"))
         #expect(hubTexts.contains("本地 AI 与语义索引"))
-        #expect(hubTexts.contains("插件运行时与社区"))
+        #expect(hubTexts.contains("数据目录与 MCP 诊断"))
+        #expect(hubTexts.contains("配置与索引数据目录"))
+        #expect(hubTexts.contains("MCP 待审队列与命令行诊断"))
+        #expect(!hubTexts.contains("插件运行时与社区"))
+        #expect(!hubTexts.contains("插件目录"))
 
-        prefs.showPage(.plugins)
-        let pluginTexts = prefs.renderedTextsInBodyForTesting
-        #expect(pluginTexts.contains("启用 Gotoo 插件系统"))
-        #expect(pluginTexts.contains("允许从 GitHub 开放社区安装插件"))
-        #expect(pluginTexts.contains("预览区治愈画布槽 (slot.preview.background)"))
-        #expect(pluginTexts.contains("预览区 ↔ 右下角灵动伴侣槽 (slot.companion.adaptive)"))
+        // Verify wired VoiceOver toggle remains accessible on General
+        prefs.showPage(.general)
+        let generalTexts = prefs.renderedTextsInBodyForTesting
+        #expect(generalTexts.contains("播报非必要后台状态更新（VoiceOver）"))
 
-        prefs.showPage(.notifications)
-        let notifTexts = prefs.renderedTextsInBodyForTesting
-        #expect(notifTexts.contains("允许插件发送定时与智能提醒"))
-        #expect(notifTexts.contains("提醒呈现方式"))
-        #expect(notifTexts.contains("启用免打扰时段"))
+        // Verify sidebar section toggles exist only on Locations
+        prefs.showPage(.locations)
+        let locTexts = prefs.renderedTextsInBodyForTesting
+        #expect(locTexts.contains("在侧栏显示「云端存储」分组"))
+        #expect(locTexts.contains("在侧栏显示「磁盘卷」分组"))
+        #expect(locTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(locTexts.contains("在侧栏显示「Tailscale」分组"))
 
-        prefs.showPage(.developer)
-        let devTexts = prefs.renderedTextsInBodyForTesting
-        #expect(devTexts.contains("启用插件开发者模式"))
-        #expect(devTexts.contains("允许 WKWebView 审查器（Inspect Element）"))
-        #expect(devTexts.contains("Gotoo MCP stdio 诊断命令"))
+        prefs.showPage(.interface)
+        let interfaceTexts = prefs.renderedTextsInBodyForTesting
+        #expect(!interfaceTexts.contains("在侧栏显示「云端存储」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「磁盘卷」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「Tailscale」分组"))
+
+        prefs.showPage(.remoteHosts)
+        let remoteTexts = prefs.renderedTextsInBodyForTesting
+        #expect(!remoteTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(!remoteTexts.contains("在侧栏显示「Tailscale」分组"))
     }
 
     @Test("QuickLaunchService.expandVariables performs single-pass lexical expansion with uniform shell quoting")

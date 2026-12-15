@@ -688,7 +688,7 @@ struct RemoteAndTailscaleTests {
         sidebar.populateContextMenu(menu, for: hiddenSSHNode)
         #expect(menu.items.map(\.title).contains("取消隐藏「legacy-box」"))
 
-        // 5. Preferences shows both toggles & show-hidden switch above the fold on .locations & .remoteHosts, and also on .interface
+        // 5. Preferences consolidates all sidebar visibility toggles above the fold on .locations only
         let prefs = PreferencesWindowController(restoreLastCategory: false)
 
         prefs.showPage(.locations)
@@ -696,6 +696,8 @@ struct RemoteAndTailscaleTests {
         #expect(locTexts.contains("侧栏分组显示与隐藏"))
         #expect(locTexts.contains("在侧栏显示「远程服务器」分组"))
         #expect(locTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(locTexts.contains("在侧栏显示「云端存储」分组"))
+        #expect(locTexts.contains("在侧栏显示「磁盘卷」分组"))
         #expect(locTexts.contains("在侧栏显示已隐藏的单条项目"))
         let locRemoteY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「远程服务器」分组"))
         let locTailscaleY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「Tailscale」分组"))
@@ -706,20 +708,16 @@ struct RemoteAndTailscaleTests {
 
         prefs.showPage(.remoteHosts)
         let remoteTexts = prefs.renderedTextsInBodyForTesting
-        #expect(remoteTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(remoteTexts.contains("在侧栏显示「Tailscale」分组"))
-        #expect(remoteTexts.contains("在侧栏显示已隐藏的单条项目"))
-        let rhRemoteY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「远程服务器」分组"))
-        let rhTailscaleY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示「Tailscale」分组"))
-        let rhShowHiddenY = try #require(prefs.toggleMaxYInBodyForTesting(accessibilityLabel: "在侧栏显示已隐藏的单条项目"))
-        #expect(rhRemoteY <= 440)
-        #expect(rhTailscaleY <= 440)
-        #expect(rhShowHiddenY <= 440)
+        #expect(!remoteTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(!remoteTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(!remoteTexts.contains("在侧栏显示已隐藏的单条项目"))
 
         prefs.showPage(.interface)
         let interfaceTexts = prefs.renderedTextsInBodyForTesting
-        #expect(interfaceTexts.contains("在侧栏显示「远程服务器」分组"))
-        #expect(interfaceTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「远程服务器」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「Tailscale」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「云端存储」分组"))
+        #expect(!interfaceTexts.contains("在侧栏显示「磁盘卷」分组"))
 
         let searchHits = PreferenceSearchIndex.search("隐藏")
         #expect(searchHits.contains(where: { $0.pageID == .locations && $0.sectionTitle == "侧栏分组显示与隐藏" }))
