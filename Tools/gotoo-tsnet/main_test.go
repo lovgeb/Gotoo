@@ -291,6 +291,9 @@ func TestSOCKS5ProxyAuthentication(t *testing.T) {
 		var connectReq bytes.Buffer
 		connectReq.Write([]byte{0x05, 0x01, 0x00, 0x01})
 		connectReq.Write(ip4)
+		if echoPort < 0 || echoPort > 65535 {
+			t.Fatalf("unexpected echo port: %d", echoPort)
+		}
 		var portBuf [2]byte
 		binary.BigEndian.PutUint16(portBuf[:], uint16(echoPort))
 		connectReq.Write(portBuf[:])
