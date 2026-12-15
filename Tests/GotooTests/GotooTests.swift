@@ -1492,6 +1492,7 @@ struct GotooTests {
         for style in [GotooPillButton.Style.neutral, .accent, .ghost, .destructive] {
             let btn = GotooPillButton(title: "动作", symbol: "sparkles", style: style)
             btn.frame = NSRect(origin: .zero, size: btn.intrinsicContentSize)
+            #expect(btn.bezelStyle == .flexiblePush)
             #expect(btn.intrinsicContentSize.width > 20)
             #expect(btn.intrinsicContentSize.height >= 24)
             btn.isEnabled = false

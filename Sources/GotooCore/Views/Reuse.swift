@@ -1708,7 +1708,7 @@ public final class GotooPillButton: NSButton {
 
     private func configureDefaults() {
         isBordered = false
-        bezelStyle = .regularSquare
+        bezelStyle = .flexiblePush
         setButtonType(.momentaryPushIn)
         focusRingType = .none
         font = DesignTokens.fontMedium(11)

@@ -2557,7 +2557,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !isAutomatedEnv {
             showWindow(nil)
             window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
 
         let fm = FileManager.default
@@ -2616,7 +2616,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if !isAutomatedEnv {
             showWindow(nil)
             window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
 
         let fm = FileManager.default
