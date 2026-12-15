@@ -9,6 +9,21 @@ public enum AIPlanExecutor {
         public let succeededCount: Int
         public let skippedCount: Int
         public let errors: [String]
+        public let succeededOperationIDs: Set<UUID>
+
+        public init(
+            transactionID: UUID?,
+            succeededCount: Int,
+            skippedCount: Int,
+            errors: [String],
+            succeededOperationIDs: Set<UUID> = []
+        ) {
+            self.transactionID = transactionID
+            self.succeededCount = succeededCount
+            self.skippedCount = skippedCount
+            self.errors = errors
+            self.succeededOperationIDs = succeededOperationIDs
+        }
     }
 
     public static func execute(
@@ -21,12 +36,19 @@ public enum AIPlanExecutor {
         let safePlan = PrivacyGuard.validatePlan(plan, settings: settings, allowedRoots: effectiveRoots)
         let approvedOps = safePlan.operations.filter(\.isApproved)
         guard !approvedOps.isEmpty else {
-            return ExecutionReport(transactionID: nil, succeededCount: 0, skippedCount: safePlan.operations.count, errors: [])
+            return ExecutionReport(
+                transactionID: nil,
+                succeededCount: 0,
+                skippedCount: safePlan.operations.count,
+                errors: [],
+                succeededOperationIDs: []
+            )
         }
 
         let fm = FileManager.default
         let txID = UUID()
         var executedRecords: [TransactionOpRecord] = []
+        var succeededOperationIDs: Set<UUID> = []
         var errors: [String] = []
         var seq = 0
 
@@ -44,17 +66,21 @@ public enum AIPlanExecutor {
                     errors.append("路径安全校验失败：\(dst.lastPathComponent)")
                     continue
                 }
-                if !fm.fileExists(atPath: canonicalDst.path) {
+                var isExistingDir: ObjCBool = false
+                if !fm.fileExists(atPath: canonicalDst.path, isDirectory: &isExistingDir) {
                     do {
                         try fm.createDirectory(at: canonicalDst, withIntermediateDirectories: true)
                         executedRecords.append(
                             TransactionOpRecord(
                                 txID: txID, seq: seq, kind: .createDirectory, srcPath: nil, dstPath: canonicalDst.path
                             ))
+                        succeededOperationIDs.insert(op.id)
                         seq += 1
                     } catch {
                         errors.append("\(dst.lastPathComponent)：\(error.localizedDescription)")
                     }
+                } else if isExistingDir.boolValue {
+                    succeededOperationIDs.insert(op.id)
                 }
 
             case .move, .rename:
@@ -116,6 +142,7 @@ public enum AIPlanExecutor {
                         TransactionOpRecord(
                             txID: txID, seq: seq, kind: op.kind, srcPath: finalSrc.path, dstPath: finalDst.path
                         ))
+                    succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
                     errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
@@ -131,6 +158,7 @@ public enum AIPlanExecutor {
                         TransactionOpRecord(
                             txID: txID, seq: seq, kind: .moveToTrash, srcPath: src.path, dstPath: nil, trashedPath: trashedPath
                         ))
+                    succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
                     errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
@@ -147,6 +175,7 @@ public enum AIPlanExecutor {
                         TransactionOpRecord(
                             txID: txID, seq: seq, kind: .updateFinderTags, srcPath: src.path, dstPath: nil, prevMetadataJSON: prevJSON
                         ))
+                    succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
                     errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
@@ -162,6 +191,7 @@ public enum AIPlanExecutor {
                         TransactionOpRecord(
                             txID: txID, seq: seq, kind: .updateFinderComment, srcPath: src.path, dstPath: nil, prevMetadataJSON: oldComment
                         ))
+                    succeededOperationIDs.insert(op.id)
                     seq += 1
                 case .failure(let err):
                     errors.append("\(src.lastPathComponent)：\(err.message)")
@@ -185,7 +215,8 @@ public enum AIPlanExecutor {
             transactionID: recordedID,
             succeededCount: executedRecords.count,
             skippedCount: max(0, skipped),
-            errors: errors
+            errors: errors,
+            succeededOperationIDs: succeededOperationIDs
         )
     }
 }
