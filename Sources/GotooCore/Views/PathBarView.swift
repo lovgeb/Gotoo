@@ -7,6 +7,20 @@ import AppKit
 @MainActor
 public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
+    public struct AncestorItem: Equatable, Sendable {
+        public let title: String
+        public let url: URL
+        public let cloudAccountID: UUID?
+        public let cloudFolderID: String?
+
+        public init(title: String, url: URL, cloudAccountID: UUID? = nil, cloudFolderID: String? = nil) {
+            self.title = title
+            self.url = url
+            self.cloudAccountID = cloudAccountID
+            self.cloudFolderID = cloudFolderID
+        }
+    }
+
     public var onNavigate: ((URL) -> Void)?
     public var onSelectCloudFolder: ((UUID, String) -> Void)?
     public var onDropURLsToDirectory: (([URL], URL, Bool) -> Void)?
@@ -20,16 +34,31 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     internal var isEditingForTesting: Bool { isEditing }
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
+    private let ellipsisButton = EllipsisSegmentButton()
     private var segmentViews: [NSView] = []
+    private var truncatedAncestors: [AncestorItem] = []
+    private var overflowAncestors: [AncestorItem] = []
     private var siblingMenuToken: UInt64 = 0
     private var siblingMenuTask: Task<Void, Never>?
     public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
+    public var onPresentAncestorMenuForTesting: ((NSMenu, NSView) -> Void)?
     public private(set) var typographyTier: TypographyTier = .standard
+
+    public var hiddenAncestors: [AncestorItem] {
+        truncatedAncestors + overflowAncestors
+    }
+
+    internal var ellipsisButtonForTesting: NSView? {
+        (!ellipsisButton.isHidden && ellipsisButton.superview === scrollContainer) ? ellipsisButton : nil
+    }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
         textField.font = DesignTokens.typography(for: tier).controlFont
+        ellipsisButton.typographyTier = tier
+        ellipsisButton.invalidateIntrinsicContentSize()
+        ellipsisButton.needsDisplay = true
         for v in segmentViews {
             if let btn = v as? SegmentButton {
                 btn.typographyTier = tier
@@ -80,6 +109,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         scrollContainer.wantsLayer = true
         scrollContainer.clipsToBounds = true
         addSubview(scrollContainer)
+
+        ellipsisButton.onClick = { [weak self] anchor in
+            self?.showAncestorMenu(anchor: anchor)
+        }
+        ellipsisButton.onValidateDrag = { [weak self] sender in
+            self?.validateAncestorDrop(sender) ?? []
+        }
+        ellipsisButton.onDragHoverTriggered = { [weak self] urls, isCopy, anchor in
+            self?.showAncestorDropMenu(urls: urls, isCopy: isCopy, anchor: anchor)
+        }
+        ellipsisButton.onPerformDrop = { [weak self] urls, isCopy, anchor in
+            guard let self else { return false }
+            let targets = self.droppableAncestors(for: urls, isCopy: isCopy)
+            guard !targets.isEmpty else { return false }
+            self.showAncestorDropMenu(urls: urls, isCopy: isCopy, anchor: anchor)
+            return true
+        }
 
         textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
         textField.isEditable = true
@@ -194,6 +240,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let pt = convert(event.locationInWindow, from: nil)
         if !isEditing {
             // 如果未点到具体路径段按钮，在本地路径下进入编辑态
+            if !ellipsisButton.isHidden && ellipsisButton.superview === scrollContainer && ellipsisButton.frame.contains(pt) {
+                super.mouseDown(with: event)
+                return
+            }
             for sub in segmentViews where sub.frame.contains(pt) {
                 super.mouseDown(with: event)
                 return
@@ -344,6 +394,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private func rebuildSegments() {
         segmentViews.forEach { $0.removeFromSuperview() }
         segmentViews.removeAll()
+        truncatedAncestors.removeAll()
+        overflowAncestors.removeAll()
+        ellipsisButton.cancelPendingDragHover()
+        ellipsisButton.removeFromSuperview()
 
         guard let url = currentURL else { return }
 
@@ -358,6 +412,18 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 crumbs = [CloudBreadcrumb(id: fallbackID, name: fallbackName)]
             }
             if crumbs.count > 5 {
+                let dropped = crumbs.prefix(crumbs.count - 5)
+                truncatedAncestors = dropped.map { crumb in
+                    let targetURL =
+                        provider.map { CloudLocationURL.make(provider: $0, accountID: activeCloudID, remoteID: crumb.id) }
+                        ?? url
+                    return AncestorItem(
+                        title: crumb.name,
+                        url: targetURL,
+                        cloudAccountID: activeCloudID,
+                        cloudFolderID: crumb.id
+                    )
+                }
                 crumbs = Array(crumbs.suffix(5))
             }
 
@@ -385,7 +451,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 } else {
                     targetURL = url
                 }
-                let btn = SegmentButton(title: crumb.name, url: targetURL, isLast: isLast, hasSiblingMenu: false)
+                let btn = SegmentButton(
+                    title: crumb.name,
+                    url: targetURL,
+                    isLast: isLast,
+                    hasSiblingMenu: false,
+                    cloudAccountID: activeCloudID,
+                    cloudFolderID: crumb.id
+                )
                 btn.typographyTier = typographyTier
                 let crumbID = crumb.id
                 btn.onClick = { [weak self] target in
@@ -430,7 +503,9 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 }
             }
             if chain.count > 5 {
-                chain = [chain[0]] + Array(chain.suffix(4))
+                let dropped = chain.prefix(chain.count - 5)
+                truncatedAncestors = dropped.map { AncestorItem(title: $0.title, url: $0.url) }
+                chain = Array(chain.suffix(5))
             }
             for (i, item) in chain.enumerated() {
                 let isLast = (i == chain.count - 1)
@@ -481,8 +556,10 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             }
         }
 
-        // 仅保留末尾最多 5 段以防止窄窗体拥挤
+        // 保留末尾最多 5 段显示，超出的祖先路径收纳至省略号菜单
         if chain.count > 5 {
+            let dropped = chain.prefix(chain.count - 5)
+            truncatedAncestors = dropped.map { AncestorItem(title: $0.title, url: $0.url) }
             chain = Array(chain.suffix(5))
         }
 
@@ -507,7 +584,13 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let rightMargin: CGFloat = 8
         let maxX = max(56, bounds.width - rightMargin)
         let leftPad: CGFloat = 4
-        guard !segmentViews.isEmpty else { return }
+        overflowAncestors.removeAll()
+        guard !segmentViews.isEmpty else {
+            ellipsisButton.isHidden = true
+            ellipsisButton.frame = .zero
+            ellipsisButton.removeFromSuperview()
+            return
+        }
 
         struct ItemMetric {
             let view: NSView
@@ -525,16 +608,23 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
 
         let availW = max(24, maxX - leftPad)
+        let ellipsisW = max(DesignTokens.minPointerTarget, ceil(ellipsisButton.intrinsicContentSize.width))
+        let ellipsisStride = ellipsisW + 2
+        var needsEllipsis = !truncatedAncestors.isEmpty
         let totalStride = metrics.dropLast().reduce(CGFloat(0)) { $0 + $1.strideWidth } + (metrics.last?.desiredWidth ?? 0)
+        var currentW = totalStride + (needsEllipsis ? ellipsisStride : 0)
 
         var visibleIndices = Set(metrics.indices)
-        if totalStride > availW, metrics.count > 1 {
-            // 优先保留首段根图标（若存在）与最右侧当前层级，从左向右折叠中间层级，避免右侧当前目录被裁切。
-            var currentW = totalStride
+        if currentW > availW, metrics.count > 1 {
+            // 优先保留首段根图标（若存在）与最右侧当前层级，从左向右折叠中间层级并收纳至省略号菜单。
             let firstDrop = metrics.first?.isIcon == true ? 1 : 0
             if metrics.count - 1 > firstDrop {
                 for idx in firstDrop..<(metrics.count - 1) {
                     if currentW <= availW { break }
+                    if !needsEllipsis {
+                        needsEllipsis = true
+                        currentW += ellipsisStride
+                    }
                     visibleIndices.remove(idx)
                     currentW -= metrics[idx].strideWidth
                 }
@@ -545,24 +635,50 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let segH = DesignTokens.minPointerTarget
         let segY = floor((bounds.height - segH) / 2)
         let orderedVisible = metrics.indices.filter { visibleIndices.contains($0) }
+        var placedEllipsis = false
+
+        func placeEllipsisIfNeeded() {
+            guard needsEllipsis && !placedEllipsis else { return }
+            let remaining = maxX - x
+            guard remaining >= ellipsisW + 2 + DesignTokens.minPointerTarget else {
+                ellipsisButton.isHidden = true
+                ellipsisButton.frame = .zero
+                ellipsisButton.removeFromSuperview()
+                placedEllipsis = true
+                return
+            }
+            if ellipsisButton.superview !== scrollContainer {
+                scrollContainer.addSubview(ellipsisButton)
+            }
+            ellipsisButton.isHidden = false
+            ellipsisButton.frame = NSRect(x: x, y: segY, width: ellipsisW, height: segH)
+            x += ellipsisW + 2
+            placedEllipsis = true
+        }
+
         for (pos, idx) in orderedVisible.enumerated() {
             let m = metrics[idx]
             let isLast = (pos == orderedVisible.count - 1)
-            let remaining = maxX - x
             if m.isIcon {
+                let remaining = maxX - x
                 if remaining < 16 {
                     m.view.isHidden = true
                     m.view.frame = .zero
+                    visibleIndices.remove(idx)
                     continue
                 }
                 m.view.isHidden = false
                 m.view.frame = NSRect(x: x + 2, y: (bounds.height - 15) / 2, width: 15, height: 15)
                 x += 20
+                placeEllipsisIfNeeded()
             } else {
+                placeEllipsisIfNeeded()
+                let remaining = maxX - x
                 let minRequiredW = isLast ? DesignTokens.minPointerTarget : (DesignTokens.minPointerTarget * 2)
                 if remaining < minRequiredW {
                     m.view.isHidden = true
                     m.view.frame = .zero
+                    visibleIndices.remove(idx)
                     continue
                 }
                 let clampedW = min(m.desiredWidth, remaining)
@@ -571,25 +687,68 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                 x += clampedW + 2
             }
         }
+
         for idx in metrics.indices where !visibleIndices.contains(idx) {
             metrics[idx].view.isHidden = true
             metrics[idx].view.frame = .zero
+            if let seg = metrics[idx].view as? SegmentButton {
+                overflowAncestors.append(
+                    AncestorItem(
+                        title: seg.segmentTitle,
+                        url: seg.url,
+                        cloudAccountID: seg.cloudAccountID,
+                        cloudFolderID: seg.cloudFolderID
+                    )
+                )
+            }
+        }
+
+        if hiddenAncestors.isEmpty {
+            ellipsisButton.isHidden = true
+            ellipsisButton.frame = .zero
+            ellipsisButton.removeFromSuperview()
+        } else if !placedEllipsis {
+            needsEllipsis = true
+            placeEllipsisIfNeeded()
         }
 
         let visibleSegments = visibleSegmentButtonsForTesting
-        for (idx, seg) in visibleSegments.enumerated() {
-            seg.onMoveFocus = { [weak self] delta in
-                self?.moveSegmentFocus(from: idx, delta: delta)
+        var focusables: [GotooFocusableView] = []
+        if !ellipsisButton.isHidden && ellipsisButton.superview === scrollContainer {
+            focusables.append(ellipsisButton)
+        }
+        focusables.append(contentsOf: visibleSegments)
+        for (idx, view) in focusables.enumerated() {
+            if let seg = view as? SegmentButton {
+                seg.onMoveFocus = { [weak self] delta in
+                    self?.moveSegmentFocus(from: idx, delta: delta)
+                }
+            } else if let ellipsis = view as? EllipsisSegmentButton {
+                ellipsis.onMoveFocus = { [weak self] delta in
+                    self?.moveSegmentFocus(from: idx, delta: delta)
+                }
             }
         }
-        GotooKeyViewLoop.chain([self] + visibleSegments)
+        GotooKeyViewLoop.chain([self] + focusables)
     }
 
     private func moveSegmentFocus(from index: Int, delta: Int) {
-        let visibleSegments = visibleSegmentButtonsForTesting
-        guard !visibleSegments.isEmpty else { return }
-        let nextIndex = (index + delta + visibleSegments.count) % visibleSegments.count
-        window?.makeFirstResponder(visibleSegments[nextIndex])
+        var focusables: [NSView] = []
+        if !ellipsisButton.isHidden && ellipsisButton.superview === scrollContainer {
+            focusables.append(ellipsisButton)
+        }
+        focusables.append(contentsOf: visibleSegmentButtonsForTesting)
+        guard !focusables.isEmpty else { return }
+        let nextIndex = (index + delta + focusables.count) % focusables.count
+        window?.makeFirstResponder(focusables[nextIndex])
+    }
+
+    public func triggerEllipsisMenuForTesting() {
+        showAncestorMenu(anchor: ellipsisButton)
+    }
+
+    public func triggerEllipsisDragHoverForTesting(urls: [URL], isCopy: Bool = false) {
+        showAncestorDropMenu(urls: urls, isCopy: isCopy, anchor: ellipsisButton)
     }
 
     public func triggerSiblingMenuForTesting(for url: URL, anchor: NSView) {
@@ -666,12 +825,316 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         guard let url = sender.representedObject as? URL else { return }
         onNavigate?(url)
     }
+
+    private func showAncestorMenu(anchor: NSView) {
+        let ancestors = hiddenAncestors
+        guard !ancestors.isEmpty else { return }
+        let menu = NSMenu()
+        for ancestor in ancestors {
+            let item = NSMenuItem(title: ancestor.title, action: #selector(ancestorPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = AncestorMenuPayload(item: ancestor)
+            item.image = menuImage(for: ancestor)
+            menu.addItem(item)
+        }
+        if let presenter = onPresentAncestorMenuForTesting {
+            presenter(menu, anchor)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
+        }
+    }
+
+    private func droppableAncestors(for urls: [URL], isCopy: Bool) -> [AncestorItem] {
+        guard !urls.isEmpty else { return [] }
+        return hiddenAncestors.filter { ancestor in
+            guard ancestor.url.isFileURL else { return false }
+            return !FileDragDrop.resolveDropOperation(urls: urls, destination: ancestor.url, forceCopy: isCopy).isEmpty
+        }
+    }
+
+    private func validateAncestorDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = FileDragDrop.fileURLs(from: sender)
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        for ancestor in droppableAncestors(for: urls, isCopy: isCopy) {
+            let op = FileDragDrop.resolveDropOperation(urls: urls, destination: ancestor.url, forceCopy: isCopy)
+            if !op.isEmpty {
+                return op
+            }
+        }
+        return []
+    }
+
+    private func showAncestorDropMenu(urls: [URL], isCopy: Bool, anchor: NSView) {
+        let targets = droppableAncestors(for: urls, isCopy: isCopy)
+        guard !targets.isEmpty else { return }
+        let menu = NSMenu()
+        for ancestor in targets {
+            let item = NSMenuItem(title: ancestor.title, action: #selector(ancestorDropPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = AncestorDropPayload(urls: urls, destination: ancestor.url, isCopy: isCopy)
+            item.image = menuImage(for: ancestor)
+            menu.addItem(item)
+        }
+        if let presenter = onPresentAncestorMenuForTesting {
+            presenter(menu, anchor)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: anchor)
+        }
+    }
+
+    private func menuImage(for ancestor: AncestorItem) -> NSImage? {
+        if ancestor.cloudAccountID != nil {
+            let img = NSImage(systemSymbolName: "folder", accessibilityDescription: ancestor.title)
+            img?.size = NSSize(width: 14, height: 14)
+            return img
+        }
+        if ancestor.url.isFileURL {
+            let icon = NSWorkspace.shared.icon(forFile: ancestor.url.path)
+            icon.size = NSSize(width: 14, height: 14)
+            return icon
+        }
+        let img = NSImage(systemSymbolName: "folder", accessibilityDescription: ancestor.title)
+        img?.size = NSSize(width: 14, height: 14)
+        return img
+    }
+
+    @objc private func ancestorPicked(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? AncestorMenuPayload else { return }
+        let item = payload.item
+        if let cloudID = item.cloudAccountID, let folderID = item.cloudFolderID, let onSelectCloudFolder {
+            onSelectCloudFolder(cloudID, folderID)
+        } else {
+            onNavigate?(item.url)
+        }
+    }
+
+    @objc private func ancestorDropPicked(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? AncestorDropPayload else { return }
+        guard !FileDragDrop.resolveDropOperation(urls: payload.urls, destination: payload.destination, forceCopy: payload.isCopy).isEmpty else {
+            return
+        }
+        onDropURLsToDirectory?(payload.urls, payload.destination, payload.isCopy)
+    }
+}
+
+@MainActor
+private final class AncestorMenuPayload: NSObject {
+    let item: PathBarView.AncestorItem
+
+    init(item: PathBarView.AncestorItem) {
+        self.item = item
+    }
+}
+
+@MainActor
+private final class AncestorDropPayload: NSObject {
+    let urls: [URL]
+    let destination: URL
+    let isCopy: Bool
+
+    init(urls: [URL], destination: URL, isCopy: Bool) {
+        self.urls = urls
+        self.destination = destination
+        self.isCopy = isCopy
+    }
+}
+
+@MainActor
+private final class EllipsisSegmentButton: GotooFocusableView {
+    private var hovered = false
+    private var isDropHighlighted = false
+    private var dragHoverTask: Task<Void, Never>?
+
+    var onClick: ((NSView) -> Void)?
+    var onMoveFocus: ((Int) -> Void)?
+    var onValidateDrag: ((NSDraggingInfo) -> NSDragOperation)?
+    var onDragHoverTriggered: (([URL], Bool, NSView) -> Void)?
+    var onPerformDrop: (([URL], Bool, NSView) -> Bool)?
+    var typographyTier: TypographyTier = .standard
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+        toolTip = "查看隐藏的上层路径"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var focusRingCornerRadius: CGFloat { 4 }
+
+    func cancelPendingDragHover() {
+        dragHoverTask?.cancel()
+        dragHoverTask = nil
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if mods.isEmpty && event.keyCode == 123 {
+            onMoveFocus?(-1)
+            return
+        }
+        if mods.isEmpty && event.keyCode == 124 {
+            onMoveFocus?(1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func handleKeyboardPrimaryAction() -> Bool {
+        onClick?(self)
+        return true
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "更多上层路径" }
+    override func accessibilityPerformPress() -> Bool {
+        onClick?(self)
+        return true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let scale = DesignTokens.typography(for: typographyTier)
+        let w = ("…" as NSString).size(withAttributes: [.font: scale.chromeTabRegularFont]).width
+        let minTarget = DesignTokens.minPointerTarget
+        let labelW = max(minTarget, ceil(w) + 12)
+        return NSSize(width: labelW + 12, height: minTarget)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        clearKeyboardFocusRing()
+        onClick?(self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        if isDropHighlighted {
+            theme.accent.withAlphaComponent(0.18).setFill()
+            let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let p = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+            p.fill()
+            theme.accent.setStroke()
+            p.lineWidth = 1.2
+            p.stroke()
+        } else if hovered {
+            theme.controlHover.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        }
+
+        let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
+        let typeScale = DesignTokens.typography(for: typographyTier)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: typeScale.chromeTabRegularFont,
+            .foregroundColor: theme.inkSecondary,
+        ]
+        let textW = max(10, bounds.width - 18)
+        let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
+            "…",
+            attributes: attrs,
+            in: NSRect(x: 6, y: 0, width: textW, height: bounds.height),
+            isFlipped: false,
+            backingScale: scale
+        )
+        let chevronBox = NSRect(x: bounds.width - 13, y: textMidY - bounds.height / 2, width: 10, height: bounds.height)
+        GotooSymbolMetrics.drawCenteredSymbol(
+            "chevron.right",
+            pointSize: 8.5,
+            weight: .semibold,
+            tint: theme.inkTertiary,
+            in: chevronBox,
+            backingScale: scale,
+            isFlipped: false
+        )
+        drawKeyboardFocusRingIfNeeded(
+            in: NSRect(x: 1, y: 1, width: max(2, bounds.width - 2), height: max(2, bounds.height - 2)),
+            cornerRadius: 4
+        )
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let op = onValidateDrag?(sender) ?? []
+        let nextHighlight = !op.isEmpty
+        if isDropHighlighted != nextHighlight {
+            isDropHighlighted = nextHighlight
+            needsDisplay = true
+        }
+        cancelPendingDragHover()
+        if !op.isEmpty {
+            let urls = FileDragDrop.fileURLs(from: sender)
+            let isCopy = FileDragDrop.isCopyForced(info: sender)
+            dragHoverTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard let self, !Task.isCancelled, self.isDropHighlighted else { return }
+                self.onDragHoverTriggered?(urls, isCopy, self)
+            }
+        }
+        return op
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let op = onValidateDrag?(sender) ?? []
+        let nextHighlight = !op.isEmpty
+        if isDropHighlighted != nextHighlight {
+            isDropHighlighted = nextHighlight
+            needsDisplay = true
+        }
+        if op.isEmpty {
+            cancelPendingDragHover()
+        }
+        return op
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        cancelPendingDragHover()
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        cancelPendingDragHover()
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        cancelPendingDragHover()
+        isDropHighlighted = false
+        needsDisplay = true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        cancelPendingDragHover()
+        isDropHighlighted = false
+        needsDisplay = true
+        let urls = FileDragDrop.fileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        let isCopy = FileDragDrop.isCopyForced(info: sender)
+        return onPerformDrop?(urls, isCopy, self) ?? false
+    }
 }
 
 @MainActor
 internal final class SegmentButton: GotooFocusableView {
     private let title: String
     internal let url: URL
+    internal let cloudAccountID: UUID?
+    internal let cloudFolderID: String?
     private let isLast: Bool
     private let hasSiblingMenu: Bool
     private var hovered = false
@@ -684,9 +1147,18 @@ internal final class SegmentButton: GotooFocusableView {
     var segmentTitle: String { title }
     var typographyTier: TypographyTier = .standard
 
-    init(title: String, url: URL, isLast: Bool, hasSiblingMenu: Bool = true) {
+    init(
+        title: String,
+        url: URL,
+        isLast: Bool,
+        hasSiblingMenu: Bool = true,
+        cloudAccountID: UUID? = nil,
+        cloudFolderID: String? = nil
+    ) {
         self.title = title
         self.url = url
+        self.cloudAccountID = cloudAccountID
+        self.cloudFolderID = cloudFolderID
         self.isLast = isLast
         self.hasSiblingMenu = hasSiblingMenu
         super.init(frame: .zero)

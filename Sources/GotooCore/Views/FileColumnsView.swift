@@ -341,6 +341,15 @@ public final class FileColumnsView: NSView {
         }
     }
 
+    internal func forwardKeyDown(_ event: NSEvent) -> Bool {
+        if let col = columnViews[safe: activeColumnDepth] ?? columnViews.first {
+            col.forwardKeyDown(event)
+            return true
+        }
+        keyDown(with: event)
+        return true
+    }
+
     @discardableResult
     public func startInlineRename() -> Bool {
         let depth = activeColumnDepth
@@ -1282,6 +1291,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     func focusTable() {
         window?.makeFirstResponder(table)
         refreshRowHighlights()
+    }
+
+    func forwardKeyDown(_ event: NSEvent) {
+        table.keyDown(with: event)
     }
 
     func replaceEntries(

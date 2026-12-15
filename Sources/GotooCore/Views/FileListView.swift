@@ -485,6 +485,10 @@ public final class FileListView: NSView {
         refreshRowStates(focusedOverride: window?.firstResponder === table)
     }
 
+    internal func forwardKeyDown(_ event: NSEvent) {
+        table.keyDown(with: event)
+    }
+
     public func simulateClickSelection(row: Int, modifiers: NSEvent.ModifierFlags) {
         table.marqueeController.applyClickSelection(in: table, row: row, modifiers: modifiers)
     }
@@ -584,10 +588,9 @@ public final class FileListView: NSView {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 123 where mods.isEmpty:  // Left arrow -> 回到左栏
-            if onNavigateToSidebar?() == true {
-                return true
-            }
+        case 123 where mods.isEmpty:  // Left arrow -> 上一级目录
+            onGoUp?()
+            return true
         case 49 where flags.isEmpty:  // Space
             onQuickLook?()
             return true

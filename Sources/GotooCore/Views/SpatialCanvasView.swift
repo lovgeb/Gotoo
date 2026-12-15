@@ -432,6 +432,14 @@ public final class SpatialCanvasView: NSView {
         }
     }
 
+    internal func forwardKeyDown(_ event: NSEvent) {
+        if submode == .relationMap {
+            relationCanvas.keyDown(with: event)
+        } else {
+            keyDown(with: event)
+        }
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor

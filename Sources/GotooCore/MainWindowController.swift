@@ -3577,7 +3577,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let panel = QLPreviewPanel.shared(),
                 panel.isVisible
             {
-                panel.reloadData()
+                if resolvedQuickLookURLs().isEmpty {
+                    panel.orderOut(nil)
+                } else {
+                    panel.reloadData()
+                }
             }
         }
     }
@@ -3600,12 +3604,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func toggleQuickLookPanel() {
         quickLookOverrideURLs = nil
-        guard let panel = QLPreviewPanel.shared() else { return }
-        if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
+        if QLPreviewPanel.sharedPreviewPanelExists(),
+            let panel = QLPreviewPanel.shared(),
+            panel.isVisible
+        {
             panel.orderOut(nil)
-        } else {
-            panel.makeKeyAndOrderFront(nil)
+            return
         }
+        guard !resolvedQuickLookURLs().isEmpty, let panel = QLPreviewPanel.shared() else { return }
+        panel.makeKeyAndOrderFront(nil)
     }
 
     public func previewURLInQuickLook(_ url: URL) {
@@ -3779,7 +3786,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let pane = state.activePane,
             pane.activeCloudAccountID == nil,
             pane.activeServerID == nil,
-            (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns),
+            (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns || pane.viewMode == .gallery),
             let pv = workspaceGrid.activePaneView(for: state.activeTab),
             pv.browserView.startInlineRename()
         {
@@ -8304,6 +8311,16 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, QLPrev
 
     public func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
         resolvedQuickLookURLs()[safe: index] as NSURL?
+    }
+
+    public func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        guard let event, event.type == .keyDown, (123...126).contains(event.keyCode) else {
+            return false
+        }
+        guard let browserView = workspaceGrid.activePaneView(for: state.activeTab)?.browserView else {
+            return false
+        }
+        return browserView.forwardQuickLookArrowKey(event)
     }
 }
 

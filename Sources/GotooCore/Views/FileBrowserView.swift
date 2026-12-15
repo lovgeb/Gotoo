@@ -182,6 +182,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.onRenameRequested = { [weak self] in self?.onRenameRequested?() }
         galleryView.onRequestBatchRename = { [weak self] in self?.onRequestBatchRename?() }
         galleryView.onCancelOrClearSelection = { [weak self] in self?.onCancelOrClearSelection?() }
+        galleryView.onInlineRename = { [weak self] e, n in self?.onInlineRename?(e, n) }
         galleryView.onRequestQuickFilter = { [weak self] in self?.openQuickFilter() }
         galleryView.onContextMenuRequested = { [weak self] targets in self?.onContextMenuRequested?(targets) ?? NSMenu() }
         galleryView.onFocused = { [weak self] in self?.onFocused?() }
@@ -332,7 +333,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         case .icons:
             iconsView.setEntries(displayed, sortKey: sortKey, ascending: asc, groupBy: groupBy, folderPlacement: placement, emptyMessage: emptyHint)
         case .gallery:
-            galleryView.setEntries(displayed)
+            galleryView.setEntries(displayed, emptyMessage: emptyHint)
         case .columns:
             let contextKey: String?
             if let pane = lastPane {
@@ -441,7 +442,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             return iconsView.startInlineRename()
         case .columns:
             return columnsView.startInlineRename()
-        case .gallery, .spatial:
+        case .gallery:
+            return galleryView.startInlineRename()
+        case .spatial:
             return false
         }
     }
@@ -493,6 +496,26 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         case .gallery: galleryView.focusStrip(selectFirstIfEmpty: selectFirstIfEmpty)
         case .columns: columnsView.focusActiveColumn(selectFirstIfEmpty: selectFirstIfEmpty)
         case .spatial: spatialView.focusCanvas(selectFirstIfEmpty: selectFirstIfEmpty)
+        }
+    }
+
+    @discardableResult
+    public func forwardQuickLookArrowKey(_ event: NSEvent) -> Bool {
+        switch currentMode {
+        case .list:
+            listView.forwardKeyDown(event)
+            return true
+        case .icons:
+            iconsView.forwardKeyDown(event)
+            return true
+        case .gallery:
+            galleryView.forwardKeyDown(event)
+            return true
+        case .columns:
+            return columnsView.forwardKeyDown(event)
+        case .spatial:
+            spatialView.forwardKeyDown(event)
+            return true
         }
     }
 
