@@ -564,6 +564,68 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(lstat(trashedLinkURL.path, &st) != 0)
     }
 
+    @Test("TransactionJournal lookupOriginalPath maps trashed_path back to latest unrolled src_path using index")
+    func transactionJournalLookupTrashedPath() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("trash_lookup.sqlite")
+        let db = try SQLiteDatabase(url: dbURL)
+        let journal = TransactionJournal(database: db)
+
+        let trashedPath = dir.appendingPathComponent(".Trash/report.pdf").path
+        let firstSrc = dir.appendingPathComponent("OldDir/report.pdf").path
+        let secondSrc = dir.appendingPathComponent("NewDir/report.pdf").path
+
+        _ = try journal.recordTransaction(
+            origin: "manual",
+            title: "trash first",
+            ops: [
+                TransactionOpRecord(
+                    txID: UUID(),
+                    seq: 0,
+                    kind: .moveToTrash,
+                    srcPath: firstSrc,
+                    dstPath: nil,
+                    trashedPath: trashedPath
+                )
+            ]
+        )
+        let secondTx = try journal.recordTransaction(
+            origin: "manual",
+            title: "trash second",
+            ops: [
+                TransactionOpRecord(
+                    txID: UUID(),
+                    seq: 0,
+                    kind: .moveToTrash,
+                    srcPath: secondSrc,
+                    dstPath: nil,
+                    trashedPath: trashedPath
+                )
+            ]
+        )
+
+        // Simulate app restart with a fresh SQLiteDatabase + TransactionJournal instance
+        let reopenedDB = try SQLiteDatabase(url: dbURL)
+        let reopenedJournal = TransactionJournal(database: reopenedDB)
+
+        let hit = try reopenedJournal.lookupOriginalPath(forTrashedPath: trashedPath)
+        #expect(hit?.srcPath == secondSrc)
+        #expect(hit?.txID == secondTx.id)
+
+        // Marking the latest op rolled back falls back to earlier unrolled record
+        if let opID = hit?.opID {
+            try reopenedJournal.markOperationRolledBack(opID: opID)
+        }
+        let fallbackHit = try reopenedJournal.lookupOriginalPath(forTrashedPath: trashedPath)
+        #expect(fallbackHit?.srcPath == firstSrc)
+
+        // Missing path returns nil
+        let missing = try reopenedJournal.lookupOriginalPath(forTrashedPath: dir.appendingPathComponent(".Trash/unknown.txt").path)
+        #expect(missing == nil)
+    }
+
     // MARK: - 6. AutoInboxEngine Partial-Download Guard
 
     @Test("AutoInboxEngine skips transient partial download files even when rule keywords match")

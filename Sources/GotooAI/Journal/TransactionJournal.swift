@@ -135,6 +135,70 @@ public final class TransactionJournal: @unchecked Sendable {
         }
     }
 
+    public struct TrashedItemRecord: Sendable, Equatable {
+        public let opID: Int64
+        public let txID: UUID
+        public let srcPath: String
+        public let trashedPath: String
+
+        public init(opID: Int64, txID: UUID, srcPath: String, trashedPath: String) {
+            self.opID = opID
+            self.txID = txID
+            self.srcPath = srcPath
+            self.trashedPath = trashedPath
+        }
+    }
+
+    /// 根据废纸篓路径查询最近一条未回滚的移入废纸篓记录，映射回原始 `src_path`。
+    public func lookupOriginalPath(forTrashedPath trashedPath: String) throws -> TrashedItemRecord? {
+        let url = URL(fileURLWithPath: trashedPath)
+        var candidates: [String] = []
+        for candidate in [
+            trashedPath,
+            url.standardizedFileURL.path,
+            url.resolvingSymlinksInPath().standardizedFileURL.path,
+        ] {
+            if !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
+        }
+
+        for candidate in candidates {
+            let rows = try db.query(
+                """
+                SELECT op_id, tx_id, src_path, trashed_path
+                FROM transaction_ops
+                WHERE trashed_path = ? AND op_kind = ? AND rolled_back = 0 AND src_path IS NOT NULL
+                ORDER BY op_id DESC
+                LIMIT 1;
+                """,
+                bindings: [.text(candidate), .text(AIFileOperationKind.moveToTrash.rawValue)]
+            ) { row -> TrashedItemRecord? in
+                guard let rawTxID = row.text(1),
+                    let txID = UUID(uuidString: rawTxID),
+                    let srcPath = row.text(2),
+                    let recordedTrashed = row.text(3)
+                else {
+                    return nil
+                }
+                return TrashedItemRecord(opID: row.int(0), txID: txID, srcPath: srcPath, trashedPath: recordedTrashed)
+            }
+            if let hit = rows.compactMap({ $0 }).first {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    /// 将单条事务操作标记为已回滚（例如从废纸篓放回原处后避免重复匹配旧记录）。
+    public func markOperationRolledBack(opID: Int64) throws {
+        guard opID > 0 else { return }
+        try db.execute(
+            "UPDATE transaction_ops SET rolled_back = 1 WHERE op_id = ?;",
+            bindings: [.int(opID)]
+        )
+    }
+
     public func loadOperations(for txID: UUID) throws -> [TransactionOpRecord] {
         try db.query(
             """

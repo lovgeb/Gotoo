@@ -168,6 +168,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>NSDocumentsFolderUsageDescription</key><string>Gotoo 需要访问文稿文件夹以浏览和管理文件。</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Gotoo 需要访问下载文件夹以浏览和管理文件。</string>
     <key>NSRemovableVolumesUsageDescription</key><string>Gotoo 需要访问外接磁盘以浏览和管理文件。</string>
+    <key>NSAppleEventsUsageDescription</key><string>Gotoo 需要通过访达自动化事件将外部移入废纸篓的项目放回原处。</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

@@ -1,7 +1,8 @@
+import Darwin
 import Foundation
 import GotooAI
 
-/// 文件操作撤销/重做栈（支持重命名、批量重命名、移动、复制、新建、移到废纸篓，并可镜像写入持久化事务日志）。
+/// 文件操作撤销/重做栈（支持重命名、批量重命名、移动、复制、新建、移到废纸篓、标签变更与复合操作，并可镜像写入持久化事务日志）。
 public final class UndoService: @unchecked Sendable {
 
     public enum Action: Sendable {
@@ -9,10 +10,17 @@ public final class UndoService: @unchecked Sendable {
         case moves([(from: URL, to: URL)], label: String)
         case createdCopies([URL], label: String)
         case trashed([(original: URL, trashed: URL)], label: String)
+        case tagChanges([(url: URL, previous: [String], updated: [String])], label: String)
+        case composite([Action], label: String)
 
         public var label: String {
             switch self {
-            case .renames(_, let l), .moves(_, let l), .createdCopies(_, let l), .trashed(_, let l):
+            case .renames(_, let l),
+                .moves(_, let l),
+                .createdCopies(_, let l),
+                .trashed(_, let l),
+                .tagChanges(_, let l),
+                .composite(_, let l):
                 return l
             }
         }
@@ -45,33 +53,67 @@ public final class UndoService: @unchecked Sendable {
 
         if let journalCopy {
             let txID = UUID()
-            let ops: [TransactionOpRecord]
-            switch action {
-            case .renames(let pairs, _):
-                ops = pairs.enumerated().map { idx, pair in
-                    TransactionOpRecord(txID: txID, seq: idx, kind: .rename, srcPath: pair.from.path, dstPath: pair.to.path)
-                }
-            case .moves(let pairs, _):
-                ops = pairs.enumerated().map { idx, pair in
-                    TransactionOpRecord(txID: txID, seq: idx, kind: .move, srcPath: pair.from.path, dstPath: pair.to.path)
-                }
-            case .createdCopies(let urls, _):
-                ops = urls.enumerated().compactMap { idx, u in
-                    let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                    // 仅记录新建目录或作为可移入废纸篓逆操作的已创建文件
-                    if isDir {
-                        return TransactionOpRecord(txID: txID, seq: idx, kind: .createDirectory, srcPath: nil, dstPath: u.path)
-                    }
-                    return nil
-                }
-            case .trashed(let pairs, _):
-                ops = pairs.enumerated().map { idx, pair in
-                    TransactionOpRecord(txID: txID, seq: idx, kind: .moveToTrash, srcPath: pair.original.path, dstPath: nil, trashedPath: pair.trashed.path)
-                }
-            }
+            let ops = journalOps(for: action, txID: txID, startingSeq: 0)
             if !ops.isEmpty {
                 _ = try? journalCopy.recordTransaction(id: txID, origin: "manual", title: action.label, ops: ops)
             }
+        }
+    }
+
+    private func journalOps(for action: Action, txID: UUID, startingSeq: Int) -> [TransactionOpRecord] {
+        switch action {
+        case .renames(let pairs, _):
+            return pairs.enumerated().map { idx, pair in
+                TransactionOpRecord(txID: txID, seq: startingSeq + idx, kind: .rename, srcPath: pair.from.path, dstPath: pair.to.path)
+            }
+        case .moves(let pairs, _):
+            return pairs.enumerated().map { idx, pair in
+                TransactionOpRecord(txID: txID, seq: startingSeq + idx, kind: .move, srcPath: pair.from.path, dstPath: pair.to.path)
+            }
+        case .createdCopies(let urls, _):
+            var result: [TransactionOpRecord] = []
+            var nextSeq = startingSeq
+            for u in urls {
+                let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                // 仅记录新建目录或作为可移入废纸篓逆操作的已创建目录
+                if isDir {
+                    result.append(TransactionOpRecord(txID: txID, seq: nextSeq, kind: .createDirectory, srcPath: nil, dstPath: u.path))
+                    nextSeq += 1
+                }
+            }
+            return result
+        case .trashed(let pairs, _):
+            return pairs.enumerated().map { idx, pair in
+                TransactionOpRecord(
+                    txID: txID,
+                    seq: startingSeq + idx,
+                    kind: .moveToTrash,
+                    srcPath: pair.original.path,
+                    dstPath: nil,
+                    trashedPath: pair.trashed.path
+                )
+            }
+        case .tagChanges(let changes, _):
+            return changes.enumerated().map { idx, change in
+                let prevJSON = (try? JSONEncoder().encode(change.previous)).flatMap { String(data: $0, encoding: .utf8) }
+                return TransactionOpRecord(
+                    txID: txID,
+                    seq: startingSeq + idx,
+                    kind: .updateFinderTags,
+                    srcPath: change.url.path,
+                    dstPath: nil,
+                    prevMetadataJSON: prevJSON
+                )
+            }
+        case .composite(let steps, _):
+            var result: [TransactionOpRecord] = []
+            var nextSeq = startingSeq
+            for step in steps {
+                let stepOps = journalOps(for: step, txID: txID, startingSeq: nextSeq)
+                result.append(contentsOf: stepOps)
+                nextSeq += stepOps.count
+            }
+            return result
         }
     }
 
@@ -79,7 +121,7 @@ public final class UndoService: @unchecked Sendable {
         guard let action = lock.withLock({ undoStack.last }) else {
             return .failure(FileOpError(message: "没有可撤销的操作"))
         }
-        switch applyInverse(of: action) {
+        switch applyInverse(of: action, preserveNonEmptyWrapperDirectories: true) {
         case .success(let redoAction):
             lock.withLock {
                 _ = undoStack.popLast()
@@ -95,7 +137,7 @@ public final class UndoService: @unchecked Sendable {
         guard let action = lock.withLock({ redoStack.last }) else {
             return .failure(FileOpError(message: "没有可重做的操作"))
         }
-        switch applyInverse(of: action) {
+        switch applyInverse(of: action, preserveNonEmptyWrapperDirectories: false) {
         case .success(let undoAction):
             lock.withLock {
                 _ = redoStack.popLast()
@@ -107,7 +149,11 @@ public final class UndoService: @unchecked Sendable {
         }
     }
 
-    private func applyInverse(of action: Action) -> Result<Action, FileOpError> {
+    private func applyInverse(
+        of action: Action,
+        preserveNonEmptyWrapperDirectories: Bool,
+        onlyRemoveEmptyDirectories: Bool = false
+    ) -> Result<Action, FileOpError> {
         let fm = FileManager.default
         switch action {
         case .renames(let pairs, let label):
@@ -123,6 +169,7 @@ public final class UndoService: @unchecked Sendable {
             var inversePairs: [(from: URL, to: URL)] = []
             do {
                 for (orig, current) in pairs {
+                    try fm.createDirectory(at: orig.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try fm.moveItem(at: current, to: orig)
                     inversePairs.append((current, orig))
                 }
@@ -139,6 +186,21 @@ public final class UndoService: @unchecked Sendable {
             var trashedPairs: [(original: URL, trashed: URL)] = []
             do {
                 for u in urls where FileService.itemExistsAtPath(u.path, fm: fm) {
+                    if onlyRemoveEmptyDirectories {
+                        var st = stat()
+                        let isDir = (lstat(u.path, &st) == 0) && ((st.st_mode & S_IFMT) == S_IFDIR)
+                        if isDir {
+                            let contents = try fm.contentsOfDirectory(atPath: u.path)
+                            let nonDSStore = contents.filter { $0 != ".DS_Store" }
+                            if !nonDSStore.isEmpty {
+                                // 目录内已有用户新增文件，保留不删以防误伤
+                                continue
+                            }
+                            if contents.contains(".DS_Store") {
+                                try? fm.removeItem(at: u.appendingPathComponent(".DS_Store"))
+                            }
+                        }
+                    }
                     var resulting: NSURL?
                     try fm.trashItem(at: u, resultingItemURL: &resulting)
                     if let res = resulting as URL? {
@@ -169,6 +231,49 @@ public final class UndoService: @unchecked Sendable {
                 }
                 return .failure(FileOpError(message: error.localizedDescription))
             }
+
+        case .tagChanges(let changes, let label):
+            var applied: [(url: URL, previous: [String], updated: [String])] = []
+            do {
+                for change in changes {
+                    try (change.url as NSURL).setResourceValue(change.previous, forKey: .tagNamesKey)
+                    applied.append((url: change.url, previous: change.updated, updated: change.previous))
+                }
+                return .success(.tagChanges(applied, label: label))
+            } catch {
+                for done in applied.reversed() {
+                    try? (done.url as NSURL).setResourceValue(done.previous, forKey: .tagNamesKey)
+                }
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+
+        case .composite(let steps, let label):
+            let hasMoves = steps.contains {
+                if case .moves = $0 { return true }
+                return false
+            }
+            let guardWrapperDirs = preserveNonEmptyWrapperDirectories && hasMoves
+            var redoSteps: [Action] = []
+            for step in steps.reversed() {
+                switch applyInverse(
+                    of: step,
+                    preserveNonEmptyWrapperDirectories: preserveNonEmptyWrapperDirectories,
+                    onlyRemoveEmptyDirectories: guardWrapperDirs
+                ) {
+                case .success(let invertedStep):
+                    redoSteps.append(invertedStep)
+                case .failure(let err):
+                    for completed in redoSteps.reversed() {
+                        _ = applyInverse(
+                            of: completed,
+                            preserveNonEmptyWrapperDirectories: false,
+                            onlyRemoveEmptyDirectories: false
+                        )
+                    }
+                    return .failure(err)
+                }
+            }
+            return .success(.composite(redoSteps, label: label))
         }
     }
 }

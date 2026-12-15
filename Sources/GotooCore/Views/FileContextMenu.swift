@@ -61,6 +61,7 @@ public final class FileContextMenu: NSObject {
         case revealInFinder
         case share
         case showInfo
+        case putBack
         case moveToTrash
         case deleteDirectly
         case emptyTrash
@@ -446,9 +447,18 @@ public final class FileContextMenu: NSObject {
             aiItem.submenu = aiSub
             menu.addItem(aiItem)
 
+            let isTrashSelection =
+                (directory.map { FileService.isTrashDirectory($0) } ?? false)
+                || entries.allSatisfy { !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
             menu.addItem(.separator())
-            add(menu, "移到废纸篓", #selector(actTrash), enabled: true, actionID: .moveToTrash)
-            add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true, actionID: .deleteDirectly)
+            if isTrashSelection {
+                add(menu, "放回原处", #selector(actPutBack), enabled: true, actionID: .putBack)
+                add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true, actionID: .deleteDirectly)
+                add(menu, "清倒废纸篓…", #selector(actEmptyTrash), enabled: true, actionID: .emptyTrash)
+            } else {
+                add(menu, "移到废纸篓", #selector(actTrash), enabled: true, actionID: .moveToTrash)
+                add(menu, "立即删除…", #selector(actDeleteDirect), enabled: true, actionID: .deleteDirectly)
+            }
         } else {
             add(menu, "新建文件夹", #selector(actNewFolder), enabled: directory != nil, actionID: .newFolder)
             addNewFileSubmenu(to: menu, enabled: directory != nil)
@@ -749,6 +759,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }
     @objc private func actShowInfo() { onAction?(.showInfo) }
+    @objc private func actPutBack() { onAction?(.putBack) }
     @objc private func actTrash() { onAction?(.moveToTrash) }
     @objc private func actDeleteDirect() { onAction?(.deleteDirectly) }
     @objc private func actEmptyTrash() { onAction?(.emptyTrash) }
