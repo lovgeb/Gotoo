@@ -25,6 +25,7 @@ public final class StatusBarView: NSView {
 
     public var onOrganizeFolder: (() -> Void)?
     public var onOpenTasks: (() -> Void)?
+    public var onOpenTaskError: ((UUID) -> Void)?
     public var onOpenAIInbox: (() -> Void)?
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
@@ -50,6 +51,8 @@ public final class StatusBarView: NSView {
     private var activeAIMode: BottomAIPanelMode?
     private var lastActiveTasks = 0
     private var lastTotalTasks = 0
+    private var lastFailedTasks = 0
+    private var lastPausedTasks = 0
     private var lastActiveTaskTooltipSummary: String?
     private var rawStatusText: String = ""
     private var currentMessageSymbolName: String = ""
@@ -101,6 +104,8 @@ public final class StatusBarView: NSView {
     public var visibleAIDedupeButtonFrame: NSRect { aiDedupeBtn.isHidden ? .zero : aiDedupeBtn.frame }
     public var visibleAITimelineButtonFrame: NSRect { aiTimelineBtn.isHidden ? .zero : aiTimelineBtn.frame }
     public var visibleAIClusterFrame: NSRect { aiInboxBtn.frame.union(aiDedupeBtn.frame).union(aiTimelineBtn.frame) }
+    public var failedTaskCountForTesting: Int { lastFailedTasks }
+    public var taskButtonStyleForTesting: GotooPillButton.Style { taskButton.style }
 
     public func setFreeSpaceTextForTesting(_ text: String) {
         freeSpaceLabel.stringValue = text
@@ -559,14 +564,17 @@ public final class StatusBarView: NSView {
         lastActiveTasks = activeTasks
         lastPendingInboxCount = AppState.shared.cachedPendingInboxCount
         lastTotalTasks = totalTasks
+        lastFailedTasks = TaskQueue.shared.failedCount
+        lastPausedTasks = TaskQueue.shared.pausedCount
 
         let activeItems = TaskQueue.shared.tasks.filter { $0.state.isActive }
         let avgProg = activeItems.map(\.progress).reduce(0, +) / Double(max(1, activeItems.count))
         if activeTasks > 0 {
             taskButton.style = .neutral
+            taskButton.symbolName = (lastPausedTasks == activeTasks) ? "pause.circle" : "checklist"
             taskButton.isToggledOn = true
             taskButton.alphaValue = 1.0
-            taskProgress.isIndeterminate = avgProg <= 0.01
+            taskProgress.isIndeterminate = avgProg <= 0.01 && lastPausedTasks < activeTasks
             if taskProgress.isIndeterminate {
                 taskProgress.startAnimation(nil)
             } else {
@@ -575,8 +583,17 @@ public final class StatusBarView: NSView {
             }
             taskProgress.isHidden = false
             lastActiveTaskTooltipSummary = activeItems.first?.transferSummary ?? "进行中任务 (\(activeTasks))"
+        } else if lastFailedTasks > 0 {
+            taskButton.style = .destructive
+            taskButton.symbolName = "exclamationmark.triangle.fill"
+            taskButton.isToggledOn = true
+            taskButton.alphaValue = 1.0
+            taskProgress.stopAnimation(nil)
+            taskProgress.isHidden = true
+            lastActiveTaskTooltipSummary = nil
         } else {
             taskButton.style = .ghost
+            taskButton.symbolName = "checklist"
             taskButton.isToggledOn = (hoverCoordinator.activeTrigger == .tasks)
             taskButton.alphaValue = 1.0
             taskProgress.stopAnimation(nil)
@@ -600,10 +617,11 @@ public final class StatusBarView: NSView {
     public func refreshShortcutTooltips() {
         aiOrganizeBtn.toolTip = GotooTooltipController.tooltipText("AI 整理当前目录", action: .aiOrganize)
         if lastActiveTasks > 0 {
-            taskButton.toolTip = GotooTooltipController.tooltipText(
-                lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))",
-                action: .showTasks
-            )
+            let base = lastActiveTaskTooltipSummary ?? "进行中任务 (\(lastActiveTasks))"
+            let text = lastFailedTasks > 0 ? "\(base) · \(lastFailedTasks) 项失败" : base
+            taskButton.toolTip = GotooTooltipController.tooltipText(text, action: .showTasks)
+        } else if lastFailedTasks > 0 {
+            taskButton.toolTip = GotooTooltipController.tooltipText("任务队列（\(lastFailedTasks) 项失败）", action: .showTasks)
         } else if lastTotalTasks > 0 {
             taskButton.toolTip = GotooTooltipController.tooltipText("任务队列 (\(lastTotalTasks) 条记录)", action: .showTasks)
         } else {
@@ -656,15 +674,22 @@ public final class StatusBarView: NSView {
         var sections: [HoverMenuActionSection] = []
 
         if !activeItems.isEmpty {
-            let activeMenuItems = activeItems.map { task in
+            let activeMenuItems = activeItems.map { task -> HoverMenuActionItem in
                 let badge: String
+                let subtitle: String
                 switch task.state {
                 case .waiting:
                     badge = "等待中"
+                    subtitle = "\(task.stateText) · 点击取消任务"
                 case .running:
                     badge = task.progress > 0.01 ? "\(Int(round(task.progress * 100)))%" : "进行中"
+                    subtitle = "\(task.stateText) · 点击暂停任务"
+                case .paused:
+                    badge = "已暂停"
+                    subtitle = "\(task.stateText) · 点击继续任务"
                 default:
                     badge = task.stateText
+                    subtitle = task.stateText
                 }
                 return HoverMenuActionItem(
                     id: "task-active-\(task.id.uuidString)",
@@ -673,9 +698,16 @@ public final class StatusBarView: NSView {
                     badgeText: badge,
                     isToggledOn: true,
                     keepsOpenOnTrigger: true,
-                    subtitle: "\(task.stateText) · 点击取消任务"
+                    subtitle: subtitle
                 ) { [weak self] in
-                    TaskQueue.shared.cancel(task)
+                    switch task.state {
+                    case .running:
+                        TaskQueue.shared.pause(task)
+                    case .paused:
+                        TaskQueue.shared.resume(task)
+                    default:
+                        TaskQueue.shared.cancel(task)
+                    }
                     if let self, self.hoverCoordinator.activeTrigger == .tasks {
                         self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
                     }
@@ -685,32 +717,64 @@ public final class StatusBarView: NSView {
         }
 
         if !finishedItems.isEmpty {
-            let recentMenuItems = finishedItems.map { task in
+            let recentMenuItems = finishedItems.map { task -> HoverMenuActionItem in
                 let badge: String
                 let isFailed: Bool
+                let canInteract: Bool
+                let subtitle: String
+                let keepsOpen: Bool
                 switch task.state {
                 case .finished:
                     badge = "已完成"
                     isFailed = false
+                    canInteract = false
+                    keepsOpen = false
+                    subtitle = task.durationText == "—" ? task.stateText : "\(task.stateText) · \(task.durationText)"
                 case .cancelled:
                     badge = "已取消"
                     isFailed = false
+                    canInteract = task.canRetry
+                    keepsOpen = task.canRetry
+                    subtitle = task.canRetry ? "已取消 · 点击重试任务" : task.stateText
                 case .failed:
                     badge = "失败"
                     isFailed = true
+                    canInteract = true
+                    keepsOpen = false
+                    subtitle = "\(task.stateText) · 点击查看错误详情"
                 default:
                     badge = task.stateText
                     isFailed = false
+                    canInteract = false
+                    keepsOpen = false
+                    subtitle = task.stateText
                 }
                 return HoverMenuActionItem(
                     id: "task-recent-\(task.id.uuidString)",
                     title: task.title,
                     symbol: Self.symbolName(for: task.kind),
                     badgeText: badge,
-                    isEnabled: false,
+                    isEnabled: canInteract,
                     isDestructive: isFailed,
-                    subtitle: task.durationText == "—" ? task.stateText : "\(task.stateText) · \(task.durationText)"
-                ) {}
+                    keepsOpenOnTrigger: keepsOpen,
+                    subtitle: subtitle
+                ) { [weak self] in
+                    switch task.state {
+                    case .failed:
+                        if let onOpenTaskError = self?.onOpenTaskError {
+                            onOpenTaskError(task.id)
+                        } else {
+                            self?.onOpenTasks?()
+                        }
+                    case .cancelled where task.canRetry:
+                        _ = TaskQueue.shared.retry(task)
+                        if let self, self.hoverCoordinator.activeTrigger == .tasks {
+                            self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                        }
+                    default:
+                        break
+                    }
+                }
             }
             sections.append(HoverMenuActionSection(title: "最近记录", items: recentMenuItems))
         } else if activeItems.isEmpty {
@@ -730,6 +794,10 @@ public final class StatusBarView: NSView {
         }
 
         let sc = AppState.shared.binding(for: .showTasks).displayString
+        let retryableFailed = allTasks.filter {
+            if case .failed = $0.state, $0.canRetry { return true }
+            return false
+        }
         var actionItems: [HoverMenuActionItem] = [
             HoverMenuActionItem(
                 id: "task-open-window",
@@ -740,6 +808,23 @@ public final class StatusBarView: NSView {
                 self?.onOpenTasks?()
             }
         ]
+        if !retryableFailed.isEmpty {
+            actionItems.append(
+                HoverMenuActionItem(
+                    id: "task-retry-failed",
+                    title: "重试失败任务 (\(retryableFailed.count))",
+                    symbol: "arrow.clockwise",
+                    keepsOpenOnTrigger: true
+                ) { [weak self] in
+                    for task in retryableFailed {
+                        _ = TaskQueue.shared.retry(task)
+                    }
+                    if let self, self.hoverCoordinator.activeTrigger == .tasks {
+                        self.hoverCoordinator.replaceActiveContent(with: self.makeTasksHoverMenuController(), for: .tasks)
+                    }
+                }
+            )
+        }
         if hasFinished {
             actionItems.append(
                 HoverMenuActionItem(

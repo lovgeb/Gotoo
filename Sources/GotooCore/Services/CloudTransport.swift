@@ -390,11 +390,11 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 let task = transferSession.downloadTask(with: request)
                 transferDelegate.registerDownload(delegate, for: task.taskIdentifier)
                 taskBox.set(task)
+                task.resume()
                 onTaskCreated(task)
                 if Task.isCancelled {
                     task.cancel()
                 }
-                task.resume()
             }
         } onCancel: {
             taskBox.cancel()
@@ -442,11 +442,11 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
                 }
                 transferDelegate.registerUpload(delegate, for: task.taskIdentifier)
                 taskBox.set(task)
+                task.resume()
                 onTaskCreated(task)
                 if Task.isCancelled {
                     task.cancel()
                 }
-                task.resume()
             }
         } onCancel: {
             taskBox.cancel()

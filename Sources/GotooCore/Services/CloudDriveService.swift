@@ -668,13 +668,27 @@ public final class CloudDriveService {
             baseCancelHook?()
             box.cancel()
         }
+        let basePauseHook = taskItem.pauseHook
+        taskItem.pauseHook = {
+            basePauseHook?()
+            box.suspend()
+        }
+        let baseResumeHook = taskItem.resumeHook
+        taskItem.resumeHook = {
+            baseResumeHook?()
+            box.resume()
+        }
         if taskItem.isCancelled {
             box.cancel()
+        } else if taskItem.isPaused {
+            box.suspend()
         }
         return { sessionTask in
             box.set(sessionTask)
             if taskItem.isCancelled {
                 sessionTask.cancel()
+            } else if taskItem.isPaused {
+                sessionTask.suspend()
             }
         }
     }
@@ -837,22 +851,165 @@ private final class LockedActiveSessionTaskBox: @unchecked Sendable {
     private let lock = NSLock()
     private weak var currentTask: URLSessionTask?
     private var cancelled = false
+    private var paused = false
 
     func set(_ task: URLSessionTask) {
-        let shouldCancel: Bool = lock.withLock {
+        let (shouldCancel, shouldSuspend): (Bool, Bool) = lock.withLock {
             currentTask = task
-            return cancelled
+            return (cancelled, paused)
         }
         if shouldCancel {
             task.cancel()
+        } else if shouldSuspend {
+            task.suspend()
         }
+    }
+
+    func suspend() {
+        let task: URLSessionTask? = lock.withLock {
+            if !cancelled {
+                paused = true
+            }
+            return currentTask
+        }
+        task?.suspend()
+    }
+
+    func resume() {
+        let task: URLSessionTask? = lock.withLock {
+            paused = false
+            return cancelled ? nil : currentTask
+        }
+        task?.resume()
     }
 
     func cancel() {
         let task: URLSessionTask? = lock.withLock {
             cancelled = true
+            paused = false
             return currentTask
         }
         task?.cancel()
+    }
+}
+
+/// 远程/云端传输前冲突解析规划器：根据用户冲突策略与目标已有项目列表生成安全的最终传输计划。
+public enum RemoteTransferConflictPlanner {
+
+    public struct PlannedItem<Item: Sendable>: Sendable {
+        public let item: Item
+        public let resolvedName: String
+        public let policy: ConflictPolicy
+
+        public init(item: Item, resolvedName: String, policy: ConflictPolicy) {
+            self.item = item
+            self.resolvedName = resolvedName
+            self.policy = policy
+        }
+    }
+
+    public static func uniqueRemoteName(_ name: String, existingNames: Set<String>) -> String {
+        if !existingNames.contains(name) {
+            return name
+        }
+        let ext = (name as NSString).pathExtension
+        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        var index = 1
+        while true {
+            let candidate = "\(base) \(index)" + (ext.isEmpty ? "" : ".\(ext)")
+            if !existingNames.contains(candidate) {
+                return candidate
+            }
+            index += 1
+        }
+    }
+
+    /// 返回 `nil` 表示用户在冲突弹窗中点击了「取消」并中止整批传输。
+    @MainActor
+    public static func resolve<Item: Sendable>(
+        items: [Item],
+        nameForItem: (Item) -> String,
+        entryForItem: (Item) -> FileEntry,
+        existingByName: [String: FileEntry],
+        policyOption: ConflictPolicyOption,
+        askHandler: ((FileEntry, FileEntry, Int, Bool) -> (decision: ConflictDecision, applyToAll: Bool))? = nil
+    ) -> [PlannedItem<Item>]? {
+        guard !items.isEmpty else { return [] }
+        var reservedNames = Set(existingByName.keys)
+        let conflictingCount = items.filter { existingByName[nameForItem($0)] != nil }.count
+        var remainingConflicts = max(0, conflictingCount - 1)
+        var cachedApplyAll: ConflictPolicy?
+        var planned: [PlannedItem<Item>] = []
+        planned.reserveCapacity(items.count)
+
+        let prompt: (FileEntry, FileEntry, Int, Bool) -> (decision: ConflictDecision, applyToAll: Bool) =
+            askHandler ?? { srcEntry, existingEntry, remaining, allowMerge in
+                ConflictResolutionWindowController.presentModal(
+                    sourceEntry: srcEntry,
+                    existingEntry: existingEntry,
+                    remainingCount: remaining,
+                    allowMerge: allowMerge
+                )
+            }
+
+        for item in items {
+            let rawName = nameForItem(item)
+            guard let existing = existingByName[rawName] else {
+                reservedNames.insert(rawName)
+                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+                continue
+            }
+
+            let srcEntry = entryForItem(item)
+            let policy: ConflictPolicy
+            if let fixed = policyOption.directPolicy {
+                policy = fixed
+            } else if let cached = cachedApplyAll {
+                policy = cached
+            } else {
+                let allowMerge = srcEntry.isDirectory && existing.isDirectory
+                let response = prompt(srcEntry, existing, remainingConflicts, allowMerge)
+                let chosen: ConflictPolicy
+                switch response.decision {
+                case .cancel:
+                    return nil
+                case .overwrite:
+                    chosen = .overwrite
+                case .keepBoth:
+                    chosen = .keepBoth
+                case .skip:
+                    chosen = .skip
+                case .merge:
+                    chosen = .merge
+                }
+                if response.applyToAll {
+                    cachedApplyAll = chosen
+                }
+                policy = chosen
+            }
+            remainingConflicts = max(0, remainingConflicts - 1)
+
+            switch policy {
+            case .skip:
+                continue
+            case .overwrite:
+                reservedNames.insert(rawName)
+                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+            case .keepBoth:
+                let unique = uniqueRemoteName(rawName, existingNames: reservedNames)
+                reservedNames.insert(unique)
+                planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
+            case .merge:
+                if srcEntry.isDirectory && existing.isDirectory {
+                    reservedNames.insert(rawName)
+                    planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .merge))
+                } else {
+                    let unique = uniqueRemoteName(rawName, existingNames: reservedNames)
+                    reservedNames.insert(unique)
+                    planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
+                }
+            }
+        }
+        return planned
     }
 }

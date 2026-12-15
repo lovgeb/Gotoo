@@ -77,6 +77,7 @@ public enum ConflictPolicy: Sendable {
     case keepBoth
     case overwrite
     case skip
+    case merge
 }
 
 public enum PathCopyStyle: Sendable {
@@ -1351,6 +1352,26 @@ public enum FileService {
                 if isSameFile(src, target) {
                     continue
                 }
+                if conflict == .merge && itemExistsAtPath(target.path, fm: fm) {
+                    if isRealDirectory(src) && isRealDirectory(target) {
+                        if case .failure(let err) = mergeDirectoryStreaming(
+                            from: src,
+                            to: target,
+                            fileConflictPolicy: .keepBoth,
+                            isCancelled: { false },
+                            onBytesCopied: { _ in }
+                        ) {
+                            failures.append("\(src.lastPathComponent)：\(err.message)")
+                            continue
+                        }
+                        copied.append((src, target))
+                        continue
+                    }
+                    let fallbackTarget = uniqueTarget(destination, src.lastPathComponent, fm)
+                    try fm.copyItem(at: src, to: fallbackTarget)
+                    copied.append((src, fallbackTarget))
+                    continue
+                }
                 if conflict == .overwrite && itemExistsAtPath(target.path, fm: fm) {
                     try performAtomicOverwrite(at: target, fm: fm) { tempURL in
                         try fm.copyItem(at: src, to: tempURL)
@@ -1406,6 +1427,26 @@ public enum FileService {
                         try fm.moveItem(at: src, to: tmp)
                         try fm.moveItem(at: tmp, to: target)
                     }
+                } else if conflict == .merge && itemExistsAtPath(target.path, fm: fm) {
+                    if isRealDirectory(src) && isRealDirectory(target) {
+                        if case .failure(let err) = mergeDirectoryStreaming(
+                            from: src,
+                            to: target,
+                            fileConflictPolicy: .keepBoth,
+                            isCancelled: { false },
+                            onBytesCopied: { _ in }
+                        ) {
+                            failures.append("\(src.lastPathComponent)：\(err.message)")
+                            continue
+                        }
+                        try fm.removeItem(at: src)
+                        moved.append((src, target))
+                        continue
+                    }
+                    let fallbackTarget = uniqueTarget(destination, src.lastPathComponent, fm)
+                    try fm.moveItem(at: src, to: fallbackTarget)
+                    moved.append((src, fallbackTarget))
+                    continue
                 } else if conflict == .overwrite && itemExistsAtPath(target.path, fm: fm) {
                     try performAtomicOverwrite(at: target, fm: fm) { tempURL in
                         try fm.moveItem(at: src, to: tempURL)
@@ -1632,6 +1673,7 @@ public enum FileService {
         to destination: URL,
         chunkSize: Int = 256 * 1024,
         isCancelled: @Sendable () -> Bool,
+        waitIfPaused: (@Sendable () -> Bool)? = nil,
         onChunk: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
@@ -1661,6 +1703,9 @@ public enum FileService {
 
             let blockSize = max(16 * 1024, chunkSize)
             while true {
+                if let waitIfPaused, !waitIfPaused() {
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
                 if isCancelled() {
                     return .failure(FileOpError(message: "任务已取消"))
                 }
@@ -1717,11 +1762,15 @@ public enum FileService {
         from source: URL,
         to destination: URL,
         isCancelled: @Sendable () -> Bool,
+        waitIfPaused: (@Sendable () -> Bool)? = nil,
         onBytesCopied: @Sendable (Int64) -> Void
     ) -> OpResult {
         let fm = FileManager.default
         if isSelfOrDescendant(source: source, destination: destination) {
             return .failure(FileOpError(message: "不能将文件夹复制到自身或子目录内"))
+        }
+        if let waitIfPaused, !waitIfPaused() {
+            return .failure(FileOpError(message: "任务已取消"))
         }
         let vals = try? source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
         if vals?.isSymbolicLink == true {
@@ -1740,7 +1789,13 @@ public enum FileService {
             }
         }
         if vals?.isDirectory != true {
-            return copyFileStreaming(from: source, to: destination, isCancelled: isCancelled, onChunk: onBytesCopied)
+            return copyFileStreaming(
+                from: source,
+                to: destination,
+                isCancelled: isCancelled,
+                waitIfPaused: waitIfPaused,
+                onChunk: onBytesCopied
+            )
         }
 
         let createdFreshDest = !itemExistsAtPath(destination.path, fm: fm)
@@ -1759,6 +1814,10 @@ public enum FileService {
                 return .success(())
             }
             while let item = enumerator.nextObject() as? URL {
+                if let waitIfPaused, !waitIfPaused() {
+                    if createdFreshDest { try? fm.removeItem(at: destination) }
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
                 if isCancelled() {
                     if createdFreshDest { try? fm.removeItem(at: destination) }
                     return .failure(FileOpError(message: "任务已取消"))
@@ -1780,7 +1839,13 @@ public enum FileService {
                 } else if rv?.isDirectory == true {
                     try fm.createDirectory(at: target, withIntermediateDirectories: true)
                 } else {
-                    if case .failure(let err) = copyFileStreaming(from: item, to: target, isCancelled: isCancelled, onChunk: onBytesCopied) {
+                    if case .failure(let err) = copyFileStreaming(
+                        from: item,
+                        to: target,
+                        isCancelled: isCancelled,
+                        waitIfPaused: waitIfPaused,
+                        onChunk: onBytesCopied
+                    ) {
                         if createdFreshDest { try? fm.removeItem(at: destination) }
                         return .failure(err)
                     }
@@ -1789,6 +1854,128 @@ public enum FileService {
             return .success(())
         } catch {
             if createdFreshDest { try? fm.removeItem(at: destination) }
+            return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public static func isRealDirectory(_ url: URL) -> Bool {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    /// 递归合并源文件夹到已存在的目标文件夹，不删除目标中无关的已有文件。
+    public static func mergeDirectoryStreaming(
+        from source: URL,
+        to destination: URL,
+        fileConflictPolicy: ConflictPolicy = .keepBoth,
+        isCancelled: @Sendable () -> Bool,
+        waitIfPaused: (@Sendable () -> Bool)? = nil,
+        onBytesCopied: @Sendable (Int64) -> Void
+    ) -> OpResult {
+        let fm = FileManager.default
+        if isSelfOrDescendant(source: source, destination: destination) {
+            return .failure(FileOpError(message: "不能将文件夹合并到自身或子目录内"))
+        }
+        let effectiveFilePolicy: ConflictPolicy = (fileConflictPolicy == .merge) ? .keepBoth : fileConflictPolicy
+        do {
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            let children = try fm.contentsOfDirectory(
+                at: source,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: []
+            )
+            for child in children {
+                if let waitIfPaused, !waitIfPaused() {
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
+                if isCancelled() {
+                    return .failure(FileOpError(message: "任务已取消"))
+                }
+                let name = child.lastPathComponent
+                let candidate = destination.appendingPathComponent(name)
+                let childIsDir = isRealDirectory(child)
+                let exists = itemExistsAtPath(candidate.path, fm: fm)
+
+                if childIsDir {
+                    if exists && isRealDirectory(candidate) {
+                        let sub = mergeDirectoryStreaming(
+                            from: child,
+                            to: candidate,
+                            fileConflictPolicy: effectiveFilePolicy,
+                            isCancelled: isCancelled,
+                            waitIfPaused: waitIfPaused,
+                            onBytesCopied: onBytesCopied
+                        )
+                        if case .failure(let err) = sub { return .failure(err) }
+                    } else if !exists {
+                        let sub = copyItemWithProgress(
+                            from: child,
+                            to: candidate,
+                            isCancelled: isCancelled,
+                            waitIfPaused: waitIfPaused,
+                            onBytesCopied: onBytesCopied
+                        )
+                        if case .failure(let err) = sub { return .failure(err) }
+                    } else {
+                        switch effectiveFilePolicy {
+                        case .skip:
+                            continue
+                        case .overwrite:
+                            try fm.removeItem(at: candidate)
+                            let sub = copyItemWithProgress(
+                                from: child,
+                                to: candidate,
+                                isCancelled: isCancelled,
+                                waitIfPaused: waitIfPaused,
+                                onBytesCopied: onBytesCopied
+                            )
+                            if case .failure(let err) = sub { return .failure(err) }
+                        case .keepBoth, .merge:
+                            let uniqueDir = uniqueTarget(destination, name, fm)
+                            let sub = copyItemWithProgress(
+                                from: child,
+                                to: uniqueDir,
+                                isCancelled: isCancelled,
+                                waitIfPaused: waitIfPaused,
+                                onBytesCopied: onBytesCopied
+                            )
+                            if case .failure(let err) = sub { return .failure(err) }
+                        }
+                    }
+                } else {
+                    let target: URL
+                    if exists {
+                        guard let resolved = resolveTarget(destination: destination, name: name, policy: effectiveFilePolicy, fm: fm) else {
+                            continue
+                        }
+                        target = resolved
+                    } else {
+                        target = candidate
+                    }
+                    let rv = try? child.resourceValues(forKeys: [.isSymbolicLinkKey])
+                    if rv?.isSymbolicLink == true {
+                        if itemExistsAtPath(target.path, fm: fm) {
+                            try performAtomicOverwrite(at: target, fm: fm) { tempURL in
+                                try fm.copyItem(at: child, to: tempURL)
+                            }
+                        } else {
+                            try fm.copyItem(at: child, to: target)
+                        }
+                    } else {
+                        let fileRes = copyFileStreaming(
+                            from: child,
+                            to: target,
+                            isCancelled: isCancelled,
+                            waitIfPaused: waitIfPaused,
+                            onChunk: onBytesCopied
+                        )
+                        if case .failure(let err) = fileRes { return .failure(err) }
+                    }
+                }
+            }
+            return .success(())
+        } catch {
             return .failure(FileOpError(message: error.localizedDescription))
         }
     }
@@ -3070,6 +3257,8 @@ public enum FileService {
             return candidate
         case .skip:
             return nil
+        case .merge:
+            return candidate
         }
     }
 

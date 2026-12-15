@@ -210,8 +210,8 @@ public enum NetworkService {
         let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: queue)
         defer { session.finishTasksAndInvalidate() }
         let task = session.downloadTask(with: request)
-        onTaskCreated?(task)
         task.resume()
+        onTaskCreated?(task)
         return delegate.wait()
     }
 
@@ -273,8 +273,8 @@ public enum NetworkService {
         let session = URLSession(configuration: sessionCfg, delegate: delegate, delegateQueue: queue)
         defer { session.finishTasksAndInvalidate() }
         let task = session.uploadTask(with: request, fromFile: localURL)
-        onTaskCreated?(task)
         task.resume()
+        onTaskCreated?(task)
         return delegate.wait()
     }
 
@@ -650,9 +650,12 @@ public enum NetworkService {
             try? inPipe.fileHandleForWriting.close()
 
             if finishSem.wait(timeout: .now() + max(5.0, timeoutSeconds)) == .timedOut {
+                let pid = process.processIdentifier
+                if pid > 0 {
+                    _ = kill(pid, SIGCONT)
+                }
                 process.terminate()
                 if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
-                    let pid = process.processIdentifier
                     if pid > 0 {
                         _ = kill(pid, SIGKILL)
                         _ = finishSem.wait(timeout: .now() + 0.5)

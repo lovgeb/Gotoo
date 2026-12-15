@@ -1496,6 +1496,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         statusBar.onOrganizeFolder = { [weak self] in self?.promptAIOrganizeActiveFolder() }
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
+        statusBar.onOpenTaskError = { [weak self] taskID in self?.showTaskList(selecting: taskID) }
 
         palette.onCommand = { [weak self] cmd in self?.executePaletteCommand(cmd) }
         palette.onStashFile = { [weak self] url in
@@ -1583,6 +1584,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         TaskQueue.shared.onTaskFailed = { [weak self] _, message in
             self?.state.setStatus(message, severity: .error)
+            self?.syncStatusBarOnly()
         }
     }
 
@@ -4407,6 +4409,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 case .overwrite: chosen = .overwrite
                 case .keepBoth: chosen = .keepBoth
                 case .skip: chosen = .skip
+                case .merge: chosen = .merge
                 }
                 if res.applyToAll {
                     cachedApplyAllPolicy = chosen
@@ -4646,16 +4649,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("请选择文件进行下载（暂不支持直接下载整个云端文件夹）", severity: .info)
                 return
             }
-            for entry in files {
-                let rawName = state.cloudDriveService.resolvedDownloadFilename(account: srcAccount, entry: entry)
-                let safeName = sanitizedLocalDownloadFilename(rawName)
-                let target = FileService.uniqueTarget(dst.currentURL, safeName)
+            let existingByName = localExistingEntriesByName(in: dst.currentURL)
+            guard
+                let planned = RemoteTransferConflictPlanner.resolve(
+                    items: files,
+                    nameForItem: { [weak self] entry in
+                        let rawName = self?.state.cloudDriveService.resolvedDownloadFilename(account: srcAccount, entry: entry) ?? entry.name
+                        return self?.sanitizedLocalDownloadFilename(rawName) ?? entry.name
+                    },
+                    entryForItem: { $0 },
+                    existingByName: existingByName,
+                    policyOption: state.settings.defaultConflictPolicy
+                )
+            else {
+                state.setStatus("已取消下载", severity: .info)
+                return
+            }
+            var enqueued = 0
+            for plan in planned {
+                let target = dst.currentURL.appendingPathComponent(plan.resolvedName)
                 guard target.deletingLastPathComponent().standardizedFileURL == dst.currentURL.standardizedFileURL else {
                     continue
                 }
-                state.cloudDriveService.downloadWithTaskQueue(account: srcAccount, entry: entry, to: target)
+                state.cloudDriveService.downloadWithTaskQueue(account: srcAccount, entry: plan.item, to: target)
+                enqueued += 1
             }
-            state.setStatus("已加入任务队列：下载 \(files.count) 项 → \(dst.currentURL.lastPathComponent)", severity: .info)
+            if enqueued > 0 {
+                state.setStatus("已加入任务队列：下载 \(enqueued) 项 → \(dst.currentURL.lastPathComponent)", severity: .info)
+            } else {
+                state.setStatus("已跳过冲突下载项目", severity: .info)
+            }
             return
         }
 
@@ -5410,13 +5433,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private func localExistingEntriesByName(in directory: URL) -> [String: FileEntry] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: []) else {
+            return [:]
+        }
+        var map: [String: FileEntry] = [:]
+        map.reserveCapacity(urls.count)
+        for url in urls {
+            map[url.lastPathComponent] = FileService.makeEntry(for: url)
+        }
+        return map
+    }
+
     private func downloadRemoteEntry() {
         guard let (pane, cfg) = activeRemoteContext(),
             let entry = activeSelection.first, !entry.isDirectory
         else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = entry.name
-        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+        guard panel.runModal() == .OK, let rawDestURL = panel.url else { return }
+        let destDir = rawDestURL.deletingLastPathComponent()
+        let existingByName = localExistingEntriesByName(in: destDir)
+        guard
+            let planned = RemoteTransferConflictPlanner.resolve(
+                items: [entry],
+                nameForItem: { _ in rawDestURL.lastPathComponent },
+                entryForItem: { $0 },
+                existingByName: existingByName,
+                policyOption: state.settings.defaultConflictPolicy
+            )
+        else {
+            state.setStatus("已取消下载", severity: .info)
+            return
+        }
+        guard let firstPlan = planned.first else {
+            state.setStatus("已跳过冲突下载项目：\(rawDestURL.lastPathComponent)", severity: .info)
+            return
+        }
+        let destURL = destDir.appendingPathComponent(firstPlan.resolvedName)
         let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: pane.remotePath ?? "/", child: entry.name) : entry.url.path
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
         state.setStatus("已加入任务队列下载：\(entry.name)…", severity: .info)
@@ -5460,8 +5515,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress,
                     onTaskCreated: { urlTask in
-                        taskItem.cancelHook = { urlTask.cancel() }
-                        if taskItem.isCancelled { urlTask.cancel() }
+                        taskItem.bindURLSessionTask(urlTask)
                     }
                 )
             case .sftp:
@@ -5473,8 +5527,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     tailscaleRoute: tailscaleRoute,
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.activeProcess = proc
-                        if taskItem.isCancelled { proc.terminate() }
+                        taskItem.bindSubprocess(proc)
                     }
                 )
             default:
@@ -5503,78 +5556,132 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
         let urls = panel.urls
-        let targets = urls.map { ($0, joinedRemotePath(parent: parentPath, child: $0.lastPathComponent)) }
-        state.setStatus("已加入任务队列上传 \(urls.count) 个项目…", severity: .info)
+        let policyOption = state.settings.defaultConflictPolicy
+        state.setStatus("正在检查远程目录冲突…", severity: .info)
 
-        _ = TaskQueue.shared.enqueueRemoteTransfer(
-            kind: .upload,
-            title: "上传 \(urls.count) 项 → \(cfg.name)",
-            destination: FileManager.default.temporaryDirectory
-        ) { [weak self] taskItem, onProgress in
-            let totalBytesAll = max(
-                1,
-                targets.reduce(Int64(0)) { acc, pair in
-                    let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
-                    return acc + sz
-                })
-            var completedBefore: Int64 = 0
-            for (localURL, remoteTarget) in targets {
-                if taskItem.isCancelled {
-                    return .failure(FileOpError(message: "已取消"))
-                }
-                let itemSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
-                let baseBytes = completedBefore
-                let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
-                    let overallDone = baseBytes + min(itemSize, itemDone)
-                    let ratio = min(0.99, Double(overallDone) / Double(totalBytesAll))
-                    onProgress(ratio, overallDone, totalBytesAll)
-                }
-                let res: OpResult
-                if cfg.kind == .webdav {
-                    res = NetworkService.uploadWebDAVStreaming(
-                        localURL: localURL,
+        Task { [weak self] in
+            let existingEntries: [FileEntry]
+            if cfg.kind == .webdav {
+                let listRes = await NetworkService.listWebDAV(
+                    config: cfg,
+                    remotePath: parentPath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
+                existingEntries = (try? listRes.get()) ?? []
+            } else if cfg.kind == .sftp {
+                let listRes = await Task.detached(priority: .userInitiated) {
+                    NetworkService.listSFTP(
                         config: cfg,
-                        remotePath: remoteTarget,
+                        remotePath: parentPath,
                         password: pwd,
-                        tailscaleRoute: tailscaleRoute,
-                        onProgress: itemProgress,
-                        onTaskCreated: { urlTask in
-                            taskItem.cancelHook = { urlTask.cancel() }
-                            if taskItem.isCancelled { urlTask.cancel() }
-                        }
+                        tailscaleRoute: tailscaleRoute
                     )
-                } else {
-                    res = NetworkService.uploadSFTP(
-                        localURL: localURL,
-                        config: cfg,
-                        remotePath: remoteTarget,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute,
-                        onProgress: itemProgress,
-                        onProcessCreated: { proc in
-                            taskItem.activeProcess = proc
-                            if taskItem.isCancelled { proc.terminate() }
-                        }
+                }.value
+                existingEntries = (try? listRes.get()) ?? []
+            } else {
+                existingEntries = []
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                guard
+                    let planned = RemoteTransferConflictPlanner.resolve(
+                        items: urls,
+                        nameForItem: { $0.lastPathComponent },
+                        entryForItem: { FileService.makeEntry(for: $0) },
+                        existingByName: existingByName,
+                        policyOption: policyOption
                     )
+                else {
+                    self.state.setStatus("已取消上传", severity: .info)
+                    return
                 }
-                if case .failure(let err) = res {
+                guard !planned.isEmpty else {
+                    self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
+                    return
+                }
+                let targets = planned.map { ($0.item, self.joinedRemotePath(parent: parentPath, child: $0.resolvedName)) }
+                self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
+
+                _ = TaskQueue.shared.enqueueRemoteTransfer(
+                    kind: .upload,
+                    title: "上传 \(targets.count) 项 → \(cfg.name)",
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    let totalBytesAll = max(
+                        1,
+                        targets.reduce(Int64(0)) { acc, pair in
+                            let sz = (try? FileManager.default.attributesOfItem(atPath: pair.0.path)[.size] as? Int64) ?? 0
+                            return acc + sz
+                        })
+                    var completedBefore: Int64 = 0
+                    var failures: [String] = []
+                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
+                    for (localURL, remoteTarget) in targets {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                            return .failure(FileOpError(message: "任务已取消"))
+                        }
+                        let itemSize = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
+                        let baseBytes = completedBefore
+                        let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                            let overallDone = baseBytes + min(itemSize, itemDone)
+                            let ratio = min(0.99, Double(overallDone) / Double(totalBytesAll))
+                            onProgress(ratio, overallDone, totalBytesAll)
+                        }
+                        let res: OpResult
+                        if cfg.kind == .webdav {
+                            res = NetworkService.uploadWebDAVStreaming(
+                                localURL: localURL,
+                                config: cfg,
+                                remotePath: remoteTarget,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute,
+                                onProgress: itemProgress,
+                                onTaskCreated: { urlTask in
+                                    taskItem.bindURLSessionTask(urlTask)
+                                }
+                            )
+                        } else {
+                            res = NetworkService.uploadSFTP(
+                                localURL: localURL,
+                                config: cfg,
+                                remotePath: remoteTarget,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute,
+                                onProgress: itemProgress,
+                                onProcessCreated: { proc in
+                                    taskItem.bindSubprocess(proc)
+                                }
+                            )
+                        }
+                        if case .failure(let err) = res {
+                            failures.append("\(localURL.lastPathComponent)：\(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: localURL.lastPathComponent,
+                                    sourcePath: localURL.path,
+                                    message: err.message
+                                )
+                            )
+                            continue
+                        }
+                        completedBefore += itemSize
+                    }
+                    if !failures.isEmpty {
+                        taskItem.stagedErrorEntries = errorEntries
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+                    onProgress(1.0, totalBytesAll, totalBytesAll)
                     DispatchQueue.main.async {
                         if !taskItem.isCancelled {
-                            self?.state.setStatus(err.message, severity: .error)
+                            self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
+                            self?.reloadPane(pid)
                         }
                     }
-                    return .failure(err)
-                }
-                completedBefore += itemSize
-            }
-            onProgress(1.0, totalBytesAll, totalBytesAll)
-            DispatchQueue.main.async {
-                if !taskItem.isCancelled {
-                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(urls.count) 项", severity: .success)
-                    self?.reloadPane(pid)
+                    return .success(())
                 }
             }
-            return .success(())
         }
     }
 
@@ -6521,11 +6628,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ctrl.window?.makeKeyAndOrderFront(nil)
     }
 
-    public func showTaskList() {
+    public func showTaskList(selecting taskID: UUID? = nil) {
         if taskListWindow == nil {
             taskListWindow = TaskListWindowController()
         }
         taskListWindow?.refresh()
+        if let taskID {
+            taskListWindow?.selectAndRevealTask(taskID)
+        }
         taskListWindow?.showWindow(nil)
         taskListWindow?.window?.makeKeyAndOrderFront(nil)
     }
@@ -7804,14 +7914,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             destination: cachedURL
         ) { [weak self] taskItem, report in
             let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
-                let previous = taskItem.cancelHook
-                taskItem.cancelHook = {
-                    sessionTask.cancel()
-                    previous?()
-                }
-                if taskItem.isCancelled {
-                    sessionTask.cancel()
-                }
+                taskItem.bindURLSessionTask(sessionTask)
             }
             let res = await service.materializeToCache(
                 account: account,
@@ -7875,14 +7978,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 destination: cacheURL
             ) { [weak self] taskItem, report in
                 let onTask: @Sendable (URLSessionTask) -> Void = { sessionTask in
-                    let previous = taskItem.cancelHook
-                    taskItem.cancelHook = {
-                        sessionTask.cancel()
-                        previous?()
-                    }
-                    if taskItem.isCancelled {
-                        sessionTask.cancel()
-                    }
+                    taskItem.bindURLSessionTask(sessionTask)
                 }
                 let res = await service.materializeToCache(
                     account: account,
@@ -8080,14 +8176,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
-        for fileURL in files {
-            state.cloudDriveService.uploadWithTaskQueue(
-                account: account,
-                localURL: fileURL,
-                parentFolderID: targetFolderID
-            )
+        let policyOption = state.settings.defaultConflictPolicy
+        let service = state.cloudDriveService
+        state.setStatus("正在检查云端目录冲突…", severity: .info)
+
+        Task { [weak self] in
+            let listRes = await service.listDirectory(account: account, folderID: targetFolderID)
+            let existingEntries = (try? listRes.get()) ?? []
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                guard
+                    let planned = RemoteTransferConflictPlanner.resolve(
+                        items: files,
+                        nameForItem: { $0.lastPathComponent },
+                        entryForItem: { FileService.makeEntry(for: $0) },
+                        existingByName: existingByName,
+                        policyOption: policyOption
+                    )
+                else {
+                    self.state.setStatus("已取消云端上传", severity: .info)
+                    return
+                }
+                guard !planned.isEmpty else {
+                    self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
+                    return
+                }
+                for plan in planned {
+                    self.state.cloudDriveService.uploadWithTaskQueue(
+                        account: account,
+                        localURL: plan.item,
+                        parentFolderID: targetFolderID,
+                        filename: plan.resolvedName
+                    )
+                }
+                self.state.setStatus("已加入任务队列上传 \(planned.count) 个文件 → \(account.displayName)", severity: .info)
+            }
         }
-        state.setStatus("已加入任务队列上传 \(files.count) 个文件 → \(account.displayName)", severity: .info)
     }
 
     private func sanitizedLocalDownloadFilename(_ raw: String) -> String {
@@ -8104,7 +8229,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func downloadCloudURLs(_ urls: [URL], toLocalDirectory destination: URL) {
-        var count = 0
+        var candidates: [(account: CloudDriveAccount, entry: FileEntry, safeName: String)] = []
         for url in urls {
             guard let parsed = CloudLocationURL.parse(url),
                 let account = state.cloudAccount(id: parsed.accountID)
@@ -8125,15 +8250,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard !matchedEntry.isDirectory else { continue }
             let rawName = state.cloudDriveService.resolvedDownloadFilename(account: account, entry: matchedEntry)
             let safeName = sanitizedLocalDownloadFilename(rawName)
-            let localTarget = FileService.uniqueTarget(destination, safeName)
+            candidates.append((account: account, entry: matchedEntry, safeName: safeName))
+        }
+        guard !candidates.isEmpty else { return }
+
+        let existingByName = localExistingEntriesByName(in: destination)
+        guard
+            let planned = RemoteTransferConflictPlanner.resolve(
+                items: candidates.indices.map { $0 },
+                nameForItem: { candidates[$0].safeName },
+                entryForItem: { candidates[$0].entry },
+                existingByName: existingByName,
+                policyOption: state.settings.defaultConflictPolicy
+            )
+        else {
+            state.setStatus("已取消云端下载", severity: .info)
+            return
+        }
+        var count = 0
+        for plan in planned {
+            let item = candidates[plan.item]
+            let localTarget = destination.appendingPathComponent(plan.resolvedName)
             guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
                 continue
             }
-            state.cloudDriveService.downloadWithTaskQueue(account: account, entry: matchedEntry, to: localTarget)
+            state.cloudDriveService.downloadWithTaskQueue(account: item.account, entry: item.entry, to: localTarget)
             count += 1
         }
         if count > 0 {
             state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
+        } else {
+            state.setStatus("已跳过冲突下载项目", severity: .info)
         }
     }
 
