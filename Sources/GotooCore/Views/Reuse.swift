@@ -6766,7 +6766,7 @@ internal final class FloatingPopoverPanelHost {
         let nc = NotificationCenter.default
         for name in [NSWindow.willCloseNotification, NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
             let token = nc.addObserver(forName: name, object: hostWindow, queue: .main) { _ in
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     onEvent()
                 }
             }
