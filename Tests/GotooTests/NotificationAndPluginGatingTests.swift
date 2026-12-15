@@ -229,54 +229,47 @@ struct NotificationAndPluginGatingTests {
     }
 
     @MainActor
-    @Test("Preferences Service Hub, sidebar status card, and unbuilt plugin/developer controls render P1 preview gating")
+    @Test("Preferences 10-page catalog keeps wired Notifications controls, Service Hub diagnostics, and removes unwired Plugin/Developer pages")
     func preferencesPluginPreviewGatingAndActiveDiagnostics() {
         let prefs = PreferencesWindowController(restoreLastCategory: false)
 
-        // Sidebar status card must never show active plugin runtime ("插件开")
+        // Unwired plugin and developer pages are removed; notifications page stays wired
+        #expect(PreferencesPageID.allCases.count == 10)
+        #expect(PreferencesPageID(rawValue: "plugins") == nil)
+        #expect(PreferencesPageID(rawValue: "developer") == nil)
+        #expect(PreferencesPageID(rawValue: "notifications") == .notifications)
+
+        // Sidebar status card must never show active or preview plugin runtime labels
         let statusSummary = prefs.serviceStatusCardForTesting.statusSummaryText
         #expect(!statusSummary.contains("插件开"))
-        #expect(statusSummary.contains("插件预览"))
+        #expect(!statusSummary.contains("插件关"))
+        #expect(!statusSummary.contains("插件预览"))
 
-        // Service Hub plugin row must show preview state, not active state
+        // Service Hub renders active overview + relocated diagnostics + bundled spec link
         prefs.showPage(.serviceHub)
         let hubTexts = prefs.renderedTextsInBodyForTesting
-        #expect(hubTexts.contains(where: { $0.contains("插件运行时预览中") }))
+        #expect(hubTexts.contains("数据目录与 MCP 诊断"))
         #expect(!hubTexts.contains(where: { $0.contains("已启用插件系统") }))
-
-        // Plugins page: unbuilt controls disabled with P1 preview badge, active buttons remain enabled
-        prefs.showPage(.plugins)
-        let pluginTexts = prefs.renderedTextsInBodyForTesting
-        #expect(pluginTexts.contains("P1 预览"))
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用 Gotoo 插件系统") == false)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许从 GitHub 开放社区安装插件") == false)
-        #expect(prefs.textFieldIsEnabledInBodyForTesting(placeholder: PluginSystemSettings.defaultRegistryURL) == false)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "恢复官方源") == false)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "在访达中显示") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
-
-        // Notifications page: task/auto-install/quiet-hours enabled, plugin reminder controls disabled
-        prefs.showPage(.notifications)
-        let notifTexts = prefs.renderedTextsInBodyForTesting
-        #expect(notifTexts.contains("P1 预览"))
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "批量文件任务完成时发送提醒") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "安装包自动安装完成后发送提醒") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用免打扰时段") == true)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许插件发送定时与智能提醒") == false)
-        #expect(prefs.segmentedIsEnabledInBodyForTesting(accessibilityLabel: "提醒呈现方式") == false)
-
-        // Developer page: unbuilt plugin dev controls disabled, active diagnostics remain clickable
-        prefs.showPage(.developer)
-        let devTexts = prefs.renderedTextsInBodyForTesting
-        #expect(devTexts.contains("P1 预览"))
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用插件开发者模式") == false)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "允许 WKWebView 审查器（Inspect Element）") == false)
-        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "输出详细插件运行时日志") == false)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "添加本地目录…") == false)
+        #expect(!hubTexts.contains("插件运行时与社区"))
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "配置目录") == true)
-        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "插件目录") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "语义索引") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "MCP 待审") == true)
         #expect(prefs.buttonIsEnabledInBodyForTesting(title: "复制 MCP 配置") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "打开规范文档") == true)
+        #expect(prefs.buttonIsEnabledInBodyForTesting(title: "导出诊断包…") == true)
+        #expect(!hubTexts.contains("插件目录"))
+
+        // Notifications page contains only wired task/auto-install/quiet-hours toggles
+        prefs.showPage(.notifications)
+        let notifTexts = prefs.renderedTextsInBodyForTesting
+        #expect(!notifTexts.contains("P1 预览"))
+        #expect(!notifTexts.contains("允许插件发送定时与智能提醒"))
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "批量文件任务完成时发送提醒") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "安装包自动安装完成后发送提醒") == true)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "启用免打扰时段") == true)
+
+        // Relocated VoiceOver toggle is enabled on General
+        prefs.showPage(.general)
+        #expect(prefs.toggleIsEnabledInBodyForTesting(accessibilityLabel: "播报非必要后台状态更新（VoiceOver）") == true)
     }
 }

@@ -421,14 +421,14 @@ public enum DebugCapture {
 
                     ctx.state.applyTheme(preset: .nordic, appearance: .dark)
                     controller.currentPreferencesWindow?.applyTheme()
-                    controller.currentPreferencesWindow?.showPage(.plugins)
+                    controller.currentPreferencesWindow?.showPage(.serviceHub)
                 }
             ),
             (
                 0.25,
                 {
-                    captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-24-preferences-plugins-dark.png")
-                    ctx.report.append("24-preferences-plugins-dark: ok")
+                    captureWindow(controller.currentPreferencesWindow?.window, to: "\(prefix)-24-preferences-service-hub-dark.png")
+                    ctx.report.append("24-preferences-service-hub-dark: ok")
 
                     ctx.state.applyTheme(preset: .classic, appearance: .light)
                     controller.currentPreferencesWindow?.applyTheme()

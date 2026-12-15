@@ -11,16 +11,13 @@ public enum PreferencesPageID: String, CaseIterable, Sendable {
     case terminal
     case shortcuts
     case ai
-    case plugins
     case notifications
-    case developer
 
-    /// 侧栏 4 大视觉分区（`.serviceHub` 独立呈现在顶部状态卡，对齐 Rex `Server` + 4 分组结构）。
+    /// 侧栏 3 大视觉分区（`.serviceHub` 独立呈现在顶部状态卡）。
     public static let sidebarGroups: [[PreferencesPageID]] = [
         [.general, .locations, .remoteHosts],
         [.interface, .themes],
-        [.terminal, .shortcuts, .ai, .plugins, .notifications],
-        [.developer],
+        [.terminal, .shortcuts, .ai, .notifications],
     ]
 
     public var descriptor: PreferencesPageDescriptor {
@@ -42,7 +39,7 @@ public struct PreferencesPageDescriptor: Sendable {
         .serviceHub: PreferencesPageDescriptor(
             id: .serviceHub,
             title: "服务中枢",
-            subtitle: "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP 与插件运行时状态",
+            subtitle: "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP 与本地数据诊断",
             symbolName: "server.rack"
         ),
         .general: PreferencesPageDescriptor(
@@ -66,7 +63,7 @@ public struct PreferencesPageDescriptor: Sendable {
         .interface: PreferencesPageDescriptor(
             id: .interface,
             title: "界面与浏览",
-            subtitle: "设置默认视图、行高密度、动效节奏、排序分组、窗格栏与侧栏位置显示",
+            subtitle: "设置默认视图、行高密度、动效节奏、排序分组、窗格栏与位置高亮",
             symbolName: "macwindow"
         ),
         .themes: PreferencesPageDescriptor(
@@ -93,23 +90,11 @@ public struct PreferencesPageDescriptor: Sendable {
             subtitle: "控制隐私路由边界、端侧/本地/BYOK 推理引擎、语义索引与 Gotoo MCP 服务",
             symbolName: "sparkles"
         ),
-        .plugins: PreferencesPageDescriptor(
-            id: .plugins,
-            title: "插件与社区",
-            subtitle: "管理插件运行策略、GitHub 开放社区注册表源、扩展槽位与首批生态规划",
-            symbolName: "puzzlepiece.extension"
-        ),
         .notifications: PreferencesPageDescriptor(
             id: .notifications,
             title: "通知与提醒",
-            subtitle: "配置任务完成提示、插件智能提醒呈现方式（气泡/系统通知）与免打扰时段",
+            subtitle: "配置任务完成提示、安装包自动安装提醒与免打扰时段",
             symbolName: "bell"
-        ),
-        .developer: PreferencesPageDescriptor(
-            id: .developer,
-            title: "开发者",
-            subtitle: "启用插件热重载开发模式、本地未打包目录调试、核心数据目录与 MCP 诊断",
-            symbolName: "hammer"
         ),
     ]
 }
@@ -145,8 +130,22 @@ public enum PreferenceSearchIndex {
             pageID: .serviceHub,
             sectionTitle: "运行总览",
             itemTitle: "本地核心服务状态总览",
-            subtitle: "实时查看 AI 语义索引、内置 Tailscale、Gotoo MCP 与插件系统运行状态",
+            subtitle: "实时查看 AI 语义索引、内置 Tailscale 与 Gotoo MCP 运行状态",
             keywords: ["server", "service", "status", "服务", "中枢", "运行状态", "诊断"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .serviceHub,
+            sectionTitle: "数据目录与 MCP 诊断",
+            itemTitle: "配置与索引数据目录",
+            subtitle: "一键在访达打开 Application Support 配置目录与本地语义索引目录",
+            keywords: ["application support", "data", "index", "数据目录", "配置目录", "语义索引", "诊断"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .serviceHub,
+            sectionTitle: "数据目录与 MCP 诊断",
+            itemTitle: "MCP 待审队列与命令行诊断",
+            subtitle: "在访达中检查 Ghost-Diff 待审 JSON 并复制 Gotoo MCP stdio 配置",
+            keywords: ["mcp", "stdio", "ghost-diff", "pending", "待审", "诊断", "命令行"]
         ),
 
         // 分区 1：通用
@@ -198,6 +197,13 @@ public enum PreferenceSearchIndex {
             itemTitle: "并发任务上限与默认编辑器应用",
             subtitle: "设置同时传输/压缩任务数及「在编辑器中打开」目标 .app",
             keywords: ["task", "queue", "editor", "vscode", "并发", "编辑器"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
+            sectionTitle: "无障碍语音播报",
+            itemTitle: "播报非必要后台状态更新（VoiceOver）",
+            subtitle: "控制是否静音目录简报、任务中间进度与后台低优先级语音播报",
+            keywords: ["accessibility", "voiceover", "无障碍", "语音", "播报"]
         ),
 
         // 分区 1：位置与工作区
@@ -255,9 +261,9 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .remoteHosts,
             sectionTitle: "Tailscale 状态与连接模式",
-            itemTitle: "Tailscale 运行状态、连接模式与侧栏显隐开关",
-            subtitle: "切换自动/内置/系统 Tailscale，并隐藏或显示侧栏「远程服务器」与「Tailscale」分组",
-            keywords: ["remote", "tailscale", "tsnet", "vpn", "远程主机", "组网", "隐藏", "侧栏", "远程服务器"]
+            itemTitle: "Tailscale 运行状态与连接模式",
+            subtitle: "切换自动、内置或系统 Tailscale 连接模式并查看当前运行状态",
+            keywords: ["remote", "tailscale", "tsnet", "vpn", "远程主机", "组网"]
         ),
         PreferenceSearchEntry(
             pageID: .remoteHosts,
@@ -269,9 +275,9 @@ public enum PreferenceSearchIndex {
         PreferenceSearchEntry(
             pageID: .remoteHosts,
             sectionTitle: "本机与远程识别、系统客户端与 SSH",
-            itemTitle: "侧栏远程服务器 / Tailscale 显隐、本机过滤与 SSH 参数",
-            subtitle: "隐藏或显示远程服务器与 Tailscale 侧栏分组、自动过滤本机与 Colima/Lima 本地 VM、配置默认 SSH 用户名",
-            keywords: ["ssh", "sftp", "ssh config", "username", "主机", "用户名", "本机", "隐藏", "侧栏", "侧边栏", "tailscale", "远程服务器"]
+            itemTitle: "本机过滤与 SSH 参数",
+            subtitle: "自动过滤本机与 Colima/Lima 本地 VM、配置默认 SSH 用户名与 ~/.ssh/config 读取",
+            keywords: ["ssh", "sftp", "ssh config", "username", "主机", "用户名", "本机"]
         ),
 
         // 分区 2：界面与浏览
@@ -298,10 +304,10 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .interface,
-            sectionTitle: "位置高亮与侧栏分组",
-            itemTitle: "位置高亮样式、磁盘容量条与侧栏可见分组",
-            subtitle: "控制云盘/磁盘卷/远程服务器/Tailscale 侧栏分组显隐与容量条风格",
-            keywords: ["sidebar", "volumes", "space", "tailscale", "remote", "侧栏", "侧边栏", "隐藏", "远程服务器", "磁盘", "空间", "高亮"]
+            sectionTitle: "位置高亮与容量展示",
+            itemTitle: "位置高亮样式与磁盘容量条",
+            subtitle: "控制外接与云端窗格高亮边框样式及磁盘容量可视化风格",
+            keywords: ["volumes", "space", "磁盘", "空间", "高亮", "容量"]
         ),
 
         // 分区 2：主题与字体
@@ -396,29 +402,6 @@ public enum PreferenceSearchIndex {
             keywords: ["mcp", "agent", "claude", "codex", "antigravity", "json"]
         ),
 
-        // 分区 3：插件与社区
-        PreferenceSearchEntry(
-            pageID: .plugins,
-            sectionTitle: "插件系统与安全策略",
-            itemTitle: "启用 Gotoo 插件系统与开放社区安装开关",
-            subtitle: "管理插件总开关、GitHub 开放社区安全策略与本地 Plugins 目录",
-            keywords: ["plugin", "extension", "integrations", "插件", "扩展", "社区"]
-        ),
-        PreferenceSearchEntry(
-            pageID: .plugins,
-            sectionTitle: "GitHub 开放社区源",
-            itemTitle: "社区注册表 URL (registry.json)",
-            subtitle: "配置社区插件索引来源，支持一键恢复 Gotoo 官方开放社区源",
-            keywords: ["github", "registry", "community", "store", "市场", "注册表", "上传"]
-        ),
-        PreferenceSearchEntry(
-            pageID: .plugins,
-            sectionTitle: "扩展槽位与首批官方示范插件路线",
-            itemTitle: "治愈画布背景、AI 角色伴侣与 MCP 扩展槽位",
-            subtitle: "预览区治愈系漫画/插画背景、预览区↔右下角灵动伴侣、待办与 MCP 规范",
-            keywords: ["治愈", "漫画", "插画", "背景", "角色", "伴侣", "待办", "companion", "healing", "mcp"]
-        ),
-
         // 分区 3：通知与提醒
         PreferenceSearchEntry(
             pageID: .notifications,
@@ -429,40 +412,10 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .notifications,
-            sectionTitle: "插件智能提醒路由（起身 / 喝水 / 待办）",
-            itemTitle: "允许插件提醒与呈现方式（角色气泡 / 系统通知）",
-            subtitle: "控制未来 AI 角色喝水/起身/待办提醒的展示通道",
-            keywords: ["reminder", "water", "stand", "todo", "喝水", "起身", "久坐", "气泡", "待办"]
-        ),
-        PreferenceSearchEntry(
-            pageID: .notifications,
             sectionTitle: "免打扰时段",
             itemTitle: "免打扰开启与起止时间",
             subtitle: "在指定夜间或专注时段自动静音非紧急提醒",
             keywords: ["quiet", "dnd", "focus", "免打扰", "静音"]
-        ),
-
-        // 分区 4：开发者
-        PreferenceSearchEntry(
-            pageID: .developer,
-            sectionTitle: "插件开发与调试",
-            itemTitle: "开发者模式、WebView 审查器与详细日志",
-            subtitle: "启用本地未打包插件热重载、Inspect Element 与运行时日志诊断",
-            keywords: ["developer", "debug", "webview", "inspect", "hot reload", "开发者", "调试", "热重载"]
-        ),
-        PreferenceSearchEntry(
-            pageID: .developer,
-            sectionTitle: "本地开发插件目录（热重载调试）",
-            itemTitle: "添加或移除本地插件工程目录",
-            subtitle: "挂载本地开发中的插件目录以便快速迭代与调试",
-            keywords: ["dev plugin", "local plugin", "开发目录", "本地插件"]
-        ),
-        PreferenceSearchEntry(
-            pageID: .developer,
-            sectionTitle: "数据目录与 MCP 诊断",
-            itemTitle: "打开配置/插件/索引/MCP 数据目录与命令行诊断",
-            subtitle: "一键在访达打开 Application Support 数据目录并复制 MCP stdio 配置",
-            keywords: ["application support", "mcp", "stdio", "data", "数据目录", "诊断"]
         ),
     ]
 
@@ -514,7 +467,7 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
     public var statusSummaryText: String = "本地服务就绪" {
         didSet {
             statusLabel.stringValue = statusSummaryText
-            toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与插件运行总览"
+            toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与本地数据诊断"
             if statusSummaryText != oldValue {
                 NSAccessibility.post(element: self, notification: .valueChanged)
             }
@@ -546,7 +499,7 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
         addSubview(titleLabel)
         addSubview(statusIndicatorView)
         addSubview(statusLabel)
-        toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与插件运行总览"
+        toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与本地数据诊断"
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel("服务中枢")
