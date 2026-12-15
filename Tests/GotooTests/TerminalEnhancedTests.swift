@@ -1228,4 +1228,213 @@ struct TerminalEnhancedTests {
         #expect(uncachedElapsed > .zero)
         #expect(cachedElapsed < .seconds(2), "1,000 cached ISO8601 parses took \(cachedElapsed) vs uncached \(uncachedElapsed)")
     }
+
+    // MARK: - 11. Strict Hostname, ProxyJump & Token Allowlists
+
+    @Test("SSHConnectionService, NetworkService, and TailscaleService enforce strict hostname, ProxyJump, and token allowlists")
+    func strictHostnameAndProxyJumpAllowlists() {
+        let tsSnapshot = TailscaleStatusSnapshot(
+            state: .running,
+            source: .embedded,
+            cliPath: nil,
+            tailnetName: "example-tailnet",
+            magicDNSSuffix: "tail000000.ts.net",
+            selfNode: nil,
+            peers: [],
+            outboundEnabled: true,
+            helperBinaryPath: "/tmp/gotoo-tsnet",
+            socketPath: "/tmp/gotoo-ts.sock"
+        )
+        let route = TailscaleDialRoute(helperPath: "/tmp/gotoo-tsnet", socketPath: "/tmp/gotoo-ts.sock")
+
+        // 1. Valid DNS, IPv4, IPv6 (with optional zone ID), and .ts.net hosts pass
+        let validHosts = [
+            "prod.example.com",
+            "prod.example.com.",
+            "my_host.internal",
+            "100.64.0.12",
+            "::1",
+            "[::1]",
+            "fd7a:115c:a1e0::1",
+            "[fd7a:115c:a1e0::1]",
+            "fe80::1%en0",
+            "[fe80::1%en0]",
+            "gpu-box.tail000000.ts.net",
+            "gpu-box.tail000000.ts.net.",
+        ]
+        for host in validHosts {
+            if case .failure(let err) = SSHConnectionService.validateHost(host, fieldName: "Host") {
+                Issue.record("Expected valid host '\(host)' to pass validateHost, got: \(err.message)")
+            }
+            let sshTarget = SSHLaunchTarget.quickConnect(
+                host: host,
+                port: 22,
+                username: "deploy",
+                identityFile: nil,
+                proxyJump: nil,
+                remotePath: nil
+            )
+            if case .failure(let err) = SSHConnectionService.buildLaunchSpec(for: sshTarget, tailscaleDialRoute: route) {
+                Issue.record("Expected valid host '\(host)' to pass buildLaunchSpec, got: \(err.message)")
+            }
+            let sftpCfg = ServerConnectionConfig(
+                name: "Valid",
+                kind: .sftp,
+                host: host,
+                port: 22,
+                username: "deploy"
+            )
+            if case .failure(let err) = NetworkService.buildSFTPArguments(for: sftpCfg, tailscaleRoute: route) {
+                Issue.record("Expected valid host '\(host)' to pass buildSFTPArguments, got: \(err.message)")
+            }
+        }
+
+        // Valid Tailscale addresses still match isTailscaleAddress
+        #expect(TailscaleService.isTailscaleAddress("100.64.0.12", snapshot: tsSnapshot) == true)
+        #expect(TailscaleService.isTailscaleAddress("fd7a:115c:a1e0::1", snapshot: tsSnapshot) == true)
+        #expect(TailscaleService.isTailscaleAddress("[fd7a:115c:a1e0::1]", snapshot: tsSnapshot) == true)
+        #expect(TailscaleService.isTailscaleAddress("gpu-box.tail000000.ts.net", snapshot: tsSnapshot) == true)
+        #expect(TailscaleService.isTailscaleAddress("gpu-box.tail000000.ts.net.", snapshot: tsSnapshot) == true)
+        #expect(TailscaleService.isTailscaleAddress("prod.example.com", snapshot: tsSnapshot) == false)
+
+        // 2. Shell metacharacters and malformed hostnames are rejected everywhere
+        let maliciousHosts = [
+            "$(id).ts.net",
+            "`id`.ts.net",
+            "box;id.ts.net",
+            "box|id.ts.net",
+            "box&id.ts.net",
+            "box'id'.ts.net",
+            "box\"id\".ts.net",
+            "attacker@example.com",
+            "fe80::1%$(id)",
+            "fd7a:115c:a1e0::$(id)",
+            "[example.com]",
+            "example.com..",
+            "100.64.0.999",
+            "-oProxyCommand=id",
+        ]
+        for badHost in maliciousHosts {
+            if case .success = SSHConnectionService.validateHost(badHost, fieldName: "Host") {
+                Issue.record("Expected malicious host '\(badHost)' to fail validateHost")
+            }
+            let badTarget = SSHLaunchTarget.quickConnect(
+                host: badHost,
+                port: 22,
+                username: "deploy",
+                identityFile: nil,
+                proxyJump: nil,
+                remotePath: nil
+            )
+            if case .success = SSHConnectionService.buildLaunchSpec(for: badTarget, tailscaleDialRoute: route) {
+                Issue.record("Expected malicious host '\(badHost)' to fail buildLaunchSpec")
+            }
+            let badSFTP = ServerConnectionConfig(
+                name: "Bad",
+                kind: .sftp,
+                host: badHost,
+                port: 22,
+                username: "deploy"
+            )
+            if case .success = NetworkService.buildSFTPArguments(for: badSFTP, tailscaleRoute: route) {
+                Issue.record("Expected malicious host '\(badHost)' to fail buildSFTPArguments")
+            }
+            #expect(TailscaleService.isTailscaleAddress(badHost, snapshot: tsSnapshot) == false)
+        }
+
+        // 3. ProxyJump multi-hop chains pass when well-formed and fail on metacharacters/invalid hops
+        let validJumps = [
+            "bastion",
+            "jump@bastion.internal:2222",
+            "jump1@bastion1:22,ops@[::1]:2200",
+            "jump@[fe80::1%en0]:2222",
+        ]
+        for jump in validJumps {
+            let target = SSHLaunchTarget.quickConnect(
+                host: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                identityFile: nil,
+                proxyJump: jump,
+                remotePath: nil
+            )
+            if case .failure(let err) = SSHConnectionService.buildLaunchSpec(for: target) {
+                Issue.record("Expected valid ProxyJump '\(jump)' to pass buildLaunchSpec, got: \(err.message)")
+            }
+            let sftp = ServerConnectionConfig(
+                name: "JumpOK",
+                kind: .sftp,
+                host: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                proxyJump: jump
+            )
+            if case .failure(let err) = NetworkService.buildSFTPArguments(for: sftp) {
+                Issue.record("Expected valid ProxyJump '\(jump)' to pass buildSFTPArguments, got: \(err.message)")
+            }
+        }
+
+        let maliciousJumps = [
+            "jump@$(id).ts.net",
+            "$(id)@bastion",
+            "bastion;id",
+            "bastion,-oProxyCommand=id",
+            "jump@bastion:70000",
+            "jump@bastion,",
+            "jump@bastion, ops@host2",
+        ]
+        for badJump in maliciousJumps {
+            let target = SSHLaunchTarget.quickConnect(
+                host: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                identityFile: nil,
+                proxyJump: badJump,
+                remotePath: nil
+            )
+            if case .success = SSHConnectionService.buildLaunchSpec(for: target) {
+                Issue.record("Expected malicious ProxyJump '\(badJump)' to fail buildLaunchSpec")
+            }
+            let sftp = ServerConnectionConfig(
+                name: "JumpBad",
+                kind: .sftp,
+                host: "prod.example.com",
+                port: 22,
+                username: "deploy",
+                proxyJump: badJump
+            )
+            if case .success = NetworkService.buildSFTPArguments(for: sftp) {
+                Issue.record("Expected malicious ProxyJump '\(badJump)' to fail buildSFTPArguments")
+            }
+        }
+
+        // 4. Shell metacharacters in usernames and SSH config aliases are rejected
+        for badToken in ["user;id", "$(whoami)", "user`id`", "user|cat"] {
+            let badUserTarget = SSHLaunchTarget.quickConnect(
+                host: "prod.example.com",
+                port: 22,
+                username: badToken,
+                identityFile: nil,
+                proxyJump: nil,
+                remotePath: nil
+            )
+            if case .success = SSHConnectionService.buildLaunchSpec(for: badUserTarget) {
+                Issue.record("Expected malicious username '\(badToken)' to fail buildLaunchSpec")
+            }
+            let badAliasTarget = SSHLaunchTarget.sshConfigHost(SSHConfigHostEntry(alias: badToken))
+            if case .success = SSHConnectionService.buildLaunchSpec(for: badAliasTarget) {
+                Issue.record("Expected malicious SSH config alias '\(badToken)' to fail buildLaunchSpec")
+            }
+            let badUserSFTP = ServerConnectionConfig(
+                name: "BadUser",
+                kind: .sftp,
+                host: "prod.example.com",
+                port: 22,
+                username: badToken
+            )
+            if case .success = NetworkService.buildSFTPArguments(for: badUserSFTP) {
+                Issue.record("Expected malicious SFTP username '\(badToken)' to fail buildSFTPArguments")
+            }
+        }
+    }
 }
