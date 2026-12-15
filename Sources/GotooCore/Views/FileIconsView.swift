@@ -377,6 +377,10 @@ public final class FileIconsView: NSView {
         }
     }
 
+    internal func forwardKeyDown(_ event: NSEvent) {
+        collection.keyDown(with: event)
+    }
+
     private func isSelectionAtLeadingEdge() -> Bool {
         if collection.selectionIndexPaths.isEmpty {
             return true

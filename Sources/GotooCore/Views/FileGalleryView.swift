@@ -13,6 +13,7 @@ public final class FileGalleryView: NSView {
     public var onRenameRequested: (() -> Void)?
     public var onRequestBatchRename: (() -> Void)?
     public var onCancelOrClearSelection: (() -> Void)?
+    public var onInlineRename: ((FileEntry, String) -> Void)?
     public var onRequestQuickFilter: (() -> Void)?
     public var onContextMenuRequested: (([FileEntry]) -> NSMenu)?
     public var onFocused: (() -> Void)?
@@ -44,12 +45,16 @@ public final class FileGalleryView: NSView {
 
     private var entries: [FileEntry] = []
     private var hasLoadedOnce: Bool = false
+    private var currentEmptyMessage: String?
     private var activeIndex: Int?
     private var textPreviewToken = UUID()
     private var dropHighlightIndexPath: IndexPath?
     private var dropHighlightHero: Bool = false
+    private weak var activeRenameField: InlineRenameOverlayField?
     public private(set) var typographyTier: TypographyTier = .standard
     private var effectiveGalleryTier: TypographyTier = .standard
+    internal var heroTitleTextForTesting: String { heroTitleLabel.stringValue }
+    internal var activeRenameFieldForTesting: InlineRenameOverlayField? { activeRenameField }
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -305,11 +310,56 @@ public final class FileGalleryView: NSView {
         }
     }
 
-    public func setEntries(_ newEntries: [FileEntry]) {
-        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) {
+    internal func forwardKeyDown(_ event: NSEvent) {
+        stripCollection.keyDown(with: event)
+    }
+
+    @discardableResult
+    public func startInlineRename() -> Bool {
+        activeRenameField?.removeFromSuperview()
+        activeRenameField = nil
+        heroTitleLabel.isHidden = false
+
+        let selected = selectedEntries
+        guard selected.count == 1,
+            let entry = selected.first,
+            !entry.isRemote
+        else {
+            return false
+        }
+
+        layoutSubtreeIfNeeded()
+        let labelFrame = heroTitleLabel.frame
+        let maxW = max(120, heroContainer.bounds.width - 24)
+        let width = min(max(180, labelFrame.width), maxW)
+        let height: CGFloat = 26
+        let overlayX = max(12, min(heroContainer.bounds.width - width - 12, labelFrame.midX - width / 2))
+        let overlayY = max(4, min(heroContainer.bounds.height - height - 4, labelFrame.midY - height / 2))
+        let field = InlineRenameOverlayField(frame: NSRect(x: overlayX, y: overlayY, width: width, height: height))
+        heroTitleLabel.isHidden = true
+        heroContainer.addSubview(field)
+        activeRenameField = field
+        let font = heroTitleLabel.font ?? DesignTokens.typography(for: effectiveGalleryTier).heroTitleFont
+        field.begin(entry: entry, multiLineCentered: true, font: font) { [weak self, weak field] newName in
+            field?.removeFromSuperview()
+            self?.heroTitleLabel.isHidden = false
+            if self?.activeRenameField === field {
+                self?.activeRenameField = nil
+            }
+            self?.window?.makeFirstResponder(self?.stripCollection)
+            if let newName {
+                self?.onInlineRename?(entry, newName)
+            }
+        }
+        return true
+    }
+
+    public func setEntries(_ newEntries: [FileEntry], emptyMessage: String? = nil) {
+        if hasLoadedOnce && FileEntry.listContentEquals(newEntries, entries) && currentEmptyMessage == emptyMessage {
             return
         }
         hasLoadedOnce = true
+        currentEmptyMessage = emptyMessage
         entries = newEntries
         stripCollection.reloadData()
         needsLayout = true
@@ -321,12 +371,15 @@ public final class FileGalleryView: NSView {
             refreshVisibleSelections()
             onSelectionChanged?(selectedEntries)
         } else {
+            activeRenameField?.removeFromSuperview()
+            activeRenameField = nil
+            heroTitleLabel.isHidden = false
             activeIndex = nil
             textPreviewToken = UUID()
             heroCodeScroll.isHidden = true
             heroImageView.isHidden = false
             heroImageView.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
-            heroTitleLabel.stringValue = "空目录"
+            heroTitleLabel.stringValue = emptyMessage ?? "空目录"
             heroMetaLabel.stringValue = ""
             onSelectionChanged?([])
         }
