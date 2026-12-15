@@ -19,6 +19,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private var selectedColorHex: String?
     private var authTask: Task<Void, Never>?
 
+    private var showGoogleCustomOAuthSection = false
     private var showGoogleManualSection = false
     private var showPanManualSection = false
     private var showAdvancedSection = false
@@ -29,9 +30,11 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     // Google Drive 表单控件
     private let googleFormBox = NSView(frame: .zero)
     private let googleNameField = GotooCapsuleTextField(frame: .zero)
+    private let googleCustomOAuthToggleBtn = GotooPillButton(title: "自定义 OAuth 凭据（可选，默认使用内置 PKCE）", symbol: "chevron.right", style: .ghost)
+    private let googleCustomOAuthBox = NSView(frame: .zero)
     private let googleClientIDField = GotooCapsuleTextField(frame: .zero)
     private let googleClientSecretField = GotooCapsuleTextField(secure: true, frame: .zero)
-    private let googleOAuthBtn = GotooPillButton(title: "使用浏览器授权 (OAuth PKCE)", symbol: "safari", style: .neutral)
+    private let googleOAuthBtn = GotooPillButton(title: "使用浏览器授权 (OAuth PKCE)", symbol: "safari", style: .accent)
     private let googleManualToggleBtn = GotooPillButton(title: "手动授权码 / Bearer Token（备用）", symbol: "chevron.right", style: .ghost)
     private let googleManualBox = NSView(frame: .zero)
     private let googleAccessTokenField = GotooCapsuleTextField(secure: true, frame: .zero)
@@ -96,8 +99,19 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     private func focusPrimaryCredentialField() {
-        let target = (selectedProvider == .googleDrive) ? googleClientIDField.textField : panClientIDField.textField
+        let target = (selectedProvider == .googleDrive) ? googleNameField.textField : panClientIDField.textField
         window?.makeFirstResponder(target)
+    }
+
+    public var isGoogleCustomOAuthExpanded: Bool { showGoogleCustomOAuthSection }
+
+    public func effectiveGoogleClientID() -> String {
+        GoogleDriveClient.resolvedClientID(override: googleClientIDField.stringValue)
+    }
+
+    public func startGoogleOAuthIfReady() {
+        guard selectedProvider == .googleDrive else { return }
+        startGoogleOAuthClicked()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -122,7 +136,11 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             providerSegmented.selectedIndex = 0
             googleNameField.stringValue = account.displayName
             googleClientIDField.stringValue = account.customClientID ?? ""
-            googleClientSecretField.stringValue = service.googleClient.loadClientSecret(accountID: account.id) ?? ""
+            let storedSecret = service.googleClient.loadClientSecret(accountID: account.id) ?? ""
+            googleClientSecretField.stringValue = storedSecret
+            if !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !storedSecret.isEmpty {
+                showGoogleCustomOAuthSection = true
+            }
             if let token = service.googleClient.loadToken(accountID: account.id) {
                 googleAccessTokenField.stringValue = token.accessToken
                 googleRefreshTokenField.stringValue = token.refreshToken ?? ""
@@ -168,6 +186,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         providerSegmented.applyTheme()
         formCard.applyTheme()
         googleOAuthBtn.applyTheme()
+        googleCustomOAuthToggleBtn.applyTheme()
         panAuthBtn.applyTheme()
         googleManualToggleBtn.applyTheme()
         panManualToggleBtn.applyTheme()
@@ -273,11 +292,24 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildGoogleForm() {
         googleNameField.stringValue = "我的 Google Drive"
         googleNameField.placeholderString = "例如：我的 Google Drive"
-        googleClientIDField.placeholderString = "OAuth Client ID（例如 xxx.apps.googleusercontent.com）"
+        googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置桌面 PKCE）"
         googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
 
         googleOAuthBtn.target = self
         googleOAuthBtn.action = #selector(startGoogleOAuthClicked)
+
+        googleCustomOAuthToggleBtn.symbolPosition = .leading
+        googleCustomOAuthToggleBtn.controlSize = .small
+        googleCustomOAuthToggleBtn.font = DesignTokens.fontSmall(11.5)
+        googleCustomOAuthToggleBtn.horizontalPadding = 8
+        googleCustomOAuthToggleBtn.verticalPadding = 3
+        googleCustomOAuthToggleBtn.target = self
+        googleCustomOAuthToggleBtn.action = #selector(toggleGoogleCustomOAuthSection)
+
+        googleCustomOAuthBox.addSubview(makeFormLabel("Client ID"))
+        googleCustomOAuthBox.addSubview(googleClientIDField)
+        googleCustomOAuthBox.addSubview(makeFormLabel("Client Secret"))
+        googleCustomOAuthBox.addSubview(googleClientSecretField)
 
         googleManualToggleBtn.symbolPosition = .leading
         googleManualToggleBtn.controlSize = .small
@@ -296,8 +328,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleManualBox.addSubview(googleRefreshTokenField)
 
         for v: NSView in [
-            googleNameField, googleClientIDField, googleClientSecretField,
-            googleOAuthBtn, googleManualToggleBtn, googleManualBox,
+            googleNameField, googleOAuthBtn,
+            googleCustomOAuthToggleBtn, googleCustomOAuthBox,
+            googleManualToggleBtn, googleManualBox,
         ] {
             googleFormBox.addSubview(v)
         }
@@ -419,6 +452,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let fieldX: CGFloat = 124
         let fieldW: CGFloat = W - fieldX - 32
 
+        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? 72 : 0
         let googleManualH: CGFloat = showGoogleManualSection ? 72 : 0
         let panManualH: CGFloat = showPanManualSection ? 38 : 0
         let advH: CGFloat = showAdvancedSection ? 40 : 0
@@ -427,7 +461,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
         let formH: CGFloat =
             (selectedProvider == .googleDrive)
-            ? (164 + googleManualH)
+            ? (122 + googleCustomOAuthH + googleManualH)
             : (164 + panManualH)
         let cardContentH: CGFloat = 12 + formH + 26 + advH + 30 + 12
         let contentH: CGFloat = 52 + (statusCardH + 8) + cardContentH + 54
@@ -463,8 +497,6 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 in: googleFormBox,
                 rows: [
                     ("显示名称", googleNameField),
-                    ("Client ID", googleClientIDField),
-                    ("Client Secret", googleClientSecretField),
                 ],
                 labelX: labelX,
                 labelW: labelW,
@@ -472,12 +504,35 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
                 fieldW: fieldW,
                 theme: theme
             )
-            let oauthY = formH - 128
-            googleOAuthBtn.frame = NSRect(x: fieldX, y: oauthY, width: 226, height: 26)
+            var gy = formH - 60
+            googleOAuthBtn.frame = NSRect(x: fieldX, y: gy, width: 226, height: 26)
+            gy -= 30
+
+            googleCustomOAuthToggleBtn.symbolName = showGoogleCustomOAuthSection ? "chevron.down" : "chevron.right"
+            googleCustomOAuthToggleBtn.horizontalPadding = 4
+            let gCustomW = ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width)
+            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: 22)
+
+            googleCustomOAuthBox.isHidden = !showGoogleCustomOAuthSection
+            if showGoogleCustomOAuthSection {
+                gy -= googleCustomOAuthH
+                googleCustomOAuthBox.frame = NSRect(x: 0, y: gy, width: W, height: googleCustomOAuthH)
+                layoutSubBoxRows(
+                    in: googleCustomOAuthBox,
+                    fields: [(googleClientIDField, 38), (googleClientSecretField, 4)],
+                    labelX: labelX,
+                    labelW: labelW,
+                    fieldX: fieldX,
+                    fieldW: fieldW,
+                    theme: theme
+                )
+            }
+            gy -= 26
+
             googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
             googleManualToggleBtn.horizontalPadding = 4
             let gManualW = ceil(googleManualToggleBtn.intrinsicContentSize.width)
-            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: oauthY - 30, width: gManualW, height: 22)
+            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: 22)
 
             googleManualBox.isHidden = !showGoogleManualSection
             if showGoogleManualSection {
@@ -722,6 +777,11 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         }
     }
 
+    @objc private func toggleGoogleCustomOAuthSection() {
+        showGoogleCustomOAuthSection.toggle()
+        relayout()
+    }
+
     @objc private func toggleGoogleManualSection() {
         showGoogleManualSection.toggle()
         relayout()
@@ -750,11 +810,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
     @objc private func startGoogleOAuthClicked() {
         guard validateCustomBaseURLIfPresent() else { return }
-        let clientID = googleClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clientID.isEmpty else {
-            setStatus("请先填写 Google OAuth Client ID", kind: .error)
-            return
-        }
+        let clientID = effectiveGoogleClientID()
         let accountID = editingAccountID ?? UUID()
         editingAccountID = accountID
         let secret = googleClientSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)

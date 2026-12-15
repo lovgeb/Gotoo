@@ -14,16 +14,26 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
 
     private var activeScanToken: CancelToken?
     private var activeExecuteToken: CancelToken?
+    private var activeScanTask: Task<Void, Never>?
+    private var activeExecuteTask: Task<Void, Never>?
 
     public var onSyncCompleted: ((FolderSyncExecutionResult) -> Void)?
 
-    private var leftURL: URL
-    private var rightURL: URL
+    private var leftEndpoint: any SyncEndpoint
+    private var rightEndpoint: any SyncEndpoint
     private var items: [FolderSyncItem] = []
+    private var lastExecutedItems: [FolderSyncItem] = []
+    private var lastErrors: [String] = []
+    private var failedItemsForRetry: [FolderSyncItem] = []
+    private var isErrorDrawerOpen = false
     private var mode: FolderSyncMode = .updateRight
     private var includeHidden = false
     private var deleteExtraneous = false
     private var excludePatterns: [String] = [".DS_Store", "*.tmp"]
+
+    public var lastExecutionSummaryText: String { summaryLabel.stringValue }
+    public var lastExecutionErrors: [String] { lastErrors }
+    public var isErrorDrawerExpanded: Bool { isErrorDrawerOpen }
 
     private let headerCard = GotooCardView(frame: .zero)
     private let listCard = GotooCardView(frame: .zero)
@@ -44,6 +54,12 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
 
     private let tableView = NSTableView(frame: .zero)
+    private let errorDrawerToggleBtn = GotooPillButton(title: "错误详情 (0)", symbol: "exclamationmark.triangle.fill", style: .ghost)
+    private let errorDrawerCard = GotooCardView(frame: .zero)
+    private let errorTextView = NSTextView(frame: .zero)
+    private let copyErrorLogBtn = GotooPillButton(title: "复制日志", symbol: "doc.on.doc", style: .neutral)
+    private let retryFailedBtn = GotooPillButton(title: "重试失败项", symbol: "arrow.clockwise", style: .accent)
+    private var errorDrawerHeightConstraint: NSLayoutConstraint?
     private let footerDivider = HairlineView(frame: .zero)
     private let summaryLabel = NSTextField(labelWithString: "选择左右目录并扫描差异")
     private let selectAllBtn = GotooPillButton(title: "全选", style: .neutral)
@@ -51,18 +67,25 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private let closeBtn = GotooPillButton(title: "关闭", style: .neutral)
     private let executeBtn = GotooPillButton(title: "执行同步", symbol: "arrow.triangle.2.circlepath", style: .accent)
 
-    public init(leftURL: URL, rightURL: URL) {
-        self.leftURL = leftURL.standardizedFileURL
-        self.rightURL = rightURL.standardizedFileURL
+    public convenience init(leftURL: URL, rightURL: URL) {
+        self.init(
+            leftEndpoint: LocalSyncEndpoint(rootURL: leftURL.standardizedFileURL),
+            rightEndpoint: LocalSyncEndpoint(rootURL: rightURL.standardizedFileURL)
+        )
+    }
+
+    public init(leftEndpoint: any SyncEndpoint, rightEndpoint: any SyncEndpoint) {
+        self.leftEndpoint = leftEndpoint
+        self.rightEndpoint = rightEndpoint
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 920, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 580),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "文件夹同步工作室"
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 760, height: 420)
+        window.minSize = NSSize(width: 760, height: 460)
         super.init(window: window)
         window.delegate = self
         buildUI()
@@ -72,14 +95,22 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func loadFolders(left: URL, right: URL) {
-        self.leftURL = left.standardizedFileURL
-        self.rightURL = right.standardizedFileURL
+        loadEndpoints(
+            left: LocalSyncEndpoint(rootURL: left.standardizedFileURL),
+            right: LocalSyncEndpoint(rootURL: right.standardizedFileURL)
+        )
+    }
+
+    public func loadEndpoints(left: any SyncEndpoint, right: any SyncEndpoint) {
+        self.leftEndpoint = left
+        self.rightEndpoint = right
         updatePathLabels()
         rescan()
     }
 
-    public func rescan() {
+    public func rescan(preservingSummary: String? = nil) {
         activeScanToken?.cancel()
+        activeScanTask?.cancel()
         let token = CancelToken()
         activeScanToken = token
 
@@ -95,23 +126,34 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             deleteExtraneous: (mode == .twoWay) ? false : deleteExtraneous,
             excludePatterns: excludePatterns
         )
-        let left = leftURL
-        let right = rightURL
-        summaryLabel.stringValue = "正在扫描目录差异…"
+        let left = leftEndpoint
+        let right = rightEndpoint
+        if let preservingSummary {
+            summaryLabel.stringValue = preservingSummary
+        } else {
+            summaryLabel.stringValue = "正在扫描目录差异…"
+        }
         executeBtn.isEnabled = false
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let scanned = FolderSyncService.scan(
-                leftRoot: left,
-                rightRoot: right,
-                options: options,
-                isCancelled: { token.isCancelled }
-            )
-            DispatchQueue.main.async {
-                guard let self, !token.isCancelled else { return }
+        activeScanTask = Task { @MainActor [weak self] in
+            do {
+                let scanned = try await FolderSyncService.scan(
+                    left: left,
+                    right: right,
+                    options: options,
+                    isCancelled: { token.isCancelled }
+                )
+                guard let self, !token.isCancelled, !Task.isCancelled else { return }
                 self.items = scanned
                 self.tableView.reloadData()
-                self.updateSummary()
+                self.updateSummary(preservingSummary: preservingSummary)
+            } catch {
+                guard let self, !token.isCancelled, !Task.isCancelled else { return }
+                let msg = "扫描失败：\(error.localizedDescription)"
+                self.items = []
+                self.tableView.reloadData()
+                self.summaryLabel.stringValue = preservingSummary ?? msg
+                self.applyErrorDrawer(errors: [msg], failedItems: [], autoExpand: true)
             }
         }
     }
@@ -119,6 +161,8 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     public func windowWillClose(_ notification: Notification) {
         activeScanToken?.cancel()
         activeExecuteToken?.cancel()
+        activeScanTask?.cancel()
+        activeExecuteTask?.cancel()
     }
 
     private func buildUI() {
@@ -292,6 +336,56 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         summaryLabel.font = DesignTokens.fontSmall(11.5)
         summaryLabel.textColor = theme.inkTertiary
 
+        errorDrawerToggleBtn.controlSize = .small
+        errorDrawerToggleBtn.isHidden = true
+        errorDrawerToggleBtn.target = self
+        errorDrawerToggleBtn.action = #selector(toggleErrorDrawer)
+        errorDrawerToggleBtn.setAccessibilityLabel("展开或折叠同步错误详情")
+
+        errorDrawerCard.showsShadow = false
+        errorDrawerCard.isHidden = true
+        errorTextView.isEditable = false
+        errorTextView.isSelectable = true
+        errorTextView.drawsBackground = false
+        errorTextView.font = DesignTokens.fontMonoDigits(11)
+        errorTextView.textColor = theme.danger
+        errorTextView.textContainerInset = NSSize(width: 6, height: 6)
+
+        let errScroll = GotooScrollView(frame: .zero)
+        errScroll.documentView = errorTextView
+        errScroll.hasVerticalScroller = true
+        errScroll.drawsBackground = false
+        errScroll.borderType = .noBorder
+        errScroll.translatesAutoresizingMaskIntoConstraints = false
+
+        copyErrorLogBtn.controlSize = .small
+        copyErrorLogBtn.target = self
+        copyErrorLogBtn.action = #selector(copyErrorLogClicked)
+        copyErrorLogBtn.setAccessibilityLabel("复制错误日志")
+
+        retryFailedBtn.controlSize = .small
+        retryFailedBtn.target = self
+        retryFailedBtn.action = #selector(retryFailedClicked)
+        retryFailedBtn.setAccessibilityLabel("重试失败项")
+
+        let ec = errorDrawerCard.contentContainer
+        for v: NSView in [errScroll, copyErrorLogBtn, retryFailedBtn] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            ec.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            errScroll.topAnchor.constraint(equalTo: ec.topAnchor, constant: 6),
+            errScroll.leadingAnchor.constraint(equalTo: ec.leadingAnchor, constant: 8),
+            errScroll.trailingAnchor.constraint(equalTo: copyErrorLogBtn.leadingAnchor, constant: -10),
+            errScroll.bottomAnchor.constraint(equalTo: ec.bottomAnchor, constant: -6),
+
+            retryFailedBtn.topAnchor.constraint(equalTo: ec.topAnchor, constant: 10),
+            retryFailedBtn.trailingAnchor.constraint(equalTo: ec.trailingAnchor, constant: -10),
+
+            copyErrorLogBtn.topAnchor.constraint(equalTo: retryFailedBtn.bottomAnchor, constant: 6),
+            copyErrorLogBtn.trailingAnchor.constraint(equalTo: ec.trailingAnchor, constant: -10),
+        ])
+
         footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
 
         selectAllBtn.controlSize = .small
@@ -309,10 +403,16 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         executeBtn.target = self
         executeBtn.action = #selector(executeClicked)
 
-        for v: NSView in [headerCard, summaryLabel, selectAllBtn, deselectAllBtn, listCard, footerDivider, closeBtn, executeBtn] {
+        for v: NSView in [
+            headerCard, summaryLabel, errorDrawerToggleBtn, selectAllBtn, deselectAllBtn,
+            listCard, errorDrawerCard, footerDivider, closeBtn, executeBtn,
+        ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
+
+        let drawerHeight = errorDrawerCard.heightAnchor.constraint(equalToConstant: 0)
+        errorDrawerHeightConstraint = drawerHeight
 
         NSLayoutConstraint.activate([
             headerCard.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
@@ -321,7 +421,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
 
             summaryLabel.topAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: 10),
             summaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: selectAllBtn.leadingAnchor, constant: -12),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: errorDrawerToggleBtn.leadingAnchor, constant: -8),
 
             deselectAllBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
             deselectAllBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -329,10 +429,18 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
             selectAllBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
             selectAllBtn.trailingAnchor.constraint(equalTo: deselectAllBtn.leadingAnchor, constant: -8),
 
+            errorDrawerToggleBtn.centerYAnchor.constraint(equalTo: summaryLabel.centerYAnchor),
+            errorDrawerToggleBtn.trailingAnchor.constraint(equalTo: selectAllBtn.leadingAnchor, constant: -8),
+
             listCard.topAnchor.constraint(equalTo: deselectAllBtn.bottomAnchor, constant: 8),
             listCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             listCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            listCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
+            listCard.bottomAnchor.constraint(equalTo: errorDrawerCard.topAnchor, constant: -8),
+
+            errorDrawerCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            errorDrawerCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            errorDrawerCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -10),
+            drawerHeight,
 
             footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -349,32 +457,79 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     @objc private func closeWin() { window?.close() }
 
     private func updatePathLabels() {
-        leftPathLabel.stringValue = leftURL.lastPathComponent
-        leftPathLabel.toolTip = leftURL.path
-        rightPathLabel.stringValue = rightURL.lastPathComponent
-        rightPathLabel.toolTip = rightURL.path
+        leftPathLabel.stringValue = leftEndpoint.displayName
+        leftPathLabel.toolTip = leftEndpoint.displayPath
+        rightPathLabel.stringValue = rightEndpoint.displayName
+        rightPathLabel.toolTip = rightEndpoint.displayPath
     }
 
-    private func updateSummary() {
+    private func updateSummary(preservingSummary: String? = nil) {
         let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
         let skipCount = items.count - activeCount
-        summaryLabel.stringValue =
-            items.isEmpty
-            ? "两侧文件夹内容一致，无需同步"
-            : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
+        if let preservingSummary {
+            summaryLabel.stringValue = preservingSummary
+        } else {
+            summaryLabel.stringValue =
+                items.isEmpty
+                ? "两侧文件夹内容一致，无需同步"
+                : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
+        }
         executeBtn.isEnabled = activeCount > 0
     }
 
+    private func applyErrorDrawer(errors: [String], failedItems: [FolderSyncItem], autoExpand: Bool) {
+        lastErrors = errors
+        failedItemsForRetry = failedItems
+        let hasErrors = !errors.isEmpty
+        errorDrawerToggleBtn.isHidden = !hasErrors
+        errorDrawerToggleBtn.title = "错误详情 (\(errors.count))"
+        errorTextView.string = errors.joined(separator: "\n")
+        retryFailedBtn.isEnabled = !failedItems.isEmpty
+        if !hasErrors {
+            isErrorDrawerOpen = false
+        } else if autoExpand {
+            isErrorDrawerOpen = true
+        }
+        errorDrawerCard.isHidden = !isErrorDrawerOpen
+        errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+    }
+
+    @objc private func toggleErrorDrawer() {
+        guard !lastErrors.isEmpty else { return }
+        isErrorDrawerOpen.toggle()
+        errorDrawerCard.isHidden = !isErrorDrawerOpen
+        errorDrawerHeightConstraint?.constant = isErrorDrawerOpen ? 124 : 0
+    }
+
+    @objc private func copyErrorLogClicked() {
+        guard !lastErrors.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(lastErrors.joined(separator: "\n"), forType: .string)
+        summaryLabel.stringValue = "已复制 \(lastErrors.count) 条错误日志到剪贴板"
+    }
+
+    @objc private func retryFailedClicked() {
+        guard !failedItemsForRetry.isEmpty else { return }
+        executeSync(items: failedItemsForRetry)
+    }
+
+    public func applyExecutionResultForTesting(_ result: FolderSyncExecutionResult, executedItems: [FolderSyncItem] = []) {
+        handleExecutionResult(result, executedItems: executedItems, triggerRescan: false)
+    }
+
     @objc private func pickLeftFolder() {
-        if let picked = pickDirectory(title: "选择左侧同步目录", initial: leftURL) {
-            leftURL = picked
+        let initial = leftEndpoint.localRootURL ?? FileManager.default.homeDirectoryForCurrentUser
+        if let picked = pickDirectory(title: "选择左侧同步目录", initial: initial) {
+            leftEndpoint = LocalSyncEndpoint(rootURL: picked)
             rescan()
         }
     }
 
     @objc private func pickRightFolder() {
-        if let picked = pickDirectory(title: "选择右侧同步目录", initial: rightURL) {
-            rightURL = picked
+        let initial = rightEndpoint.localRootURL ?? FileManager.default.homeDirectoryForCurrentUser
+        if let picked = pickDirectory(title: "选择右侧同步目录", initial: initial) {
+            rightEndpoint = LocalSyncEndpoint(rootURL: picked)
             rescan()
         }
     }
@@ -390,7 +545,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func swapFolders() {
-        swap(&leftURL, &rightURL)
+        swap(&leftEndpoint, &rightEndpoint)
         rescan()
     }
 
@@ -415,39 +570,64 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     }
 
     @objc private func executeClicked() {
+        executeSync(items: items)
+    }
+
+    private func executeSync(items snapshotItems: [FolderSyncItem]) {
         activeExecuteToken?.cancel()
+        activeExecuteTask?.cancel()
         let token = CancelToken()
         activeExecuteToken = token
+        lastExecutedItems = snapshotItems
 
-        let snapshotItems = items
-        let l = leftURL
-        let r = rightURL
+        let left = leftEndpoint
+        let right = rightEndpoint
         let journal = AppState.shared.aiCoordinator.journal
         executeBtn.isEnabled = false
+        retryFailedBtn.isEnabled = false
         summaryLabel.stringValue = "正在同步文件…"
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = FolderSyncService.execute(
+
+        activeExecuteTask = Task { @MainActor [weak self] in
+            let result = await FolderSyncService.execute(
                 items: snapshotItems,
-                leftRoot: l,
-                rightRoot: r,
+                left: left,
+                right: right,
                 journal: journal,
                 isCancelled: { token.isCancelled }
             )
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if result.cancelled {
-                    self.summaryLabel.stringValue = "同步已取消（已完成 \(result.succeeded) 项）"
-                    self.executeBtn.isEnabled = true
-                    return
-                }
-                self.onSyncCompleted?(result)
-                self.rescan()
-                if result.failed == 0 {
-                    self.summaryLabel.stringValue = "同步完成：成功 \(result.succeeded) 项"
-                } else {
-                    self.summaryLabel.stringValue = "同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项"
-                }
+            guard let self else { return }
+            self.handleExecutionResult(result, executedItems: snapshotItems, triggerRescan: true)
+        }
+    }
+
+    private func handleExecutionResult(
+        _ result: FolderSyncExecutionResult,
+        executedItems: [FolderSyncItem],
+        triggerRescan: Bool
+    ) {
+        if result.cancelled {
+            summaryLabel.stringValue = "同步已取消（已完成 \(result.succeeded) 项）"
+            executeBtn.isEnabled = true
+            return
+        }
+        let summaryText: String
+        if result.failed == 0 {
+            summaryText = "同步完成：成功 \(result.succeeded) 项"
+        } else {
+            summaryText = "同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项"
+        }
+        let failedSet = Set(result.failedPaths)
+        let retryItems = executedItems.filter { item in
+            if !failedSet.isEmpty {
+                return failedSet.contains(item.relativePath)
             }
+            return result.errors.contains { $0.hasPrefix(item.relativePath) }
+        }
+        applyErrorDrawer(errors: result.errors, failedItems: retryItems, autoExpand: !result.errors.isEmpty)
+        summaryLabel.stringValue = summaryText
+        onSyncCompleted?(result)
+        if triggerRescan {
+            rescan(preservingSummary: summaryText)
         }
     }
 }

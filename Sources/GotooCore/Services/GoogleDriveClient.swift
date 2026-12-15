@@ -276,7 +276,19 @@ public final class GoogleDriveClient: Sendable {
     public static let defaultAuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
     public static let defaultTokenEndpoint = "https://oauth2.googleapis.com/token"
     public static let defaultScope = "https://www.googleapis.com/auth/drive"
+    /// Public desktop OAuth PKCE client ID (never embed a client secret in the binary).
+    public static let defaultDesktopClientID = "77185425430-gotoo-desktop-pkce.apps.googleusercontent.com"
     public static let sharedDrivesVirtualID = "__shared_drives__"
+
+    public static func resolvedClientID(override: String? = nil, account: CloudDriveAccount? = nil) -> String {
+        if let raw = override?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        if let custom = account?.customClientID?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
+        return defaultDesktopClientID
+    }
     public static let resumableThresholdBytes: Int64 = 5 * 1024 * 1024
     public static let resumableChunkSize: Int = 8 * 1024 * 1024  // 32 * 256 KiB
     private static let maxPaginationPages = 50
@@ -521,8 +533,7 @@ public final class GoogleDriveClient: Sendable {
         else {
             throw FileOpError(message: "缺少 Google Refresh Token，请重新登录授权")
         }
-        let resolvedClientID = (clientID ?? account.customClientID ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedClientID = Self.resolvedClientID(override: clientID, account: account)
         guard !resolvedClientID.isEmpty else {
             throw FileOpError(message: "刷新令牌需要有效的 Google OAuth Client ID")
         }
@@ -1325,6 +1336,41 @@ public final class GoogleDriveClient: Sendable {
         }
         let updated = try JSONDecoder().decode(DriveFile.self, from: data)
         return makeFileEntry(from: updated, account: account, cacheManager: nil)
+    }
+
+    public func copy(
+        account: CloudDriveAccount,
+        fileID: String,
+        toParentID: String,
+        newName: String? = nil
+    ) async throws -> FileEntry {
+        let encodedID = Self.encodePathSegment(fileID)
+        let targetParent = toParentID.isEmpty ? account.rootFolderID : toParentID
+        let url = try makeAPIURL(
+            account: account,
+            path: "/drive/v3/files/\(encodedID)/copy",
+            queryItems: [
+                URLQueryItem(name: "supportsAllDrives", value: "true"),
+                URLQueryItem(name: "fields", value: "id,name,mimeType,size,modifiedTime,createdTime,parents,trashed,md5Checksum,driveId"),
+            ]
+        )
+        var body: [String: Any] = ["parents": [targetParent]]
+        if let trimmed = newName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            body["name"] = trimmed
+        }
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        let (data, http) = try await withAuthorizedRequest(account: account) { _ in
+            var req = URLRequest(url: url, timeoutInterval: 30)
+            req.httpMethod = "POST"
+            req.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = bodyData
+            return req
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw Self.parseAPIError(data: data, statusCode: http.statusCode, fallbackPrefix: "复制文件失败")
+        }
+        let copied = try JSONDecoder().decode(DriveFile.self, from: data)
+        return makeFileEntry(from: copied, account: account, cacheManager: nil)
     }
 
     public func trash(account: CloudDriveAccount, fileID: String) async throws {

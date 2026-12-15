@@ -38,6 +38,8 @@ public final class PaneView: GotooFocusableView {
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: ((UUID) -> Bool)?
+    public var onRetryRemoteLoad: ((UUID) -> Void)?
+    public var onReconnectRemote: ((UUID) -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -228,6 +230,14 @@ public final class PaneView: GotooFocusableView {
         browserView.onNavigateToSidebar = { [weak self] in
             guard let self else { return false }
             return self.onNavigateToSidebar?(self.paneID) ?? false
+        }
+        browserView.onRetryRemoteLoad = { [weak self] in
+            guard let self else { return }
+            self.onRetryRemoteLoad?(self.paneID)
+        }
+        browserView.onReconnectRemote = { [weak self] in
+            guard let self else { return }
+            self.onReconnectRemote?(self.paneID)
         }
 
         watcher.onChange = { [weak self] in
@@ -1698,6 +1708,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onMaterializeCluster = { [weak self] pid, cl, dir in self?.paneActionProxy?.onMaterializeCluster?(pid, cl, dir) }
         pv.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.paneActionProxy?.onRequestSpatialRelations?(pid, entry, dir) }
         pv.onNavigateToSidebar = { [weak self] pid in self?.paneActionProxy?.onNavigateToSidebar?(pid) ?? false }
+        pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
+        pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1734,6 +1746,8 @@ public final class PaneViewActionProxy {
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: ((UUID) -> Bool)?
+    public var onRetryRemoteLoad: ((UUID) -> Void)?
+    public var onReconnectRemote: ((UUID) -> Void)?
 
     public init() {}
 }
