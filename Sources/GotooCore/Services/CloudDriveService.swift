@@ -567,7 +567,7 @@ public final class CloudDriveService {
         return cleaned
     }
 
-    public static func sanitizedRelativeURL(
+    nonisolated public static func sanitizedRelativeURL(
         under destination: URL,
         relativeSegments: [String]
     ) -> URL? {

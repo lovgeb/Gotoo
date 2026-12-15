@@ -902,11 +902,17 @@ public enum NetworkService {
                     continue
                 }
                 let childPath: String
-                if !child.url.path.isEmpty {
+                if let parsed = RemoteLocationURL.parse(child.url) {
+                    childPath = normalizePath(parsed.remotePath)
+                } else if !child.url.path.isEmpty && child.url.path != "/" {
                     childPath = normalizePath(child.url.path)
                 } else {
                     let prefix = normalized == "/" ? "" : normalized
-                    childPath = "\(prefix)/\(child.name)"
+                    childPath = normalizePath("\(prefix)/\(child.name)")
+                }
+                let expectedPrefix = normalized == "/" ? "/" : "\(normalized)/"
+                guard childPath != "/", childPath != normalized, childPath.hasPrefix(expectedPrefix) else {
+                    return FileOpError(message: "检测到越界或非法的 SFTP 子路径：\(child.name)")
                 }
                 if child.isDirectory && !child.isSymlink {
                     if let err = walk(directoryPath: childPath) {
@@ -923,6 +929,9 @@ public enum NetworkService {
             return nil
         }
 
+        guard normalizePath(rootPath) != "/" else {
+            return .failure(FileOpError(message: "拒绝递归删除远程根目录"))
+        }
         if let err = walk(directoryPath: rootPath) {
             return .failure(err)
         }

@@ -100,10 +100,10 @@ public protocol SyncEndpoint: Sendable {
     var displayName: String { get }
     var displayPath: String { get }
     var localRootURL: URL? { get }
-    func listSnapshots(options: FolderSyncOptions, isCancelled: @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
-    func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws -> URL
-    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @Sendable () -> Bool) async throws
-    func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws
+    func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
+    func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL
+    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws
+    func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws
 }
 
 public struct LocalSyncEndpoint: SyncEndpoint {
@@ -117,11 +117,11 @@ public struct LocalSyncEndpoint: SyncEndpoint {
     public var displayPath: String { rootURL.path }
     public var localRootURL: URL? { rootURL }
 
-    public func listSnapshots(options: FolderSyncOptions, isCancelled: @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+    public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         FolderSyncService.collectLocalSnapshots(under: rootURL, options: options, isCancelled: isCancelled)
     }
 
-    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws -> URL {
+    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
         _ = snapshot
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
@@ -139,7 +139,7 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         return tempFile
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
         }
@@ -162,7 +162,7 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         try fm.moveItem(at: stagingURL, to: targetURL)
     }
 
-    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws {
+    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
         _ = snapshot
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
@@ -203,7 +203,7 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
         return "\(root)/\(relativePath)"
     }
 
-    public func listSnapshots(options: FolderSyncOptions, isCancelled: @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+    public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         var map: [String: SyncFileSnapshot] = [:]
         var visited: Set<String> = []
 
@@ -241,7 +241,7 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
         return map
     }
 
-    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws -> URL {
+    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
         _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
@@ -263,7 +263,7 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
         return dest
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         if segments.count > 1 {
@@ -290,7 +290,7 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
         }
     }
 
-    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws {
+    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
         _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
@@ -334,7 +334,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint {
         return "\(root)/\(relativePath)"
     }
 
-    public func listSnapshots(options: FolderSyncOptions, isCancelled: @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+    public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         let cfg = config
         let root = basePath
         let pwd = password
@@ -380,7 +380,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint {
         }.value
     }
 
-    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws -> URL {
+    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
         _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
@@ -408,7 +408,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint {
         return dest
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         let rPath = remotePath(for: relativePath)
@@ -443,7 +443,7 @@ public struct SFTPSyncEndpoint: SyncEndpoint {
         }
     }
 
-    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws {
+    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
         _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
@@ -490,7 +490,7 @@ public struct CloudSyncEndpoint: SyncEndpoint {
 
     public var localRootURL: URL? { nil }
 
-    public func listSnapshots(options: FolderSyncOptions, isCancelled: @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+    public func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         var map: [String: SyncFileSnapshot] = [:]
         var visited: Set<String> = []
 
@@ -526,7 +526,7 @@ public struct CloudSyncEndpoint: SyncEndpoint {
         return map
     }
 
-    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws -> URL {
+    public func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         guard let fileID = snapshot?.remoteID, !fileID.isEmpty else {
@@ -550,7 +550,7 @@ public struct CloudSyncEndpoint: SyncEndpoint {
         return dest
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         var currentParentID = rootFolderID
@@ -581,7 +581,7 @@ public struct CloudSyncEndpoint: SyncEndpoint {
         ).get()
     }
 
-    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws {
+    public func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         _ = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         guard let fileID = snapshot?.remoteID, !fileID.isEmpty else {
@@ -605,7 +605,7 @@ public enum FolderSyncService {
         left: any SyncEndpoint,
         right: any SyncEndpoint,
         options: FolderSyncOptions,
-        isCancelled: @Sendable () -> Bool = { false }
+        isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async throws -> [FolderSyncItem] {
         if isCancelled() || Task.isCancelled { return [] }
         let leftFiles = try await left.listSnapshots(options: options, isCancelled: isCancelled)
@@ -620,7 +620,7 @@ public enum FolderSyncService {
         left: any SyncEndpoint,
         right: any SyncEndpoint,
         journal: TransactionJournal? = nil,
-        isCancelled: @Sendable () -> Bool = { false }
+        isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async -> FolderSyncExecutionResult {
         if let leftURL = left.localRootURL, let rightURL = right.localRootURL {
             return await Task.detached(priority: .userInitiated) {

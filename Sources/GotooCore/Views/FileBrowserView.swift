@@ -691,6 +691,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             remoteReconnectBtn.symbolName = "person.badge.key"
             remoteReconnectBtn.toolTip = "打开云盘授权窗口并重新登录"
             remoteReconnectBtn.setAccessibilityLabel("重新授权云盘账号")
+            remoteErrorBanner.isHidden = false
             applyRemoteErrorBannerTheme()
         } else if let msg = trimmedRemote, !msg.isEmpty {
             activeErrorMessage = msg
@@ -701,11 +702,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             remoteReconnectBtn.symbolName = "arrow.triangle.2.circlepath"
             remoteReconnectBtn.toolTip = "打开连接服务器窗口并重新连接"
             remoteReconnectBtn.setAccessibilityLabel("重新连接服务器")
+            remoteErrorBanner.isHidden = false
             applyRemoteErrorBannerTheme()
         } else {
             activeErrorMessage = nil
             remoteErrorLabel.stringValue = ""
             remoteErrorLabel.toolTip = nil
+            remoteErrorBanner.isHidden = true
         }
     }
 

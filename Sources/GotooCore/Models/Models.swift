@@ -252,6 +252,8 @@ public enum CloudProviderKind: String, CaseIterable, Codable, Sendable {
     case googleDrive = "Google Drive"
     case cloud123 = "123云盘"
 
+    public var displayName: String { rawValue }
+
     public var urlHost: String {
         switch self {
         case .googleDrive: return "gdrive"

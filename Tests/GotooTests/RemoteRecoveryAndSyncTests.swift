@@ -103,7 +103,7 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         lock.withLock { Set(files.keys) }
     }
 
-    func listSnapshots(options: FolderSyncOptions, isCancelled: @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
+    func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot] {
         if isCancelled() {
             throw FileOpError(message: "扫描已取消")
         }
@@ -116,7 +116,7 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         }
     }
 
-    func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws -> URL {
+    func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL {
         if isCancelled() {
             throw FileOpError(message: "读取已取消")
         }
@@ -129,7 +129,7 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         return temp
     }
 
-    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @Sendable () -> Bool) async throws {
+    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() {
             throw FileOpError(message: "写入已取消")
         }
@@ -142,11 +142,11 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         }
     }
 
-    func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @Sendable () -> Bool) async throws {
+    func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws {
         if isCancelled() {
             throw FileOpError(message: "删除已取消")
         }
-        lock.withLock {
+        _ = lock.withLock {
             files.removeValue(forKey: relativePath)
         }
     }
@@ -176,10 +176,10 @@ struct RemoteRecoveryAndSyncTests {
             cloudFolderID: "root",
             cloudErrorMessage: "OAuth 令牌已过期，请重新认证"
         )
-        browser.apply(pane: cloudPane, showHidden: false)
+        browser.update(pane: cloudPane)
         #expect(browser.isRemoteErrorBannerVisible)
         #expect(browser.displayedRemoteErrorMessage == "OAuth 令牌已过期，请重新认证")
-        #expect(browser.remoteReconnectButtonTitle == "重新认证")
+        #expect(browser.remoteReconnectButtonTitle == "重新授权")
 
         browser.triggerRemoteErrorRetryForTesting()
         browser.triggerRemoteErrorReconnectForTesting()
@@ -188,7 +188,7 @@ struct RemoteRecoveryAndSyncTests {
 
         // Clearing cloud error hides banner
         cloudPane.cloudErrorMessage = nil
-        browser.apply(pane: cloudPane, showHidden: false)
+        browser.update(pane: cloudPane)
         #expect(!browser.isRemoteErrorBannerVisible)
 
         // WebDAV/SFTP error state
@@ -199,7 +199,7 @@ struct RemoteRecoveryAndSyncTests {
             remotePath: "/data",
             remoteErrorMessage: "WebDAV 连接超时 (HTTP 504)"
         )
-        browser.apply(pane: remotePane, showHidden: false)
+        browser.update(pane: remotePane)
         #expect(browser.isRemoteErrorBannerVisible)
         #expect(browser.displayedRemoteErrorMessage == "WebDAV 连接超时 (HTTP 504)")
         #expect(browser.remoteReconnectButtonTitle == "重新连接")
@@ -224,7 +224,7 @@ struct RemoteRecoveryAndSyncTests {
         let customAccount = CloudDriveAccount(
             provider: .googleDrive,
             displayName: "Work Drive",
-            clientID: "account-custom.apps.googleusercontent.com"
+            customClientID: "account-custom.apps.googleusercontent.com"
         )
         #expect(GoogleDriveClient.resolvedClientID(override: nil, account: customAccount) == "account-custom.apps.googleusercontent.com")
 
@@ -260,15 +260,12 @@ struct RemoteRecoveryAndSyncTests {
         #expect(CloudDriveService.sanitizedRelativeURL(under: root, relativeSegments: ["bad\0name"]) == nil)
     }
 
+    @MainActor
     @Test("CloudDriveService.collectRecursiveDownloadPlan walks nested cloud folders and respects cancellation")
     func recursiveCloudDownloadPlan() async throws {
         let transport = RecoveryMockTransport()
         let secrets = InMemoryCloudSecretStore()
         let account = CloudDriveAccount(provider: .googleDrive, displayName: "GDrive")
-        try secrets.saveTokens(
-            CloudOAuthTokens(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600)),
-            forAccountID: account.id
-        )
 
         transport.sendHandler = { request in
             let url = request.url!
@@ -297,17 +294,16 @@ struct RemoteRecoveryAndSyncTests {
             return try RecoveryMockTransport.jsonResponse(url: url, object: ["files": []])
         }
 
-        let google = GoogleDriveClient(
-            transport: transport,
-            secretStore: secrets,
-            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
-        )
-        let pan123 = Pan123Client(transport: transport, secretStore: secrets, retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0))
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-cache-\(UUID().uuidString)", isDirectory: true)
         let service = CloudDriveService(
-            googleClient: google,
-            pan123Client: pan123,
-            cacheManager: CloudCacheManager(baseDirectory: cacheDir)
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: cacheDir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
         )
         defer { try? FileManager.default.removeItem(at: cacheDir) }
 
@@ -334,7 +330,7 @@ struct RemoteRecoveryAndSyncTests {
         }
         #expect(plan.directoriesToCreate.count == 2)
         #expect(plan.files.count == 2)
-        #expect(plan.files.map(\.entry.name).sorted() == ["deep.txt", "top.txt"])
+        #expect(plan.files.map { $0.entry.name }.sorted() == ["deep.txt", "top.txt"])
 
         // Cancellation halts scan immediately
         let cancelledRes = await service.collectRecursiveDownloadPlan(
@@ -350,15 +346,12 @@ struct RemoteRecoveryAndSyncTests {
 
     // MARK: - 6. CloudDriveService.copy (Google Drive files.copy & 123Pan Fallback)
 
+    @MainActor
     @Test("CloudDriveService.copy invokes Google Drive files.copy endpoint with parent and new name")
     func googleDriveCopyEndpoint() async throws {
         let transport = RecoveryMockTransport()
         let secrets = InMemoryCloudSecretStore()
         let account = CloudDriveAccount(provider: .googleDrive, displayName: "GDrive")
-        try secrets.saveTokens(
-            CloudOAuthTokens(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600)),
-            forAccountID: account.id
-        )
 
         transport.sendHandler = { request in
             let url = request.url!
@@ -373,17 +366,16 @@ struct RemoteRecoveryAndSyncTests {
             )
         }
 
-        let google = GoogleDriveClient(
-            transport: transport,
-            secretStore: secrets,
-            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
-        )
-        let pan123 = Pan123Client(transport: transport, secretStore: secrets, retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0))
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-copy-cache-\(UUID().uuidString)", isDirectory: true)
         let service = CloudDriveService(
-            googleClient: google,
-            pan123Client: pan123,
-            cacheManager: CloudCacheManager(baseDirectory: cacheDir)
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(rootDirectory: cacheDir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        _ = service.googleClient.saveToken(
+            CloudOAuthToken(accessToken: "tok", refreshToken: "ref", expiresAt: Date().addingTimeInterval(3600)),
+            accountID: account.id
         )
         defer { try? FileManager.default.removeItem(at: cacheDir) }
 
@@ -438,8 +430,8 @@ struct RemoteRecoveryAndSyncTests {
             isCloudDirectory: false
         )
         let remoteTitles = remoteMenu.items.map(\.title)
-        #expect(remoteTitles.contains("下载到本地…"))
-        #expect(remoteTitles.contains("删除远程项目…"))
+        #expect(remoteTitles.contains("下载 2 项到本地…"))
+        #expect(remoteTitles.contains("删除 2 个远程项目…"))
 
         let cloudID = UUID()
         let cloudFolder = FileEntry(
@@ -554,9 +546,9 @@ struct RemoteRecoveryAndSyncTests {
         )
         #expect(items.count == 3)
         let actionsByPath = Dictionary(uniqueKeysWithValues: items.map { ($0.relativePath, $0.action) })
-        #expect(actionsByPath["alpha.txt"] == .copyLeftToRight)
-        #expect(actionsByPath["broken.txt"] == .copyLeftToRight)
-        #expect(actionsByPath["beta.txt"] == .copyRightToLeft)
+        #expect(actionsByPath["alpha.txt"] == .copyToRight)
+        #expect(actionsByPath["broken.txt"] == .copyToRight)
+        #expect(actionsByPath["beta.txt"] == .copyToLeft)
 
         let result = await FolderSyncService.execute(items: items, left: left, right: right)
         #expect(result.succeeded == 2)

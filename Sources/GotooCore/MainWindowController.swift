@@ -6949,7 +6949,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let name = pane.cloudBreadcrumbs.last?.name ?? account.displayName
             return CloudSyncEndpoint(
                 account: account,
-                folderID: folderID,
+                rootFolderID: folderID,
                 displayName: name,
                 service: state.cloudDriveService
             )
@@ -6962,9 +6962,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let remotePath = pane.remotePath ?? cfg.basePath
             switch cfg.kind {
             case .webdav:
-                return WebDAVSyncEndpoint(config: cfg, remotePath: remotePath, password: pwd, tailscaleRoute: route)
+                return WebDAVSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             case .sftp:
-                return SFTPSyncEndpoint(config: cfg, remotePath: remotePath, password: pwd, tailscaleRoute: route)
+                return SFTPSyncEndpoint(config: cfg, basePath: remotePath, password: pwd, tailscaleRoute: route)
             default:
                 break
             }
