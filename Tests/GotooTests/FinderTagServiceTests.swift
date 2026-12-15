@@ -121,11 +121,13 @@ struct FinderTagServiceTests {
             recentTags: ["q4-invoice", "Design"]
         )
         #expect(catalog.count == 10)
-        #expect(catalog.prefix(7).allSatisfy(\.isStandardColor))
+        let allStandard = catalog.prefix(7).allSatisfy(\.isStandardColor)
+        #expect(allStandard)
         let customNames = catalog.dropFirst(7).map(\.name)
         #expect(customNames == ["Archive", "Design", "q4-invoice"])
     }
 
+    @MainActor
     @Test("SpotlightSearchSession tagSearchPredicate matches aliases for standard colors and exact custom names")
     func spotlightTagPredicateMatchesAliasesAndCustomTags() {
         let redPredicate = SpotlightSearchSession.tagSearchPredicate(for: "Red")
