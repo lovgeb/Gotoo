@@ -96,21 +96,29 @@ struct NotificationAndPluginGatingTests {
         #expect(!NotificationService.isInQuietHours(settings: equalWindow, at: Self.utcDate(hour: 22, minute: 0), calendar: cal))
     }
 
+    private final class MutableSettingsBox: @unchecked Sendable {
+        var value: NotificationSettings
+        init(_ value: NotificationSettings) {
+            self.value = value
+        }
+    }
+
     @MainActor
     @Test("NotificationService routes task completion and failure notifications respecting settings and quiet hours")
     func taskNotificationRoutingAndQuietHours() async {
         let delivery = RecordedNotificationDelivery()
         let cal = Self.utcCalendar()
-        var currentSettings = NotificationSettings(
-            notifyOnTaskCompletion: true,
-            notifyOnAutoInstall: true,
-            quietHoursEnabled: true,
-            quietHoursStartHour: 22,
-            quietHoursEndHour: 8
-        )
+        let currentSettings = MutableSettingsBox(
+            NotificationSettings(
+                notifyOnTaskCompletion: true,
+                notifyOnAutoInstall: true,
+                quietHoursEnabled: true,
+                quietHoursStartHour: 22,
+                quietHoursEndHour: 8
+            ))
         let service = NotificationService(
             delivery: delivery,
-            settingsProvider: { currentSettings },
+            settingsProvider: { currentSettings.value },
             calendar: cal,
             nowProvider: { Self.utcDate(hour: 12) }
         )
@@ -146,7 +154,7 @@ struct NotificationAndPluginGatingTests {
         #expect(!quietSent)
 
         // Suppressed when toggle is disabled
-        currentSettings.notifyOnTaskCompletion = false
+        currentSettings.value.notifyOnTaskCompletion = false
         let disabledSent = service.notifyTaskFinished(
             kind: .move,
             title: "移动文件",
@@ -171,16 +179,17 @@ struct NotificationAndPluginGatingTests {
     func autoInstallNotificationRoutingAndActivation() async {
         let delivery = RecordedNotificationDelivery()
         let cal = Self.utcCalendar()
-        var currentSettings = NotificationSettings(
-            notifyOnTaskCompletion: true,
-            notifyOnAutoInstall: true,
-            quietHoursEnabled: true,
-            quietHoursStartHour: 22,
-            quietHoursEndHour: 8
-        )
+        let currentSettings = MutableSettingsBox(
+            NotificationSettings(
+                notifyOnTaskCompletion: true,
+                notifyOnAutoInstall: true,
+                quietHoursEnabled: true,
+                quietHoursStartHour: 22,
+                quietHoursEndHour: 8
+            ))
         let service = NotificationService(
             delivery: delivery,
-            settingsProvider: { currentSettings },
+            settingsProvider: { currentSettings.value },
             calendar: cal,
             nowProvider: { Self.utcDate(hour: 15) }
         )
@@ -199,7 +208,7 @@ struct NotificationAndPluginGatingTests {
         #expect(service.notifyAutoInstallFinished(results: [successResult]))
         #expect(!service.notifyAutoInstallFinished(results: [successResult], at: Self.utcDate(hour: 1)))
 
-        currentSettings.notifyOnAutoInstall = false
+        currentSettings.value.notifyOnAutoInstall = false
         #expect(!service.notifyAutoInstallFinished(results: [successResult]))
 
         for _ in 0..<20 where delivery.delivered.isEmpty {
@@ -215,7 +224,8 @@ struct NotificationAndPluginGatingTests {
             revealedURL = url
         }
         service.handleNotificationActivation(revealPath: installedApp.path)
-        #expect(revealedURL == installedApp.standardizedFileURL)
+        #expect(revealedURL?.isFileURL == true)
+        #expect(revealedURL?.standardizedFileURL.path == installedApp.standardizedFileURL.path)
     }
 
     @MainActor

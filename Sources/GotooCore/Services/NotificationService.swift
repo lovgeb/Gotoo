@@ -265,9 +265,13 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         }
     }
 
+    private var pendingDeliveryTask: Task<Void, Never>?
+
     private func dispatchDelivery(_ payload: NotificationPayload) {
         let delivery = self.delivery
-        Task {
+        let previous = pendingDeliveryTask
+        pendingDeliveryTask = Task {
+            _ = await previous?.value
             await delivery.deliver(payload)
         }
     }
