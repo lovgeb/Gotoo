@@ -340,9 +340,10 @@ struct GotooAITests {
         #expect(archPlan.operations.contains(where: { $0.sourceURL?.path == fOld.path && $0.destinationURL?.path.contains("_Archive") == true }))
 
         // 3. 语义重命名建议
-        let renames = await router.suggestRenames(files: [files[0]], pattern: "{date}_{vendor}_{kind}", settings: settings)
-        #expect(renames.count == 1)
-        #expect(renames[0].suggestedName == "2026-08-19_Acme_发票.pdf")
+        let renameResult = await router.suggestRenames(files: [files[0]], pattern: "{date}_{vendor}_{kind}", settings: settings)
+        #expect(renameResult.suggestions.count == 1)
+        #expect(renameResult.suggestions[0].suggestedName == "2026-08-19_Acme_发票.pdf")
+        #expect(!renameResult.providerName.isEmpty)
     }
 
     @Test("OpenAICompatibleProvider JSON decoders and Cloud PrivacyGuard blocking")
@@ -1488,5 +1489,161 @@ extension GotooAITests {
         #expect(plan.operations.count == 1)
         #expect(plan.operations.first?.kind == .moveToTrash)
         #expect(plan.operations.first?.sourceURL?.standardizedFileURL.path == oldDMG.standardizedFileURL.path)
+    }
+
+    @Test("AIActionPlan decodes legacy JSON without fallback fields and preserves provenance diagnostics on round-trip")
+    func aiActionPlanCodableBackwardsCompatibility() throws {
+        let legacyJSON = """
+            {
+                "id": "11111111-1111-1111-1111-111111111111",
+                "origin": "intentOmnibar",
+                "title": "Legacy Plan",
+                "summary": "From older persisted plan",
+                "providerName": "Gotoo 本地规则语义引擎",
+                "isCloudSuggestion": false,
+                "createdAt": "2026-08-19T10:00:00Z",
+                "operations": []
+            }
+            """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(AIActionPlan.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.title == "Legacy Plan")
+        #expect(decoded.fallbackReason == nil)
+        #expect(decoded.attemptedProviders.isEmpty)
+        #expect(decoded.privacySkippedCount == 0)
+
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "Fallback Plan",
+            summary: "Fell back cleanly",
+            providerName: "Gotoo 本地规则语义引擎",
+            isCloudSuggestion: false,
+            operations: [],
+            fallbackReason: "当前为仅限本地隐私模式，已跳过云端模型 (BYOK)",
+            attemptedProviders: ["云端模型 (BYOK)", "Apple 端侧智能 (FoundationModels)", "Gotoo 本地规则语义引擎"],
+            privacySkippedCount: 2
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(plan)
+        let roundTripped = try decoder.decode(AIActionPlan.self, from: encoded)
+        #expect(roundTripped.fallbackReason == plan.fallbackReason)
+        #expect(roundTripped.attemptedProviders == plan.attemptedProviders)
+        #expect(roundTripped.privacySkippedCount == 2)
+    }
+
+    @Test("AIProviderRouter records fallback reasons for privacy blocks, non-loopback endpoints, and suggestRenames")
+    func providerRouterFallbackDiagnostics() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let normalFile = dir.appendingPathComponent("invoice_acme_2026-08-19.pdf")
+        let secretFile = dir.appendingPathComponent(".env")
+        try Data("invoice".utf8).write(to: normalFile)
+        try Data("SECRET=1".utf8).write(to: secretFile)
+
+        let normalDesc = FileContextSummary(
+            path: normalFile.path,
+            name: normalFile.lastPathComponent,
+            isDirectory: false,
+            kind: "pdf",
+            sizeBytes: 64,
+            modifiedAt: Date(),
+            ocrSnippet: "Acme 2026-08-19"
+        )
+        let secretDesc = FileContextSummary(
+            path: secretFile.path,
+            name: secretFile.lastPathComponent,
+            isDirectory: false,
+            kind: "code",
+            sizeBytes: 16,
+            modifiedAt: Date(),
+            ocrSnippet: nil
+        )
+
+        let router = AIProviderRouter()
+
+        // 1. cloudBYOK under strictLocal should record a clear fallback reason
+        var strictCloudSettings = AISettings()
+        strictCloudSettings.indexedRoots = [dir.path]
+        strictCloudSettings.privacyMode = .strictLocal
+        strictCloudSettings.providerPreference = .cloudBYOK
+        let strictPlan = await router.planOrganization(
+            request: AIPlanningRequest(intent: "整理发票", targetDirectory: dir, files: [normalDesc]),
+            settings: strictCloudSettings,
+            cloudAPIKey: "sk-test-key"
+        )
+        #expect(strictPlan.providerName == "Gotoo 本地规则语义引擎")
+        #expect(strictPlan.isCloudSuggestion == false)
+        #expect(strictPlan.fallbackReason?.contains("仅限本地") == true)
+        #expect(strictPlan.attemptedProviders.contains("云端模型 (BYOK)"))
+
+        // 2. Non-loopback localOpenAICompatible under strictLocal should record skip reason
+        var nonLoopbackSettings = AISettings()
+        nonLoopbackSettings.indexedRoots = [dir.path]
+        nonLoopbackSettings.privacyMode = .strictLocal
+        nonLoopbackSettings.providerPreference = .localOpenAICompatible
+        nonLoopbackSettings.ollamaBaseURL = "http://192.168.1.50:11434/v1"
+        let nonLoopbackPlan = await router.planOrganization(
+            request: AIPlanningRequest(intent: "整理文件", targetDirectory: dir, files: [normalDesc]),
+            settings: nonLoopbackSettings
+        )
+        #expect(nonLoopbackPlan.fallbackReason?.contains("本机回环地址") == true)
+
+        // 3. hybridOptIn with sensitive file (.env) must still block cloud via PrivacyGuard
+        var hybridSettings = AISettings()
+        hybridSettings.indexedRoots = [dir.path]
+        hybridSettings.privacyMode = .hybridOptIn
+        hybridSettings.providerPreference = .cloudBYOK
+        let blockedPlan = await router.planOrganization(
+            request: AIPlanningRequest(intent: "整理文件", targetDirectory: dir, files: [normalDesc, secretDesc]),
+            settings: hybridSettings,
+            cloudAPIKey: "sk-test-key"
+        )
+        #expect(blockedPlan.isCloudSuggestion == false)
+        #expect(blockedPlan.fallbackReason?.contains("隐私保护") == true)
+
+        // 4. suggestRenames returns typed AIRenameResult with provenance & fallback diagnostics
+        let renameResult = await router.suggestRenames(
+            files: [normalDesc, secretDesc],
+            pattern: "{date}_{vendor}_{kind}",
+            settings: hybridSettings,
+            cloudAPIKey: "sk-test-key"
+        )
+        #expect(renameResult.providerName == "Gotoo 本地规则语义引擎")
+        #expect(renameResult.isCloudSuggestion == false)
+        #expect(renameResult.fallbackReason != nil)
+        #expect(!renameResult.attemptedProviders.isEmpty)
+    }
+
+    @Test("AIProviderRouter.sanitizeProviderError produces concise messages without leaking secrets or raw HTTP bodies")
+    func sanitizeProviderErrorRedactsSensitiveDetails() {
+        let authErr = NSError(
+            domain: "GotooAI",
+            code: 401,
+            userInfo: [NSLocalizedDescriptionKey: "HTTP 401: {\"error\":\"Invalid API key sk-live-secret-99999\"}"]
+        )
+        let sanitizedAuth = AIProviderRouter.sanitizeProviderError(authErr, providerName: "云端模型 (BYOK)")
+        #expect(sanitizedAuth.contains("鉴权失败"))
+        #expect(!sanitizedAuth.contains("sk-live-secret-99999"))
+        #expect(!sanitizedAuth.contains("Invalid API key"))
+
+        let timeoutErr = URLError(.timedOut)
+        let sanitizedTimeout = AIProviderRouter.sanitizeProviderError(timeoutErr, providerName: "本地模型")
+        #expect(sanitizedTimeout.contains("超时"))
+
+        let connectErr = URLError(.cannotConnectToHost)
+        let sanitizedConnect = AIProviderRouter.sanitizeProviderError(connectErr, providerName: "本地模型")
+        #expect(sanitizedConnect.contains("未连接"))
+
+        let rateLimitErr = NSError(
+            domain: "GotooAI",
+            code: 429,
+            userInfo: [NSLocalizedDescriptionKey: "HTTP 429: raw stack trace body"]
+        )
+        let sanitizedRateLimit = AIProviderRouter.sanitizeProviderError(rateLimitErr, providerName: "云端模型 (BYOK)")
+        #expect(sanitizedRateLimit.contains("过于频繁"))
+        #expect(!sanitizedRateLimit.contains("raw stack trace body"))
     }
 }

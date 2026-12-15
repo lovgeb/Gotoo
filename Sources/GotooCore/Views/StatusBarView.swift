@@ -34,6 +34,9 @@ public final class StatusBarView: NSView {
     private let messageIconView = NSImageView(frame: .zero)
     private let messageLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .center)
     private let messageActionButton = GotooPillButton(title: "", style: .neutral)
+    private var inlineActionTitle: String?
+    private var inlineActionTooltip: String?
+    private var inlineActionHandler: (() -> Void)?
     private let aiBriefLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
@@ -100,6 +103,9 @@ public final class StatusBarView: NSView {
     public var statusActionButtonForTesting: GotooPillButton { messageActionButton }
     public var visibleMessageActionButtonFrame: NSRect { messageActionButton.isHidden ? .zero : messageActionButton.frame }
     public var visibleMessageActionTitleForTesting: String { messageActionButton.isHidden ? "" : messageActionButton.title }
+    public var visibleInlineActionButtonFrame: NSRect { visibleMessageActionButtonFrame }
+    public var isInlineActionButtonHiddenForTesting: Bool { messageActionButton.isHidden }
+    public var inlineActionButtonTitleForTesting: String { visibleMessageActionTitleForTesting }
     public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
     public var visibleMessageIconAccessibilityLabelForTesting: String? { messageIconView.accessibilityLabel() }
     public var visibleMessageTextForTesting: String { messageLabel.stringValue }
@@ -242,8 +248,7 @@ public final class StatusBarView: NSView {
         aiClusterSep.isHidden = true
         for v: NSView in [
             summaryLabel, messageIconView, messageLabel, messageActionButton, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn,
-            aiClusterSep, taskProgress,
-            taskButton, freeSpaceLabel,
+            aiClusterSep, taskProgress, taskButton, freeSpaceLabel,
         ] {
             addSubview(v)
         }
@@ -357,6 +362,47 @@ public final class StatusBarView: NSView {
         needsDisplay = true
     }
 
+    private func syncUnifiedActionButton() {
+        if inlineActionHandler != nil, let title = inlineActionTitle, !title.isEmpty {
+            messageActionButton.title = title
+            messageActionButton.toolTip = inlineActionTooltip
+            messageActionButton.setAccessibilityLabel(title)
+            messageActionButton.isHidden = false
+        } else if !rawStatusText.isEmpty, let action = currentStatusAction, !action.title.isEmpty {
+            messageActionButton.title = action.title
+            messageActionButton.toolTip = action.title
+            messageActionButton.setAccessibilityLabel(action.title)
+            messageActionButton.isHidden = false
+        } else {
+            messageActionButton.title = ""
+            messageActionButton.toolTip = nil
+            messageActionButton.isHidden = true
+            messageActionButton.frame = .zero
+        }
+    }
+
+    public func setInlineAction(title: String, tooltip: String? = nil, action: @escaping () -> Void) {
+        inlineActionTitle = title
+        inlineActionTooltip = tooltip
+        inlineActionHandler = action
+        syncUnifiedActionButton()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func clearInlineAction() {
+        inlineActionHandler = nil
+        inlineActionTitle = nil
+        inlineActionTooltip = nil
+        syncUnifiedActionButton()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func triggerInlineActionForTesting() {
+        triggerStatusAction()
+    }
+
     public func setActiveAIMode(_ mode: BottomAIPanelMode?) {
         guard activeAIMode != mode else { return }
         activeAIMode = mode
@@ -422,18 +468,21 @@ public final class StatusBarView: NSView {
         }
 
         func layoutStatusMessage(msgX: CGFloat, msgMaxW: CGFloat, btnY: CGFloat) {
+            let hasInlineAction = (inlineActionHandler != nil) && !(inlineActionTitle?.isEmpty ?? true)
+            let hasStatusAction = !rawStatusText.isEmpty && (currentStatusAction != nil) && !(currentStatusAction?.title.isEmpty ?? true)
+            let hasAction = (hasInlineAction || hasStatusAction) && !messageActionButton.title.isEmpty
+            let actionW: CGFloat = hasAction ? max(40, ceil(messageActionButton.intrinsicContentSize.width)) : 0
+            let actionGap: CGFloat = hasAction ? 6 : 0
+
             if !messageLabel.stringValue.isEmpty && msgMaxW >= 56 {
                 let iconW: CGFloat = 14
                 let iconGap: CGFloat = 3
-                let hasAction = (currentStatusAction != nil && !messageActionButton.title.isEmpty)
-                let actionGap: CGFloat = 6
-                let desiredActionW: CGFloat = hasAction ? max(40, ceil(messageActionButton.intrinsicContentSize.width)) : 0
-                let showAction = hasAction && (msgMaxW >= iconW + iconGap + 36 + actionGap + desiredActionW)
-                let actionTotalW: CGFloat = showAction ? (actionGap + desiredActionW) : 0
-                let maxTextW = max(0, msgMaxW - iconW - iconGap - actionTotalW)
+                let showAction = hasAction && (msgMaxW >= iconW + iconGap + 36 + actionGap + actionW)
+                let reservedActionW: CGFloat = showAction ? (actionW + actionGap) : 0
+                let maxTextW = max(0, msgMaxW - iconW - iconGap - reservedActionW)
                 let desiredTextW = ceil(messageLabel.intrinsicContentSize.width) + 8
                 let textW = min(maxTextW, desiredTextW)
-                let groupW = iconW + iconGap + textW + actionTotalW
+                let groupW = iconW + iconGap + textW + reservedActionW
                 let groupX = msgX + floor(max(0, (msgMaxW - groupW) / 2))
                 messageIconView.isHidden = false
                 messageIconView.frame = NSRect(x: groupX, y: btnY, width: iconW, height: itemH)
@@ -445,13 +494,22 @@ public final class StatusBarView: NSView {
                     messageActionButton.frame = NSRect(
                         x: messageLabel.frame.maxX + actionGap,
                         y: btnY,
-                        width: desiredActionW,
+                        width: actionW,
                         height: itemH
                     )
                 } else {
                     messageActionButton.isHidden = true
                     messageActionButton.frame = .zero
                 }
+            } else if hasInlineAction && msgMaxW >= actionW {
+                messageIconView.isHidden = true
+                messageIconView.frame = .zero
+                messageLabel.isHidden = true
+                messageLabel.frame = .zero
+                messageActionButton.isHidden = false
+                messageActionButton.cornerRadius = floor(itemH / 2)
+                let actionX = msgX + floor(max(0, (msgMaxW - actionW) / 2))
+                messageActionButton.frame = NSRect(x: actionX, y: btnY, width: actionW, height: itemH)
             } else {
                 messageIconView.isHidden = true
                 messageIconView.frame = .zero
@@ -627,20 +685,12 @@ public final class StatusBarView: NSView {
         rawStatusText = isRedundantSummary ? "" : statusText
         if rawStatusText.isEmpty {
             currentStatusAction = nil
-            messageActionButton.title = ""
-            messageActionButton.toolTip = nil
-            messageActionButton.isHidden = true
         } else if let action = statusAction, !action.title.isEmpty {
             currentStatusAction = action
-            messageActionButton.title = action.title
-            messageActionButton.toolTip = action.title
-            messageActionButton.setAccessibilityLabel(action.title)
         } else {
             currentStatusAction = nil
-            messageActionButton.title = ""
-            messageActionButton.toolTip = nil
-            messageActionButton.isHidden = true
         }
+        syncUnifiedActionButton()
         updateMessageAppearance()
 
         let previousActiveTasks = lastActiveTasks
@@ -730,12 +780,13 @@ public final class StatusBarView: NSView {
     @objc private func openAIDedupe() { onOpenAIDedupe?() }
     @objc private func openAITimeline() { onOpenAITimeline?() }
     @objc private func triggerStatusAction() {
+        if let inlineHandler = inlineActionHandler {
+            inlineHandler()
+            return
+        }
         guard let action = currentStatusAction else { return }
         currentStatusAction = nil
-        messageActionButton.title = ""
-        messageActionButton.toolTip = nil
-        messageActionButton.isHidden = true
-        messageActionButton.frame = .zero
+        syncUnifiedActionButton()
         needsLayout = true
         AppState.shared.clearStatusAction()
         action.handler()

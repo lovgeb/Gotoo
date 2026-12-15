@@ -101,11 +101,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var convertImageWindow: ConvertImageWindowController?
     private var ghostDiffWindow: GhostDiffWindowController?
     private var quickLookOverrideURLs: [URL]?
+    private var executionErrorSheet: AIExecutionErrorSheetController?
     private var pendingGhostDiffQueue: [PendingGhostDiffRequest] = []
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
     private var permissionOnboardingSheet: PermissionOnboardingSheetController?
+    nonisolated(unsafe) private var activeAIIntentTask: Task<Void, Never>?
+    private var aiIntentGeneration: UInt64 = 0
+
+    public var isAIIntentRunning: Bool { activeAIIntentTask != nil }
+    internal var aiIntentPlannerOverrideForTesting: ((String, URL, [URL]) async -> AIActionPlan)?
+    internal var activeGhostDiffWindowForTesting: GhostDiffWindowController? { ghostDiffWindow }
+    internal var activeExecutionErrorSheetForTesting: AIExecutionErrorSheetController? { executionErrorSheet }
 
     private struct PaneAIRequestKey: Equatable, Sendable {
         let directoryPath: String
@@ -216,6 +224,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             task.cancel()
         }
         folderBriefTasks.removeAll()
+        activeAIIntentTask?.cancel()
+        activeAIIntentTask = nil
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
@@ -1545,6 +1555,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.state.setStatus(message, severity: severity)
             self.timelineWindow?.reload()
         }
+        state.aiCoordinator.onAutoInboxExecutionFailed = { [weak self] ruleName, report in
+            guard let self else { return }
+            let failedCount = max(report.failedOperations.count, report.errors.count)
+            let firstDetail = report.failedOperations.first.map { "\($0.fileName) — \($0.reason)" } ?? report.errors.first ?? "执行失败"
+            self.state.setStatus("收件箱规则「\(ruleName)」失败 \(failedCount) 项：\(firstDetail)", severity: .error)
+        }
+        state.aiCoordinator.onStorageHealthChanged = { [weak self] health in
+            self?.syncAIStorageHealthUI(health)
+        }
 
         SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
             self?.presentGhostDiff(for: plan)
@@ -1746,6 +1765,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 } else if self.ghostDiffWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.ghostDiffWindow = nil
                     self.presentNextQueuedGhostDiff()
+                } else if self.executionErrorSheet?.window.map(ObjectIdentifier.init) == closedObjectID {
+                    self.executionErrorSheet = nil
                 } else if self.timelineWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
                     self.timelineWindow = nil
                 } else if self.dedupeWindow?.window.map(ObjectIdentifier.init) == closedObjectID {
@@ -1891,6 +1912,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         cloudDriveController?.applyTheme()
         ghostDiffWindow?.applyTheme()
         permissionOnboardingSheet?.applyTheme()
+        executionErrorSheet?.applyTheme()
         terminalPanel.applyFont(
             familyName: state.settings.terminalFontFamily,
             size: CGFloat(state.settings.embeddedTerminalFontSize)
@@ -1905,6 +1927,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             taskListWindow?.window,
             cloudDriveController?.window,
             ghostDiffWindow?.window,
+            executionErrorSheet?.window,
             folderSyncWindow?.window,
             archiveInspectorWindow?.window,
             batchRenameWindow?.window,
@@ -1988,6 +2011,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         for pane in visiblePanes where activeSpatialPaneIDs.contains(pane.id) {
             let pid = pane.id
+            if case .degraded(let reason) = state.aiCoordinator.storageHealth {
+                if let spatialView = workspaceGrid.paneView(for: pid)?.browserView.spatialView {
+                    spatialView.onRetryStorageInit = { [weak self] in
+                        self?.retryAIStorageInitialization()
+                    }
+                    spatialView.setStorageDegradedNotice(reason)
+                }
+                state.setStatus("语义索引库不可用：\(reason)", severity: .error)
+                continue
+            } else {
+                workspaceGrid.paneView(for: pid)?.browserView.spatialView.setStorageDegradedNotice(nil)
+            }
             let dir = pane.currentURL
             let key = PaneAIRequestKey(directory: dir, entries: pane.entries)
             if lastSpatialClusterKeyByPane[pid] == key {
@@ -3963,6 +3998,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.setStatus("Spotlight 命中 \(sorted.count) 项", severity: .info)
             }
         } else if effectiveScope == .semantic {
+            if case .degraded(let reason) = state.aiCoordinator.storageHealth {
+                state.setStatus("语义检索暂不可用：\(reason)", severity: .error)
+                statusBar.setInlineAction(title: "重试", tooltip: "重新连接本地语义索引库") { [weak self] in
+                    self?.retryAIStorageInitialization()
+                }
+                return
+            }
             let rootURL = pane.currentURL
             let token = UUID()
             directorySearchToken = token
@@ -8386,6 +8428,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.setStatus("已执行 \(report.succeededCount) 项变更并写入时间轴（可随时回滚）", severity: .success)
                     } else {
                         self.state.setStatus("完成 \(report.succeededCount) 项，失败 \(report.errors.count) 项", severity: .error)
+                        self.presentExecutionErrorSheet(report: report, originalPlan: approvedPlan)
                     }
                     self.refresh()
                 }
@@ -8394,6 +8437,69 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         ghostDiffWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    internal func presentExecutionErrorSheet(report: AIPlanExecutor.ExecutionReport, originalPlan: AIActionPlan) {
+        guard !report.failedOperations.isEmpty else { return }
+        executionErrorSheet?.close()
+        let sheet = AIExecutionErrorSheetController(report: report, originalPlan: originalPlan)
+        sheet.onRetryFailed = { [weak self] retryPlan in
+            self?.executionErrorSheet = nil
+            self?.presentGhostDiff(for: retryPlan)
+        }
+        sheet.onClose = { [weak self] in
+            self?.executionErrorSheet = nil
+        }
+        executionErrorSheet = sheet
+        if let mainFrame = window?.frame, let sheetWin = sheet.window {
+            let x = mainFrame.maxX - sheetWin.frame.width - 20
+            let y = mainFrame.minY + 36
+            sheetWin.setFrameOrigin(NSPoint(x: max(mainFrame.minX + 16, x), y: max(mainFrame.minY + 16, y)))
+        }
+        sheet.showWindow(nil)
+        sheet.window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func syncAIStorageHealthUI(_ health: AIWorkspaceCoordinator.StorageHealth) {
+        let visiblePanes = state.activeTab?.panes ?? []
+        switch health {
+        case .healthy:
+            statusBar.clearInlineAction()
+            for pane in visiblePanes {
+                workspaceGrid.paneView(for: pane.id)?.browserView.spatialView.setStorageDegradedNotice(nil)
+            }
+            lastSpatialClusterKeyByPane.removeAll()
+            if let tab = state.activeTab {
+                refreshSpatialClustersIfNeeded(tab: tab)
+            }
+        case .degraded(let reason):
+            for pane in visiblePanes {
+                if let spatialView = workspaceGrid.paneView(for: pane.id)?.browserView.spatialView {
+                    spatialView.onRetryStorageInit = { [weak self] in
+                        self?.retryAIStorageInitialization()
+                    }
+                    spatialView.setStorageDegradedNotice(reason)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func retryAIStorageInitialization() -> Bool {
+        let ok = state.aiCoordinator.retryStorageInitialization()
+        if ok {
+            statusBar.clearInlineAction()
+            state.setStatus("本地语义索引库已重新连接", severity: .success)
+            if let dir = state.activePane?.currentURL, dir.isFileURL {
+                state.aiCoordinator.scheduleBackgroundIndex(for: dir, settings: state.settings.ai, force: false)
+            }
+        } else if let reason = state.aiCoordinator.storageHealth.errorMessage {
+            state.setStatus("索引库重试失败：\(reason)", severity: .error)
+            statusBar.setInlineAction(title: "重试", tooltip: "重新连接本地语义索引库") { [weak self] in
+                self?.retryAIStorageInitialization()
+            }
+        }
+        return ok
     }
 
     public func toggleBottomAIPanel(_ targetMode: BottomAIPanelMode) {
@@ -8685,23 +8791,53 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         palette.open(relativeTo: window, activeEntries: pane.entries, initialQuery: "> ")
     }
 
+    public func cancelActiveAIIntent() {
+        activeAIIntentTask?.cancel()
+        activeAIIntentTask = nil
+        aiIntentGeneration &+= 1
+        toolbarView.setAIActivity(false)
+        statusBar.clearInlineAction()
+        state.setStatus("已取消 AI 规划", severity: .info)
+    }
+
     public func runAIIntent(_ intent: String) {
         guard let pane = state.activePane else { return }
         let targetDir = pane.currentURL
         let urls = activeSelection.isEmpty ? pane.entries.map(\.url) : activeSelection.map(\.url)
+
+        if activeAIIntentTask != nil {
+            activeAIIntentTask?.cancel()
+            activeAIIntentTask = nil
+        }
+        aiIntentGeneration &+= 1
+        let gen = aiIntentGeneration
+        let settings = state.settings.ai
+        let plannerOverride = aiIntentPlannerOverrideForTesting
+
         toolbarView.setAIActivity(true)
+        statusBar.setInlineAction(title: "取消", tooltip: "取消当前 AI 规划任务") { [weak self] in
+            self?.cancelActiveAIIntent()
+        }
         state.setStatus("AI 正在生成 Ghost-Diff 规划：\(intent)…", severity: .info)
-        Task { [weak self] in
+        activeAIIntentTask = Task { [weak self] in
             guard let self else { return }
-            let plan = await self.state.aiCoordinator.planOrganization(
-                intent: intent,
-                targetDirectory: targetDir,
-                urls: urls,
-                origin: .intentOmnibar,
-                settings: self.state.settings.ai
-            )
+            let plan: AIActionPlan
+            if let plannerOverride {
+                plan = await plannerOverride(intent, targetDir, urls)
+            } else {
+                plan = await self.state.aiCoordinator.planOrganization(
+                    intent: intent,
+                    targetDirectory: targetDir,
+                    urls: urls,
+                    origin: .intentOmnibar,
+                    settings: settings
+                )
+            }
             await MainActor.run {
+                guard !Task.isCancelled, self.aiIntentGeneration == gen else { return }
+                self.activeAIIntentTask = nil
                 self.toolbarView.setAIActivity(false)
+                self.statusBar.clearInlineAction()
                 self.presentGhostDiff(for: plan)
             }
         }
@@ -10626,6 +10762,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     state.setStatus("已智能归类移动 \(processedCount) 项（支持 ⌘Z 撤回）", severity: .success)
                 } else {
                     state.setStatus("已归类 \(processedCount) 项，\(report.errors.count) 项失败", severity: .error)
+                    presentExecutionErrorSheet(report: report, originalPlan: validated)
                 }
             } else {
                 state.setStatus("所选项目已在建议目录或受隐私保护策略跳过", severity: .info)

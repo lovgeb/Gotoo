@@ -10093,4 +10093,213 @@ struct GotooTests {
         #expect(!hybridPop.disabledIndices.contains(cloudIdx))
         #expect(hybridPop.indexOfSelectedItem == cloudIdx)
     }
+
+    @MainActor
+    @Test("GhostDiffWindowController renders provenance badge, fallback warning banner, and opens AI preferences")
+    func ghostDiffProvenanceAndFallbackBanner() {
+        _ = NSApplication.shared
+
+        func containsLegacyControl(in root: NSView?) -> Bool {
+            guard let root else { return false }
+            if root is NSSegmentedControl || root is NSSearchField || root is NSPopUpButton {
+                return true
+            }
+            if let btn = root as? NSButton,
+                !(btn is GotooPillButton),
+                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+            {
+                return true
+            }
+            return root.subviews.contains(where: { containsLegacyControl(in: $0) })
+        }
+
+        let dir = URL(fileURLWithPath: "/tmp/ghost-diff-provenance-test", isDirectory: true)
+        let op = AIFileOperation(
+            kind: .move,
+            sourceURL: dir.appendingPathComponent("report.pdf"),
+            destinationURL: dir.appendingPathComponent("Docs/report.pdf"),
+            rationale: "归档文档",
+            confidence: 0.9
+        )
+
+        let normalPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理文档",
+            summary: "归档 1 项",
+            providerName: "云端模型 (BYOK)",
+            isCloudSuggestion: true,
+            operations: [op]
+        )
+        let normalCtrl = GhostDiffWindowController(plan: normalPlan)
+        #expect(!containsLegacyControl(in: normalCtrl.window?.contentView))
+        #expect(normalCtrl.provenanceTextForTesting.contains("云端模型 (BYOK)"))
+        #expect(normalCtrl.provenanceTextForTesting.contains("云端"))
+        #expect(normalCtrl.isFallbackBannerHidden == true)
+
+        let fallbackPlan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "整理文档",
+            summary: "归档 1 项",
+            providerName: "Gotoo 本地规则语义引擎",
+            isCloudSuggestion: false,
+            operations: [op],
+            fallbackReason: "当前为仅限本地隐私模式，已跳过云端模型 (BYOK)",
+            attemptedProviders: ["云端模型 (BYOK)", "Gotoo 本地规则语义引擎"]
+        )
+        let fallbackCtrl = GhostDiffWindowController(plan: fallbackPlan)
+        var openedPreferences = false
+        fallbackCtrl.onOpenAIPreferences = { openedPreferences = true }
+        #expect(!containsLegacyControl(in: fallbackCtrl.window?.contentView))
+        #expect(fallbackCtrl.provenanceTextForTesting.contains("Gotoo 本地规则语义引擎"))
+        #expect(fallbackCtrl.provenanceTextForTesting.contains("本地"))
+        #expect(fallbackCtrl.isFallbackBannerHidden == false)
+        #expect(fallbackCtrl.fallbackReasonTextForTesting.contains("已跳过云端模型"))
+        fallbackCtrl.triggerOpenAIPreferencesForTesting()
+        #expect(openedPreferences == true)
+    }
+
+    @MainActor
+    @Test("AIPlanExecutor captures per-file failedOperations, builds retry plan, and presents AIExecutionErrorSheetController")
+    func aiPlanExecutorFailedOperationsAndErrorSheet() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let existingFile = dir.appendingPathComponent("ok.txt")
+        let missingFile = dir.appendingPathComponent("missing.txt")
+        let dstDir = dir.appendingPathComponent("Sorted", isDirectory: true)
+        try Data("ok".utf8).write(to: existingFile)
+
+        let ops = [
+            AIFileOperation(kind: .createDirectory, destinationURL: dstDir, rationale: "创建目标目录", confidence: 0.99),
+            AIFileOperation(
+                kind: .move,
+                sourceURL: existingFile,
+                destinationURL: dstDir.appendingPathComponent("ok.txt"),
+                rationale: "移动存在文件",
+                confidence: 0.95
+            ),
+            AIFileOperation(
+                kind: .move,
+                sourceURL: missingFile,
+                destinationURL: dstDir.appendingPathComponent("missing.txt"),
+                rationale: "移动缺失文件",
+                confidence: 0.90
+            ),
+        ]
+        let plan = AIActionPlan(
+            origin: .intentOmnibar,
+            title: "部分失败测试",
+            summary: "测试单文件错误捕获",
+            providerName: "Gotoo 本地规则语义引擎",
+            operations: ops
+        )
+
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+        let report = AIPlanExecutor.execute(plan: plan, journal: nil, settings: settings, allowedRoot: dir)
+        #expect(report.succeededCount == 2)
+        #expect(report.failedOperations.count == 1)
+        #expect(report.failedOperations[0].fileName == "missing.txt")
+        #expect(!report.failedOperations[0].reason.isEmpty)
+
+        let retryPlan = try #require(report.makeRetryPlan(from: plan))
+        #expect(retryPlan.operations.count == 1)
+        #expect(retryPlan.operations[0].sourceURL?.lastPathComponent == "missing.txt")
+        #expect(retryPlan.operations[0].isApproved == true)
+
+        let sheet = AIExecutionErrorSheetController(report: report, originalPlan: plan)
+        #expect(sheet.window != nil)
+        var retriedPlan: AIActionPlan?
+        sheet.onRetryFailed = { retriedPlan = $0 }
+        sheet.onRetryFailed?(retryPlan)
+        #expect(retriedPlan?.operations.count == 1)
+
+        let zeroErrorReport = AIPlanExecutor.ExecutionReport(
+            transactionID: UUID(),
+            succeededCount: 2,
+            skippedCount: 0,
+            errors: [],
+            failedOperations: []
+        )
+        #expect(zeroErrorReport.makeRetryPlan(from: plan) == nil)
+    }
+
+    @MainActor
+    @Test("AIWorkspaceCoordinator reports degraded storage health and recovers on retryStorageInitialization")
+    func aiWorkspaceCoordinatorStorageHealthAndRetry() throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Pointing SQLite at an existing directory forces initialization failure cleanly
+        let dbURL = dir.appendingPathComponent("gotoo-ai.sqlite")
+        try FileManager.default.createDirectory(at: dbURL, withIntermediateDirectories: true)
+
+        let coordinator = AIWorkspaceCoordinator(databaseURL: dbURL)
+        #expect(coordinator.storageHealth.isDegraded == true)
+        #expect(coordinator.storageHealth.errorMessage != nil)
+        #expect(coordinator.database == nil)
+
+        var observedStates: [AIWorkspaceCoordinator.StorageHealth] = []
+        coordinator.onStorageHealthChanged = { observedStates.append($0) }
+
+        // Remove blocking directory so retry succeeds
+        try FileManager.default.removeItem(at: dbURL)
+        let recovered = coordinator.retryStorageInitialization()
+        #expect(recovered == true)
+        #expect(coordinator.storageHealth == .healthy)
+        #expect(coordinator.database != nil)
+        #expect(observedStates.last == .healthy)
+
+        // Verify degraded notice UI helpers on SpatialCanvasView and StatusBarView
+        let canvas = SpatialCanvasView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        #expect(canvas.isStorageNoticeHiddenForTesting == true)
+        canvas.setStorageDegradedNotice("AI 本地存储不可用")
+        #expect(canvas.isStorageNoticeHiddenForTesting == false)
+        canvas.setStorageDegradedNotice(nil)
+        #expect(canvas.isStorageNoticeHiddenForTesting == true)
+
+        let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 640, height: 28))
+        #expect(statusBar.isInlineActionButtonHiddenForTesting == true)
+        var actionFired = false
+        statusBar.setInlineAction(title: "取消", tooltip: "取消任务") { actionFired = true }
+        #expect(statusBar.isInlineActionButtonHiddenForTesting == false)
+        statusBar.triggerInlineActionForTesting()
+        #expect(actionFired == true)
+        statusBar.clearInlineAction()
+        #expect(statusBar.isInlineActionButtonHiddenForTesting == true)
+    }
+
+    @MainActor
+    @Test("MainWindowController.runAIIntent supports inline cancellation and prevents stale Ghost-Diff presentation")
+    func mainWindowAIIntentCancellationAndSingleFlight() async throws {
+        _ = NSApplication.shared
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let controller = MainWindowController()
+        AppState.shared.addTab(url: dir)
+
+        controller.aiIntentPlannerOverrideForTesting = { intent, _, _ in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return AIActionPlan(
+                origin: .intentOmnibar,
+                title: intent,
+                summary: "Delayed plan",
+                providerName: "Gotoo 本地规则语义引擎",
+                operations: []
+            )
+        }
+
+        controller.runAIIntent("第一次整理")
+        #expect(controller.isAIIntentRunning == true)
+
+        controller.cancelActiveAIIntent()
+        #expect(controller.isAIIntentRunning == false)
+
+        // Wait past the cancelled task's sleep to verify no stale Ghost-Diff window opens
+        try await Task.sleep(nanoseconds: 400_000_000)
+        #expect(controller.activeGhostDiffWindowForTesting == nil)
+    }
 }

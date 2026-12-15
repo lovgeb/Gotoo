@@ -77,6 +77,94 @@ public enum PlanOrigin: Codable, Sendable, Equatable {
         case .manualBatch: return "手动批量操作"
         }
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case intentOmnibar
+        case autoInbox
+        case dedupeStudio
+        case spatialMaterialize
+        case mcpAgent
+        case semanticRename
+        case manualBatch
+    }
+
+    private enum AutoInboxKeys: String, CodingKey {
+        case ruleName
+    }
+
+    private enum MCPAgentKeys: String, CodingKey {
+        case clientName
+    }
+
+    private enum EmptyKeys: CodingKey {}
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            switch raw {
+            case "intentOmnibar":
+                self = .intentOmnibar
+                return
+            case "dedupeStudio":
+                self = .dedupeStudio
+                return
+            case "spatialMaterialize":
+                self = .spatialMaterialize
+                return
+            case "semanticRename":
+                self = .semanticRename
+                return
+            case "manualBatch":
+                self = .manualBatch
+                return
+            default:
+                break
+            }
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if c.contains(.intentOmnibar) {
+            self = .intentOmnibar
+        } else if c.contains(.autoInbox) {
+            let nested = try c.nestedContainer(keyedBy: AutoInboxKeys.self, forKey: .autoInbox)
+            self = .autoInbox(ruleName: try nested.decode(String.self, forKey: .ruleName))
+        } else if c.contains(.dedupeStudio) {
+            self = .dedupeStudio
+        } else if c.contains(.spatialMaterialize) {
+            self = .spatialMaterialize
+        } else if c.contains(.mcpAgent) {
+            let nested = try c.nestedContainer(keyedBy: MCPAgentKeys.self, forKey: .mcpAgent)
+            self = .mcpAgent(clientName: try nested.decode(String.self, forKey: .clientName))
+        } else if c.contains(.semanticRename) {
+            self = .semanticRename
+        } else if c.contains(.manualBatch) {
+            self = .manualBatch
+        } else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Unknown PlanOrigin value")
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .intentOmnibar:
+            _ = c.nestedContainer(keyedBy: EmptyKeys.self, forKey: .intentOmnibar)
+        case .autoInbox(let ruleName):
+            var nested = c.nestedContainer(keyedBy: AutoInboxKeys.self, forKey: .autoInbox)
+            try nested.encode(ruleName, forKey: .ruleName)
+        case .dedupeStudio:
+            _ = c.nestedContainer(keyedBy: EmptyKeys.self, forKey: .dedupeStudio)
+        case .spatialMaterialize:
+            _ = c.nestedContainer(keyedBy: EmptyKeys.self, forKey: .spatialMaterialize)
+        case .mcpAgent(let clientName):
+            var nested = c.nestedContainer(keyedBy: MCPAgentKeys.self, forKey: .mcpAgent)
+            try nested.encode(clientName, forKey: .clientName)
+        case .semanticRename:
+            _ = c.nestedContainer(keyedBy: EmptyKeys.self, forKey: .semanticRename)
+        case .manualBatch:
+            _ = c.nestedContainer(keyedBy: EmptyKeys.self, forKey: .manualBatch)
+        }
+    }
 }
 
 /// 强安全约束：AI 与外部 MCP Agent 仅可提议可逆操作或进废纸篓，永久不包含永久删除操作。
@@ -145,6 +233,7 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
     public var operations: [AIFileOperation]
     public var fallbackReason: String?
     public var attemptedProviders: [String]
+    public var privacySkippedCount: Int
 
     public init(
         id: UUID = UUID(),
@@ -156,7 +245,8 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
         createdAt: Date = Date(),
         operations: [AIFileOperation],
         fallbackReason: String? = nil,
-        attemptedProviders: [String] = []
+        attemptedProviders: [String] = [],
+        privacySkippedCount: Int = 0
     ) {
         self.id = id
         self.origin = origin
@@ -168,6 +258,21 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
         self.operations = operations
         self.fallbackReason = fallbackReason
         self.attemptedProviders = attemptedProviders
+        self.privacySkippedCount = privacySkippedCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case origin
+        case title
+        case summary
+        case providerName
+        case isCloudSuggestion
+        case createdAt
+        case operations
+        case fallbackReason
+        case attemptedProviders
+        case privacySkippedCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -182,6 +287,7 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
         operations = try c.decode([AIFileOperation].self, forKey: .operations)
         fallbackReason = try c.decodeIfPresent(String.self, forKey: .fallbackReason)
         attemptedProviders = try c.decodeIfPresent([String].self, forKey: .attemptedProviders) ?? []
+        privacySkippedCount = try c.decodeIfPresent(Int.self, forKey: .privacySkippedCount) ?? 0
     }
 
     public var approvedCount: Int { operations.filter(\.isApproved).count }
