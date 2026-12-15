@@ -111,20 +111,23 @@ struct GotooTests {
 
         let target = dir.appendingPathComponent("Merged")
         let mergeRes = FileService.mergeFolders([FileService.makeEntry(for: d1), FileService.makeEntry(for: d2)], into: target, removeSources: true)
-        guard case .success(let movedCount) = mergeRes else {
+        guard case .success(let mergeResult) = mergeRes else {
             Issue.record("merge failed")
             return
         }
-        #expect(movedCount == 2)
+        #expect(mergeResult.moved.count == 2)
+        #expect(mergeResult.trashedFolders.count == 2)
+        #expect(mergeResult.createdDestination?.standardizedFileURL.path == target.standardizedFileURL.path)
         #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("one.txt").path))
         #expect(FileManager.default.fileExists(atPath: target.appendingPathComponent("two.txt").path))
 
         let flatRes = FileService.flattenFolders([FileService.makeEntry(for: target)])
-        guard case .success(let lifted) = flatRes else {
+        guard case .success(let flatResult) = flatRes else {
             Issue.record("flatten failed")
             return
         }
-        #expect(lifted == 2)
+        #expect(flatResult.moved.count == 2)
+        #expect(flatResult.trashedFolders.count == 1)
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("one.txt").path))
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("two.txt").path))
     }

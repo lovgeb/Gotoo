@@ -182,7 +182,7 @@ public final class TaskQueue {
                 let ext = archiveFormat.fileExtension
                 let rawFileName = baseName.hasSuffix(".\(ext)") ? baseName : "\(baseName).\(ext)"
                 let archiveURL = FileService.uniqueTarget(destination, rawFileName)
-                return FileService.compress(
+                let res = FileService.compress(
                     items,
                     to: archiveURL,
                     format: archiveFormat,
@@ -193,11 +193,16 @@ public final class TaskQueue {
                         if taskItem.isCancelled { proc.terminate() }
                     }
                 )
+                if case .success = res {
+                    let sourceRef = items.first?.url ?? destination
+                    taskItem.completedPairs = [(from: sourceRef, to: archiveURL)]
+                }
+                return res
             case .extract:
                 guard let first = items.first else { return .success(()) }
                 let stem = Self.stripArchiveExtensions(first.name)
                 let targetDir = FileService.uniqueTarget(destination, stem)
-                return FileService.extract(
+                let res = FileService.extract(
                     first,
                     to: targetDir,
                     processHandler: { proc in
@@ -205,6 +210,10 @@ public final class TaskQueue {
                         if taskItem.isCancelled { proc.terminate() }
                     }
                 )
+                if case .success = res {
+                    taskItem.completedPairs = [(from: first.url, to: targetDir)]
+                }
+                return res
             case .download, .upload:
                 return .success(())
             }
@@ -548,7 +557,7 @@ public final class TaskQueue {
                 task.state = .finished
                 task.detailText = "已完成"
                 let pairs = task.completedPairs
-                if !pairs.isEmpty && (task.kind == .move || task.kind == .copy) {
+                if !pairs.isEmpty && (task.kind == .move || task.kind == .copy || task.kind == .compress || task.kind == .extract) {
                     onTransferCompleted?(task.kind, pairs)
                 }
             case .failure(let err):

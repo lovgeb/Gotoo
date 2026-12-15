@@ -237,6 +237,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         editMenu.addItem(.separator())
         editMenu.addItem(makeItem("重命名", #selector(renameSelected)))
         editMenu.addItem(makeItem("批量重命名…", #selector(batchRename), key: "r", mods: [.command, .option], actionID: .batchRename))
+        editMenu.addItem(makeItem("放回原处", #selector(putBackFromTrash), key: "\u{8}", mods: [.command, .control], actionID: .putBack))
         editMenu.addItem(makeItem("移到废纸篓", #selector(moveToTrash), key: "\u{8}", mods: [.command], actionID: .moveToTrash))
         editMenu.addItem(makeItem("立即删除…", #selector(deleteDirectly), key: "\u{8}", mods: [.command, .option], actionID: .deleteDirectly))
         editMenu.addItem(.separator())
@@ -638,6 +639,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         if isTerminalFocused {
             let terminalBlockedActions: Set<Selector> = [
+                #selector(putBackFromTrash),
                 #selector(moveToTrash),
                 #selector(deleteDirectly),
                 #selector(smartCut),
@@ -690,8 +692,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             menuItem.title = sel.count > 1 ? "显示多项简介 (\(sel.count))" : "显示简介"
             if !sel.isEmpty { return true }
             return pane?.currentURL.isFileURL == true && pane?.activeServerID == nil && pane?.activeCloudAccountID == nil
+        case #selector(putBackFromTrash):
+            guard hasSel, pane?.activeServerID == nil, pane?.activeCloudAccountID == nil else { return false }
+            return sel.allSatisfy { !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
+        case #selector(moveToTrash):
+            guard hasSel else { return false }
+            if pane?.activeServerID != nil || pane?.activeCloudAccountID != nil { return true }
+            return sel.contains { $0.isRemote || !FileService.isTrashDirectory($0.url.deletingLastPathComponent()) }
         case #selector(openSelected),
-            #selector(moveToTrash),
             #selector(deleteDirectly),
             #selector(newFolderWithSelection),
             #selector(compressSelected),
@@ -812,6 +820,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func duplicateSelected() { mainController?.duplicateSelected() }
     @objc private func renameSelected() { mainController?.renameSelected() }
     @objc private func batchRename() { mainController?.showBatchRename() }
+    @objc private func putBackFromTrash() { mainController?.putBackSelectedTrashItems() }
     @objc private func moveToTrash() { mainController?.moveToTrash() }
     @objc private func deleteDirectly() { mainController?.deleteDirectly() }
     @objc private func deselectAll() { mainController?.deselectAllEntries() }

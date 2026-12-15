@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
+import GotooAI
 
 public struct FileOpError: Error, Sendable {
     public let message: String
@@ -1322,16 +1323,34 @@ public enum FileService {
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
-    /// 将多个文件夹的内容合并到目标文件夹（默认自动保留同名副本或覆盖）。
+    public struct FolderOperationResult: Sendable {
+        public let moved: [(from: URL, to: URL)]
+        public let trashedFolders: [(original: URL, trashed: URL)]
+        public let createdDestination: URL?
+
+        public init(
+            moved: [(from: URL, to: URL)],
+            trashedFolders: [(original: URL, trashed: URL)],
+            createdDestination: URL? = nil
+        ) {
+            self.moved = moved
+            self.trashedFolders = trashedFolders
+            self.createdDestination = createdDestination
+        }
+    }
+
+    /// 将多个文件夹的内容合并到目标文件夹（默认自动保留同名副本或覆盖），清空后的源文件夹移入废纸篓以便撤销恢复。
     public static func mergeFolders(
         _ folders: [FileEntry],
         into destination: URL,
         removeSources: Bool = false
-    ) -> Result<Int, FileOpError> {
+    ) -> Result<FolderOperationResult, FileOpError> {
         let fm = FileManager.default
         let dirs = folders.filter(\.isDirectory)
         guard !dirs.isEmpty else { return .failure(FileOpError(message: "没有可合并的文件夹")) }
-        var movedCount = 0
+        let destinationExisted = itemExistsAtPath(destination.path, fm: fm)
+        var moved: [(from: URL, to: URL)] = []
+        var trashedFolders: [(original: URL, trashed: URL)] = []
         do {
             try fm.createDirectory(at: destination, withIntermediateDirectories: true)
             for folder in dirs {
@@ -1340,24 +1359,35 @@ public enum FileService {
                 for child in children {
                     let target = uniqueTarget(destination, child.lastPathComponent, fm)
                     try fm.moveItem(at: child, to: target)
-                    movedCount += 1
+                    moved.append((from: child, to: target))
                 }
                 if removeSources {
-                    try? fm.removeItem(at: folder.url)
+                    var resulting: NSURL?
+                    try fm.trashItem(at: folder.url, resultingItemURL: &resulting)
+                    if let trashedURL = resulting as URL? {
+                        trashedFolders.append((original: folder.url, trashed: trashedURL))
+                    }
                 }
             }
-            return .success(movedCount)
+            return .success(
+                FolderOperationResult(
+                    moved: moved,
+                    trashedFolders: trashedFolders,
+                    createdDestination: destinationExisted ? nil : destination
+                )
+            )
         } catch {
             return .failure(FileOpError(message: error.localizedDescription))
         }
     }
 
     /// 扁平化（解散）文件夹：将子孙文件（及包目录如 .app）提升到当前目录，并将原空文件夹移入废纸篓。
-    public static func flattenFolders(_ folders: [FileEntry]) -> Result<Int, FileOpError> {
+    public static func flattenFolders(_ folders: [FileEntry]) -> Result<FolderOperationResult, FileOpError> {
         let fm = FileManager.default
         let dirs = folders.filter(\.isDirectory)
         guard !dirs.isEmpty else { return .failure(FileOpError(message: "请选择至少一个文件夹")) }
-        var liftedCount = 0
+        var moved: [(from: URL, to: URL)] = []
+        var trashedFolders: [(original: URL, trashed: URL)] = []
         do {
             for folder in dirs {
                 let parent = folder.url.deletingLastPathComponent()
@@ -1380,11 +1410,15 @@ public enum FileService {
                 for fileURL in itemsToMove {
                     let dest = uniqueTarget(parent, fileURL.lastPathComponent, fm)
                     try fm.moveItem(at: fileURL, to: dest)
-                    liftedCount += 1
+                    moved.append((from: fileURL, to: dest))
                 }
-                try fm.trashItem(at: folder.url, resultingItemURL: nil)
+                var resulting: NSURL?
+                try fm.trashItem(at: folder.url, resultingItemURL: &resulting)
+                if let trashedURL = resulting as URL? {
+                    trashedFolders.append((original: folder.url, trashed: trashedURL))
+                }
             }
-            return .success(liftedCount)
+            return .success(FolderOperationResult(moved: moved, trashedFolders: trashedFolders))
         } catch {
             return .failure(FileOpError(message: error.localizedDescription))
         }
@@ -2437,6 +2471,138 @@ public enum FileService {
                 options: []
             )) ?? []
         return items.filter { $0.lastPathComponent != ".DS_Store" }
+    }
+
+    public enum FinderPutBackStatus: Sendable, Equatable {
+        case restored
+        case automationDenied
+        case failed(String)
+    }
+
+    public struct PutBackResult: Sendable {
+        public let restoredPairs: [(from: URL, to: URL)]
+        public let finderRestoredURLs: [URL]
+        public let skippedURLs: [URL]
+        public let automationDenied: Bool
+        public let failures: [String]
+
+        public var totalRestoredCount: Int { restoredPairs.count + finderRestoredURLs.count }
+
+        public init(
+            restoredPairs: [(from: URL, to: URL)],
+            finderRestoredURLs: [URL],
+            skippedURLs: [URL],
+            automationDenied: Bool,
+            failures: [String]
+        ) {
+            self.restoredPairs = restoredPairs
+            self.finderRestoredURLs = finderRestoredURLs
+            self.skippedURLs = skippedURLs
+            self.automationDenied = automationDenied
+            self.failures = failures
+        }
+    }
+
+    /// 将废纸篓中的项目放回原处：优先查询 `TransactionJournal` 直接移动恢复，缺失记录时回退到访达 AppleEvent。
+    public static func putBackTrashItems(
+        _ urls: [URL],
+        journal: TransactionJournal?,
+        conflictPolicy: ConflictPolicy = .keepBoth,
+        finderFallback: ((URL) -> FinderPutBackStatus)? = nil
+    ) -> PutBackResult {
+        let fm = FileManager.default
+        var restoredPairs: [(from: URL, to: URL)] = []
+        var finderRestoredURLs: [URL] = []
+        var skippedURLs: [URL] = []
+        var automationDenied = false
+        var failures: [String] = []
+        let fallback = finderFallback ?? putBackViaFinderAppleEvent
+
+        for trashedURL in urls {
+            guard trashedURL.isFileURL else { continue }
+            guard itemExistsAtPath(trashedURL.path, fm: fm) else {
+                failures.append("\(trashedURL.lastPathComponent)：废纸篓中未找到该项目")
+                continue
+            }
+
+            if let record = try? journal?.lookupOriginalPath(forTrashedPath: trashedURL.path) {
+                let originalURL = URL(fileURLWithPath: record.srcPath)
+                let parentDir = originalURL.deletingLastPathComponent()
+                do {
+                    try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                    guard let target = resolveTarget(destination: parentDir, name: originalURL.lastPathComponent, policy: conflictPolicy, fm: fm) else {
+                        skippedURLs.append(trashedURL)
+                        continue
+                    }
+                    if conflictPolicy == .overwrite && itemExistsAtPath(target.path, fm: fm) {
+                        let backup = atomicTempURL(nextTo: target)
+                        try fm.moveItem(at: target, to: backup)
+                        do {
+                            try fm.moveItem(at: trashedURL, to: target)
+                            try? fm.removeItem(at: backup)
+                        } catch {
+                            try? fm.moveItem(at: backup, to: target)
+                            throw error
+                        }
+                    } else {
+                        try fm.moveItem(at: trashedURL, to: target)
+                    }
+                    try? journal?.markOperationRolledBack(opID: record.opID)
+                    restoredPairs.append((from: trashedURL, to: target))
+                } catch {
+                    failures.append("\(trashedURL.lastPathComponent)：\(error.localizedDescription)")
+                }
+            } else {
+                switch fallback(trashedURL) {
+                case .restored:
+                    finderRestoredURLs.append(trashedURL)
+                case .automationDenied:
+                    automationDenied = true
+                case .failed(let message):
+                    failures.append("\(trashedURL.lastPathComponent)：\(message)")
+                }
+            }
+        }
+
+        return PutBackResult(
+            restoredPairs: restoredPairs,
+            finderRestoredURLs: finderRestoredURLs,
+            skippedURLs: skippedURLs,
+            automationDenied: automationDenied,
+            failures: failures
+        )
+    }
+
+    private static func putBackViaFinderAppleEvent(_ url: URL) -> FinderPutBackStatus {
+        let escapedPath = url.path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let source = """
+            set targetItem to POSIX file "\(escapedPath)" as alias
+            tell application "Finder"
+                activate
+                reveal targetItem
+            end tell
+            tell application "System Events"
+                tell process "Finder"
+                    keystroke (character id 8) using command down
+                end tell
+            end tell
+            """
+        guard let script = NSAppleScript(source: source) else {
+            return .failed("无法构建访达放回原处脚本")
+        }
+        var errorDict: NSDictionary?
+        script.executeAndReturnError(&errorDict)
+        if let errorDict {
+            let errorNumber = (errorDict[NSAppleScript.errorNumber] as? NSNumber)?.intValue ?? 0
+            if errorNumber == -1743 || errorNumber == -1744 {
+                return .automationDenied
+            }
+            let message = (errorDict[NSAppleScript.errorMessage] as? String) ?? "访达放回原处失败（错误码 \(errorNumber)）"
+            return .failed(message)
+        }
+        return .restored
     }
 
     public static func emptyTrash(in trashURL: URL? = nil) -> Result<Int, FileOpError> {

@@ -1500,6 +1500,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.undoService.record(.moves(pairs, label: "移动 \(pairs.count) 项"))
             case .copy:
                 self.state.undoService.record(.createdCopies(pairs.map(\.to), label: "复制 \(pairs.count) 项"))
+            case .compress:
+                let created = pairs.map(\.to)
+                let name = created.first?.lastPathComponent ?? "归档"
+                self.state.undoService.record(.createdCopies(created, label: "压缩 \(name)"))
+            case .extract:
+                let created = pairs.map(\.to)
+                let name = created.first?.lastPathComponent ?? "归档"
+                self.state.undoService.record(.createdCopies(created, label: "解压 \(name)"))
             default:
                 break
             }
@@ -3716,8 +3724,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let dir = activeTargetDirectory(for: pane)
         switch FileService.newFolderWithSelectionMoving(sel, in: dir, folderName: folderName) {
         case .success(let result):
+            let label = "用所选项目新建文件夹 \(result.folder.lastPathComponent)"
             if !result.moved.isEmpty {
-                state.undoService.record(.moves(result.moved, label: "用所选项目新建文件夹 \(result.folder.lastPathComponent)"))
+                state.undoService.record(
+                    .composite(
+                        [
+                            .createdCopies([result.folder], label: label),
+                            .moves(result.moved, label: label),
+                        ],
+                        label: label
+                    )
+                )
+            } else {
+                state.undoService.record(.createdCopies([result.folder], label: label))
             }
             state.setStatus("已移入新文件夹：\(result.folder.lastPathComponent)", severity: .success)
             reloadPane(pane.id)
@@ -3867,11 +3886,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if !localURLs.isEmpty {
             let entries = localURLs.map { FileService.makeEntry(for: $0) }
-            enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dir)
-            state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
-        }
-        if isMove {
-            state.clipboardService.consumeCut()
+            let enqueuedTasks = enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dir)
+            if !enqueuedTasks.isEmpty {
+                state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
+                if isMove && state.clipboardService.mode == .cut {
+                    let expectedCutPaths = state.clipboardService.activeCutPaths
+                    observeCutCompletion(for: enqueuedTasks, expectedCutPaths: expectedCutPaths)
+                }
+            }
         }
     }
 
@@ -4024,6 +4046,125 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             errAlert.informativeText = err.message
             errAlert.runModal()
         }
+    }
+
+    public func putBackSelectedTrashItems(entries overrideEntries: [FileEntry]? = nil) {
+        if let pane = state.activePane, (pane.activeCloudAccountID != nil || pane.activeServerID != nil) {
+            state.setStatus("云端/远程目录暂不支持废纸篓放回原处", severity: .info)
+            return
+        }
+        let sel = (overrideEntries ?? activeSelection).filter {
+            !$0.isRemote && FileService.isTrashDirectory($0.url.deletingLastPathComponent())
+        }
+        guard !sel.isEmpty else {
+            state.setStatus("请选择废纸篓中的项目", severity: .info)
+            return
+        }
+
+        let journal = state.aiCoordinator.journal ?? state.undoService.journal
+        let urls = sel.map(\.url)
+        var restoredPairs: [(from: URL, to: URL)] = []
+        var finderRestoredURLs: [URL] = []
+        var skippedURLs: [URL] = []
+        var automationDenied = false
+        var failures: [String] = []
+
+        if let fixedPolicy = state.settings.defaultConflictPolicy.directPolicy {
+            let res = FileService.putBackTrashItems(urls, journal: journal, conflictPolicy: fixedPolicy)
+            restoredPairs = res.restoredPairs
+            finderRestoredURLs = res.finderRestoredURLs
+            skippedURLs = res.skippedURLs
+            automationDenied = res.automationDenied
+            failures = res.failures
+        } else {
+            let fm = FileManager.default
+            var conflictItems: [(trashed: URL, existing: URL)] = []
+            var nonConflictURLs: [URL] = []
+            for url in urls {
+                if let record = try? journal?.lookupOriginalPath(forTrashedPath: url.path),
+                    FileService.itemExistsAtPath(record.srcPath, fm: fm)
+                {
+                    conflictItems.append((trashed: url, existing: URL(fileURLWithPath: record.srcPath)))
+                } else {
+                    nonConflictURLs.append(url)
+                }
+            }
+
+            var batches: [(policy: ConflictPolicy, urls: [URL])] = []
+            if !nonConflictURLs.isEmpty {
+                batches.append((.keepBoth, nonConflictURLs))
+            }
+            var remaining = max(0, conflictItems.count - 1)
+            var cachedApplyAllPolicy: ConflictPolicy?
+            for item in conflictItems {
+                let policy: ConflictPolicy
+                if let cached = cachedApplyAllPolicy {
+                    policy = cached
+                } else {
+                    let res = ConflictResolutionWindowController.presentModal(
+                        source: item.trashed,
+                        existing: item.existing,
+                        remainingCount: remaining
+                    )
+                    let chosen: ConflictPolicy
+                    switch res.decision {
+                    case .cancel:
+                        state.setStatus("已取消放回原处", severity: .info)
+                        return
+                    case .overwrite: chosen = .overwrite
+                    case .keepBoth: chosen = .keepBoth
+                    case .skip: chosen = .skip
+                    }
+                    if res.applyToAll {
+                        cachedApplyAllPolicy = chosen
+                    }
+                    policy = chosen
+                }
+                if policy == .skip {
+                    skippedURLs.append(item.trashed)
+                } else {
+                    batches.append((policy, [item.trashed]))
+                }
+                remaining = max(0, remaining - 1)
+            }
+
+            for (policy, batchURLs) in batches {
+                let res = FileService.putBackTrashItems(batchURLs, journal: journal, conflictPolicy: policy)
+                restoredPairs.append(contentsOf: res.restoredPairs)
+                finderRestoredURLs.append(contentsOf: res.finderRestoredURLs)
+                skippedURLs.append(contentsOf: res.skippedURLs)
+                automationDenied = automationDenied || res.automationDenied
+                failures.append(contentsOf: res.failures)
+            }
+        }
+
+        if !restoredPairs.isEmpty {
+            state.undoService.record(.moves(restoredPairs, label: "放回原处 \(restoredPairs.count) 项"))
+        }
+
+        let totalRestored = restoredPairs.count + finderRestoredURLs.count
+        if automationDenied {
+            state.setStatus("需要在「系统设置 → 隐私与安全性 → 自动化」中允许 Gotoo 控制「访达」以放回外部移入废纸篓的项目", severity: .error)
+        } else if !failures.isEmpty {
+            state.setStatus(failures.joined(separator: "；"), severity: .error)
+        } else if totalRestored > 0 {
+            state.setStatus("已放回原处：\(totalRestored) 项", severity: .success)
+        } else if !skippedURLs.isEmpty {
+            state.setStatus("已跳过 \(skippedURLs.count) 个同名项目", severity: .info)
+        }
+
+        if let pid = state.activePane?.id {
+            state.updatePane(id: pid) {
+                $0.selection = []
+                $0.resolvedSelectedEntries = []
+            }
+        }
+        let restoredParents = Set(restoredPairs.map { $0.to.deletingLastPathComponent() })
+        for parent in restoredParents {
+            reloadVisiblePanesMatching(url: parent)
+        }
+        reloadVisiblePanesMatching(url: FileService.defaultTrashURL())
+        refresh()
     }
 
     public func emptyTrash(confirm: Bool = true) {
@@ -4355,18 +4496,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.setStatus("\(useMove ? "移动" : "复制") \(entries.count) 项 → \(dest.lastPathComponent)", severity: .info)
     }
 
-    private func enqueueTransferWithConflictCheck(entries: [FileEntry], isMove: Bool, destination: URL) {
+    @discardableResult
+    private func enqueueTransferWithConflictCheck(entries: [FileEntry], isMove: Bool, destination: URL) -> [TaskQueue.TaskItem] {
+        var enqueued: [TaskQueue.TaskItem] = []
         let entriesForConflictCheck: [FileEntry]
         if isMove {
             entriesForConflictCheck = entries
         } else {
             let sameDirEntries = entries.filter { FileDragDrop.isSameParentDirectory($0.url, destination: destination) }
             if !sameDirEntries.isEmpty {
-                TaskQueue.shared.enqueue(sameDirEntries, kind: .copy, destination: destination, conflictPolicy: .keepBoth)
+                enqueued.append(
+                    TaskQueue.shared.enqueue(sameDirEntries, kind: .copy, destination: destination, conflictPolicy: .keepBoth)
+                )
             }
             entriesForConflictCheck = entries.filter { !FileDragDrop.isSameParentDirectory($0.url, destination: destination) }
         }
-        guard !entriesForConflictCheck.isEmpty else { return }
+        guard !entriesForConflictCheck.isEmpty else { return enqueued }
         let batches = resolveTransferBatches(urls: entriesForConflictCheck.map(\.url), destination: destination)
         let entryByPath = Dictionary(
             entriesForConflictCheck.map { ($0.url.standardizedFileURL.path, $0) },
@@ -4375,16 +4520,72 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         for (policy, batchURLs) in batches {
             let batchEntries = batchURLs.compactMap { entryByPath[$0.standardizedFileURL.path] }
             if !batchEntries.isEmpty {
-                TaskQueue.shared.enqueue(batchEntries, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: policy)
+                enqueued.append(
+                    TaskQueue.shared.enqueue(batchEntries, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: policy)
+                )
             }
         }
+        return enqueued
+    }
+
+    private final class CutCompletionListenerBox {
+        var id: UUID?
+    }
+
+    private func observeCutCompletion(for tasks: [TaskQueue.TaskItem], expectedCutPaths: Set<String>) {
+        guard !tasks.isEmpty else { return }
+        let box = CutCompletionListenerBox()
+        let evaluate: () -> Void = { [weak self] in
+            guard let self else {
+                if let id = box.id {
+                    TaskQueue.shared.removeChangeListener(id)
+                    box.id = nil
+                }
+                return
+            }
+            var allFinished = true
+            var hadFailureOrCancel = false
+            for task in tasks {
+                switch task.state {
+                case .waiting, .running:
+                    allFinished = false
+                case .finished:
+                    break
+                case .cancelled, .failed:
+                    hadFailureOrCancel = true
+                }
+            }
+            guard allFinished || hadFailureOrCancel else { return }
+            if let id = box.id {
+                TaskQueue.shared.removeChangeListener(id)
+                box.id = nil
+            }
+            if !hadFailureOrCancel && self.state.clipboardService.activeCutPaths == expectedCutPaths {
+                self.state.clipboardService.consumeCut()
+            }
+        }
+        box.id = TaskQueue.shared.addChangeListener(evaluate)
+        evaluate()
     }
 
     private func applyTag(_ tag: String?, to entries: [FileEntry]) {
         let urls = entries.map(\.url)
+        guard !urls.isEmpty else { return }
+        let previousTags: [(url: URL, tags: [String])] = urls.map { url in
+            let existing = (try? url.resourceValues(forKeys: [.tagNamesKey]))?.tagNames ?? []
+            return (url: url, tags: existing)
+        }
         let tags = tag.map { [$0] } ?? []
         switch FileService.setFinderTags(tags, for: urls) {
         case .success:
+            let changes = previousTags.compactMap { item -> (url: URL, previous: [String], updated: [String])? in
+                guard item.tags != tags else { return nil }
+                return (url: item.url, previous: item.tags, updated: tags)
+            }
+            if !changes.isEmpty {
+                let label = tag.map { "添加标签「\($0)」" } ?? "清除标签"
+                state.undoService.record(.tagChanges(changes, label: label))
+            }
             state.setStatus(tag.map { "已添加标签「\($0)」" } ?? "已清除标签", severity: .success)
             refresh()
         case .failure(let err):
@@ -5163,11 +5364,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .moveToOtherPane: transferToOtherPane(from: pid, isMove: true)
         case .duplicate: duplicateSelected()
         case .makeAlias:
-            if let f = sel.first, case .success = FileService.makeAlias(f) { refresh() }
+            if let f = sel.first {
+                switch FileService.makeAlias(f) {
+                case .success(let created):
+                    state.undoService.record(.createdCopies([created], label: "制作替身 \(created.lastPathComponent)"))
+                    state.setStatus("已创建替身：\(created.lastPathComponent)", severity: .success)
+                    refresh()
+                case .failure(let err):
+                    state.setStatus(err.message, severity: .error)
+                }
+            }
         case .makeSymlink:
-            if let f = sel.first, case .success = FileService.makeSymbolicLink(f) { refresh() }
+            if let f = sel.first {
+                switch FileService.makeSymbolicLink(f) {
+                case .success(let created):
+                    state.undoService.record(.createdCopies([created], label: "制作符号链接 \(created.lastPathComponent)"))
+                    state.setStatus("已创建符号链接：\(created.lastPathComponent)", severity: .success)
+                    refresh()
+                case .failure(let err):
+                    state.setStatus(err.message, severity: .error)
+                }
+            }
         case .makeHardlink:
-            if let f = sel.first, case .success = FileService.makeHardLink(f) { refresh() }
+            if let f = sel.first {
+                switch FileService.makeHardLink(f) {
+                case .success(let created):
+                    state.undoService.record(.createdCopies([created], label: "制作硬链接 \(created.lastPathComponent)"))
+                    state.setStatus("已创建硬链接：\(created.lastPathComponent)", severity: .success)
+                    refresh()
+                case .failure(let err):
+                    state.setStatus(err.message, severity: .error)
+                }
+            }
         case .toggleExecutable:
             if let f = sel.first {
                 switch FileService.toggleExecutable(f) {
@@ -5192,14 +5420,45 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .mergeFolders:
             let dirs = sel.filter(\.isDirectory)
             guard let target = dirs.first?.url else { return }
-            if case .success(let n) = FileService.mergeFolders(Array(dirs.dropFirst()), into: target, removeSources: true) {
-                state.setStatus("已合并 \(n) 个项目至 \(target.lastPathComponent)", severity: .success)
+            switch FileService.mergeFolders(Array(dirs.dropFirst()), into: target, removeSources: true) {
+            case .success(let result):
+                let label = "合并文件夹至 \(target.lastPathComponent)"
+                var steps: [UndoService.Action] = []
+                if let createdDest = result.createdDestination {
+                    steps.append(.createdCopies([createdDest], label: label))
+                }
+                if !result.moved.isEmpty {
+                    steps.append(.moves(result.moved, label: label))
+                }
+                if !result.trashedFolders.isEmpty {
+                    steps.append(.trashed(result.trashedFolders, label: label))
+                }
+                if !steps.isEmpty {
+                    state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
+                }
+                state.setStatus("已合并 \(result.moved.count) 个项目至 \(target.lastPathComponent)", severity: .success)
                 refresh()
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
             }
         case .flattenFolders:
-            if case .success(let n) = FileService.flattenFolders(sel) {
-                state.setStatus("已扁平化提取 \(n) 个文件", severity: .success)
+            switch FileService.flattenFolders(sel) {
+            case .success(let result):
+                let label = "解散文件夹 \(sel.filter(\.isDirectory).count) 项"
+                var steps: [UndoService.Action] = []
+                if !result.moved.isEmpty {
+                    steps.append(.moves(result.moved, label: label))
+                }
+                if !result.trashedFolders.isEmpty {
+                    steps.append(.trashed(result.trashedFolders, label: label))
+                }
+                if !steps.isEmpty {
+                    state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
+                }
+                state.setStatus("已扁平化提取 \(result.moved.count) 个文件", severity: .success)
                 refresh()
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
             }
         case .setTag(let tag): applyTag(tag, to: sel)
         case .invertSelection: invertSelection()
@@ -5224,6 +5483,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .share:
             shareSelected()
         case .showInfo: showInfoDialog()
+        case .putBack: putBackSelectedTrashItems(entries: sel)
         case .moveToTrash: moveToTrash(entries: sel)
         case .deleteDirectly: deleteDirectly(entries: sel)
         case .emptyTrash: emptyTrash()

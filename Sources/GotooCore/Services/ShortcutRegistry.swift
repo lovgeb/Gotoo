@@ -25,6 +25,7 @@ public enum ShortcutActionID: String, CaseIterable, Codable, Sendable {
     case moveHere
     case duplicate
     case batchRename
+    case putBack
     case moveToTrash
     case deleteDirectly
     case selectAll
@@ -237,6 +238,7 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .moveHere, title: "移动项目至此", category: "编辑", defaultBinding: KeyBinding(key: "v", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .duplicate, title: "制作副本", category: "编辑", defaultBinding: KeyBinding(key: "b", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .batchRename, title: "批量重命名", category: "编辑", defaultBinding: KeyBinding(key: "r", modifiers: [.command, .option])),
+        ShortcutDescriptor(action: .putBack, title: "放回原处", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .control])),
         ShortcutDescriptor(action: .moveToTrash, title: "移到废纸篓", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command])),
         ShortcutDescriptor(action: .deleteDirectly, title: "立即删除", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .selectAll, title: "全部选中", category: "选择", defaultBinding: KeyBinding(key: "a", modifiers: [.command])),

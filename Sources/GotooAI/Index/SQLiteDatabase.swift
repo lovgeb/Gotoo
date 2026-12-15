@@ -167,6 +167,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
             );
 
             CREATE INDEX IF NOT EXISTS idx_tx_ops_tx ON transaction_ops(tx_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_tx_ops_trashed_path ON transaction_ops(trashed_path, op_id DESC) WHERE trashed_path IS NOT NULL;
 
             CREATE TABLE IF NOT EXISTS watch_rules (
                 rule_id         TEXT PRIMARY KEY,
