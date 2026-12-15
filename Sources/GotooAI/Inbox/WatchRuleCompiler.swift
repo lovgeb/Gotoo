@@ -113,7 +113,9 @@ public enum WatchRuleCompiler {
 
         // 5. 动作类型与目标路径模板
         let actionKind: WatchActionKind
-        if lower.contains("重命名") || lower.contains("改名") || lower.contains("rename") {
+        if lower.contains("废纸篓") || lower.contains("回收站") || lower.contains("trash") {
+            actionKind = .moveToTrash
+        } else if lower.contains("重命名") || lower.contains("改名") || lower.contains("rename") {
             actionKind = .renameAndMove
         } else if lower.contains("打标") || lower.contains("标签") || lower.contains("tag") {
             actionKind = .addFinderTag
@@ -122,7 +124,9 @@ public enum WatchRuleCompiler {
         }
 
         let dstTemplate: String
-        if let explicitDest = destMatch?.path {
+        if actionKind == .moveToTrash {
+            dstTemplate = ""
+        } else if let explicitDest = destMatch?.path {
             dstTemplate = expandTilde(explicitDest)
         } else if !contentKeywords.isEmpty && (lower.contains("发票") || lower.contains("收据") || lower.contains("invoice") || lower.contains("receipt")) {
             dstTemplate = home.appendingPathComponent("Documents/Finance/{YYYY}", isDirectory: true).path
@@ -180,9 +184,17 @@ public enum WatchRuleCompiler {
         if let age = ast.minAgeDays {
             parts.append("超过 \(age) 天")
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let shortDst = ast.destinationTemplate.replacingOccurrences(of: home, with: "~")
-        parts.append("→ \(shortDst)")
+        switch ast.actionKind {
+        case .moveToTrash:
+            parts.append("→ 废纸篓")
+        case .addFinderTag:
+            let tag = ast.tagName ?? "蓝色"
+            parts.append("→ 标签「\(tag)」")
+        case .moveToFolder, .renameAndMove:
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let shortDst = ast.destinationTemplate.replacingOccurrences(of: home, with: "~")
+            parts.append("→ \(shortDst)")
+        }
         return parts.joined(separator: " · ")
     }
 

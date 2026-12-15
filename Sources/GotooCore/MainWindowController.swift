@@ -1446,6 +1446,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         state.aiCoordinator.onInboxUpdated = { [weak self] count in
             self?.state.cachedPendingInboxCount = count
         }
+        state.aiCoordinator.onAutoExecutionCompleted = { [weak self] summary in
+            guard let self else { return }
+            let message =
+                "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
+            let severity: StatusSeverity = summary.errors.isEmpty ? (summary.succeededCount > 0 ? .success : .info) : .error
+            self.state.setStatus(message, severity: severity)
+            self.timelineWindow?.reload()
+        }
 
         SystemIntegrationService.shared.onIncomingExternalPlan = { [weak self] plan in
             self?.presentGhostDiff(for: plan)
@@ -6514,6 +6522,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self else { return }
                 self.state.cachedPendingInboxCount = engine.pendingCount()
                 self.state.aiCoordinator.refreshAutoInboxWatchers(settings: self.state.settings.ai)
+            }
+            ctrl.onAutoExecutionCompleted = { [weak self] summary in
+                guard let self else { return }
+                let message =
+                    "自动收件箱已执行：成功 \(summary.succeededCount) 项 · 跳过 \(summary.skippedCount) 项 · 失败 \(summary.errors.count) 项"
+                let severity: StatusSeverity = summary.errors.isEmpty ? (summary.succeededCount > 0 ? .success : .info) : .error
+                self.state.setStatus(message, severity: severity)
+                self.timelineWindow?.reload()
             }
             ctrl.onRequestClose = { [weak self] in
                 self?.hideBottomAIPanel()
