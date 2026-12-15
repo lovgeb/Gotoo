@@ -216,8 +216,8 @@ public struct UserSettings: Codable, Sendable {
     public var embeddedTerminalShowSuggestionPopup: Bool = true
     public var embeddedTerminalImportShellHistory: Bool = true
     public var embeddedTerminalCursorBlink: Bool = true
-    public var showTailscaleInSidebar: Bool = true
-    public var showSSHConfigHosts: Bool = true
+    public var showTailscaleInSidebar: Bool = false
+    public var showSSHConfigHosts: Bool = false
     public var sshDefaultUsername: String = ""
     public var sshPreferredUsernames: [String: String] = [:]
     public var customTailscaleCLIPath: String = ""
@@ -233,7 +233,7 @@ public struct UserSettings: Codable, Sendable {
     public var sidebarCompactRail: Bool = false
     public var previewWidth: Double = Double(DesignTokens.previewDefaultWidth)
     public var showSidebar: Bool = true
-    public var showPreview: Bool = true
+    public var showPreview: Bool = false
     public var alwaysShowPaneHeaders: Bool = false
     public var bottomAIPanelHeight: Double = 236
     public var bottomAIPanelMode: BottomAIPanelMode = .inbox
@@ -270,12 +270,12 @@ public struct UserSettings: Codable, Sendable {
 
     public var autoInstallAppPackages: Bool = false
     public var autoEjectAfterAppInstall: Bool = true
-    public var autoStashNewItems: Bool = true
+    public var autoStashNewItems: Bool = false
     public var autoStashDirectories: [String] = []
     public var stashAutoHideSeconds: Int = 5
     public var stashAutoExpireMinutes: Int = 30
     public var stashSmartClassifyScope: StashClassifyScope = .systemFolders
-    public var hoverBarMenusEnabled: Bool = true
+    public var hoverBarMenusEnabled: Bool = false
     public var enableBackgroundAccessibilityAnnouncements: Bool = true
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()

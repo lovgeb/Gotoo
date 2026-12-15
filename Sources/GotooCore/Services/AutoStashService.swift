@@ -63,6 +63,7 @@ public final class AutoStashService {
 
     public private(set) var isEnabled: Bool = false
     public private(set) var watchedDirectories: [URL] = []
+    internal private(set) var ensureWatchersCallCountForTesting: Int = 0
 
     private var watchersByDirKey: [String: DirectoryWatcher] = [:]
     private var directoryURLByDirKey: [String: URL] = [:]
@@ -181,6 +182,7 @@ public final class AutoStashService {
 
     /// 检查失效的目录监听器（如用户刚授予 macOS 文件夹访问权限）并主动补扫一次增量变化。
     public func ensureWatchersActiveAndScan() {
+        ensureWatchersCallCountForTesting += 1
         guard isEnabled else { return }
         for dirURL in watchedDirectories {
             let dirKey = Self.canonicalDirectoryKey(for: dirURL)
