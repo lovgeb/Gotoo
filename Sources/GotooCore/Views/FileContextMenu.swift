@@ -51,6 +51,7 @@ public final class FileContextMenu: NSObject {
         case extractToFolder
         case calculateHash
         case copyPath(PathCopyStyle)
+        case openEnclosingFolder
         case revealInFinder
         case share
         case showInfo
@@ -148,6 +149,7 @@ public final class FileContextMenu: NSObject {
                 } else {
                     add(menu, "下载到本地…", #selector(actRemoteDownload), enabled: single && !entries[0].isDirectory)
                 }
+                add(menu, "打开所在文件夹", #selector(actOpenEnclosingFolder), enabled: single)
                 add(menu, "重命名远程项目…", #selector(actRemoteRename), enabled: single)
                 add(menu, "删除远程项目…", #selector(actRemoteDelete), enabled: single)
                 menu.addItem(.separator())
@@ -328,6 +330,7 @@ public final class FileContextMenu: NSObject {
             menu.addItem(copyPathItem)
 
             add(menu, "计算哈希值 (MD5 / SHA / CRC32)…", #selector(actCalcHash), enabled: single && !entries[0].isDirectory, actionID: .calcHash)
+            add(menu, "打开所在文件夹", #selector(actOpenEnclosingFolder), enabled: single)
             add(menu, "在访达中显示", #selector(actReveal), enabled: true)
             add(menu, "共享…", #selector(actShare), enabled: true)
             add(menu, single ? "显示简介" : "显示多项简介 (\(entries.count))", #selector(actShowInfo), enabled: true, actionID: .showInfo)
@@ -639,6 +642,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actCopyShell() { onAction?(.copyPath(.shellEscaped)) }
     @objc private func actCopyFilename() { onAction?(.copyPath(.filename)) }
     @objc private func actCopyURL() { onAction?(.copyPath(.fileURL)) }
+    @objc private func actOpenEnclosingFolder() { onAction?(.openEnclosingFolder) }
     @objc private func actReveal() { onAction?(.revealInFinder) }
     @objc private func actShare() { onAction?(.share) }
     @objc private func actShowInfo() { onAction?(.showInfo) }

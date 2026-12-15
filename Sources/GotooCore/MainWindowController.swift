@@ -1092,6 +1092,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onSelectAppearance = { [weak self] mode in self?.state.applyTheme(appearance: mode) }
         toolbarView.onSelectThemePreset = { [weak self] preset in self?.state.applyTheme(preset: preset) }
         toolbarView.onSearch = { [weak self] q, scope in self?.performSearch(query: q, scope: scope) }
+        toolbarView.onSearchFocusChanged = { [weak self] focused in
+            guard let self, let pid = self.state.activePane?.id else { return }
+            if focused {
+                self.state.updatePane(id: pid) { p in
+                    p.isSearchFilterBarVisible = true
+                }
+                self.syncWorkspace()
+            }
+        }
 
         tabBarView.onSelectTab = { [weak self] id in
             self?.state.selectTab(id: id)
@@ -1149,6 +1158,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         sidebarView.onSelectNode = { [weak self] node in self?.handleSidebarNode(node) }
         sidebarView.onSaveWorkspace = { [weak self] in self?.promptSaveWorkspace() }
         sidebarView.onDeleteWorkspace = { [weak self] id in self?.state.deleteWorkspace(id: id) }
+        sidebarView.onRenameSmartFolder = { [weak self] id in self?.promptRenameSmartFolder(id: id) }
+        sidebarView.onEditSmartFolder = { [weak self] id in self?.promptEditSmartFolder(id: id) }
+        sidebarView.onDuplicateSmartFolder = { [weak self] id in self?.duplicateSmartFolder(id: id) }
+        sidebarView.onDeleteSmartFolder = { [weak self] id in self?.state.deleteSmartFolder(id: id) }
         sidebarView.onRemoveBookmark = { [weak self] id in self?.state.removeBookmark(id: id) }
         sidebarView.onAddBookmarkPath = { [weak self] url in self?.state.addBookmark(url: url) }
         sidebarView.onAddServer = { [weak self] in self?.showConnectServer() }
@@ -1316,6 +1329,48 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onMaterializeCluster = { [weak self] _, cl, dir in self?.materializeCluster(cl, in: dir) }
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
+        paneProxy.onSearchFilterQueryChanged = { [weak self] pid, query in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            let scope = self.state.activeTab?.panes.first(where: { $0.id == pid })?.searchScope ?? .currentFolder
+            self.toolbarView.setSearchQueryText(query, scope: scope)
+            self.performSearch(query: query, scope: scope, paneID: pid)
+        }
+        paneProxy.onSearchFilterScopeChanged = { [weak self] pid, scope in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            let currentQuery = self.state.activeTab?.panes.first(where: { $0.id == pid })?.searchQuery ?? ""
+            self.state.updatePane(id: pid) { p in
+                p.searchScope = scope
+                p.isSearchFilterBarVisible = true
+            }
+            self.toolbarView.setSearchQueryText(currentQuery, scope: scope)
+            if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.performSearch(query: currentQuery, scope: scope, paneID: pid)
+            } else {
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+            }
+        }
+        paneProxy.onSearchFilterMatchContentChanged = { [weak self] pid, matchContent in
+            guard let self else { return }
+            self.state.setActivePane(id: pid)
+            let pane = self.state.activeTab?.panes.first(where: { $0.id == pid })
+            self.state.updatePane(id: pid) { p in
+                p.searchMatchContent = matchContent
+                p.isSearchFilterBarVisible = true
+            }
+            let currentQuery = pane?.searchQuery ?? ""
+            let scope = pane?.searchScope ?? .currentFolder
+            if !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.performSearch(query: currentQuery, scope: scope, matchContent: matchContent, paneID: pid)
+            } else {
+                self.syncWorkspace()
+            }
+        }
+        paneProxy.onSaveSmartFolderRequested = { [weak self] pid in
+            self?.promptSaveSmartFolder(paneID: pid)
+        }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
@@ -2017,6 +2072,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func resolvedWindowTitle(for pane: PaneState) -> String {
+        if let smartName = pane.activeSmartFolderName, !smartName.isEmpty {
+            return smartName
+        }
         if pane.activeCloudAccountID != nil {
             if let lastCrumb = pane.cloudBreadcrumbs.last?.name, !lastCrumb.isEmpty {
                 return lastCrumb
@@ -2170,7 +2228,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         to url: URL,
         recordHistory: Bool = true,
         propagateSync: Bool = true,
-        fromSync: Bool = false
+        fromSync: Bool = false,
+        selecting pendingSelection: Set<URL>? = nil
     ) {
         spotlightSession.stop()
         directorySearchCancellation?.cancel()
@@ -2225,6 +2284,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.currentURL = std
             pane.isSearching = false
             pane.searchQuery = ""
+            pane.isSearchFilterBarVisible = false
+            pane.activeSmartFolderID = nil
+            pane.activeSmartFolderName = nil
+            pane.activeRawSpotlightPredicate = nil
+            pane.activeRawSpotlightScopes = []
             pane.selection = []
             pane.resolvedSelectedEntries = []
             pane.activeServerID = nil
@@ -2259,6 +2323,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             folderPlacement: settings.folderPlacement,
             showHidden: settings.showHiddenFiles,
             customHiddenPatterns: settings.customHiddenPatterns,
+            selecting: pendingSelection,
             updateStatusOnComplete: true
         )
 
@@ -3396,10 +3461,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         workspaceGrid.activePaneView(for: state.activeTab)?.beginPathEditing()
     }
 
-    public func performSearch(query: String, scope: SearchScope) {
-        guard let pane = state.activePane else { return }
+    public func performSearch(
+        query: String,
+        scope: SearchScope,
+        matchContent: Bool? = nil,
+        smartFolder: SmartFolder? = nil,
+        paneID: UUID? = nil
+    ) {
+        let targetPane: PaneState?
+        if let paneID {
+            targetPane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
+        } else {
+            targetPane = state.activePane
+        }
+        guard let pane = targetPane else { return }
         let pid = pane.id
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveScope: SearchScope = pane.activeServerID != nil ? .remote : scope
+        let effectiveMatchContent = matchContent ?? pane.searchMatchContent
 
         if trimmed.isEmpty {
             spotlightSession.stop()
@@ -3408,7 +3487,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.updatePane(id: pid) { p in
                 p.isSearching = false
                 p.searchQuery = ""
-                p.searchScope = scope
+                p.searchScope = effectiveScope
+                p.activeSmartFolderID = nil
+                p.activeSmartFolderName = nil
+                p.activeRawSpotlightPredicate = nil
+                p.activeRawSpotlightScopes = []
             }
             reloadPane(pid)
             return
@@ -3416,8 +3499,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         state.updatePane(id: pid) { p in
             p.isSearching = true
+            p.isSearchFilterBarVisible = true
             p.searchQuery = trimmed
-            p.searchScope = scope
+            p.searchScope = effectiveScope
+            p.searchMatchContent = effectiveMatchContent
+            p.activeSmartFolderID = smartFolder?.id
+            p.activeSmartFolderName = smartFolder?.name
+            p.activeRawSpotlightPredicate = nil
+            p.activeRawSpotlightScopes = []
         }
 
         if let cloudID = pane.activeCloudAccountID,
@@ -3435,7 +3524,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     guard self.directorySearchToken == token else { return }
                     switch res {
                     case .success(let items):
-                        let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                        let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                         let sorted = FileService.sortEntries(
                             items,
                             by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
@@ -3458,13 +3547,63 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        if scope == .spotlight {
+        if let serverID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: serverID),
+            cfg.kind == .sftp || cfg.kind == .webdav
+        {
+            let parsed = SearchQuery(rawQuery: trimmed)
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
-            spotlightSession.search(queryText: trimmed, scopeURL: nil) { [weak self] results in
+            let cancelToken = CancellationToken()
+            directorySearchCancellation = cancelToken
+            spotlightSession.stop()
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            let rootRemotePath = pane.remotePath ?? cfg.basePath
+            let showHidden = state.settings.showHiddenFiles
+            state.setStatus("正在远程搜索「\(trimmed)」…", severity: .info)
+            Task { [weak self] in
+                let hits = await SearchService.searchRemoteDirectory(
+                    config: cfg,
+                    rootPath: rootRemotePath,
+                    query: parsed,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute,
+                    showHidden: showHidden,
+                    isCancelled: { cancelToken.isCancelled }
+                )
+                await MainActor.run { [weak self] in
+                    guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
+                    let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
+                    let sorted = FileService.sortEntries(
+                        hits,
+                        by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                        ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
+                        folderPlacement: self.state.settings.folderPlacement
+                    )
+                    self.state.updatePane(id: pid) { $0.entries = sorted }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
+                    self.state.setStatus("远程搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+                }
+            }
+            return
+        }
+
+        if effectiveScope == .spotlight {
+            let parsed = SearchQuery(rawQuery: trimmed)
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            spotlightSession.search(
+                queryText: trimmed,
+                scopeURL: nil,
+                searchQuery: parsed,
+                matchContent: effectiveMatchContent
+            ) { [weak self] results in
                 guard let self, self.directorySearchToken == token else { return }
-                let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                 let sorted = FileService.sortEntries(
                     results,
                     by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
@@ -3476,7 +3615,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.syncToolbarAndStatus()
                 self.state.setStatus("Spotlight 命中 \(sorted.count) 项", severity: .info)
             }
-        } else if scope == .semantic {
+        } else if effectiveScope == .semantic {
             let rootURL = pane.currentURL
             let token = UUID()
             directorySearchToken = token
@@ -3499,6 +3638,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.setStatus("语义检索「\(trimmed)」命中 \(entries.count) 项", severity: .info)
                 }
             }
+        } else if effectiveMatchContent {
+            let parsed = SearchQuery(rawQuery: trimmed)
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            spotlightSession.search(
+                queryText: trimmed,
+                scopeURL: pane.currentURL,
+                searchQuery: parsed,
+                matchContent: true
+            ) { [weak self] results in
+                guard let self, self.directorySearchToken == token else { return }
+                let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
+                let sorted = FileService.sortEntries(
+                    results,
+                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
+                    folderPlacement: self.state.settings.folderPlacement
+                )
+                self.state.updatePane(id: pid) { $0.entries = sorted }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("全文搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
+            }
         } else {
             let parsed = SearchQuery(rawQuery: trimmed)
             let token = UUID()
@@ -3518,7 +3681,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !cancelToken.isCancelled, self.directorySearchToken == token else { return }
-                    let activeP = self.state.activeTab?.panes.first(where: { $0.id == pid })
+                    let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == pid })
                     let sorted = FileService.sortEntries(
                         hits,
                         by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
@@ -3532,6 +3695,198 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         }
+    }
+
+    public func openSmartFolder(_ smartFolder: SmartFolder, in paneID: UUID) {
+        if let rawPredicate = smartFolder.rawSpotlightPredicate, !rawPredicate.isEmpty {
+            let compiled = SearchQuery.spotlightPredicate(fromRawQuery: rawPredicate)
+            let resolvedScopeURLs = resolveSpotlightScopeURLs(smartFolder.rawSpotlightScopes)
+            let token = UUID()
+            directorySearchToken = token
+            directorySearchCancellation?.cancel()
+            state.updatePane(id: paneID) { p in
+                p.isSearching = true
+                p.isSearchFilterBarVisible = true
+                p.searchQuery = smartFolder.query
+                p.searchScope = .spotlight
+                p.searchMatchContent = smartFolder.matchContent
+                p.activeSmartFolderID = smartFolder.id
+                p.activeSmartFolderName = smartFolder.name
+                p.activeRawSpotlightPredicate = rawPredicate
+                p.activeRawSpotlightScopes = smartFolder.rawSpotlightScopes
+                p.activeServerID = nil
+                p.remotePath = nil
+                p.activeCloudAccountID = nil
+                p.cloudFolderID = nil
+                p.cloudBreadcrumbs = []
+                p.selection = []
+                p.resolvedSelectedEntries = []
+            }
+            toolbarView.setSearchQueryText(smartFolder.query, scope: .spotlight)
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            spotlightSession.search(
+                queryText: smartFolder.query,
+                scopeURL: nil,
+                rawPredicate: compiled,
+                scopeURLs: resolvedScopeURLs
+            ) { [weak self] results in
+                guard let self, self.directorySearchToken == token else { return }
+                let activeP = self.state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })
+                let sorted = FileService.sortEntries(
+                    results,
+                    by: activeP?.sortKey ?? self.state.settings.defaultSortKey,
+                    ascending: activeP?.sortAscending ?? self.state.settings.defaultSortAscending,
+                    folderPlacement: self.state.settings.folderPlacement
+                )
+                self.state.updatePane(id: paneID) { $0.entries = sorted }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus("智能文件夹「\(smartFolder.name)」命中 \(sorted.count) 项", severity: .info)
+            }
+            return
+        }
+
+        if let scopePath = smartFolder.scopePath, !scopePath.isEmpty, smartFolder.scope == .currentFolder {
+            let scopeURL = URL(fileURLWithPath: (scopePath as NSString).expandingTildeInPath)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: scopeURL.path, isDirectory: &isDir), isDir.boolValue {
+                state.updatePane(id: paneID) { p in
+                    p.currentURL = scopeURL
+                    p.activeServerID = nil
+                    p.remotePath = nil
+                    p.activeCloudAccountID = nil
+                    p.cloudFolderID = nil
+                }
+            }
+        }
+        toolbarView.setSearchQueryText(smartFolder.query, scope: smartFolder.scope)
+        performSearch(
+            query: smartFolder.query,
+            scope: smartFolder.scope,
+            matchContent: smartFolder.matchContent,
+            smartFolder: smartFolder,
+            paneID: paneID
+        )
+        syncTabBar()
+    }
+
+    private func resolveSpotlightScopeURLs(_ scopes: [String]) -> [URL]? {
+        guard !scopes.isEmpty else { return nil }
+        var urls: [URL] = []
+        for raw in scopes {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed == "kMDQueryScopeComputer" || trimmed == "kMDQueryScopeComputerIndexed" {
+                return nil
+            }
+            if trimmed == "kMDQueryScopeHome" {
+                urls.append(FileManager.default.homeDirectoryForCurrentUser)
+            } else {
+                let expanded = (trimmed as NSString).expandingTildeInPath
+                urls.append(URL(fileURLWithPath: expanded))
+            }
+        }
+        return urls.isEmpty ? nil : urls
+    }
+
+    public func promptSaveSmartFolder(paneID: UUID) {
+        guard let pane = state.tabs.flatMap(\.panes).first(where: { $0.id == paneID }) else { return }
+        let query = pane.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPred = pane.activeRawSpotlightPredicate
+        guard !query.isEmpty || !(rawPred ?? "").isEmpty else {
+            state.setStatus("请先输入搜索条件或添加筛选标签", severity: .info)
+            return
+        }
+        let defaultName = pane.activeSmartFolderName ?? (query.isEmpty ? "新建智能文件夹" : query)
+        guard
+            let name = promptInput(
+                title: "保存为智能文件夹",
+                message: "将当前搜索条件保存至侧边栏「智能文件夹」分区，方便随时一键复用。",
+                initial: defaultName
+            )
+        else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return }
+        let scopePath: String? = (pane.searchScope == .currentFolder && pane.currentURL.isFileURL) ? pane.currentURL.path : nil
+        let folder = SmartFolder(
+            name: trimmedName,
+            query: query,
+            scope: pane.searchScope,
+            scopePath: scopePath,
+            matchContent: pane.searchMatchContent,
+            rawSpotlightPredicate: rawPred,
+            rawSpotlightScopes: pane.activeRawSpotlightScopes,
+            isReadOnly: false
+        )
+        state.addSmartFolder(folder)
+        state.updatePane(id: paneID) { p in
+            p.activeSmartFolderID = folder.id
+            p.activeSmartFolderName = folder.name
+        }
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("已保存智能文件夹「\(trimmedName)」", severity: .success)
+    }
+
+    private func promptRenameSmartFolder(id: UUID) {
+        guard let sf = state.settings.smartFolders.first(where: { $0.id == id }) else { return }
+        guard
+            let name = promptInput(
+                title: "重命名智能文件夹",
+                message: "为智能文件夹设置新的显示名称：",
+                initial: sf.name
+            )
+        else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        state.renameSmartFolder(id: id, name: trimmed)
+        if let activePane = state.activePane, activePane.activeSmartFolderID == id {
+            state.updatePane(id: activePane.id) { $0.activeSmartFolderName = trimmed }
+            syncTabBar()
+            syncToolbarAndStatus()
+        }
+    }
+
+    private func promptEditSmartFolder(id: UUID) {
+        guard var sf = state.settings.smartFolders.first(where: { $0.id == id }) else { return }
+        guard
+            let newQuery = promptInput(
+                title: "编辑智能文件夹条件",
+                message: "修改搜索语法条件（例如 ext:pdf modified:7d size:>1MB）：",
+                initial: sf.query
+            )
+        else { return }
+        let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sf.query = trimmed
+        sf.rawSpotlightPredicate = nil
+        state.updateSmartFolder(sf)
+        if let activePane = state.activePane, activePane.activeSmartFolderID == id {
+            openSmartFolder(sf, in: activePane.id)
+        }
+    }
+
+    private func duplicateSmartFolder(id: UUID) {
+        if let copy = state.duplicateSmartFolder(id: id) {
+            state.setStatus("已复制为可编辑智能文件夹「\(copy.name)」", severity: .success)
+        }
+    }
+
+    private func openEnclosingFolder(for entry: FileEntry, in paneID: UUID) {
+        if entry.isRemote, let parsed = RemoteLocationURL.parse(entry.url),
+            let cfg = resolveServerConfig(id: parsed.serverID)
+        {
+            let parent = (parsed.remotePath as NSString).deletingLastPathComponent
+            let normalizedParent = parent.isEmpty ? "/" : parent
+            loadRemoteDirectory(config: cfg, path: normalizedParent, into: paneID)
+            return
+        }
+        guard entry.url.isFileURL else { return }
+        let parentURL = entry.url.deletingLastPathComponent()
+        navigatePane(paneID, to: parentURL, selecting: [entry.url])
     }
 
     // MARK: - 选择与 Quick Look
@@ -4473,6 +4828,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let wid = node.workspaceID {
                 activateWorkspace(id: wid)
             }
+        case .smartFolder:
+            if let sf = node.smartFolder, let pid = state.activePane?.id {
+                openSmartFolder(sf, in: pid)
+            }
         case .tag:
             guard let pid = state.activePane?.id else { return }
             let token = UUID()
@@ -4489,7 +4848,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 )
                 self.state.updatePane(id: pid) { p in
                     p.isSearching = true
+                    p.isSearchFilterBarVisible = true
                     p.searchQuery = "tag:\(node.title)"
+                    p.searchScope = .spotlight
                     p.selection = []
                     p.resolvedSelectedEntries = []
                     p.entries = sorted
@@ -4632,6 +4993,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.currentURL = url
                         p.isSearching = false
                         p.searchQuery = ""
+                        p.isSearchFilterBarVisible = false
+                        p.activeSmartFolderID = nil
+                        p.activeSmartFolderName = nil
+                        p.activeRawSpotlightPredicate = nil
+                        p.activeRawSpotlightScopes = []
                         p.selection = []
                         p.resolvedSelectedEntries = []
                         p.activeServerID = config.id
@@ -4688,6 +5054,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.currentURL = url
                             p.isSearching = false
                             p.searchQuery = ""
+                            p.isSearchFilterBarVisible = false
+                            p.activeSmartFolderID = nil
+                            p.activeSmartFolderName = nil
+                            p.activeRawSpotlightPredicate = nil
+                            p.activeRawSpotlightScopes = []
                             p.selection = []
                             p.resolvedSelectedEntries = []
                             p.activeServerID = config.id
@@ -5221,6 +5592,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("已复制路径", severity: .success)
         case .revealInFinder:
             DefaultFileManagerService.shared.revealInFinder(sel.map(\.url))
+        case .openEnclosingFolder:
+            if let entry = sel.first {
+                openEnclosingFolder(for: entry, in: pid)
+            }
         case .share:
             shareSelected()
         case .showInfo: showInfoDialog()
@@ -8170,6 +8545,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func openSidebarNodeInNewTab(_ node: SidebarNode) {
+        if node.kind == .smartFolder, let sf = node.smartFolder {
+            let baseURL: URL
+            if let scopePath = sf.scopePath, !scopePath.isEmpty {
+                baseURL = URL(fileURLWithPath: (scopePath as NSString).expandingTildeInPath)
+            } else {
+                baseURL = state.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+            }
+            let tab = state.addTab(url: baseURL)
+            if let firstPaneID = tab.panes.first?.id {
+                openSmartFolder(sf, in: firstPaneID)
+            }
+            return
+        }
         if node.kind == .cloudAccount, let accountID = node.cloudAccountID {
             guard let account = state.cloudAccount(id: accountID) else { return }
             let rootURL = CloudLocationURL.make(

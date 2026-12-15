@@ -234,12 +234,14 @@ public enum SearchScope: String, CaseIterable, Codable, Sendable {
     case currentFolder = "当前目录"
     case semantic = "语义索引"
     case spotlight = "全盘 Spotlight"
+    case remote = "远程"
 
     public var shortLabel: String {
         switch self {
         case .currentFolder: return "当前"
         case .semantic: return "语义"
         case .spotlight: return "全盘"
+        case .remote: return "远程"
         }
     }
 }
@@ -725,6 +727,31 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         return addedDate.formatted(Self.dateFormatStyle)
     }
 
+    /// 供搜索结果与智能文件夹「位置」列展示的父目录路径（本机主目录自动缩写为 `~`，远程路径展示远端父目录）。
+    public var formattedLocation: String {
+        if isRemote {
+            if let parsed = RemoteLocationURL.parse(url) {
+                let parent = (parsed.remotePath as NSString).deletingLastPathComponent
+                return parent.isEmpty ? "/" : parent
+            }
+            let path = url.path
+            if !path.isEmpty {
+                let parent = (path as NSString).deletingLastPathComponent
+                return parent.isEmpty ? "/" : parent
+            }
+            return url.host ?? "远程"
+        }
+        let parentPath = url.deletingLastPathComponent().standardizedFileURL.path
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        if parentPath == homePath {
+            return "~"
+        }
+        if parentPath.hasPrefix(homePath + "/") {
+            return "~" + String(parentPath.dropFirst(homePath.count))
+        }
+        return parentPath.isEmpty ? "/" : parentPath
+    }
+
     public var secondaryText: String {
         if isDirectory && !isPackage {
             return modificationDate != nil ? "文件夹 · \(formattedDate)" : "文件夹"
@@ -779,6 +806,83 @@ public struct SavedBookmark: Codable, Identifiable, Hashable, Sendable {
         self.title = title
         self.path = path
         self.iconName = iconName
+    }
+}
+
+public struct SmartFolder: Codable, Identifiable, Hashable, Sendable {
+    public static let defaultIconName = "folder.badge.gearshape"
+
+    public var id: UUID
+    public var name: String
+    public var query: String
+    public var scope: SearchScope
+    public var scopePath: String?
+    public var matchContent: Bool
+    public var rawSpotlightPredicate: String?
+    public var rawSpotlightScopes: [String]?
+    public var isReadOnly: Bool
+    public var sourceFilePath: String?
+    public var iconName: String
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        query: String,
+        scope: SearchScope = .spotlight,
+        scopePath: String? = nil,
+        matchContent: Bool = false,
+        rawSpotlightPredicate: String? = nil,
+        rawSpotlightScopes: [String]? = nil,
+        isReadOnly: Bool = false,
+        sourceFilePath: String? = nil,
+        iconName: String = SmartFolder.defaultIconName,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.query = query
+        self.scope = scope
+        self.scopePath = scopePath
+        self.matchContent = matchContent
+        self.rawSpotlightPredicate = rawSpotlightPredicate
+        self.rawSpotlightScopes = rawSpotlightScopes
+        self.isReadOnly = isReadOnly
+        self.sourceFilePath = sourceFilePath
+        self.iconName = iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultIconName : iconName
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case query
+        case scope
+        case scopePath
+        case matchContent
+        case rawSpotlightPredicate
+        case rawSpotlightScopes
+        case isReadOnly
+        case sourceFilePath
+        case iconName
+        case updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "智能文件夹"
+        query = try c.decodeIfPresent(String.self, forKey: .query) ?? ""
+        scope = try c.decodeIfPresent(SearchScope.self, forKey: .scope) ?? .spotlight
+        scopePath = try c.decodeIfPresent(String.self, forKey: .scopePath)
+        matchContent = try c.decodeIfPresent(Bool.self, forKey: .matchContent) ?? false
+        rawSpotlightPredicate = try c.decodeIfPresent(String.self, forKey: .rawSpotlightPredicate)
+        rawSpotlightScopes = try c.decodeIfPresent([String].self, forKey: .rawSpotlightScopes)
+        isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
+        sourceFilePath = try c.decodeIfPresent(String.self, forKey: .sourceFilePath)
+        let decodedIcon = try c.decodeIfPresent(String.self, forKey: .iconName)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        iconName = decodedIcon.isEmpty ? Self.defaultIconName : decodedIcon
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 
@@ -1161,6 +1265,7 @@ public enum SidebarItemKind: String, Codable, Sendable {
     case section
     case location
     case bookmark
+    case smartFolder
     case volume
     case cloud
     case cloudAccount
@@ -1187,6 +1292,8 @@ public final class SidebarNode: Identifiable {
     public var subtitle: String?
     public var workspaceID: UUID?
     public var bookmarkID: UUID?
+    public var smartFolderID: UUID?
+    public var smartFolder: SmartFolder?
     public var serverID: UUID?
     public var children: [SidebarNode]
     public var cloudAccountID: UUID?
@@ -1213,6 +1320,8 @@ public final class SidebarNode: Identifiable {
         subtitle: String? = nil,
         workspaceID: UUID? = nil,
         bookmarkID: UUID? = nil,
+        smartFolderID: UUID? = nil,
+        smartFolder: SmartFolder? = nil,
         serverID: UUID? = nil,
         children: [SidebarNode] = [],
         cloudAccountID: UUID? = nil,
@@ -1238,6 +1347,8 @@ public final class SidebarNode: Identifiable {
         self.subtitle = subtitle
         self.workspaceID = workspaceID
         self.bookmarkID = bookmarkID
+        self.smartFolderID = smartFolderID
+        self.smartFolder = smartFolder
         self.serverID = serverID
         self.children = children
         self.cloudAccountID = cloudAccountID
@@ -1314,7 +1425,13 @@ public struct PaneState: Identifiable, Sendable {
     public var groupBy: GroupByKey = .date
     public var searchQuery: String = ""
     public var searchScope: SearchScope = .currentFolder
+    public var searchMatchContent: Bool = false
     public var isSearching: Bool = false
+    public var isSearchFilterBarVisible: Bool = false
+    public var activeSmartFolderID: UUID? = nil
+    public var activeSmartFolderName: String? = nil
+    public var activeRawSpotlightPredicate: String? = nil
+    public var activeRawSpotlightScopes: [String]? = nil
     public var entries: [FileEntry] = []
     public var selection: Set<URL> = []
     public var activeServerID: UUID?
@@ -1400,6 +1517,9 @@ public struct WindowTab: Identifiable, Sendable {
     public var displayTitle: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
         guard let active = activePane else { return "新标签页" }
+        if let smartName = active.activeSmartFolderName, !smartName.isEmpty {
+            return smartName
+        }
         if active.isSearching && !active.searchQuery.isEmpty {
             return "搜索: \(active.searchQuery)"
         }

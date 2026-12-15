@@ -55,6 +55,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onSelectAppearance: ((AppearanceMode) -> Void)?
     public var onSelectThemePreset: ((ThemePreset) -> Void)?
     public var onSearch: ((String, SearchScope) -> Void)?
+    public var onSearchFocusChanged: ((Bool) -> Void)?
 
     private let navGroupBg = BackgroundView(frame: .zero)
     private let backBtn = IconToolButton(symbol: "chevron.left", tooltip: "后退 (⌘[)")
@@ -96,6 +97,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private var customLeadingInset: CGFloat?
     private var columnSplitMetrics: ColumnBarSplitMetrics?
     private var isSearchFocused: Bool = false
+    private var searchDebounceWorkItem: DispatchWorkItem?
+    private var isUpdatingSearchFieldProgrammatically: Bool = false
     public private(set) var typographyTier: TypographyTier = .standard
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -338,6 +341,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchClearBtn.isHidden = true
         searchClearBtn.onClick = { [weak self] in
             guard let self else { return }
+            self.searchDebounceWorkItem?.cancel()
+            self.searchDebounceWorkItem = nil
             self.searchField.stringValue = ""
             self.searchClearBtn.isHidden = true
             self.needsLayout = true
@@ -885,11 +890,31 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchField.selectText(nil)
     }
 
+    public func setSearchQueryText(_ text: String, scope: SearchScope? = nil) {
+        searchDebounceWorkItem?.cancel()
+        searchDebounceWorkItem = nil
+        isUpdatingSearchFieldProgrammatically = true
+        if searchField.stringValue != text {
+            searchField.stringValue = text
+        }
+        let shouldHide = text.isEmpty
+        if searchClearBtn.isHidden != shouldHide {
+            searchClearBtn.isHidden = shouldHide
+            needsLayout = true
+        }
+        if let scope {
+            currentScope = scope
+            searchScopeBtn.title = scope.shortLabel
+            searchScopeBtn.toolTip = "搜索范围：\(scope.shortLabel)"
+        }
+        isUpdatingSearchFieldProgrammatically = false
+    }
+
     // MARK: - 事件
 
     @objc private func toggleSearchScope() {
-        let all = SearchScope.allCases
-        let nextIdx = ((all.firstIndex(of: currentScope) ?? 0) + 1) % all.count
+        let all: [SearchScope] = [.currentFolder, .spotlight, .semantic]
+        let nextIdx = ((all.firstIndex(of: currentScope) ?? -1) + 1) % all.count
         currentScope = all[nextIdx]
         searchScopeBtn.title = currentScope.shortLabel
         searchScopeBtn.toolTip = "搜索范围：\(currentScope.shortLabel)"
@@ -902,6 +927,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         if obj.object as? NSTextField === searchField {
             isSearchFocused = true
             updateSearchContainerAppearance()
+            onSearchFocusChanged?(true)
         }
     }
 
@@ -909,27 +935,44 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         if obj.object as? NSTextField === searchField {
             isSearchFocused = false
             updateSearchContainerAppearance()
+            onSearchFocusChanged?(false)
         }
     }
 
     public func controlTextDidChange(_ obj: Notification) {
+        guard !isUpdatingSearchFieldProgrammatically else { return }
         let txt = searchField.stringValue
         let shouldHide = txt.isEmpty
         if searchClearBtn.isHidden != shouldHide {
             searchClearBtn.isHidden = shouldHide
             needsLayout = true
         }
+        searchDebounceWorkItem?.cancel()
+        searchDebounceWorkItem = nil
         if txt.isEmpty {
             onSearch?("", currentScope)
+            return
         }
+        let scope = currentScope
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.searchDebounceWorkItem = nil
+            self.onSearch?(txt, scope)
+        }
+        searchDebounceWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: item)
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            searchDebounceWorkItem?.cancel()
+            searchDebounceWorkItem = nil
             onSearch?(searchField.stringValue, currentScope)
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            searchDebounceWorkItem?.cancel()
+            searchDebounceWorkItem = nil
             searchField.stringValue = ""
             searchClearBtn.isHidden = true
             needsLayout = true

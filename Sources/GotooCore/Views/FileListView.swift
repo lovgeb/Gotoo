@@ -64,6 +64,14 @@ public final class FileListView: NSView {
     private var dropHighlightRow: Int?
     private var dropHighlightAll: Bool = false
     private let typeAheadMatcher = TypeAheadMatcher()
+    public private(set) var isSearchResultsMode: Bool = false
+
+    public func setSearchResultsMode(_ active: Bool) {
+        guard isSearchResultsMode != active else { return }
+        isSearchResultsMode = active
+        syncColumnsAndLayout()
+        table.reloadData()
+    }
 
     public var selectedEntries: [FileEntry] {
         table.selectedRowIndexes.compactMap { entryAtRow($0) }
@@ -97,6 +105,7 @@ public final class FileListView: NSView {
 
         let cols: [(String, String, CGFloat, CGFloat)] = [
             ("name", "名称", 290, 120),
+            ("location", "位置", 190, 110),
             ("size", "大小", 84, 66),
             ("kind", "类型", 156, 108),
             ("date", "修改时间", 142, 108),
@@ -217,8 +226,12 @@ public final class FileListView: NSView {
         let settings = AppState.shared.settings
         var allowed = Set(settings.visibleListColumns)
         allowed.insert("name")
+        if isSearchResultsMode {
+            allowed.insert("location")
+        }
 
         let preferredWidths: [String: CGFloat] = [
+            "location": 190,
             "size": 84,
             "kind": 156,
             "date": 142,
@@ -235,7 +248,7 @@ public final class FileListView: NSView {
         if availW > 120 && settings.autoCloseListColumns {
             let activeSortColID = sortKey.listColumnID ?? "name"
 
-            var hideOrder = ["sizeOnDisk", "availability", "dateAdded", "created", "kind", "date", "size"].filter { $0 != activeSortColID }
+            var hideOrder = ["sizeOnDisk", "availability", "dateAdded", "created", "kind", "date", "size", "location"].filter { $0 != activeSortColID }
             if activeSortColID != "name" {
                 hideOrder.append(activeSortColID)
             }
@@ -685,6 +698,7 @@ extension FileListView: NSMenuDelegate {
             let settings = AppState.shared.settings
             let visible = Set(settings.visibleListColumns)
             let toggleable: [(id: String, title: String)] = [
+                ("location", "位置"),
                 ("size", "大小"),
                 ("kind", "类型"),
                 ("date", "修改时间"),
@@ -824,6 +838,9 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         let text: String
         let alignment: NSTextAlignment
         switch colID {
+        case "location":
+            text = entry.formattedLocation
+            alignment = .left
         case "size":
             text = entry.formattedSize
             alignment = .right

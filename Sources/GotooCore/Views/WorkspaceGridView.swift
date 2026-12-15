@@ -38,6 +38,10 @@ public final class PaneView: GotooFocusableView {
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: ((UUID) -> Bool)?
+    public var onSearchFilterQueryChanged: ((UUID, String) -> Void)?
+    public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
+    public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
+    public var onSaveSmartFolderRequested: ((UUID) -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -228,6 +232,22 @@ public final class PaneView: GotooFocusableView {
         browserView.onNavigateToSidebar = { [weak self] in
             guard let self else { return false }
             return self.onNavigateToSidebar?(self.paneID) ?? false
+        }
+        browserView.onSearchFilterQueryChanged = { [weak self] q in
+            guard let self else { return }
+            self.onSearchFilterQueryChanged?(self.paneID, q)
+        }
+        browserView.onSearchFilterScopeChanged = { [weak self] scope in
+            guard let self else { return }
+            self.onSearchFilterScopeChanged?(self.paneID, scope)
+        }
+        browserView.onSearchFilterMatchContentChanged = { [weak self] matchContent in
+            guard let self else { return }
+            self.onSearchFilterMatchContentChanged?(self.paneID, matchContent)
+        }
+        browserView.onSaveSmartFolderRequested = { [weak self] in
+            guard let self else { return }
+            self.onSaveSmartFolderRequested?(self.paneID)
         }
 
         watcher.onChange = { [weak self] in
@@ -1698,6 +1718,12 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onMaterializeCluster = { [weak self] pid, cl, dir in self?.paneActionProxy?.onMaterializeCluster?(pid, cl, dir) }
         pv.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.paneActionProxy?.onRequestSpatialRelations?(pid, entry, dir) }
         pv.onNavigateToSidebar = { [weak self] pid in self?.paneActionProxy?.onNavigateToSidebar?(pid) ?? false }
+        pv.onSearchFilterQueryChanged = { [weak self] pid, q in self?.paneActionProxy?.onSearchFilterQueryChanged?(pid, q) }
+        pv.onSearchFilterScopeChanged = { [weak self] pid, scope in self?.paneActionProxy?.onSearchFilterScopeChanged?(pid, scope) }
+        pv.onSearchFilterMatchContentChanged = { [weak self] pid, matchContent in
+            self?.paneActionProxy?.onSearchFilterMatchContentChanged?(pid, matchContent)
+        }
+        pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1734,6 +1760,10 @@ public final class PaneViewActionProxy {
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: ((UUID) -> Bool)?
+    public var onSearchFilterQueryChanged: ((UUID, String) -> Void)?
+    public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
+    public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
+    public var onSaveSmartFolderRequested: ((UUID) -> Void)?
 
     public init() {}
 }
