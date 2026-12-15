@@ -263,7 +263,8 @@ public final class FileListView: NSView {
             acc + (preferredWidths[col.identifier.rawValue] ?? col.width)
         }
         let minNameW = min(max(60, floor(availW * 0.35)), 110)
-        let optScale: CGFloat = (desiredOptSum > 0 && desiredOptSum + minNameW > availW)
+        let optScale: CGFloat =
+            (desiredOptSum > 0 && desiredOptSum + minNameW > availW)
             ? max(0, (availW - minNameW) / desiredOptSum)
             : 1.0
 
@@ -338,12 +339,13 @@ public final class FileListView: NSView {
         emptyMessage: String? = nil
     ) {
         if hasLoadedOnce,
-           FileEntry.listContentEquals(newEntries, lastInputEntries),
-           self.sortKey == sortKey,
-           self.sortAscending == ascending,
-           self.groupBy == groupBy,
-           self.folderPlacement == folderPlacement,
-           self.lastEmptyMessage == emptyMessage {
+            FileEntry.listContentEquals(newEntries, lastInputEntries),
+            self.sortKey == sortKey,
+            self.sortAscending == ascending,
+            self.groupBy == groupBy,
+            self.folderPlacement == folderPlacement,
+            self.lastEmptyMessage == emptyMessage
+        {
             return
         }
         hasLoadedOnce = true
@@ -472,7 +474,10 @@ public final class FileListView: NSView {
     public func focusTable(selectFirstIfEmpty: Bool = false) {
         window?.makeFirstResponder(table)
         if selectFirstIfEmpty && table.selectedRowIndexes.isEmpty,
-           let firstIdx = displayRows.firstIndex(where: { if case .entry = $0 { return true }; return false }) {
+            let firstIdx = displayRows.firstIndex(where: {
+                if case .entry = $0 { return true }; return false
+            })
+        {
             table.selectRowIndexes(IndexSet(integer: firstIdx), byExtendingSelection: false)
             table.scrollRowToVisible(firstIdx)
             table.marqueeController.noteSingleRowSelection(firstIdx)
@@ -517,7 +522,7 @@ public final class FileListView: NSView {
             "sizeOnDisk": (.sizeOnDisk, "占用空间"),
         ]
         let nonSortableMap: [String: String] = [
-            "availability": "可用性",
+            "availability": "可用性"
         ]
         for col in table.tableColumns {
             let id = col.identifier.rawValue
@@ -549,7 +554,8 @@ public final class FileListView: NSView {
             let selected = table.isRowSelected(row)
             let isCut = entryAtRow(row).map { cutPaths.contains($0.url.standardizedFileURL.path) } ?? false
             if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileNameCellView,
-               let entry = entryAtRow(row) {
+                let entry = entryAtRow(row)
+            {
                 cell.updateSelected(selected, entry: entry, isCut: isCut)
             }
             let isHidden = entryAtRow(row)?.isHidden ?? false
@@ -578,14 +584,14 @@ public final class FileListView: NSView {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 123 where mods.isEmpty: // Left arrow -> 回到左栏
+        case 123 where mods.isEmpty:  // Left arrow -> 回到左栏
             if onNavigateToSidebar?() == true {
                 return true
             }
-        case 49 where flags.isEmpty: // Space
+        case 49 where flags.isEmpty:  // Space
             onQuickLook?()
             return true
-        case 36 where flags.isEmpty: // Return -> 行内重命名 / 多选批量重命名
+        case 36 where flags.isEmpty:  // Return -> 行内重命名 / 多选批量重命名
             let selCount = selectedEntries.count
             if selCount > 1 {
                 onRequestBatchRename?()
@@ -594,7 +600,7 @@ public final class FileListView: NSView {
                 startInlineRename()
                 return true
             }
-        case 53 where flags.isEmpty: // Esc -> 取消剪切或清空选中
+        case 53 where flags.isEmpty:  // Esc -> 取消剪切或清空选中
             if AppState.shared.clipboardService.cancelCut() {
                 onCancelOrClearSelection?()
                 return true
@@ -604,46 +610,48 @@ public final class FileListView: NSView {
                 onCancelOrClearSelection?()
                 return true
             }
-        case 115 where flags.isEmpty: // Home
-            if let firstIdx = displayRows.firstIndex(where: { if case .entry = $0 { return true }; return false }) {
+        case 115 where flags.isEmpty:  // Home
+            if let firstIdx = displayRows.firstIndex(where: {
+                if case .entry = $0 { return true }; return false
+            }) {
                 table.selectRowIndexes(IndexSet(integer: firstIdx), byExtendingSelection: false)
                 table.scrollRowToVisible(firstIdx)
                 refreshRowStates()
                 return true
             }
-        case 119 where flags.isEmpty: // End
-            if let lastIdx = displayRows.lastIndex(where: { if case .entry = $0 { return true }; return false }) {
+        case 119 where flags.isEmpty:  // End
+            if let lastIdx = displayRows.lastIndex(where: {
+                if case .entry = $0 { return true }; return false
+            }) {
                 table.selectRowIndexes(IndexSet(integer: lastIdx), byExtendingSelection: false)
                 table.scrollRowToVisible(lastIdx)
                 refreshRowStates()
                 return true
             }
-        case 125 where flags.contains(.command): // ⌘↓ 打开所选
+        case 125 where flags.contains(.command):  // ⌘↓ 打开所选
             let sel = selectedEntries
             if !sel.isEmpty {
-                if let handler = onOpenSelectedEntries { handler(sel) }
-                else if let first = sel.first { onOpen?(first) }
+                if let handler = onOpenSelectedEntries { handler(sel) } else if let first = sel.first { onOpen?(first) }
                 return true
             }
-        case 126 where flags.contains(.command): // ⌘↑ 上一级
+        case 126 where flags.contains(.command):  // ⌘↑ 上一级
             onGoUp?()
             return true
-        case 51 where flags.contains(.command): // ⌘⌫ 废纸篓
+        case 51 where flags.contains(.command):  // ⌘⌫ 废纸篓
             if flags.contains(.option) {
                 NSApp.sendAction(NSSelectorFromString("deleteDirectly"), to: nil, from: nil)
             } else {
                 onDeleteRequested?()
             }
             return true
-        case 44 where flags.isEmpty: // '/' 打开行内快速筛选
+        case 44 where flags.isEmpty:  // '/' 打开行内快速筛选
             onRequestQuickFilter?()
             return true
         default:
             if flags == .command && charsLower == "o" {
                 let sel = selectedEntries
                 if !sel.isEmpty {
-                    if let handler = onOpenSelectedEntries { handler(sel) }
-                    else if let first = sel.first { onOpen?(first) }
+                    if let handler = onOpenSelectedEntries { handler(sel) } else if let first = sel.first { onOpen?(first) }
                     return true
                 }
             }
@@ -654,7 +662,8 @@ public final class FileListView: NSView {
             guard case .entry(let e) = item else { return nil }
             return (idx, e)
         }
-        let currentEntryIdx = table.selectedRow >= 0
+        let currentEntryIdx =
+            table.selectedRow >= 0
             ? rowToEntry.firstIndex(where: { $0.rowIndex == table.selectedRow })
             : nil
         if let matchedIdx = typeAheadMatcher.feed(event: event, entries: rowToEntry.map(\.entry), currentIndex: currentEntryIdx) {
@@ -806,7 +815,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
 
         if colID == "name" {
             let cell = Reuse.cell(tableView, FileNameCellView.self)
-            cell.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, typographyTier: typographyTier)
+            cell.configure(
+                entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, typographyTier: typographyTier)
             return cell
         }
 
@@ -870,7 +880,9 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         return entry.url as NSURL
     }
 
-    public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+    public func tableView(
+        _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: info)
         guard !urls.isEmpty else {
             clearDropHighlights()
@@ -1041,7 +1053,8 @@ private final class FileTableView: NSTableView {
         let pt = convert(event.locationInWindow, from: nil)
         let candidate = row(at: pt)
         if candidate >= 0,
-           rowView(atRow: candidate, makeIfNecessary: false) is FileListRowView {
+            rowView(atRow: candidate, makeIfNecessary: false) is FileListRowView
+        {
             setHoveredRow(candidate)
         } else {
             setHoveredRow(-1)
@@ -1053,11 +1066,13 @@ private final class FileTableView: NSTableView {
         let oldRow = hoveredRow
         hoveredRow = newRow
         if oldRow >= 0, oldRow < numberOfRows,
-           let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? FileListRowView {
+            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? FileListRowView
+        {
             oldRV.isHovered = false
         }
         if newRow >= 0, newRow < numberOfRows,
-           let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? FileListRowView {
+            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? FileListRowView
+        {
             newRV.isHovered = true
         }
     }
@@ -1104,9 +1119,12 @@ private final class FileTableView: NSTableView {
             window?.makeFirstResponder(self)
         }
         onBecameFirstResponder?()
-        if marqueeController.handleMouseDown(in: self, event: event, isBlankRowPoint: { [weak self] row, pt in
-            self?.isBlankRowPoint?(row, pt) ?? false
-        }) {
+        if marqueeController.handleMouseDown(
+            in: self, event: event,
+            isBlankRowPoint: { [weak self] row, pt in
+                self?.isBlankRowPoint?(row, pt) ?? false
+            })
+        {
             return
         }
         super.mouseDown(with: event)
@@ -1526,7 +1544,9 @@ private final class FileMetaCellView: NSTableCellView {
         label.frame = NSRect(x: 10, y: 0, width: max(10, bounds.width - 20), height: bounds.height)
     }
 
-    func configure(text: String, alignment: NSTextAlignment, isHiddenFile: Bool, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
+    func configure(
+        text: String, alignment: NSTextAlignment, isHiddenFile: Bool, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard
+    ) {
         label.stringValue = text
         label.alignment = alignment
         label.font = DesignTokens.typography(for: typographyTier).listMetaFont

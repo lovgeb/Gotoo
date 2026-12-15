@@ -112,8 +112,9 @@ public final class DirectoryWatcher {
             onRearm: { [weak self] token in
                 Task { @MainActor [weak self] in
                     guard let self,
-                          self.state.matches(generation: token, watchedPath: targetPath),
-                          self.watchedURL?.standardizedFileURL.path == targetPath else { return }
+                        self.state.matches(generation: token, watchedPath: targetPath),
+                        self.watchedURL?.standardizedFileURL.path == targetPath
+                    else { return }
                     self.stop()
                     self.watch(url: targetURL)
                 }

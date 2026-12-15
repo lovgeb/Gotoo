@@ -358,7 +358,8 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
     private func updateSummary() {
         let activeCount = items.filter { $0.isIncluded && $0.action != .skip }.count
         let skipCount = items.count - activeCount
-        summaryLabel.stringValue = items.isEmpty
+        summaryLabel.stringValue =
+            items.isEmpty
             ? "两侧文件夹内容一致，无需同步"
             : "共发现 \(items.count) 项差异 · 将执行 \(activeCount) 项 · 跳过 \(skipCount) 项"
         executeBtn.isEnabled = activeCount > 0

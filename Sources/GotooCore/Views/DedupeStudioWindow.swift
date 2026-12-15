@@ -51,7 +51,8 @@ public final class DedupeStudioWindowController: NSWindowController {
     private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
     private let recursiveSwitch = GotooToggleSwitch(isOn: false)
     private let recursiveLabel = NSTextField(labelWithString: "包含子目录")
-    private let recursiveToggleBtn = GotooPillButton(title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
+    private let recursiveToggleBtn = GotooPillButton(
+        title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
 
     private let listCard = GotooCardView(frame: .zero)
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
@@ -319,8 +320,10 @@ public final class DedupeStudioWindowController: NSWindowController {
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
 
-        for v: NSView in [headerLabel, thresholdLabel, thresholdSlider, recursiveSwitch, recursiveLabel, rescanBtn,
-                          listCard, footerDivider, statusStack, cancelBtn, sendToDiffBtn] {
+        for v: NSView in [
+            headerLabel, thresholdLabel, thresholdSlider, recursiveSwitch, recursiveLabel, rescanBtn,
+            listCard, footerDivider, statusStack, cancelBtn, sendToDiffBtn,
+        ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rootView.addSubview(v)
         }
@@ -469,7 +472,8 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     private func refreshRecursiveButtonTooltip() {
-        recursiveToggleBtn.toolTip = recursiveToggleBtn.isToggledOn
+        recursiveToggleBtn.toolTip =
+            recursiveToggleBtn.isToggledOn
             ? "包含子目录递归扫描：已开启"
             : "包含子目录递归扫描：已关闭"
     }
@@ -585,7 +589,8 @@ public final class DedupeStudioWindowController: NSWindowController {
     @objc private func toggleTrashItem(_ sender: GotooCheckBox) {
         let rIdx = sender.tag
         guard case .item(let gi, let ii, _)? = rows[safe: rIdx],
-              groups.indices.contains(gi), groups[gi].items.indices.contains(ii) else { return }
+            groups.indices.contains(gi), groups[gi].items.indices.contains(ii)
+        else { return }
         groups[gi].items[ii].selectedForTrash = sender.isChecked
         rows[rIdx] = .item(groupIndex: gi, itemIndex: ii, groups[gi].items[ii])
         table.reloadData(forRowIndexes: IndexSet(integer: rIdx), columnIndexes: IndexSet(integer: 0))
@@ -718,22 +723,27 @@ private final class DedupeItemCell: NSTableCellView {
 
         let name = url.lastPathComponent
         if item.selectedForTrash {
-            let attr = NSAttributedString(string: name, attributes: [
-                .font: DesignTokens.fontBody(12),
-                .foregroundColor: theme.inkTertiary,
-                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-            ])
+            let attr = NSAttributedString(
+                string: name,
+                attributes: [
+                    .font: DesignTokens.fontBody(12),
+                    .foregroundColor: theme.inkTertiary,
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                ])
             nameLbl.attributedStringValue = attr
             nameLbl.alphaValue = 1.0
         } else {
-            nameLbl.attributedStringValue = NSAttributedString(string: name, attributes: [
-                .font: DesignTokens.fontBody(12),
-                .foregroundColor: theme.inkPrimary,
-            ])
+            nameLbl.attributedStringValue = NSAttributedString(
+                string: name,
+                attributes: [
+                    .font: DesignTokens.fontBody(12),
+                    .foregroundColor: theme.inkPrimary,
+                ])
             nameLbl.alphaValue = 1.0
         }
 
-        let sizeStr = item.sizeBytes < 1000
+        let sizeStr =
+            item.sizeBytes < 1000
             ? "\(item.sizeBytes) B"
             : ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""

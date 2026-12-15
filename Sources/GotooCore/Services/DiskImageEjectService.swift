@@ -86,7 +86,8 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
     public func fetchHdiutilInfoPlist() async throws -> Data {
         let result = await Self.runHdiutil(arguments: ["info", "-plist"])
         guard result.terminationStatus == 0 else {
-            let errText = String(data: result.stderr, encoding: .utf8)?
+            let errText =
+                String(data: result.stderr, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw DiskImageEjectError.commandFailed(
                 errText.isEmpty ? "hdiutil info 执行失败（退出码 \(result.terminationStatus)）" : errText
@@ -120,7 +121,8 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
             return nil
         }
 
-        let detachTarget = devEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let detachTarget =
+            devEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? mountPoint.path
             : devEntry
         let fallback = await Self.runHdiutil(arguments: ["detach", detachTarget])
@@ -128,7 +130,8 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
             return nil
         }
 
-        let stderrText = String(data: fallback.stderr, encoding: .utf8)?
+        let stderrText =
+            String(data: fallback.stderr, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !stderrText.isEmpty {
             return stderrText
@@ -138,11 +141,13 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
 
     public static func directoryContainsAppOrInstaller(at directoryURL: URL) -> Bool {
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: [.isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let entries = try? fm.contentsOfDirectory(
+                at: directoryURL,
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return false
         }
 
@@ -224,22 +229,25 @@ public final class DiskImageEjectService {
 
     private nonisolated static func isSafeVolumePath(_ path: String) -> Bool {
         guard path != "/",
-              path != "/Volumes",
-              !path.hasPrefix("/System"),
-              path.hasPrefix("/Volumes/") else {
+            path != "/Volumes",
+            !path.hasPrefix("/System"),
+            path.hasPrefix("/Volumes/")
+        else {
             return false
         }
         let components = URL(fileURLWithPath: path).pathComponents
         guard components.count >= 3,
-              components[0] == "/",
-              components[1] == "Volumes" else {
+            components[0] == "/",
+            components[1] == "Volumes"
+        else {
             return false
         }
         let volumeRoot = components[2]
         guard !volumeRoot.isEmpty,
-              volumeRoot != ".",
-              volumeRoot != "..",
-              !volumeRoot.hasPrefix(".") else {
+            volumeRoot != ".",
+            volumeRoot != "..",
+            !volumeRoot.hasPrefix(".")
+        else {
             return false
         }
         return true
@@ -264,12 +272,13 @@ public final class DiskImageEjectService {
         directoryContainsAppOrInstaller: (URL) -> Bool
     ) -> [MountedDiskImage] {
         guard !data.isEmpty,
-              let root = try? PropertyListSerialization.propertyList(
+            let root = try? PropertyListSerialization.propertyList(
                 from: data,
                 options: [],
                 format: nil
-              ) as? [String: Any],
-              let images = root["images"] as? [[String: Any]] else {
+            ) as? [String: Any],
+            let images = root["images"] as? [[String: Any]]
+        else {
             return []
         }
 
@@ -277,7 +286,8 @@ public final class DiskImageEjectService {
         var seenMountPaths = Set<String>()
 
         for imageDict in images {
-            let imagePath = (imageDict["image-path"] as? String)?
+            let imagePath =
+                (imageDict["image-path"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if imagePath.hasPrefix("/System/") {
                 continue
@@ -287,11 +297,13 @@ public final class DiskImageEjectService {
                 continue
             }
 
-            let fallbackDevEntry = entities.compactMap { entity -> String? in
-                let raw = (entity["dev-entry"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return raw.isEmpty ? nil : raw
-            }.first ?? ""
+            let fallbackDevEntry =
+                entities.compactMap { entity -> String? in
+                    let raw =
+                        (entity["dev-entry"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return raw.isEmpty ? nil : raw
+                }.first ?? ""
 
             let isStandardAppImage = isAppDiskImagePath(imagePath)
 
@@ -310,7 +322,8 @@ public final class DiskImageEjectService {
                     continue
                 }
 
-                let entityDevEntry = (entity["dev-entry"] as? String)?
+                let entityDevEntry =
+                    (entity["dev-entry"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let devEntry = entityDevEntry.isEmpty ? fallbackDevEntry : entityDevEntry
                 let volumeName = mountURL.lastPathComponent

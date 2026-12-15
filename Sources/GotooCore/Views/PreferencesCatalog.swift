@@ -487,7 +487,8 @@ public enum PreferenceSearchIndex {
             return (score, idx, entry)
         }
 
-        return scored
+        return
+            scored
             .sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }
                 return lhs.index < rhs.index
@@ -557,12 +558,13 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -618,7 +620,8 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
         let theme = AppState.shared.resolvedTheme
         iconView.symbolName = PreferencesPageID.serviceHub.symbolName
         iconView.weight = isSelected ? .semibold : .medium
-        iconView.tintColor = isServiceHealthy
+        iconView.tintColor =
+            isServiceHealthy
             ? (isSelected ? theme.accent : theme.inkSecondary)
             : theme.warning
 

@@ -128,9 +128,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         upBtn.onClick = { [weak self] in self?.onUp?() }
 
         viewModeSeg.iconItemWidth = 26
-        viewModeSeg.configure(items: ViewMode.allCases.map {
-            GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
-        })
+        viewModeSeg.configure(
+            items: ViewMode.allCases.map {
+                GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
+            })
         viewModeSeg.onSelect = { [weak self] idx in
             guard let mode = ViewMode.allCases[safe: idx] else { return }
             self?.onViewModeChanged?(mode)
@@ -365,9 +366,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         backBtn.toolTip = GotooTooltipController.tooltipText("后退", action: .goBack)
         forwardBtn.toolTip = GotooTooltipController.tooltipText("前进", action: .goForward)
         upBtn.toolTip = GotooTooltipController.tooltipText("上一级", action: .goUp)
-        viewModeSeg.configure(items: ViewMode.allCases.map {
-            GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
-        })
+        viewModeSeg.configure(
+            items: ViewMode.allCases.map {
+                GotooSegmentedPill.Item(symbol: $0.symbol, tooltip: $0.liveToolTip())
+            })
         viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: currentViewMode) ?? 0
         viewModeCompactBtn.toolTip = GotooTooltipController.tooltipText("视图：\(currentViewMode.rawValue)", action: currentViewMode.shortcutActionID)
         sortBtn.toolTip = GotooTooltipController.tooltipText("排序：\(lastSortSummary)", action: .toggleSortDirection)
@@ -448,7 +450,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchScopeBtn.needsDisplay = true
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
-        for b in [backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, terminalBtn, previewBtn, searchClearBtn] {
+        for b in [
+            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, terminalBtn, previewBtn,
+            searchClearBtn,
+        ] {
             b.needsDisplay = true
         }
         hoverCoordinator.applyTheme()
@@ -579,7 +584,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let midY = floor((h - 26) / 2)
 
         let segW = viewModeSeg.intrinsicContentSize.width
-        let sepWidth: CGFloat = 13    // 6 + 1 + 6
+        let sepWidth: CGFloat = 13  // 6 + 1 + 6
         let fullGroupBCount = isSyncButtonVisible ? 4 : 3
         let fullGroupBWidth = CGFloat(fullGroupBCount) * 26 + CGFloat(fullGroupBCount - 1) * 3
 
@@ -696,7 +701,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let trailingStartMinX = navGroupBg.frame.maxX + 8
 
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
-        let groupCWidth: CGFloat = 55 // terminalBtn(26) + 3 + previewBtn(26)
+        let groupCWidth: CGFloat = 55  // terminalBtn(26) + 3 + previewBtn(26)
 
         let searchW1: CGFloat = min(210, max(148, floor(bounds.width * 0.19)))
         let searchW2: CGFloat = min(168, max(128, floor(bounds.width * 0.18)))
@@ -820,7 +825,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     public var isUpButtonEnabled: Bool { upBtn.isEnabled }
 
-    public func sync(pane: PaneState?, tab: WindowTab?, sidebarVisible: Bool, previewVisible: Bool, stashVisible: Bool, stashCount: Int, rightPanelMode: RightPanelMode = .preview) {
+    public func sync(
+        pane: PaneState?, tab: WindowTab?, sidebarVisible: Bool, previewVisible: Bool, stashVisible: Bool, stashCount: Int,
+        rightPanelMode: RightPanelMode = .preview
+    ) {
         if let pane {
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
             currentViewMode = pane.viewMode
@@ -1666,7 +1674,8 @@ public final class IconToolButton: GotooFocusableView {
             NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
         }
 
-        let tint: NSColor = !isEnabled
+        let tint: NSColor =
+            !isEnabled
             ? theme.inkTertiary
             : ((isToggledOn || isHoverMenuOpen) ? theme.accent : theme.inkPrimary)
 

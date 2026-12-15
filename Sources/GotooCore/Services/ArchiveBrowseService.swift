@@ -49,9 +49,9 @@ public enum ArchiveBrowseService {
 
     public static func isSupportedArchive(_ url: URL) -> Bool {
         let lower = url.lastPathComponent.lowercased()
-        if lower.hasSuffix(".zip") || lower.hasSuffix(".tar") || lower.hasSuffix(".tgz") ||
-            lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tbz2") || lower.hasSuffix(".tar.bz2") ||
-            lower.hasSuffix(".txz") || lower.hasSuffix(".tar.xz") {
+        if lower.hasSuffix(".zip") || lower.hasSuffix(".tar") || lower.hasSuffix(".tgz") || lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tbz2")
+            || lower.hasSuffix(".tar.bz2") || lower.hasSuffix(".txz") || lower.hasSuffix(".tar.xz")
+        {
             return true
         }
         return false
@@ -137,7 +137,8 @@ public enum ArchiveBrowseService {
                         return nil
                     }
                     resolved.removeLast()
-                    let targetComps = target
+                    let targetComps =
+                        target
                         .split(separator: "/", omittingEmptySubsequences: false)
                         .map(String.init)
                     for tc in targetComps.reversed() {
@@ -192,8 +193,9 @@ public enum ArchiveBrowseService {
 
             let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
             guard let match = regex.firstMatch(in: lineStr, range: range),
-                  let modeR = Range(match.range(at: 1), in: lineStr),
-                  let pathR = Range(match.range(at: 4), in: lineStr) else {
+                let modeR = Range(match.range(at: 1), in: lineStr),
+                let pathR = Range(match.range(at: 4), in: lineStr)
+            else {
                 return .failure(FileOpError(message: "拒绝解压：无法解析归档条目「\(lineStr)」"))
             }
 
@@ -211,32 +213,36 @@ public enum ArchiveBrowseService {
                 let member = String(rawEntry[..<arrow.lowerBound])
                 let linkTarget = String(rawEntry[arrow.upperBound...])
                 guard !linkTarget.isEmpty,
-                      !linkTarget.hasPrefix("/"),
-                      !linkTarget.hasPrefix("~"),
-                      let memberComps = normalizedRelativeComponents(from: member),
-                      !memberComps.isEmpty,
-                      isContainedLexically(memberComps) else {
+                    !linkTarget.hasPrefix("/"),
+                    !linkTarget.hasPrefix("~"),
+                    let memberComps = normalizedRelativeComponents(from: member),
+                    !memberComps.isEmpty,
+                    isContainedLexically(memberComps)
+                else {
                     return .failure(FileOpError(message: "拒绝解压：归档包含越界符号链接「\(rawEntry)」"))
                 }
                 let key = memberComps.joined(separator: "/")
                 symlinkMap[key] = linkTarget
-                parsedEntries.append(ParsedTarEntry(
-                    mode: mode,
-                    rawEntry: rawEntry,
-                    memberComponents: memberComps,
-                    symlinkTarget: linkTarget
-                ))
+                parsedEntries.append(
+                    ParsedTarEntry(
+                        mode: mode,
+                        rawEntry: rawEntry,
+                        memberComponents: memberComps,
+                        symlinkTarget: linkTarget
+                    ))
             } else {
                 guard let memberComps = normalizedRelativeComponents(from: rawEntry),
-                      isContainedLexically(memberComps) else {
+                    isContainedLexically(memberComps)
+                else {
                     return .failure(FileOpError(message: "拒绝解压：归档包含越界路径「\(rawEntry)」"))
                 }
-                parsedEntries.append(ParsedTarEntry(
-                    mode: mode,
-                    rawEntry: rawEntry,
-                    memberComponents: memberComps,
-                    symlinkTarget: nil
-                ))
+                parsedEntries.append(
+                    ParsedTarEntry(
+                        mode: mode,
+                        rawEntry: rawEntry,
+                        memberComponents: memberComps,
+                        symlinkTarget: nil
+                    ))
             }
         }
 
@@ -244,12 +250,14 @@ public enum ArchiveBrowseService {
         for entry in parsedEntries {
             guard let leafName = entry.memberComponents.last else { continue }
             let parentComps = Array(entry.memberComponents.dropLast())
-            guard let resolvedParent = resolveVirtualComponents(
-                base: [],
-                relative: parentComps,
-                symlinkMap: symlinkMap,
-                followFinalSymlink: true
-            ), isContainedLexically(resolvedParent) else {
+            guard
+                let resolvedParent = resolveVirtualComponents(
+                    base: [],
+                    relative: parentComps,
+                    symlinkMap: symlinkMap,
+                    followFinalSymlink: true
+                ), isContainedLexically(resolvedParent)
+            else {
                 return .failure(FileOpError(message: "拒绝解压：归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
             }
 
@@ -258,24 +266,29 @@ public enum ArchiveBrowseService {
                 if symlinkMap[canonicalKey] == nil {
                     symlinkMap[canonicalKey] = linkTarget
                 }
-                let targetComps = linkTarget
+                let targetComps =
+                    linkTarget
                     .split(separator: "/", omittingEmptySubsequences: false)
                     .map(String.init)
-                guard let resolvedTarget = resolveVirtualComponents(
-                    base: resolvedParent,
-                    relative: targetComps,
-                    symlinkMap: symlinkMap,
-                    followFinalSymlink: true
-                ), isContainedLexically(resolvedTarget) else {
+                guard
+                    let resolvedTarget = resolveVirtualComponents(
+                        base: resolvedParent,
+                        relative: targetComps,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedTarget)
+                else {
                     return .failure(FileOpError(message: "拒绝解压：符号链接目标逃逸出解压目录「\(entry.rawEntry)」"))
                 }
             } else {
-                guard let resolvedFull = resolveVirtualComponents(
-                    base: [],
-                    relative: entry.memberComponents,
-                    symlinkMap: symlinkMap,
-                    followFinalSymlink: true
-                ), isContainedLexically(resolvedFull) else {
+                guard
+                    let resolvedFull = resolveVirtualComponents(
+                        base: [],
+                        relative: entry.memberComponents,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedFull)
+                else {
                     return .failure(FileOpError(message: "拒绝解压：归档条目通过符号链接逃逸出解压目录「\(entry.rawEntry)」"))
                 }
             }
@@ -313,15 +326,17 @@ public enum ArchiveBrowseService {
         }
 
         var enumerationError: Error?
-        guard let enumerator = fm.enumerator(
-            at: canonicalRoot,
-            includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
-            options: [],
-            errorHandler: { _, error in
-                enumerationError = error
-                return false
-            }
-        ) else {
+        guard
+            let enumerator = fm.enumerator(
+                at: canonicalRoot,
+                includingPropertiesForKeys: [.isSymbolicLinkKey, .isDirectoryKey],
+                options: [],
+                errorHandler: { _, error in
+                    enumerationError = error
+                    return false
+                }
+            )
+        else {
             return .failure(FileOpError(message: "拒绝解压：无法遍历暂存目录以验证路径安全"))
         }
 
@@ -427,7 +442,8 @@ public enum ArchiveBrowseService {
 
     public static func children(of directoryPath: String, in allEntries: [ArchiveEntry]) -> [ArchiveEntry] {
         let normDir = directoryPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return allEntries
+        return
+            allEntries
             .filter { $0.parentPath == normDir }
             .sorted { lhs, rhs in
                 if lhs.isDirectory != rhs.isDirectory {
@@ -669,7 +685,7 @@ public enum ArchiveBrowseService {
         if processBox?.isCancelled == true {
             return .failure(FileOpError(message: "任务已取消"))
         }
-        if res.status != 0 && res.status != 1 { // zipinfo returns 1 on empty/warnings
+        if res.status != 0 && res.status != 1 {  // zipinfo returns 1 on empty/warnings
             let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(FileOpError(message: msg.isEmpty ? "读取 ZIP 目录失败" : msg))
         }
@@ -683,10 +699,11 @@ public enum ArchiveBrowseService {
             guard let regex else { continue }
             let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
             guard let match = regex.firstMatch(in: lineStr, range: range),
-                  let modeR = Range(match.range(at: 1), in: lineStr),
-                  let sizeR = Range(match.range(at: 2), in: lineStr),
-                  let dateR = Range(match.range(at: 3), in: lineStr),
-                  let pathR = Range(match.range(at: 4), in: lineStr) else {
+                let modeR = Range(match.range(at: 1), in: lineStr),
+                let sizeR = Range(match.range(at: 2), in: lineStr),
+                let dateR = Range(match.range(at: 3), in: lineStr),
+                let pathR = Range(match.range(at: 4), in: lineStr)
+            else {
                 continue
             }
             let mode = String(lineStr[modeR])
@@ -738,10 +755,11 @@ public enum ArchiveBrowseService {
             guard let regex else { continue }
             let range = NSRange(lineStr.startIndex..<lineStr.endIndex, in: lineStr)
             guard let match = regex.firstMatch(in: lineStr, range: range),
-                  let modeR = Range(match.range(at: 1), in: lineStr),
-                  let sizeR = Range(match.range(at: 2), in: lineStr),
-                  let dateR = Range(match.range(at: 3), in: lineStr),
-                  let pathR = Range(match.range(at: 4), in: lineStr) else {
+                let modeR = Range(match.range(at: 1), in: lineStr),
+                let sizeR = Range(match.range(at: 2), in: lineStr),
+                let dateR = Range(match.range(at: 3), in: lineStr),
+                let pathR = Range(match.range(at: 4), in: lineStr)
+            else {
                 continue
             }
             let mode = String(lineStr[modeR])
@@ -761,17 +779,20 @@ public enum ArchiveBrowseService {
                 let target = String(rawPath[arrowRange.upperBound...])
                 let member = String(rawPath[..<arrowRange.lowerBound])
                 guard !target.isEmpty,
-                      !target.hasPrefix("/"),
-                      !target.hasPrefix("~"),
-                      let memberComps = normalizedRelativeComponents(from: member),
-                      !memberComps.isEmpty else { continue }
+                    !target.hasPrefix("/"),
+                    !target.hasPrefix("~"),
+                    let memberComps = normalizedRelativeComponents(from: member),
+                    !memberComps.isEmpty
+                else { continue }
                 let targetComps = target.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-                guard resolveVirtualComponents(
-                    base: Array(memberComps.dropLast()),
-                    relative: targetComps,
-                    symlinkMap: [:],
-                    followFinalSymlink: false
-                ) != nil else { continue }
+                guard
+                    resolveVirtualComponents(
+                        base: Array(memberComps.dropLast()),
+                        relative: targetComps,
+                        symlinkMap: [:],
+                        followFinalSymlink: false
+                    ) != nil
+                else { continue }
                 rawPath = member
                 linkKind = .symlink
                 linkTarget = target
@@ -785,14 +806,15 @@ public enum ArchiveBrowseService {
             }
             let size = Int64(lineStr[sizeR]) ?? 0
             let modText = String(lineStr[dateR]).replacingOccurrences(of: "  ", with: " ")
-            rawEntries.append(ArchiveEntry(
-                path: safe,
-                isDirectory: isDir,
-                uncompressedSize: size,
-                modifiedText: modText,
-                linkKind: linkKind,
-                linkTarget: linkTarget
-            ))
+            rawEntries.append(
+                ArchiveEntry(
+                    path: safe,
+                    isDirectory: isDir,
+                    uncompressedSize: size,
+                    modifiedText: modText,
+                    linkKind: linkKind,
+                    linkTarget: linkTarget
+                ))
         }
         return .success(synthesizeAncestors(rawEntries))
     }

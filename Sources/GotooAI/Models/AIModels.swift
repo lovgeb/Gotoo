@@ -376,13 +376,9 @@ public struct FolderBrief: Sendable, Equatable {
     public let topCategories: [(label: String, count: Int)]
 
     public static func == (lhs: FolderBrief, rhs: FolderBrief) -> Bool {
-        lhs.directoryURL == rhs.directoryURL &&
-        lhs.summaryText == rhs.summaryText &&
-        lhs.totalCount == rhs.totalCount &&
-        lhs.recentCount == rhs.recentCount &&
-        lhs.visualDuplicateHintCount == rhs.visualDuplicateHintCount &&
-        lhs.topCategories.count == rhs.topCategories.count &&
-        zip(lhs.topCategories, rhs.topCategories).allSatisfy { $0.label == $1.label && $0.count == $1.count }
+        lhs.directoryURL == rhs.directoryURL && lhs.summaryText == rhs.summaryText && lhs.totalCount == rhs.totalCount && lhs.recentCount == rhs.recentCount
+            && lhs.visualDuplicateHintCount == rhs.visualDuplicateHintCount && lhs.topCategories.count == rhs.topCategories.count
+            && zip(lhs.topCategories, rhs.topCategories).allSatisfy { $0.label == $1.label && $0.count == $1.count }
     }
 
     public init(

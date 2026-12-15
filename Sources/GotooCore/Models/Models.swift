@@ -467,8 +467,9 @@ public enum CloudLocationURL {
 
     public static func parse(_ url: URL) -> (provider: CloudProviderKind, accountID: UUID, remoteID: String)? {
         guard url.scheme?.lowercased() == scheme,
-              let host = url.host?.lowercased(),
-              let provider = CloudProviderKind.allCases.first(where: { $0.urlHost == host }) else {
+            let host = url.host?.lowercased(),
+            let provider = CloudProviderKind.allCases.first(where: { $0.urlHost == host })
+        else {
             return nil
         }
         let comps = url.pathComponents.filter { $0 != "/" }
@@ -565,7 +566,8 @@ public enum LocationColorPalette {
             cleaned.removeFirst()
         }
         guard cleaned.count == 6 || cleaned.count == 8,
-              let value = UInt64(cleaned, radix: 16) else {
+            let value = UInt64(cleaned, radix: 16)
+        else {
             return nil
         }
         if cleaned.count == 6 {
@@ -629,7 +631,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         sizeOnDisk: Int64? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
-        let resolvedExt = (isRemote || url.pathExtension.isEmpty)
+        let resolvedExt =
+            (isRemote || url.pathExtension.isEmpty)
             ? (resolvedName as NSString).pathExtension.lowercased()
             : url.pathExtension.lowercased()
         self.id = isRemote ? url.absoluteString : url.standardizedFileURL.path
@@ -694,7 +697,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     }
 
     private static let dateFormatStyle = Date.VerbatimFormatStyle(
-        format: "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+        format:
+            "\(year: .padded(4))-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
         timeZone: .current,
         calendar: Calendar(identifier: .gregorian)
     )
@@ -1139,8 +1143,9 @@ public enum RemoteLocationURL {
 
     public static func parse(_ url: URL) -> (serverID: UUID, remotePath: String)? {
         guard url.scheme?.lowercased() == scheme,
-              let host = url.host,
-              let serverID = UUID(uuidString: host) else {
+            let host = url.host,
+            let serverID = UUID(uuidString: host)
+        else {
             return nil
         }
         let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -1443,7 +1448,8 @@ public struct NewFileTemplate: Identifiable, Codable, Hashable, Sendable {
             NewFileTemplate(name: "Markdown 笔记", fileNamePattern: "笔记_$date(yyyy-MM-dd).md", defaultContent: "# 笔记\n\n"),
             NewFileTemplate(name: "纯文本", fileNamePattern: "untitled.txt", defaultContent: ""),
             NewFileTemplate(name: "JSON 配置", fileNamePattern: "config.json", defaultContent: "{\n  \n}\n"),
-            NewFileTemplate(name: "Shell 脚本 (.sh)", fileNamePattern: "script.sh", defaultContent: "#!/usr/bin/env zsh\nset -euo pipefail\n\n", makeExecutable: true),
+            NewFileTemplate(
+                name: "Shell 脚本 (.sh)", fileNamePattern: "script.sh", defaultContent: "#!/usr/bin/env zsh\nset -euo pipefail\n\n", makeExecutable: true),
             NewFileTemplate(name: "Swift 源码", fileNamePattern: "Untitled.swift", defaultContent: "import Foundation\n\n"),
             NewFileTemplate(name: "Python 脚本", fileNamePattern: "script.py", defaultContent: "#!/usr/bin/env python3\n\n"),
         ]

@@ -85,12 +85,13 @@ private final class MockKeychainBackend: @unchecked Sendable {
         let data = attrsDict[kSecValueData as String] as? Data
 
         return lock.withLock {
-            _operations.append(.update(
-                service: service,
-                account: account,
-                secClass: secClass,
-                accessible: accessible
-            ))
+            _operations.append(
+                .update(
+                    service: service,
+                    account: account,
+                    secClass: secClass,
+                    accessible: accessible
+                ))
             if let override = _updateStatusOverride {
                 return override
             }
@@ -115,12 +116,13 @@ private final class MockKeychainBackend: @unchecked Sendable {
         let data = attrsDict[kSecValueData as String] as? Data
 
         return lock.withLock {
-            _operations.append(.add(
-                service: service,
-                account: account,
-                secClass: secClass,
-                accessible: accessible
-            ))
+            _operations.append(
+                .add(
+                    service: service,
+                    account: account,
+                    secClass: secClass,
+                    accessible: accessible
+                ))
             if let override = _addStatusOverride {
                 return override
             }
@@ -145,13 +147,14 @@ private final class MockKeychainBackend: @unchecked Sendable {
         let matchLimit = queryDict[kSecMatchLimit as String] as? String
 
         return lock.withLock {
-            _operations.append(.copyMatching(
-                service: service,
-                account: account,
-                secClass: secClass,
-                returnData: returnData,
-                matchLimit: matchLimit
-            ))
+            _operations.append(
+                .copyMatching(
+                    service: service,
+                    account: account,
+                    secClass: secClass,
+                    returnData: returnData,
+                    matchLimit: matchLimit
+                ))
             if let override = _copyMatchingStatusOverride {
                 return (override, nil)
             }
@@ -175,11 +178,12 @@ private final class MockKeychainBackend: @unchecked Sendable {
         let account = queryDict[kSecAttrAccount as String] as? String
 
         return lock.withLock {
-            _operations.append(.delete(
-                service: service,
-                account: account,
-                secClass: secClass
-            ))
+            _operations.append(
+                .delete(
+                    service: service,
+                    account: account,
+                    secClass: secClass
+                ))
             if let override = _deleteStatusOverride {
                 return override
             }
@@ -209,20 +213,21 @@ struct KeychainStoreTests {
         )
 
         #expect(saved)
-        #expect(mock.operations == [
-            .update(
-                service: "com.gotoo.app.server",
-                account: "server-1",
-                secClass: kSecClassGenericPassword as String,
-                accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
-            ),
-            .add(
-                service: "com.gotoo.app.server",
-                account: "server-1",
-                secClass: kSecClassGenericPassword as String,
-                accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
-            ),
-        ])
+        #expect(
+            mock.operations == [
+                .update(
+                    service: "com.gotoo.app.server",
+                    account: "server-1",
+                    secClass: kSecClassGenericPassword as String,
+                    accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+                ),
+                .add(
+                    service: "com.gotoo.app.server",
+                    account: "server-1",
+                    secClass: kSecClassGenericPassword as String,
+                    accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+                ),
+            ])
         #expect(KeychainStore.load(service: KeychainHelper.service, account: "server-1", backend: mock.backend) == "initial-secret")
     }
 
@@ -239,14 +244,15 @@ struct KeychainStoreTests {
         )
 
         #expect(saved)
-        #expect(mock.operations == [
-            .update(
-                service: "com.gotoo.app.server",
-                account: "server-1",
-                secClass: kSecClassGenericPassword as String,
-                accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
-            ),
-        ])
+        #expect(
+            mock.operations == [
+                .update(
+                    service: "com.gotoo.app.server",
+                    account: "server-1",
+                    secClass: kSecClassGenericPassword as String,
+                    accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+                )
+            ])
         #expect(KeychainStore.load(service: KeychainHelper.service, account: "server-1", backend: mock.backend) == "updated-secret")
     }
 
@@ -263,14 +269,15 @@ struct KeychainStoreTests {
         )
 
         #expect(!saved)
-        #expect(mock.operations == [
-            .update(
-                service: "com.gotoo.app.server",
-                account: "server-1",
-                secClass: kSecClassGenericPassword as String,
-                accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
-            ),
-        ])
+        #expect(
+            mock.operations == [
+                .update(
+                    service: "com.gotoo.app.server",
+                    account: "server-1",
+                    secClass: kSecClassGenericPassword as String,
+                    accessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+                )
+            ])
     }
 
     @Test("Save returns false when SecItemAdd fallback fails")
@@ -298,13 +305,15 @@ struct KeychainStoreTests {
         let loaded = KeychainStore.load(service: KeychainCloudSecretStore.serviceName, account: "drive-token", backend: mock.backend)
 
         #expect(loaded == "密码-token-🔐")
-        #expect(mock.operations.last == .copyMatching(
-            service: "com.gotoo.app.cloud",
-            account: "drive-token",
-            secClass: kSecClassGenericPassword as String,
-            returnData: true,
-            matchLimit: kSecMatchLimitOne as String
-        ))
+        #expect(
+            mock.operations.last
+                == .copyMatching(
+                    service: "com.gotoo.app.cloud",
+                    account: "drive-token",
+                    secClass: kSecClassGenericPassword as String,
+                    returnData: true,
+                    matchLimit: kSecMatchLimitOne as String
+                ))
     }
 
     @Test("Load returns nil for invalid UTF-8 data or non-Data payload")
@@ -325,13 +334,14 @@ struct KeychainStoreTests {
 
         KeychainStore.delete(service: KeychainHelper.service, account: "server-1", backend: mock.backend)
 
-        #expect(mock.operations == [
-            .delete(
-                service: "com.gotoo.app.server",
-                account: "server-1",
-                secClass: kSecClassGenericPassword as String
-            ),
-        ])
+        #expect(
+            mock.operations == [
+                .delete(
+                    service: "com.gotoo.app.server",
+                    account: "server-1",
+                    secClass: kSecClassGenericPassword as String
+                )
+            ])
         #expect(KeychainStore.load(service: KeychainHelper.service, account: "server-1", backend: mock.backend) == nil)
 
         mock.setDeleteStatusOverride(errSecItemNotFound)

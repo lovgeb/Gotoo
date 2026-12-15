@@ -219,7 +219,8 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .previousTab, title: "上一个标签页", category: "文件", defaultBinding: KeyBinding(key: "[", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .newFolder, title: "新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .newFile, title: "新建文件", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .newFolderWithSelection, title: "用所选新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .control])),
+        ShortcutDescriptor(
+            action: .newFolderWithSelection, title: "用所选新建文件夹", category: "文件", defaultBinding: KeyBinding(key: "n", modifiers: [.command, .control])),
         ShortcutDescriptor(action: .openSelected, title: "打开所选项目", category: "文件", defaultBinding: KeyBinding(key: "o", modifiers: [.command])),
         ShortcutDescriptor(action: .quickLook, title: "快速查看", category: "文件", defaultBinding: KeyBinding(key: " ", modifiers: [])),
         ShortcutDescriptor(action: .showInfo, title: "显示文件简介", category: "文件", defaultBinding: KeyBinding(key: "i", modifiers: [.command])),
@@ -239,7 +240,8 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .moveToTrash, title: "移到废纸篓", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command])),
         ShortcutDescriptor(action: .deleteDirectly, title: "立即删除", category: "编辑", defaultBinding: KeyBinding(key: "\u{8}", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .selectAll, title: "全部选中", category: "选择", defaultBinding: KeyBinding(key: "a", modifiers: [.command])),
-        ShortcutDescriptor(action: .invertSelection, title: "反向选择", category: "选择", defaultBinding: KeyBinding(key: "a", modifiers: [.command, .option, .shift])),
+        ShortcutDescriptor(
+            action: .invertSelection, title: "反向选择", category: "选择", defaultBinding: KeyBinding(key: "a", modifiers: [.command, .option, .shift])),
         ShortcutDescriptor(action: .selectSameType, title: "选中同类文件", category: "选择", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .matchSelect, title: "按条件选择", category: "选择", defaultBinding: KeyBinding(key: "f", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .quickFilter, title: "行内快速筛选", category: "选择", defaultBinding: KeyBinding(key: "/", modifiers: [])),
@@ -258,17 +260,21 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .sortByKind, title: "按类型排序", category: "排序", defaultBinding: KeyBinding(key: "2", modifiers: [.control, .command])),
         ShortcutDescriptor(action: .sortByDate, title: "按修改时间排序", category: "排序", defaultBinding: KeyBinding(key: "3", modifiers: [.control, .command])),
         ShortcutDescriptor(action: .sortBySize, title: "按大小排序", category: "排序", defaultBinding: KeyBinding(key: "4", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .toggleSortDirection, title: "反转排序方向", category: "排序", defaultBinding: KeyBinding(key: "r", modifiers: [.control, .command])),
-        ShortcutDescriptor(action: .toggleGroupByKind, title: "按类型分组 / 取消分组", category: "排序", defaultBinding: KeyBinding(key: "g", modifiers: [.control, .command])),
+        ShortcutDescriptor(
+            action: .toggleSortDirection, title: "反转排序方向", category: "排序", defaultBinding: KeyBinding(key: "r", modifiers: [.control, .command])),
+        ShortcutDescriptor(
+            action: .toggleGroupByKind, title: "按类型分组 / 取消分组", category: "排序", defaultBinding: KeyBinding(key: "g", modifiers: [.control, .command])),
         ShortcutDescriptor(action: .cycleLayout, title: "切换窗格布局", category: "窗格", defaultBinding: KeyBinding(key: "d", modifiers: [.command])),
         ShortcutDescriptor(action: .cyclePane, title: "切换活动窗格", category: "窗格", defaultBinding: KeyBinding(key: "\t", modifiers: [.control])),
         ShortcutDescriptor(action: .swapPanes, title: "交换双窗格目录", category: "窗格", defaultBinding: KeyBinding(key: "\\", modifiers: [.command])),
         ShortcutDescriptor(action: .syncPaneFolder, title: "同步目录到另一窗格", category: "窗格", defaultBinding: KeyBinding(key: "=", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .maximizePane, title: "最大化 / 还原窗格", category: "窗格", defaultBinding: KeyBinding(key: "m", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .toggleSyncBrowsing, title: "双窗格同步浏览", category: "窗格", defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option])),
+        ShortcutDescriptor(
+            action: .toggleSyncBrowsing, title: "双窗格同步浏览", category: "窗格", defaultBinding: KeyBinding(key: "d", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .toggleSidebar, title: "显示/隐藏侧栏", category: "界面", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option])),
         ShortcutDescriptor(action: .togglePreview, title: "显示/隐藏预览检查器", category: "界面", defaultBinding: KeyBinding(key: "p", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .toggleRightTerminal, title: "显示/隐藏右栏终端", category: "界面", defaultBinding: KeyBinding(key: "`", modifiers: [.control, .shift])),
+        ShortcutDescriptor(
+            action: .toggleRightTerminal, title: "显示/隐藏右栏终端", category: "界面", defaultBinding: KeyBinding(key: "`", modifiers: [.control, .shift])),
         ShortcutDescriptor(action: .toggleStash, title: "显示/隐藏暂存架", category: "界面", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .toggleHidden, title: "显示/隐藏隐藏文件", category: "界面", defaultBinding: KeyBinding(key: ".", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .toggleDarkMode, title: "切换深色 / 浅色模式", category: "界面", defaultBinding: KeyBinding(key: "d", modifiers: [.command, .shift])),
@@ -287,16 +293,20 @@ public enum ShortcutRegistry {
         ShortcutDescriptor(action: .refresh, title: "刷新", category: "导航", defaultBinding: KeyBinding(key: "r", modifiers: [.command])),
         ShortcutDescriptor(action: .focusPath, title: "编辑路径", category: "导航", defaultBinding: KeyBinding(key: "l", modifiers: [.command])),
         ShortcutDescriptor(action: .connectServer, title: "连接服务器", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .shift])),
-        ShortcutDescriptor(action: .connectCloudDrive, title: "连接云盘…", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .option, .shift])),
+        ShortcutDescriptor(
+            action: .connectCloudDrive, title: "连接云盘…", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command, .option, .shift])),
         ShortcutDescriptor(action: .commandPalette, title: "命令面板 (Omnibar)", category: "导航", defaultBinding: KeyBinding(key: "k", modifiers: [.command])),
         ShortcutDescriptor(action: .showTasks, title: "任务队列", category: "工具", defaultBinding: KeyBinding(key: "l", modifiers: [.command, .shift])),
         ShortcutDescriptor(action: .openTerminal, title: "在当前目录打开终端", category: "工具", defaultBinding: KeyBinding(key: "`", modifiers: [.control])),
         ShortcutDescriptor(action: .newTerminalSession, title: "新建终端标签", category: "工具", defaultBinding: KeyBinding(key: "t", modifiers: [.control, .shift])),
-        ShortcutDescriptor(action: .closeTerminalSession, title: "关闭终端标签", category: "工具", defaultBinding: KeyBinding(key: "w", modifiers: [.control, .shift])),
+        ShortcutDescriptor(
+            action: .closeTerminalSession, title: "关闭终端标签", category: "工具", defaultBinding: KeyBinding(key: "w", modifiers: [.control, .shift])),
         ShortcutDescriptor(action: .sshQuickConnect, title: "SSH 快速连接…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.control, .shift])),
         ShortcutDescriptor(action: .calcHash, title: "计算文件哈希值", category: "工具", defaultBinding: KeyBinding(key: "h", modifiers: [.command, .option])),
-        ShortcutDescriptor(action: .folderSync, title: "文件夹同步工作室…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option, .shift])),
-        ShortcutDescriptor(action: .ejectAllAppDiskImages, title: "推出临时磁盘", category: "工具", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .shift])),
+        ShortcutDescriptor(
+            action: .folderSync, title: "文件夹同步工作室…", category: "工具", defaultBinding: KeyBinding(key: "s", modifiers: [.command, .option, .shift])),
+        ShortcutDescriptor(
+            action: .ejectAllAppDiskImages, title: "推出临时磁盘", category: "工具", defaultBinding: KeyBinding(key: "e", modifiers: [.command, .shift])),
 
         // GotooAI
         ShortcutDescriptor(action: .aiOrganize, title: "AI 整理当前目录", category: "AI 引擎", defaultBinding: KeyBinding(key: "o", modifiers: [.command, .option])),
@@ -311,12 +321,13 @@ public enum ShortcutRegistry {
     )
 
     public static func descriptor(for action: ShortcutActionID) -> ShortcutDescriptor {
-        descriptorMap[action] ?? ShortcutDescriptor(
-            action: action,
-            title: action.rawValue,
-            category: "其他",
-            defaultBinding: KeyBinding(key: "", modifiers: [])
-        )
+        descriptorMap[action]
+            ?? ShortcutDescriptor(
+                action: action,
+                title: action.rawValue,
+                category: "其他",
+                defaultBinding: KeyBinding(key: "", modifiers: [])
+            )
     }
 
     public static func defaultBinding(for action: ShortcutActionID) -> KeyBinding {

@@ -10,8 +10,7 @@ public final class FileInfoWindowController: NSWindowController {
     private var entry: FileEntry {
         get { entries[0] }
         set {
-            if entries.isEmpty { entries = [newValue] }
-            else { entries[0] = newValue }
+            if entries.isEmpty { entries = [newValue] } else { entries[0] = newValue }
         }
     }
     public var entryCount: Int { entries.count }
@@ -49,7 +48,8 @@ public final class FileInfoWindowController: NSWindowController {
     }
 
     public init(entries: [FileEntry]) {
-        let safeEntries = entries.isEmpty
+        let safeEntries =
+            entries.isEmpty
             ? [FileService.makeEntry(for: FileManager.default.homeDirectoryForCurrentUser)]
             : entries
         self.entries = safeEntries
@@ -346,7 +346,8 @@ public final class FileInfoWindowController: NSWindowController {
         var y = content.bounds.height - 68
 
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        let stackImg = NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "多项简介")
+        let stackImg =
+            NSImage(systemSymbolName: "square.stack.3d.up.fill", accessibilityDescription: "多项简介")
             ?? NSWorkspace.shared.icon(for: .folder)
         stackImg.isTemplate = true
         iconView.image = stackImg
@@ -391,7 +392,8 @@ public final class FileInfoWindowController: NSWindowController {
 
         let hasDir = entries.contains { $0.isDirectory && !$0.isRemote }
         let immediateFileBytes = entries.compactMap { (!$0.isDirectory) ? $0.fileSize : nil }.reduce(0, +)
-        let initialSizeText = hasDir
+        let initialSizeText =
+            hasDir
             ? "正在统计总大小…"
             : "\(ByteCountFormatter.string(fromByteCount: immediateFileBytes, countStyle: .file)) (\(immediateFileBytes) 字节)"
         var rowY = infoCardH - 30
@@ -566,7 +568,8 @@ public final class FileInfoWindowController: NSWindowController {
         guard !localURLs.isEmpty else { return }
         switch FileService.setLocked(locked, for: localURLs) {
         case .success:
-            statusHintLabel.stringValue = locked
+            statusHintLabel.stringValue =
+                locked
                 ? (entries.count > 1 ? "已锁定全部 \(localURLs.count) 个项目" : "已锁定文件")
                 : (entries.count > 1 ? "已解锁全部 \(localURLs.count) 个项目" : "已解除锁定")
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
@@ -1046,7 +1049,8 @@ private final class ConvertSliderCell: NSSliderCell {
         if fraction > 0.01 {
             let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: max(4, barRect.width * fraction), height: 4)
             let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 2, yRadius: 2)
-            let fillColor = isEnabled
+            let fillColor =
+                isEnabled
                 ? theme.accent
                 : (theme.isDark ? theme.inkTertiary.withAlphaComponent(0.35) : NSColor(white: 0, alpha: 0.22))
             fillColor.setFill()

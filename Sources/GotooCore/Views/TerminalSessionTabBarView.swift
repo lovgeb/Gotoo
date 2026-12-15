@@ -278,15 +278,15 @@ internal final class TerminalTabChipView: GotooFocusableView {
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+        if mods.isEmpty && event.keyCode == 123 {  // Left arrow
             onMoveFocus?(-1)
             return
         }
-        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+        if mods.isEmpty && event.keyCode == 124 {  // Right arrow
             onMoveFocus?(1)
             return
         }
-        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) { // Delete / Forward Delete
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) {  // Delete / Forward Delete
             if canClose {
                 onClose?(item.id)
                 return
@@ -315,12 +315,13 @@ internal final class TerminalTabChipView: GotooFocusableView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -387,7 +388,8 @@ internal final class TerminalTabChipView: GotooFocusableView {
             dotColor = theme.success
         }
 
-        let font = (typographyTier == .standard)
+        let font =
+            (typographyTier == .standard)
             ? DesignTokens.fontSmall(11)
             : DesignTokens.typography(for: typographyTier).chromeTabRegularFont
         let textColor = isActive ? theme.inkPrimary : theme.inkSecondary

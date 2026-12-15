@@ -285,8 +285,10 @@ public struct UserSettings: Codable, Sendable {
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
         case showTailscaleInSidebar, showSSHConfigHosts, sshDefaultUsername, sshPreferredUsernames, customTailscaleCLIPath
-        case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags, tailscaleEmbeddedOutbound
-        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight, bottomAIPanelMode
+        case tailscaleConnectionMode, tailscaleEmbeddedEnabled, tailscaleEmbeddedHostname, tailscaleEmbeddedControlURL, tailscaleEmbeddedTags,
+            tailscaleEmbeddedOutbound
+        case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight,
+            bottomAIPanelMode
         case bookmarks, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
@@ -333,13 +335,15 @@ public struct UserSettings: Codable, Sendable {
         let decodedGroupBy = try c.decodeIfPresent(GroupByKey.self, forKey: .defaultGroupBy) ?? .date
         let explicitFolderPlacement = try c.decodeIfPresent(FolderPlacement.self, forKey: .folderPlacement)
         let legacyFoldersOnTop = try legacyC.decodeIfPresent(Bool.self, forKey: .foldersOnTop)
-        let decodedFolderPlacement: FolderPlacement = explicitFolderPlacement
+        let decodedFolderPlacement: FolderPlacement =
+            explicitFolderPlacement
             ?? (legacyFoldersOnTop.map { $0 ? .top : .mixed } ?? .mixed)
 
         if decodedSortDefaultsVersion < Self.currentSortDefaultsVersion
             && decodedSortKey == .name
             && decodedSortAscending == true
-            && decodedGroupBy == .none {
+            && decodedGroupBy == .none
+        {
             defaultSortKey = .dateAdded
             defaultSortAscending = false
             defaultGroupBy = .date
@@ -493,9 +497,11 @@ public struct UserSettings: Codable, Sendable {
         autoStashDirectories.removeAll { raw in
             URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.path == stdTarget
         }
-        if autoStashDirectories.isEmpty || autoStashDirectories.map({
-            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL.path
-        }) == [stdDefault] {
+        if autoStashDirectories.isEmpty
+            || autoStashDirectories.map({
+                URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL.path
+            }) == [stdDefault]
+        {
             autoStashDirectories = []
         }
     }
@@ -576,7 +582,8 @@ public struct UserSettings: Codable, Sendable {
 
 public enum SettingsStore {
     public static var defaultDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("Gotoo", isDirectory: true)
     }

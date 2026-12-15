@@ -28,18 +28,19 @@ struct FloatingPopoverHostTests {
         characters: String,
         modifiers: NSEvent.ModifierFlags = []
     ) throws -> NSEvent {
-        try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: false,
-            keyCode: keyCode
-        ))
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
     }
 
     // MARK: - 1. FloatingPopoverPlacement: Below-Anchor Leading & Trailing
@@ -116,7 +117,7 @@ struct FloatingPopoverHostTests {
             visibleFrame: shortVisible,
             alignment: .leading
         )
-        #expect(clampedTop.origin.y == 32) // 340 - 300 - 8
+        #expect(clampedTop.origin.y == 32)  // 340 - 300 - 8
     }
 
     @Test("FloatingPopoverPlacement.resizedFrameBelowAnchor preserves x within margins and flips above on growth")
@@ -181,14 +182,14 @@ struct FloatingPopoverHostTests {
             visibleFrame: narrowVisible
         )
         #expect(clamped.origin.x == 36)
-        #expect(clamped.height == 184) // visible.height - 16
+        #expect(clamped.height == 184)  // visible.height - 16
         #expect(clamped.origin.y == 8)
     }
 
     @Test("FloatingPopoverPlacement.resizedFramePreservingTopEdge keeps maxY stable and clamps bottom margin")
     func placementResizedPreservingTopEdge() {
         let visible = NSRect(x: 0, y: 20, width: 1200, height: 800)
-        let current = NSRect(x: 166, y: 200, width: 256, height: 220) // maxY = 420
+        let current = NSRect(x: 166, y: 200, width: 256, height: 220)  // maxY = 420
 
         // Shrink height -> top edge stays at 420, origin.y rises to 280
         let shrunk = FloatingPopoverPlacement.resizedFramePreservingTopEdge(
@@ -318,7 +319,8 @@ struct FloatingPopoverHostTests {
         #expect(host.recentlyDismissed(within: 0.22, now: 500.10) == true)
         #expect(host.recentlyDismissed(within: 0.22, now: 500.30) == false)
 
-        let restoredPrior = (hostWindow.firstResponder === priorField)
+        let restoredPrior =
+            (hostWindow.firstResponder === priorField)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorField)
         #expect(restoredPrior == true)
 

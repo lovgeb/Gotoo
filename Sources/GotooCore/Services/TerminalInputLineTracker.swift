@@ -33,11 +33,7 @@ public struct TerminalInputLineTracker: Sendable {
     }
 
     public var canShowSuggestions: Bool {
-        !isSuppressedForCurrentLine &&
-        !isDismissedByEscape &&
-        isCursorAtEnd &&
-        !lineBuffer.isEmpty &&
-        !lineBuffer.hasPrefix(" ")
+        !isSuppressedForCurrentLine && !isDismissedByEscape && isCursorAtEnd && !lineBuffer.isEmpty && !lineBuffer.hasPrefix(" ")
     }
 
     private static let sensitivePromptTokens: [String] = [

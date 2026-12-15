@@ -255,13 +255,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
         // 1. 当前目录条目（Go to Anything 核心）
         for entry in activeEntries.prefix(60) {
-            list.append(Command(
-                title: entry.name,
-                subtitle: entry.isDirectory ? "打开文件夹" : entry.localizedKind,
-                icon: entry.isDirectory ? "folder.fill" : "doc",
-                shortcut: "",
-                payload: .navigate(entry.url)
-            ))
+            list.append(
+                Command(
+                    title: entry.name,
+                    subtitle: entry.isDirectory ? "打开文件夹" : entry.localizedKind,
+                    icon: entry.isDirectory ? "folder.fill" : "doc",
+                    shortcut: "",
+                    payload: .navigate(entry.url)
+                ))
         }
 
         // 2. 高频操作命令（动态反映用户自定义快捷键）
@@ -292,7 +293,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("向左旋转选中图片 90°", "基于 ImageIO 重编码左转 90°", "rotate.left", "", "rotateLeft"),
             ("向右旋转选中图片 90°", "基于 ImageIO 重编码右转 90°", "rotate.right", "", "rotateRight"),
             ("显示/隐藏暂存架", "跨目录收集与批量传输文件", "tray.and.arrow.down", sc(.toggleStash), "toggleStash"),
-            ("切换新内容自动进入暂存架", state.settings.autoStashNewItems ? "当前已开启：监控目录的新增文件会自动进入暂存架" : "开启后，监控目录（默认下载）的新增文件会自动进入暂存架", "tray.and.arrow.down.fill", "", "toggleAutoStash"),
+            (
+                "切换新内容自动进入暂存架", state.settings.autoStashNewItems ? "当前已开启：监控目录的新增文件会自动进入暂存架" : "开启后，监控目录（默认下载）的新增文件会自动进入暂存架", "tray.and.arrow.down.fill", "",
+                "toggleAutoStash"
+            ),
             ("智能分类移动暂存架内容", "按类型、OCR 与书签目录为暂存架文件推荐路径并批量移动", "wand.and.stars", "", "smartClassifyStash"),
             ("自动安装选中安装包到「应用程序」", "打开 DMG / ZIP / App 安装包并将应用自动复制到 /Applications", "arrow.down.app", "", "installSelectedPackages"),
             ("显示/隐藏侧栏", "展开或收起左侧导航栏", "sidebar.left", sc(.toggleSidebar), "toggleSidebar"),
@@ -331,9 +335,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
         let ejectSubtitle: String
         if let pane = state.activePane,
-           pane.activeCloudAccountID == nil,
-           pane.activeServerID == nil,
-           pane.currentURL.isFileURL {
+            pane.activeCloudAccountID == nil,
+            pane.activeServerID == nil,
+            pane.currentURL.isFileURL
+        {
             let panePath = pane.currentURL.standardizedFileURL.path
             let matchedVol = state.cachedVolumeInfos
                 .filter { vol in
@@ -350,85 +355,94 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         } else {
             ejectSubtitle = "推出当前窗格所在的可移动外接磁盘"
         }
-        list.append(Command(
-            title: "推出当前外接磁盘",
-            subtitle: ejectSubtitle,
-            icon: "eject.fill",
-            shortcut: "",
-            payload: .action("ejectActiveVolume")
-        ))
-        list.append(Command(
-            title: "推出临时磁盘",
-            subtitle: "安全推出所有由应用程序挂载的 DMG / ISO 临时磁盘镜像",
-            icon: "eject.circle",
-            shortcut: sc(.ejectAllAppDiskImages),
-            payload: .action("ejectAllAppDiskImages")
-        ))
+        list.append(
+            Command(
+                title: "推出当前外接磁盘",
+                subtitle: ejectSubtitle,
+                icon: "eject.fill",
+                shortcut: "",
+                payload: .action("ejectActiveVolume")
+            ))
+        list.append(
+            Command(
+                title: "推出临时磁盘",
+                subtitle: "安全推出所有由应用程序挂载的 DMG / ISO 临时磁盘镜像",
+                icon: "eject.circle",
+                shortcut: sc(.ejectAllAppDiskImages),
+                payload: .action("ejectAllAppDiskImages")
+            ))
 
         // 2.5 已连接的云盘账号快捷跳转
-        let orderedCloudAccounts = state.settings.cloudAccounts.filter { $0.provider == .googleDrive }
+        let orderedCloudAccounts =
+            state.settings.cloudAccounts.filter { $0.provider == .googleDrive }
             + state.settings.cloudAccounts.filter { $0.provider != .googleDrive }
         for acc in orderedCloudAccounts {
             let sub = acc.accountIdentifier.isEmpty ? acc.provider.rawValue : "\(acc.provider.rawValue) · \(acc.accountIdentifier)"
-            list.append(Command(
-                title: "打开云盘: \(acc.displayName) (\(acc.provider.rawValue))",
-                subtitle: sub,
-                icon: acc.provider.symbolName,
-                shortcut: "",
-                payload: .action("cloudAccount:\(acc.id.uuidString)")
-            ))
+            list.append(
+                Command(
+                    title: "打开云盘: \(acc.displayName) (\(acc.provider.rawValue))",
+                    subtitle: sub,
+                    icon: acc.provider.symbolName,
+                    shortcut: "",
+                    payload: .action("cloudAccount:\(acc.id.uuidString)")
+                ))
         }
 
         for ql in state.settings.quickLaunchItems where ql.isEnabled {
-            list.append(Command(
-                title: "快捷启动：\(ql.name)",
-                subtitle: "\(ql.kind.rawValue) · \(ql.target)",
-                icon: ql.symbolName,
-                shortcut: "",
-                payload: .action("quickLaunch:\(ql.id.uuidString)")
-            ))
+            list.append(
+                Command(
+                    title: "快捷启动：\(ql.name)",
+                    subtitle: "\(ql.kind.rawValue) · \(ql.target)",
+                    icon: ql.symbolName,
+                    shortcut: "",
+                    payload: .action("quickLaunch:\(ql.id.uuidString)")
+                ))
         }
 
         for tpl in state.settings.newFileTemplates where tpl.isEnabled {
-            list.append(Command(
-                title: "新建\(tpl.name)",
-                subtitle: "模板：\(tpl.fileNamePattern)",
-                icon: "doc.badge.plus",
-                shortcut: "",
-                payload: .action("newTemplate:\(tpl.id.uuidString)")
-            ))
+            list.append(
+                Command(
+                    title: "新建\(tpl.name)",
+                    subtitle: "模板：\(tpl.fileNamePattern)",
+                    icon: "doc.badge.plus",
+                    shortcut: "",
+                    payload: .action("newTemplate:\(tpl.id.uuidString)")
+                ))
         }
 
         // 2.6 Tailscale / SSH 主机直连（自动排除本机、同机伴生节点与 Colima/Lima 本地 VM）
         let localIdentity = LocalHostIdentity.current(tailscale: state.tailscaleStatus)
         for node in state.tailscaleStatus.onlinePeers where !localIdentity.shouldExcludeFromRemoteDiscovery(tailscaleNode: node) {
             let tag = node.supportsTailscaleSSH ? "Tailscale SSH" : (node.ipv4 ?? "在线")
-            list.append(Command(
-                title: "Tailscale SSH · \(node.hostName)",
-                subtitle: "\(node.preferredConnectHost) · \(tag)",
-                icon: node.symbolName,
-                shortcut: "",
-                payload: .action("tailscaleSSH:\(node.id)")
-            ))
+            list.append(
+                Command(
+                    title: "Tailscale SSH · \(node.hostName)",
+                    subtitle: "\(node.preferredConnectHost) · \(tag)",
+                    icon: node.symbolName,
+                    shortcut: "",
+                    payload: .action("tailscaleSSH:\(node.id)")
+                ))
         }
         for srv in state.settings.savedServers where srv.kind == .ssh || srv.kind == .sftp {
-            list.append(Command(
-                title: "SSH 连接：\(srv.name)",
-                subtitle: "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)",
-                icon: "network",
-                shortcut: "",
-                payload: .action("sshSavedServer:\(srv.id.uuidString)")
-            ))
+            list.append(
+                Command(
+                    title: "SSH 连接：\(srv.name)",
+                    subtitle: "\(srv.username.isEmpty ? "" : "\(srv.username)@")\(srv.host):\(srv.port)",
+                    icon: "network",
+                    shortcut: "",
+                    payload: .action("sshSavedServer:\(srv.id.uuidString)")
+                ))
         }
         if state.settings.showSSHConfigHosts {
             for entry in state.sshConfigHosts where !localIdentity.shouldExcludeFromRemoteDiscovery(sshConfigHost: entry) {
-                list.append(Command(
-                    title: "SSH · \(entry.alias)",
-                    subtitle: entry.subtitle,
-                    icon: "terminal.fill",
-                    shortcut: "",
-                    payload: .action("sshConfig:\(entry.alias)")
-                ))
+                list.append(
+                    Command(
+                        title: "SSH · \(entry.alias)",
+                        subtitle: entry.subtitle,
+                        icon: "terminal.fill",
+                        shortcut: "",
+                        payload: .action("sshConfig:\(entry.alias)")
+                    ))
             }
         }
 
@@ -436,13 +450,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let viewActions: [ShortcutActionID] = [.viewList, .viewIcons, .viewGallery, .viewColumns, .viewSpatial]
         for (idx, mode) in ViewMode.allCases.enumerated() {
             let shortcutText = viewActions[safe: idx].map { sc($0) } ?? "⌘\(idx + 1)"
-            list.append(Command(
-                title: "切换到\(mode.rawValue)视图",
-                subtitle: "视图模式",
-                icon: mode.symbol,
-                shortcut: shortcutText,
-                payload: .viewMode(mode)
-            ))
+            list.append(
+                Command(
+                    title: "切换到\(mode.rawValue)视图",
+                    subtitle: "视图模式",
+                    icon: mode.symbol,
+                    shortcut: shortcutText,
+                    payload: .viewMode(mode)
+                ))
         }
 
         // 3.5 多窗格分屏布局
@@ -458,13 +473,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             case .topOneBottomTwo: layoutSub = "上方单窗格 + 下方双栏三分屏"
             case .topTwoBottomOne: layoutSub = "上方双栏 + 下方单窗格三分屏"
             }
-            list.append(Command(
-                title: "窗格布局：\(layout.displayName)",
-                subtitle: layoutSub,
-                icon: layout.symbol,
-                shortcut: "",
-                payload: .layout(layout)
-            ))
+            list.append(
+                Command(
+                    title: "窗格布局：\(layout.displayName)",
+                    subtitle: layoutSub,
+                    icon: layout.symbol,
+                    shortcut: "",
+                    payload: .layout(layout)
+                ))
         }
 
         // 4. 工作区与书签
@@ -472,7 +488,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             list.append(Command(title: "工作区：\(ws.name)", subtitle: "恢复 \(ws.tabs.count) 个标签页", icon: ws.iconName, shortcut: "", payload: .workspace(ws.id)))
         }
         for bm in state.settings.bookmarks {
-            list.append(Command(title: "书签：\(bm.title)", subtitle: bm.path, icon: "bookmark.fill", shortcut: "", payload: .navigate(URL(fileURLWithPath: bm.path))))
+            list.append(
+                Command(title: "书签：\(bm.title)", subtitle: bm.path, icon: "bookmark.fill", shortcut: "", payload: .navigate(URL(fileURLWithPath: bm.path))))
         }
 
         // 5. 系统位置
@@ -488,18 +505,20 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         }
 
         // 6. 主题预设与外观
-        list.append(Command(
-            title: "切换深色 / 浅色模式",
-            subtitle: "一键在深色与浅色外观之间切换",
-            icon: "moon.circle",
-            shortcut: sc(.toggleDarkMode),
-            payload: .toggleDarkMode
-        ))
+        list.append(
+            Command(
+                title: "切换深色 / 浅色模式",
+                subtitle: "一键在深色与浅色外观之间切换",
+                icon: "moon.circle",
+                shortcut: sc(.toggleDarkMode),
+                payload: .toggleDarkMode
+            ))
         for preset in ThemePreset.allCases {
             list.append(Command(title: "主题：\(preset.rawValue)", subtitle: preset.subtitle, icon: "paintpalette", shortcut: "", payload: .theme(preset)))
         }
         for appMode in AppearanceMode.allCases {
-            list.append(Command(title: "外观：\(appMode.rawValue)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)))
+            list.append(
+                Command(title: "外观：\(appMode.rawValue)", subtitle: "切换浅色/深色/跟随系统", icon: "circle.lefthalf.filled", shortcut: "", payload: .appearance(appMode)))
         }
         for d in DensityMode.allCases {
             list.append(Command(title: "列表密度：\(d.rawValue)", subtitle: "调整行高与排版节奏", icon: "line.3.horizontal", shortcut: "", payload: .density(d)))
@@ -514,53 +533,59 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         ]
         for key in SortKey.allCases {
             let shortcutText = sortShortcutMap[key].map { sc($0) } ?? ""
-            list.append(Command(
-                title: "排序：按\(key.rawValue)",
-                subtitle: "切换或反转\(key.rawValue)排序",
-                icon: key.symbolName,
-                shortcut: shortcutText,
-                payload: .sortKey(key)
-            ))
+            list.append(
+                Command(
+                    title: "排序：按\(key.rawValue)",
+                    subtitle: "切换或反转\(key.rawValue)排序",
+                    icon: key.symbolName,
+                    shortcut: shortcutText,
+                    payload: .sortKey(key)
+                ))
         }
-        list.append(Command(
-            title: "反转排序方向（升序 / 降序）",
-            subtitle: "切换当前目录的升序或降序排列",
-            icon: "arrow.up.arrow.down",
-            shortcut: sc(.toggleSortDirection),
-            payload: .action("toggleSortDirection")
-        ))
-        for g in GroupByKey.allCases {
-            list.append(Command(
-                title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.rawValue)",
-                subtitle: "在列表与图标视图中按\(g.rawValue)分段",
-                icon: g.symbolName,
-                shortcut: g == .kind ? sc(.toggleGroupByKind) : "",
-                payload: .groupBy(g)
+        list.append(
+            Command(
+                title: "反转排序方向（升序 / 降序）",
+                subtitle: "切换当前目录的升序或降序排列",
+                icon: "arrow.up.arrow.down",
+                shortcut: sc(.toggleSortDirection),
+                payload: .action("toggleSortDirection")
             ))
+        for g in GroupByKey.allCases {
+            list.append(
+                Command(
+                    title: g == .none ? "分组显示：取消分组" : "分组显示：按\(g.rawValue)",
+                    subtitle: "在列表与图标视图中按\(g.rawValue)分段",
+                    icon: g.symbolName,
+                    shortcut: g == .kind ? sc(.toggleGroupByKind) : "",
+                    payload: .groupBy(g)
+                ))
         }
         for fp in FolderPlacement.allCases {
-            list.append(Command(
-                title: "文件夹位置：\(fp.rawValue)",
-                subtitle: "调整文件夹与文件的排列方式",
-                icon: "folder",
-                shortcut: "",
-                payload: .folderPlacement(fp)
-            ))
+            list.append(
+                Command(
+                    title: "文件夹位置：\(fp.rawValue)",
+                    subtitle: "调整文件夹与文件的排列方式",
+                    icon: "folder",
+                    shortcut: "",
+                    payload: .folderPlacement(fp)
+                ))
         }
-        list.append(Command(
-            title: "将当前排序设为全局默认",
-            subtitle: "新打开目录将默认沿用当前排序与分组",
-            icon: "checkmark.seal",
-            shortcut: "",
-            payload: .action("saveSortAsDefault")
-        ))
-        list.append(Command(
-            title: "恢复当前目录为默认排序",
-            subtitle: "清除此目录的独立排序记忆",
-            icon: "arrow.uturn.backward",
-            shortcut: "",
-            payload: .action("resetFolderSort")
-        ))
+        list.append(
+            Command(
+                title: "将当前排序设为全局默认",
+                subtitle: "新打开目录将默认沿用当前排序与分组",
+                icon: "checkmark.seal",
+                shortcut: "",
+                payload: .action("saveSortAsDefault")
+            ))
+        list.append(
+            Command(
+                title: "恢复当前目录为默认排序",
+                subtitle: "清除此目录的独立排序记忆",
+                icon: "arrow.uturn.backward",
+                shortcut: "",
+                payload: .action("resetFolderSort")
+            ))
 
         allCommands = list
     }
@@ -573,7 +598,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             semanticCommands = []
             filtered = allCommands
         } else {
-            var base = allCommands
+            var base =
+                allCommands
                 .compactMap { cmd -> (Command, Int)? in
                     let score = fuzzyScore(query: q, title: cmd.title, subtitle: cmd.subtitle)
                     return score > 0 ? (cmd, score) : nil
@@ -627,7 +653,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
     private func mergeFilteredWithSemantic(query q: String) {
         let previousCount = filtered.count
-        var base = allCommands
+        var base =
+            allCommands
             .compactMap { cmd -> (Command, Int)? in
                 let score = fuzzyScore(query: q, title: cmd.title, subtitle: cmd.subtitle)
                 return score > 0 ? (cmd, score) : nil
@@ -637,10 +664,11 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         if let intentCmd = buildIntentCommandIfApplicable(for: q) {
             base.insert(intentCmd, at: 0)
         }
-        let existingPaths = Set(base.compactMap { cmd -> String? in
-            if case .navigate(let u) = cmd.payload { return u.path }
-            return nil
-        })
+        let existingPaths = Set(
+            base.compactMap { cmd -> String? in
+                if case .navigate(let u) = cmd.payload { return u.path }
+                return nil
+            })
         for sem in semanticCommands {
             if case .navigate(let u) = sem.payload, existingPaths.contains(u.path) { continue }
             base.append(sem)
@@ -788,8 +816,9 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                 onEjectActiveVolume()
                 handledSpecial = true
             } else if key.hasPrefix("cloudAccount:"),
-                      let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
-                      let onSelectCloudAccount {
+                let id = UUID(uuidString: String(key.dropFirst("cloudAccount:".count))),
+                let onSelectCloudAccount
+            {
                 onSelectCloudAccount(id)
                 handledSpecial = true
             }

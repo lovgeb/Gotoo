@@ -70,12 +70,14 @@ final class FileGroupHeaderView: NSTableCellView, NSCollectionViewElement {
         let left = horizontalInsets.leading
         let rightMargin = horizontalInsets.trailing
 
-        let rawCountW = countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 15)).width
+        let rawCountW =
+            countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 15)).width
             ?? countLabel.intrinsicContentSize.width
         let cntW = max(22, ceil(rawCountW) + 10)
 
         let maxTitleW = max(24, bounds.width - left - cntW - rightMargin - 14)
-        let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
+        let measuredTitleSize =
+            titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
             ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 16)
         let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
         titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)

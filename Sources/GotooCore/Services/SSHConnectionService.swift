@@ -170,7 +170,8 @@ public enum SSHConfigParser {
                     for url in resolvedURLs {
                         let stdPath = url.standardizedFileURL.path
                         guard !visitedFiles.contains(stdPath),
-                              let included = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                            let included = try? String(contentsOf: url, encoding: .utf8)
+                        else { continue }
                         visitedFiles.insert(stdPath)
                         collectBlocks(
                             content: included,
@@ -222,11 +223,7 @@ public enum SSHConfigParser {
     }
 
     private static func isConcreteAlias(_ token: String) -> Bool {
-        !token.isEmpty &&
-        !token.contains("*") &&
-        !token.contains("?") &&
-        !token.hasPrefix("!") &&
-        !token.hasPrefix("-")
+        !token.isEmpty && !token.contains("*") && !token.contains("?") && !token.hasPrefix("!") && !token.hasPrefix("-")
     }
 
     private static func hostMatchesPatterns(_ alias: String, patterns: [String]) -> Bool {
@@ -359,11 +356,13 @@ public enum SSHConfigParser {
                 return isDir.boolValue ? walk(current: next, parts: rest) : []
             }
 
-            guard let items = try? fm.contentsOfDirectory(
-                at: current,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else {
+            guard
+                let items = try? fm.contentsOfDirectory(
+                    at: current,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
                 return []
             }
             let matched = items.filter { url in
@@ -567,8 +566,9 @@ public enum SSHConnectionService {
                 guard after.hasPrefix(":") else { return nil }
                 let portStr = after.dropFirst()
                 guard !portStr.isEmpty,
-                      let parsedPort = Int(portStr),
-                      (1...65535).contains(parsedPort) else {
+                    let parsedPort = Int(portStr),
+                    (1...65535).contains(parsedPort)
+                else {
                     return nil
                 }
                 port = parsedPort
@@ -576,11 +576,13 @@ public enum SSHConnectionService {
         } else if host.contains("]") {
             return nil
         } else if let colonIdx = host.lastIndex(of: ":"),
-                  host.firstIndex(of: ":") == colonIdx {
+            host.firstIndex(of: ":") == colonIdx
+        {
             let portStr = host[host.index(after: colonIdx)...]
             guard !portStr.isEmpty,
-                  let parsedPort = Int(portStr),
-                  (1...65535).contains(parsedPort) else {
+                let parsedPort = Int(portStr),
+                (1...65535).contains(parsedPort)
+            else {
                 return nil
             }
             port = parsedPort
@@ -603,19 +605,22 @@ public enum SSHConnectionService {
         // 1. Tailscale SSH 原生通道（无嵌入式 DialRoute 且无自定义端口/跳板机/私钥时走系统 `tailscale ssh`）
         let tsSSHSavedServer: ServerConnectionConfig? = {
             if case .savedServer(let cfg) = target,
-               cfg.useTailscaleSSH,
-               cfg.port == 22,
-               (cfg.sshIdentityFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               (cfg.proxyJump ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                cfg.useTailscaleSSH,
+                cfg.port == 22,
+                (cfg.sshIdentityFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                (cfg.proxyJump ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 return cfg
             }
             return nil
         }()
 
         if tailscaleDialRoute == nil,
-           let tsCLI = tailscaleCLIPath ?? TailscaleService.discoverCLIPath() {
+            let tsCLI = tailscaleCLIPath ?? TailscaleService.discoverCLIPath()
+        {
             if case .tailscaleNode(let node, let explicitUser, let useTailscaleSSH) = target,
-               useTailscaleSSH {
+                useTailscaleSSH
+            {
                 let rawHost = node.preferredConnectHost
                 let host: String
                 switch validateToken(rawHost, fieldName: "Tailscale 主机") {
@@ -623,7 +628,8 @@ public enum SSHConnectionService {
                 case .failure(let err): return .failure(err)
                 }
 
-                let effectiveUser = (explicitUser?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                let effectiveUser =
+                    (explicitUser?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
                     ?? (cleanFallbackUser.isEmpty ? nil : cleanFallbackUser)
                 let destSpec: String
                 if let effectiveUser {
@@ -644,15 +650,16 @@ public enum SSHConnectionService {
                     cfg.username = effectiveUser
                     sftpConfig = cfg
                 }
-                return .success(SSHProcessSpec(
-                    executable: tsCLI,
-                    arguments: args,
-                    displayTitle: node.hostName,
-                    badgeText: "TS-SSH",
-                    scopeKey: "tailscale:\(node.hostName.lowercased())",
-                    sftpConfig: sftpConfig,
-                    target: target
-                ))
+                return .success(
+                    SSHProcessSpec(
+                        executable: tsCLI,
+                        arguments: args,
+                        displayTitle: node.hostName,
+                        badgeText: "TS-SSH",
+                        scopeKey: "tailscale:\(node.hostName.lowercased())",
+                        sftpConfig: sftpConfig,
+                        target: target
+                    ))
             }
 
             if let srv = tsSSHSavedServer {
@@ -682,15 +689,16 @@ public enum SSHConnectionService {
                     cfg.username = effectiveUser
                     sftpConfig = cfg
                 }
-                return .success(SSHProcessSpec(
-                    executable: tsCLI,
-                    arguments: args,
-                    displayTitle: srv.name.isEmpty ? srv.host : srv.name,
-                    badgeText: "TS-SSH",
-                    scopeKey: "tailscale:\(srv.host.lowercased())",
-                    sftpConfig: sftpConfig,
-                    target: target
-                ))
+                return .success(
+                    SSHProcessSpec(
+                        executable: tsCLI,
+                        arguments: args,
+                        displayTitle: srv.name.isEmpty ? srv.host : srv.name,
+                        badgeText: "TS-SSH",
+                        scopeKey: "tailscale:\(srv.host.lowercased())",
+                        sftpConfig: sftpConfig,
+                        target: target
+                    ))
             }
         }
 
@@ -717,15 +725,16 @@ public enum SSHConnectionService {
                 cfg.username = cleanFallbackUser
                 sftpConfig = cfg
             }
-            return .success(SSHProcessSpec(
-                executable: "/usr/bin/ssh",
-                arguments: args,
-                displayTitle: entry.alias,
-                badgeText: "SSH",
-                scopeKey: "ssh:\(alias.lowercased())",
-                sftpConfig: sftpConfig,
-                target: target
-            ))
+            return .success(
+                SSHProcessSpec(
+                    executable: "/usr/bin/ssh",
+                    arguments: args,
+                    displayTitle: entry.alias,
+                    badgeText: "SSH",
+                    scopeKey: "ssh:\(alias.lowercased())",
+                    sftpConfig: sftpConfig,
+                    target: target
+                ))
         }
 
         // 3. 标准 OpenSSH（已保存服务器 / Tailscale OpenSSH / 快速连接）
@@ -794,7 +803,8 @@ public enum SSHConnectionService {
         if let rawKey = identityFile?.trimmingCharacters(in: .whitespacesAndNewlines), !rawKey.isEmpty {
             let expandedKey = (rawKey as NSString).expandingTildeInPath
             guard !expandedKey.hasPrefix("-"),
-                  !expandedKey.contains(where: { $0.isNewline || $0 == "\0" }) else {
+                !expandedKey.contains(where: { $0.isNewline || $0 == "\0" })
+            else {
                 return .failure(FileOpError(message: "无效的 SSH 私钥路径"))
             }
             args.append(contentsOf: ["-i", expandedKey, "-o", "IdentitiesOnly=yes"])
@@ -827,26 +837,28 @@ public enum SSHConnectionService {
             badge = "SSH"
         }
 
-        return .success(SSHProcessSpec(
-            executable: "/usr/bin/ssh",
-            arguments: args,
-            displayTitle: title,
-            badgeText: badge,
-            scopeKey: "ssh:\(host.lowercased()):\(port)",
-            sftpConfig: sftpConfig,
-            target: target
-        ))
+        return .success(
+            SSHProcessSpec(
+                executable: "/usr/bin/ssh",
+                arguments: args,
+                displayTitle: title,
+                badgeText: badge,
+                scopeKey: "ssh:\(host.lowercased()):\(port)",
+                sftpConfig: sftpConfig,
+                target: target
+            ))
     }
 
     private static func makeInitialDirectoryCommand(remotePath: String?) -> String? {
         guard let raw = remotePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              raw != "/",
-              raw != "~",
-              raw != "~/",
-              !raw.contains("\n"),
-              !raw.contains("\r"),
-              !raw.contains("\0") else {
+            !raw.isEmpty,
+            raw != "/",
+            raw != "~",
+            raw != "~/",
+            !raw.contains("\n"),
+            !raw.contains("\r"),
+            !raw.contains("\0")
+        else {
             return nil
         }
         if raw.hasPrefix("~/") {

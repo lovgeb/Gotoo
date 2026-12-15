@@ -21,11 +21,13 @@ struct GotooAIPerformanceAndReliabilityTests {
     private func renderTextPNG(text: String, to url: URL, backgroundColor: CGColor) throws {
         let w = 320
         let h = 120
-        guard let ctx = CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
+        guard
+            let ctx = CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else {
             throw NSError(domain: "Test", code: 1)
         }
         ctx.setFillColor(backgroundColor)
@@ -34,7 +36,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 26, nil)
         let attrs: [CFString: Any] = [
             kCTFontAttributeName: font,
-            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
+            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0),
         ]
         let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
         let line = CTLineCreateWithAttributedString(attrStr)
@@ -42,7 +44,8 @@ struct GotooAIPerformanceAndReliabilityTests {
         CTLineDraw(line, ctx)
 
         guard let img = ctx.makeImage(),
-              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else {
             throw NSError(domain: "Test", code: 2)
         }
         CGImageDestinationAddImage(dest, img, nil)
@@ -52,11 +55,13 @@ struct GotooAIPerformanceAndReliabilityTests {
     private func renderScannedPDF(text: String, pages: Int = 3, to url: URL) throws {
         let w = 640
         let h = 240
-        guard let imgCtx = CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
+        guard
+            let imgCtx = CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else {
             throw NSError(domain: "Test", code: 10)
         }
         imgCtx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
@@ -65,7 +70,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 28, nil)
         let attrs: [CFString: Any] = [
             kCTFontAttributeName: font,
-            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
+            kCTForegroundColorAttributeName: CGColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0),
         ]
         let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
         let line = CTLineCreateWithAttributedString(attrStr)
@@ -79,7 +84,8 @@ struct GotooAIPerformanceAndReliabilityTests {
         let pdfData = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
         guard let consumer = CGDataConsumer(data: pdfData as CFMutableData),
-              let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+            let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, nil)
+        else {
             throw NSError(domain: "Test", code: 12)
         }
         for _ in 0..<max(1, pages) {
@@ -125,7 +131,8 @@ struct GotooAIPerformanceAndReliabilityTests {
             let url = docsDir.appendingPathComponent(
                 i % 5 == 0 ? "invoice_acme_\(i).txt" : "memo_project_\(i).txt"
             )
-            let body = i % 5 == 0
+            let body =
+                i % 5 == 0
                 ? "Acme Corp invoice #\(i) quarterly billing payment receipt 2026"
                 : "Engineering architecture memo #\(i) covering storage layout and sync"
             try Data(body.utf8).write(to: url)
@@ -269,7 +276,8 @@ struct GotooAIPerformanceAndReliabilityTests {
 
         for i in 0..<300 {
             let fileURL = docsDir.appendingPathComponent("doc_\(i).txt")
-            let content = i % 10 == 0
+            let content =
+                i % 10 == 0
                 ? "Quarterly financial invoice report #\(i) Acme Cloud"
                 : "Technical specification note #\(i) module pipeline"
             try Data(content.utf8).write(to: fileURL)
@@ -297,7 +305,7 @@ struct GotooAIPerformanceAndReliabilityTests {
             "invoice", "financial", "Acme", "specification", "pipeline",
             "module", "report", "Cloud", "quarterly", "note",
             "doc_10", "doc_200", "发票", "方案", "技术",
-            "billing", "technical", "acme cloud", "doc_0", "specification note"
+            "billing", "technical", "acme cloud", "doc_0", "specification note",
         ]
         let searchDuration = await clock.measure {
             for q in searchQueries {
@@ -332,7 +340,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let pairs: [(String, String)] = [
             ("Acme invoice PDF quote payment", "发票 报价单 报销"),
             ("Swift actor MainWindowController NSSplitView", "Technical specification pipeline"),
-            ("Quarterly financial report", "Quarterly financial report")
+            ("Quarterly financial report", "Quarterly financial report"),
         ]
         for (aText, bText) in pairs {
             let a = SemanticEmbedder.embed(text: aText)
@@ -367,7 +375,7 @@ struct GotooAIPerformanceAndReliabilityTests {
             "foo*",
             "*foo",
             "发票_*.pdf",
-            "草稿_*"
+            "草稿_*",
         ]
         let names = [
             "cert.pem",
@@ -388,7 +396,7 @@ struct GotooAIPerformanceAndReliabilityTests {
             "bar\n",
             "发票_2026.pdf",
             "草稿_方案.md",
-            "line1\nline2"
+            "line1\nline2",
         ]
 
         for pattern in patterns {
@@ -420,7 +428,9 @@ struct GotooAIPerformanceAndReliabilityTests {
 
         // Benchmark 5,000 evaluations
         let benchPatterns = ["*.pem", "draft_*.txt", "sub/secret_*", "*token*", "id_rsa"]
-        let benchNames = ["CERT.PEM", "draft_2026.txt", "sub/secret_a", "my_token_v1", "id_rsa", "report.pdf", "main.swift", "notes.md", "build_1", "archive.zip"]
+        let benchNames = [
+            "CERT.PEM", "draft_2026.txt", "sub/secret_a", "my_token_v1", "id_rsa", "report.pdf", "main.swift", "notes.md", "build_1", "archive.zip",
+        ]
         var matchCount = 0
         let clock = ContinuousClock()
         let elapsed = clock.measure {
@@ -573,7 +583,7 @@ struct GotooAIPerformanceAndReliabilityTests {
             "invoice_d.partial",
             "invoice_e.tmp",
             "invoice_f.CRDOWNLOAD",
-            "invoice_g.TMP"
+            "invoice_g.TMP",
         ]
         try Data("pdf".utf8).write(to: completeFile)
         for name in transientNames {
@@ -659,8 +669,8 @@ struct GotooAIPerformanceAndReliabilityTests {
         let bridge = MCPServerBridge(indexStore: store, contextURL: ctxURL, pendingPlansDir: pendingDir, settings: settings)
 
         let proposeJSON = """
-        {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ScopeTest","operations":[{"kind":"move","source_path":"\(ignoredFile.path)","destination_path":"\(workspace.path)/Archive/api.secret"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(workspace.path)/Archive/note.txt"},{"kind":"move","source_path":"\(allowedFile.path)","destination_path":"\(workspace.path)/Archive/report.txt"}]}}}
-        """
+            {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"gotoo_propose_file_plan","arguments":{"title":"ScopeTest","operations":[{"kind":"move","source_path":"\(ignoredFile.path)","destination_path":"\(workspace.path)/Archive/api.secret"},{"kind":"move","source_path":"\(outsideFile.path)","destination_path":"\(workspace.path)/Archive/note.txt"},{"kind":"move","source_path":"\(allowedFile.path)","destination_path":"\(workspace.path)/Archive/report.txt"}]}}}
+            """
         let resp = await bridge.handleJSONLine(proposeJSON)
         #expect(resp?.contains(#"\"accepted_operations\":1"#) == true)
         #expect(resp?.contains(#"\"rejected_sensitive\":1"#) == true)
@@ -760,11 +770,11 @@ struct GotooAIPerformanceAndReliabilityTests {
 
         let opsPlan = try queryPlanDetails(
             for: """
-            SELECT op_id, tx_id, seq, op_kind, src_path, dst_path, trashed_path, prev_metadata, rolled_back
-            FROM transaction_ops
-            WHERE tx_id IN (?, ?)
-            ORDER BY tx_id ASC, seq ASC;
-            """,
+                SELECT op_id, tx_id, seq, op_kind, src_path, dst_path, trashed_path, prev_metadata, rolled_back
+                FROM transaction_ops
+                WHERE tx_id IN (?, ?)
+                ORDER BY tx_id ASC, seq ASC;
+                """,
             bindings: [.text(UUID().uuidString), .text(UUID().uuidString)]
         )
         #expect(opsPlan.contains { $0.contains("idx_tx_ops_tx") }, "Unexpected transaction_ops plan: \(opsPlan)")
@@ -803,7 +813,7 @@ struct GotooAIPerformanceAndReliabilityTests {
                         .text("BatchTest"),
                         .text("tx-\(i)"),
                         .double(1_700_000_000.0 + Double(i)),
-                        .text(TransactionStatus.committed.rawValue)
+                        .text(TransactionStatus.committed.rawValue),
                     ]
                 )
                 let opCount = (i % 5 == 0) ? 0 : 3
@@ -821,7 +831,7 @@ struct GotooAIPerformanceAndReliabilityTests {
                             .text("/tmp/src_\(i)_\(seq).txt"),
                             .text("/tmp/dst_\(i)_\(seq).txt"),
                             .null,
-                            .null
+                            .null,
                         ]
                     )
                 }
@@ -861,7 +871,7 @@ struct GotooAIPerformanceAndReliabilityTests {
                         .text("ChunkTest"),
                         .text("tx-\(i)"),
                         .double(1_700_000_000.0 + Double(i)),
-                        .text(TransactionStatus.committed.rawValue)
+                        .text(TransactionStatus.committed.rawValue),
                     ]
                 )
                 try db.execute(
@@ -877,7 +887,7 @@ struct GotooAIPerformanceAndReliabilityTests {
                         .text("/tmp/chunk_src_\(i).txt"),
                         .text("/tmp/chunk_dst_\(i).txt"),
                         .null,
-                        .null
+                        .null,
                     ]
                 )
             }
@@ -989,7 +999,8 @@ struct GotooAIPerformanceAndReliabilityTests {
             let url = targetDir.appendingPathComponent(
                 i % 3 == 0 ? "receipt_acme_\(i).txt" : "design_spec_\(i).txt"
             )
-            let body = i % 3 == 0
+            let body =
+                i % 3 == 0
                 ? "Acme Corp receipt #\(i) travel expense reimbursement 2026"
                 : "Architecture design specification #\(i) batch rename pipeline"
             try Data(body.utf8).write(to: url)
@@ -1110,7 +1121,7 @@ struct GotooAIPerformanceAndReliabilityTests {
             ("tpl_0.png", "INVOICE ACME 2026", CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)),
             ("tpl_1.png", "SWIFT KERNEL 99", CGColor(red: 0.72, green: 0.86, blue: 1.0, alpha: 1.0)),
             ("tpl_2.png", "DESIGN MOCKUP", CGColor(red: 0.25, green: 0.28, blue: 0.32, alpha: 1.0)),
-            ("tpl_3.png", "PHOTO ALBUM 42", CGColor(red: 0.96, green: 0.88, blue: 0.65, alpha: 1.0))
+            ("tpl_3.png", "PHOTO ALBUM 42", CGColor(red: 0.96, green: 0.88, blue: 0.65, alpha: 1.0)),
         ]
         var blobs: [Data] = []
         blobs.reserveCapacity(specs.count)
@@ -1153,7 +1164,7 @@ struct GotooAIPerformanceAndReliabilityTests {
                 .int(3),
                 .double(now),
                 .double(now),
-                .double(now)
+                .double(now),
             ]
         )
         try db.execute(
@@ -1165,7 +1176,7 @@ struct GotooAIPerformanceAndReliabilityTests {
                 .int(fileID),
                 .text(SemanticEmbedder.modelID),
                 .int(Int64(SemanticEmbedder.dimension)),
-                .blob(embeddingData)
+                .blob(embeddingData),
             ]
         )
         try db.execute(
@@ -1175,7 +1186,7 @@ struct GotooAIPerformanceAndReliabilityTests {
             """,
             bindings: [
                 .int(fileID),
-                .blob(printBlob)
+                .blob(printBlob),
             ]
         )
         return fileURL
@@ -1352,7 +1363,7 @@ struct GotooAIPerformanceAndReliabilityTests {
         let db = try SQLiteDatabase(url: dbURL)
 
         let folderCount = 8
-        let imagesPerFolder = 80 // 640 total images (> 600, > old 512 FIFO cap)
+        let imagesPerFolder = 80  // 640 total images (> 600, > old 512 FIFO cap)
         var folders: [URL] = []
         var imagesByFolder: [[URL]] = []
         var nextInode: Int64 = 20_000
@@ -1521,48 +1532,55 @@ struct GotooAIPerformanceAndReliabilityTests {
 
             func findSimilar(to targetURL: URL, limit: Int, maxDistance: Float) -> [SearchHit] {
                 let std = targetURL.standardizedFileURL
-                let targetRow = (try? db.query(
-                    """
-                    SELECT f.file_id, vp.print_blob
-                    FROM visual_prints vp
-                    JOIN indexed_files f ON f.file_id = vp.file_id
-                    WHERE f.path = ?;
-                    """,
-                    bindings: [.text(std.path)],
-                    mapRow: { (id: $0.int(0), blob: $0.blob(1) ?? Data()) }
-                ))?.first
+                let targetRow =
+                    (try? db.query(
+                        """
+                        SELECT f.file_id, vp.print_blob
+                        FROM visual_prints vp
+                        JOIN indexed_files f ON f.file_id = vp.file_id
+                        WHERE f.path = ?;
+                        """,
+                        bindings: [.text(std.path)],
+                        mapRow: { (id: $0.int(0), blob: $0.blob(1) ?? Data()) }
+                    ))?.first
                 guard let targetRow else { return [] }
                 blobRowsRead += 1
                 guard let refObs = cachedOrUnarchive(fileID: targetRow.id, blob: targetRow.blob) else { return [] }
 
-                let allPrints = (try? db.query(
-                    """
-                    SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height, vp.print_blob
-                    FROM visual_prints vp
-                    JOIN indexed_files f ON f.file_id = vp.file_id
-                    WHERE f.path != ?;
-                    """,
-                    bindings: [.text(std.path)]
-                ) { row in
-                    (fileID: row.int(0), path: row.text(1) ?? "", name: row.text(2) ?? "", w: Int(row.int(3)), h: Int(row.int(4)), blob: row.blob(5) ?? Data())
-                }) ?? []
+                let allPrints =
+                    (try? db.query(
+                        """
+                        SELECT f.file_id, f.path, f.file_name, vp.pixel_width, vp.pixel_height, vp.print_blob
+                        FROM visual_prints vp
+                        JOIN indexed_files f ON f.file_id = vp.file_id
+                        WHERE f.path != ?;
+                        """,
+                        bindings: [.text(std.path)]
+                    ) { row in
+                        (
+                            fileID: row.int(0), path: row.text(1) ?? "", name: row.text(2) ?? "", w: Int(row.int(3)), h: Int(row.int(4)),
+                            blob: row.blob(5) ?? Data()
+                        )
+                    }) ?? []
                 blobRowsRead += allPrints.count
 
                 let fm = FileManager.default
                 var hits: [SearchHit] = []
                 for item in allPrints where fm.fileExists(atPath: item.path) {
                     guard let itemObs = cachedOrUnarchive(fileID: item.fileID, blob: item.blob),
-                          let dist = ContentExtractor.visualDistance(refObs, itemObs),
-                          dist <= maxDistance else { continue }
+                        let dist = ContentExtractor.visualDistance(refObs, itemObs),
+                        dist <= maxDistance
+                    else { continue }
                     let sim = max(0.0, 1.0 - Double(dist) / 1.5)
-                    hits.append(SearchHit(
-                        url: URL(fileURLWithPath: item.path),
-                        fileName: item.name,
-                        kind: "image",
-                        score: sim,
-                        matchReason: "视觉相似 \(Int((sim * 100).rounded()))%",
-                        snippet: "\(item.w)×\(item.h)"
-                    ))
+                    hits.append(
+                        SearchHit(
+                            url: URL(fileURLWithPath: item.path),
+                            fileName: item.name,
+                            kind: "image",
+                            score: sim,
+                            matchReason: "视觉相似 \(Int((sim * 100).rounded()))%",
+                            snippet: "\(item.w)×\(item.h)"
+                        ))
                 }
                 hits.sort {
                     if $0.score != $1.score { return $0.score > $1.score }
@@ -1581,15 +1599,16 @@ struct GotooAIPerformanceAndReliabilityTests {
             func computeFolderBriefVisualOnly(for directory: URL) -> Int {
                 let fm = FileManager.default
                 let stdDir = directory.standardizedFileURL.path
-                let rows = (try? db.query(
-                    """
-                    SELECT f.file_id, f.path, vp.print_blob
-                    FROM visual_prints vp
-                    JOIN indexed_files f ON f.file_id = vp.file_id
-                    WHERE f.parent_path = ?;
-                    """,
-                    bindings: [.text(stdDir)]
-                ) { row in (fileID: row.int(0), path: row.text(1) ?? "", blob: row.blob(2) ?? Data()) }) ?? []
+                let rows =
+                    (try? db.query(
+                        """
+                        SELECT f.file_id, f.path, vp.print_blob
+                        FROM visual_prints vp
+                        JOIN indexed_files f ON f.file_id = vp.file_id
+                        WHERE f.parent_path = ?;
+                        """,
+                        bindings: [.text(stdDir)]
+                    ) { row in (fileID: row.int(0), path: row.text(1) ?? "", blob: row.blob(2) ?? Data()) }) ?? []
                 blobRowsRead += rows.count
                 let live = rows.filter { fm.fileExists(atPath: $0.path) }
                 guard live.count >= 2 && live.count <= 40 else { return 0 }
@@ -1668,7 +1687,8 @@ struct GotooAIPerformanceAndReliabilityTests {
         var corpusURLs: [URL] = []
         for i in 0..<40 {
             let url = docsDir.appendingPathComponent("note_\(i).txt")
-            let body = i % 4 == 0
+            let body =
+                i % 4 == 0
                 ? "Acme quarterly invoice report #\(i) billing summary"
                 : "Architecture specification note #\(i) concurrency design"
             try Data(body.utf8).write(to: url)

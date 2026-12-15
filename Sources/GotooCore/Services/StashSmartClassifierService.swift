@@ -133,22 +133,24 @@ public final class StashSmartClassifierService {
             let dirKey = dstDir.path.lowercased()
             if !plannedDirs.contains(dirKey) && !environment.pathExists(dstDir.path) {
                 plannedDirs.insert(dirKey)
-                ops.append(AIFileOperation(
-                    kind: .createDirectory,
-                    destinationURL: dstDir,
-                    rationale: "创建建议分类目录「\(dstDir.lastPathComponent)」",
-                    confidence: 0.96
-                ))
+                ops.append(
+                    AIFileOperation(
+                        kind: .createDirectory,
+                        destinationURL: dstDir,
+                        rationale: "创建建议分类目录「\(dstDir.lastPathComponent)」",
+                        confidence: 0.96
+                    ))
             }
 
             let candidateDst = uniqueDestinationURL(in: dstDir, originalName: src.lastPathComponent, reservedLower: &reservedDstLower)
-            ops.append(AIFileOperation(
-                kind: .move,
-                sourceURL: src,
-                destinationURL: candidateDst,
-                rationale: suggestion.rationale,
-                confidence: suggestion.confidence
-            ))
+            ops.append(
+                AIFileOperation(
+                    kind: .move,
+                    sourceURL: src,
+                    destinationURL: candidateDst,
+                    rationale: suggestion.rationale,
+                    confidence: suggestion.confidence
+                ))
         }
 
         return AIActionPlan(
@@ -190,7 +192,8 @@ public final class StashSmartClassifierService {
         // 2. macOS 应用安装包（.dmg 或 /Applications 之外的 .app）
         if AppInstallerService.isInstallableDiskImage(stdURL)
             || (AppInstallerService.isAppBundleURL(stdURL)
-                && !AppInstallerService.isURL(stdURL, insideDirectory: AppInstallerService.defaultApplicationsDirectory)) {
+                && !AppInstallerService.isURL(stdURL, insideDirectory: AppInstallerService.defaultApplicationsDirectory))
+        {
             return StashMoveSuggestion(
                 entry: entry,
                 action: .installToApplications,
@@ -332,7 +335,7 @@ public final class StashSmartClassifierService {
         let codeExts: Set<String> = [
             "swift", "ts", "tsx", "js", "jsx", "py", "go", "rs", "c", "cpp", "h", "hpp",
             "java", "kt", "rb", "php", "json", "yaml", "yml", "toml", "xml", "sh", "zsh",
-            "sql", "xcodeproj", "xcworkspace", "gradle", "lock"
+            "sql", "xcodeproj", "xcworkspace", "gradle", "lock",
         ]
         if codeExts.contains(ext) {
             return CategoryProfile(
@@ -373,8 +376,9 @@ public final class StashSmartClassifierService {
         activeDirectory: URL?
     ) -> URL {
         if scope == .activeFolder,
-           let activeDirectory,
-           activeDirectory.isFileURL {
+            let activeDirectory,
+            activeDirectory.isFileURL
+        {
             return activeDirectory.standardizedFileURL.appendingPathComponent(profile.activeSubfolder, isDirectory: true)
         }
 
@@ -385,7 +389,8 @@ public final class StashSmartClassifierService {
         switch profile.key {
         case "finance":
             let englishFinance = docs.appendingPathComponent("Finance", isDirectory: true)
-            let base = environment.pathExists(englishFinance.path)
+            let base =
+                environment.pathExists(englishFinance.path)
                 ? englishFinance
                 : docs.appendingPathComponent("财务", isDirectory: true)
             return base.appendingPathComponent(environment.yearString, isDirectory: true)

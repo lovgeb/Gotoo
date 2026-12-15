@@ -336,11 +336,13 @@ public final class AppInstallerService {
         guard let sanitizedData = extractXMLPlistPayload(from: plistData) else {
             return []
         }
-        guard let rawObject = try? PropertyListSerialization.propertyList(
-            from: sanitizedData,
-            options: [],
-            format: nil
-        ) as? [String: Any] else {
+        guard
+            let rawObject = try? PropertyListSerialization.propertyList(
+                from: sanitizedData,
+                options: [],
+                format: nil
+            ) as? [String: Any]
+        else {
             return []
         }
         guard let entities = rawObject["system-entities"] as? [[String: Any]] else {
@@ -381,11 +383,13 @@ public final class AppInstallerService {
 
         func scanSubdirectories(of currentDir: URL, remainingDepth: Int) {
             guard remainingDepth > 0 else { return }
-            guard let items = try? fm.contentsOfDirectory(
-                at: currentDir,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey],
-                options: [.skipsHiddenFiles]
-            ) else {
+            guard
+                let items = try? fm.contentsOfDirectory(
+                    at: currentDir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
                 return
             }
 
@@ -560,7 +564,8 @@ public final class AppInstallerService {
         }
 
         if let firstError = copyOutcome.errorMessage {
-            let summary = copyOutcome.installedURLs.isEmpty
+            let summary =
+                copyOutcome.installedURLs.isEmpty
                 ? "安装「\(dmgURL.lastPathComponent)」失败：\(firstError)"
                 : "部分安装失败：已安装 \(copyOutcome.installedNames.joined(separator: "、"))，但遇到错误：\(firstError)"
             return AppInstallResult(
@@ -629,7 +634,8 @@ public final class AppInstallerService {
 
         let copyOutcome = await installDiscoveredApps(discoveredApps, into: destinationDirectory)
         if let firstError = copyOutcome.errorMessage {
-            let summary = copyOutcome.installedURLs.isEmpty
+            let summary =
+                copyOutcome.installedURLs.isEmpty
                 ? "安装「\(zipURL.lastPathComponent)」失败：\(firstError)"
                 : "部分安装失败：已安装 \(copyOutcome.installedNames.joined(separator: "、"))，但遇到错误：\(firstError)"
             return AppInstallResult(
@@ -742,7 +748,8 @@ public final class AppInstallerService {
 
         let copyOutcome = await installDiscoveredApps(discoveredApps, into: destinationDirectory)
         if let firstError = copyOutcome.errorMessage {
-            let summary = copyOutcome.installedURLs.isEmpty
+            let summary =
+                copyOutcome.installedURLs.isEmpty
                 ? "安装「\(folderURL.lastPathComponent)」失败：\(firstError)"
                 : "部分安装失败：已安装 \(copyOutcome.installedNames.joined(separator: "、"))，但遇到错误：\(firstError)"
             return AppInstallResult(
@@ -801,7 +808,8 @@ public final class AppInstallerService {
                 continue
             }
 
-            let destinationAppURL = destinationDirectory
+            let destinationAppURL =
+                destinationDirectory
                 .appendingPathComponent(sourceAppURL.lastPathComponent, isDirectory: true)
                 .standardizedFileURL
 
@@ -899,11 +907,13 @@ public final class AppInstallerService {
     // MARK: - Pure Helpers
 
     private nonisolated static func directAppBundles(in directory: URL, fileManager: FileManager) -> [URL] {
-        guard let items = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let items = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return []
         }
 
@@ -954,11 +964,13 @@ public final class AppInstallerService {
     private nonisolated static func displayNameForApp(at url: URL) -> String {
         if let bundle = Bundle(url: url) {
             if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-               !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 return displayName
             }
             if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
-               !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 return bundleName
             }
         }

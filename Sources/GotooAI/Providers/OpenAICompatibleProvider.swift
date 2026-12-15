@@ -52,16 +52,18 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         guard let targetURL else { return false }
         if isCloud {
             guard targetURL.scheme?.lowercased() == "https",
-                  let host = targetURL.host,
-                  !host.isEmpty else {
+                let host = targetURL.host,
+                !host.isEmpty
+            else {
                 return false
             }
             return true
         }
         guard PrivacyGuard.isLoopbackEndpoint(targetURL.absoluteString),
-              let origHost = normalizedHost(of: originalURL),
-              let nextHost = normalizedHost(of: targetURL),
-              origHost == nextHost else {
+            let origHost = normalizedHost(of: originalURL),
+            let nextHost = normalizedHost(of: targetURL),
+            origHost == nextHost
+        else {
             return false
         }
         return true
@@ -77,8 +79,9 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
 
     public func availability() async -> AIProviderAvailability {
         guard let url = URL(string: baseURL),
-              let host = url.host,
-              !host.isEmpty else {
+            let host = url.host,
+            !host.isEmpty
+        else {
             return AIProviderAvailability(isAvailable: false, displayName: displayName, reason: "接口地址无效")
         }
         if isCloud {
@@ -139,23 +142,23 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
             return [
                 "path": f.path,
                 "kind": f.kind,
-                "ocr": ocr
+                "ocr": ocr,
             ]
         }
         let filesJSONData = (try? JSONSerialization.data(withJSONObject: compactArray, options: [.sortedKeys])) ?? Data("[]".utf8)
         let compactFiles = String(data: filesJSONData, encoding: .utf8) ?? "[]"
 
         let system = """
-        You are Gotoo's macOS filesystem planner. Output ONLY strict JSON matching:
-        {"summary":"string","operations":[{"op_kind":"createDirectory|move|rename|moveToTrash","source_path":"string","destination_path":"string","rationale":"short Chinese explanation","confidence":0.9}]}
-        Never emit permanent delete or touch paths outside the target directory.
-        """
+            You are Gotoo's macOS filesystem planner. Output ONLY strict JSON matching:
+            {"summary":"string","operations":[{"op_kind":"createDirectory|move|rename|moveToTrash","source_path":"string","destination_path":"string","rationale":"short Chinese explanation","confidence":0.9}]}
+            Never emit permanent delete or touch paths outside the target directory.
+            """
         let user = """
-        Target Directory: \(request.targetDirectory.path)
-        Intent: \(request.intent)
-        Files (JSON):
-        \(compactFiles)
-        """
+            Target Directory: \(request.targetDirectory.path)
+            Intent: \(request.intent)
+            Files (JSON):
+            \(compactFiles)
+            """
 
         let contentData = try await sendChatCompletion(system: system, user: user)
         return try Self.decodePlanJSON(
@@ -172,16 +175,16 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
             [
                 "source_path": f.path,
                 "name": f.name,
-                "ocr": String((f.ocrSnippet ?? "").prefix(80))
+                "ocr": String((f.ocrSnippet ?? "").prefix(80)),
             ]
         }
         let filesData = (try? JSONSerialization.data(withJSONObject: compactArray, options: [.sortedKeys])) ?? Data("[]".utf8)
         let compact = String(data: filesData, encoding: .utf8) ?? "[]"
         let system = """
-        Output ONLY strict JSON:
-        {"suggestions":[{"source_path":"...","new_name":"...","rationale":"..."}]}
-        Preserve file extensions.
-        """
+            Output ONLY strict JSON:
+            {"suggestions":[{"source_path":"...","new_name":"...","rationale":"..."}]}
+            Preserve file extensions.
+            """
         let user = "Pattern: \(pattern)\nFiles (JSON):\n\(compact)"
         let data = try await sendChatCompletion(system: system, user: user)
         let allowedPaths = Set(files.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
@@ -190,8 +193,9 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
 
     private func sendChatCompletion(system: String, user: String) async throws -> Data {
         guard let url = URL(string: "\(baseURL)/chat/completions"),
-              let host = url.host,
-              !host.isEmpty else {
+            let host = url.host,
+            !host.isEmpty
+        else {
             throw NSError(domain: "GotooAI", code: 400, userInfo: [NSLocalizedDescriptionKey: "无效的 Chat Completions URL"])
         }
         if isCloud {
@@ -218,8 +222,8 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
                 "temperature": 0.1,
                 "messages": [
                     ["role": "system", "content": system],
-                    ["role": "user", "content": user]
-                ]
+                    ["role": "user", "content": user],
+                ],
             ]
             if includeResponseFormat {
                 payload["response_format"] = ["type": "json_object"]
@@ -242,10 +246,11 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         }
 
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = obj["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
-              let content = message["content"] as? String,
-              let jsonData = Self.extractJSONObjectData(from: content) else {
+            let choices = obj["choices"] as? [[String: Any]],
+            let message = choices.first?["message"] as? [String: Any],
+            let content = message["content"] as? String,
+            let jsonData = Self.extractJSONObjectData(from: content)
+        else {
             throw NSError(domain: "GotooAI", code: 502, userInfo: [NSLocalizedDescriptionKey: "模型响应缺少合法 JSON 内容"])
         }
         return jsonData
@@ -263,8 +268,9 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
         }
         // 2. 提取 Markdown 代码块（兼容单行 ```json {...}``` 与多行块）
         if let fenceRE = codeFenceRegex,
-           let match = fenceRE.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)),
-           let innerRange = Range(match.range(at: 1), in: cleaned) {
+            let match = fenceRE.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)),
+            let innerRange = Range(match.range(at: 1), in: cleaned)
+        {
             cleaned = String(cleaned[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         // 3. 按 JSON 字符串语法配对花括号提取首个完整 JSON 对象
@@ -368,10 +374,11 @@ public struct OpenAICompatibleProvider: AIPlanningProvider {
             }
             let rawName = item.new_name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawName.isEmpty,
-                  !rawName.contains("/"),
-                  !rawName.contains("\0"),
-                  rawName != ".",
-                  rawName != ".." else {
+                !rawName.contains("/"),
+                !rawName.contains("\0"),
+                rawName != ".",
+                rawName != ".."
+            else {
                 return nil
             }
             let origExt = srcURL.pathExtension

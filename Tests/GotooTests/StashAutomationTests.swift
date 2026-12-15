@@ -122,8 +122,10 @@ struct StashAutomationTests {
         #expect(shelf.stackSummaryViewForTesting.isHidden == false)
 
         // 多条显示「最新文件名 等」，最新一项排在最前
-        let item2 = StashItem(entry: FileService.makeEntry(for: f2), addedAt: now.addingTimeInterval(1), lastInteractedAt: now.addingTimeInterval(1), origin: .autoDetected)
-        let item3 = StashItem(entry: FileService.makeEntry(for: f3), addedAt: now.addingTimeInterval(2), lastInteractedAt: now.addingTimeInterval(2), origin: .autoDetected)
+        let item2 = StashItem(
+            entry: FileService.makeEntry(for: f2), addedAt: now.addingTimeInterval(1), lastInteractedAt: now.addingTimeInterval(1), origin: .autoDetected)
+        let item3 = StashItem(
+            entry: FileService.makeEntry(for: f3), addedAt: now.addingTimeInterval(2), lastInteractedAt: now.addingTimeInterval(2), origin: .autoDetected)
         shelf.setItems([item3, item2, item1])
         shelf.layoutSubtreeIfNeeded()
         #expect(shelf.stackSummaryTitleForTesting == "design_final.png 等")
@@ -223,7 +225,7 @@ struct StashAutomationTests {
         let env = StashClassifierEnvironment(
             homeDirectory: fakeHome,
             pathExists: { FileManager.default.fileExists(atPath: $0) },
-            referenceDate: Date(timeIntervalSince1970: 1_780_000_000) // 2026
+            referenceDate: Date(timeIntervalSince1970: 1_780_000_000)  // 2026
         )
         let classifier = StashSmartClassifierService(environment: env)
         let bookmarks = [SavedBookmark(title: "设计素材库", path: bookmarkDesign.path)]
@@ -239,7 +241,8 @@ struct StashAutomationTests {
         let byName = Dictionary(uniqueKeysWithValues: sysSuggestions.map { ($0.entry.name, $0) })
 
         #expect(byName["acme_doc.pdf"]?.effectiveDestinationDirectory.path == fakeHome.appendingPathComponent("Documents/财务/2026").standardizedFileURL.path)
-        #expect(byName["Screenshot 2026-12-11.png"]?.effectiveDestinationDirectory.path == fakeHome.appendingPathComponent("Pictures/截图").standardizedFileURL.path)
+        #expect(
+            byName["Screenshot 2026-12-11.png"]?.effectiveDestinationDirectory.path == fakeHome.appendingPathComponent("Pictures/截图").standardizedFileURL.path)
         #expect(byName["landing.fig"]?.effectiveDestinationDirectory.path == bookmarkDesign.standardizedFileURL.path)
         #expect(byName["demo.mp4"]?.effectiveDestinationDirectory.path == fakeHome.appendingPathComponent("Movies").standardizedFileURL.path)
         #expect(byName["bundle.zip"]?.effectiveDestinationDirectory.path == fakeHome.appendingPathComponent("Documents/归档").standardizedFileURL.path)

@@ -17,7 +17,8 @@ public struct FinderFavoriteEntry: Equatable, Hashable, Sendable {
 public enum FinderFavoritesService {
 
     public static var defaultSharedFileListDirectory: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         return appSupport.appendingPathComponent("com.apple.sharedfilelist", isDirectory: true)
     }
@@ -56,26 +57,29 @@ public enum FinderFavoritesService {
 
     public static func loadFinderFavorites(in directory: URL = defaultSharedFileListDirectory) -> [FinderFavoriteEntry] {
         guard let url = latestFavoritesFileURL(in: directory),
-              let data = try? Data(contentsOf: url) else {
+            let data = try? Data(contentsOf: url)
+        else {
             return []
         }
         return parseSFLData(data)
     }
 
     public static func parseSFLData(_ data: Data) -> [FinderFavoriteEntry] {
-        guard let root = try? NSKeyedUnarchiver.unarchivedObject(
-            ofClasses: [
-                NSDictionary.self,
-                NSArray.self,
-                NSString.self,
-                NSData.self,
-                NSNumber.self,
-                NSUUID.self,
-                NSURL.self,
-            ],
-            from: data
-        ) as? [String: Any],
-        let items = root["items"] as? [[String: Any]] else {
+        guard
+            let root = try? NSKeyedUnarchiver.unarchivedObject(
+                ofClasses: [
+                    NSDictionary.self,
+                    NSArray.self,
+                    NSString.self,
+                    NSData.self,
+                    NSNumber.self,
+                    NSUUID.self,
+                    NSURL.self,
+                ],
+                from: data
+            ) as? [String: Any],
+            let items = root["items"] as? [[String: Any]]
+        else {
             return []
         }
 
@@ -90,12 +94,14 @@ public enum FinderFavoritesService {
             guard let bookmark = item["Bookmark"] as? Data else { continue }
 
             var isStale = false
-            guard let resolvedURL = try? URL(
-                resolvingBookmarkData: bookmark,
-                options: [.withoutUI, .withoutMounting],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            ), resolvedURL.isFileURL else {
+            guard
+                let resolvedURL = try? URL(
+                    resolvingBookmarkData: bookmark,
+                    options: [.withoutUI, .withoutMounting],
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &isStale
+                ), resolvedURL.isFileURL
+            else {
                 continue
             }
 
@@ -116,11 +122,12 @@ public enum FinderFavoritesService {
             let fallbackName = resolvedURL.lastPathComponent
             let title = !rawName.isEmpty ? rawName : (!displayName.isEmpty ? displayName : fallbackName)
 
-            result.append(FinderFavoriteEntry(
-                title: title,
-                path: stdPath,
-                iconName: symbolName(forPath: stdPath)
-            ))
+            result.append(
+                FinderFavoriteEntry(
+                    title: title,
+                    path: stdPath,
+                    iconName: symbolName(forPath: stdPath)
+                ))
         }
 
         return result

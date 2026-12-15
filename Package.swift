@@ -7,7 +7,7 @@ let package = Package(
     products: [
         .library(name: "GotooAI", targets: ["GotooAI"]),
         .library(name: "GotooCore", targets: ["GotooCore"]),
-        .executable(name: "Gotoo", targets: ["Gotoo"])
+        .executable(name: "Gotoo", targets: ["Gotoo"]),
     ],
     targets: [
         .target(
@@ -36,6 +36,6 @@ let package = Package(
             name: "GotooTests",
             dependencies: ["GotooCore", "GotooAI"],
             path: "Tests/GotooTests"
-        )
+        ),
     ]
 )

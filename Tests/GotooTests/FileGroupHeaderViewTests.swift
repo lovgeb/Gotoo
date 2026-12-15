@@ -87,9 +87,10 @@ struct FileGroupHeaderViewTests {
         )
         listHeader.layoutSubtreeIfNeeded()
 
-        let listNeededW = listHeader.titleLabel.cell?.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24)
-        ).width ?? 0
+        let listNeededW =
+            listHeader.titleLabel.cell?.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24)
+            ).width ?? 0
         #expect(listHeader.titleLabel.stringValue == "Adobe PDF (.pdf)")
         #expect(listHeader.countLabel.stringValue == "1")
         #expect(listHeader.titleLabel.frame.width >= ceil(listNeededW))
@@ -113,9 +114,10 @@ struct FileGroupHeaderViewTests {
         collection.layoutSubtreeIfNeeded()
         let iconHeader = try #require(dequeueIconHeader(from: iconsView, collection: collection, width: 680))
 
-        let iconNeededW = iconHeader.titleLabel.cell?.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24)
-        ).width ?? 0
+        let iconNeededW =
+            iconHeader.titleLabel.cell?.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24)
+            ).width ?? 0
         #expect(iconHeader.titleLabel.stringValue == "Adobe PDF (.pdf)")
         #expect(iconHeader.countLabel.stringValue == "1")
         #expect(iconHeader.titleLabel.frame.width >= ceil(iconNeededW))
@@ -142,9 +144,10 @@ struct FileGroupHeaderViewTests {
         )
         columnHeader.layoutSubtreeIfNeeded()
 
-        let columnNeededW = columnHeader.titleLabel.cell?.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24)
-        ).width ?? 0
+        let columnNeededW =
+            columnHeader.titleLabel.cell?.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24)
+            ).width ?? 0
         #expect(columnHeader.titleLabel.stringValue == "Adobe PDF (.pdf)")
         #expect(columnHeader.countLabel.stringValue == "1")
         #expect(columnHeader.titleLabel.frame.width >= ceil(columnNeededW))

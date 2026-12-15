@@ -71,7 +71,8 @@ enum KeychainStore {
         ]
         let (status, result) = backend.copyMatching(query as CFDictionary)
         guard status == errSecSuccess,
-              let data = result as? Data else {
+            let data = result as? Data
+        else {
             return nil
         }
         return String(data: data, encoding: .utf8)

@@ -108,39 +108,39 @@ struct RemoteAndTailscaleTests {
     @Test("TailscaleService parses embedded daemon status JSON, validates DNS labels, and resolves dial routes")
     func embeddedTailscaleParsingAndRouting() {
         let runningJSON = """
-        {
-          "enabled": true,
-          "backendState": "Running",
-          "hostname": "devmbp-gotoo",
-          "controlURL": "https://headscale.example.com",
-          "outboundEnabled": true,
-          "socksAddr": "127.0.0.1:51234",
-          "httpProxyAddr": "127.0.0.1:51235",
-          "tailnetName": "my-tailnet",
-          "magicDNSSuffix": "tail000000.ts.net",
-          "self": {
-            "ID": "self-1",
-            "HostName": "devmbp-gotoo",
-            "DNSName": "devmbp-gotoo.tail000000.ts.net.",
-            "TailscaleIPs": ["100.100.10.1"],
-            "OS": "macOS",
-            "Online": true,
-            "Active": true
-          },
-          "peers": [
             {
-              "ID": "p1",
-              "HostName": "prod-box",
-              "DNSName": "prod-box.tail000000.ts.net.",
-              "TailscaleIPs": ["100.64.0.12"],
-              "OS": "linux",
-              "Online": true,
-              "Active": true,
-              "CurAddr": "198.51.100.10:41641"
+              "enabled": true,
+              "backendState": "Running",
+              "hostname": "devmbp-gotoo",
+              "controlURL": "https://headscale.example.com",
+              "outboundEnabled": true,
+              "socksAddr": "127.0.0.1:51234",
+              "httpProxyAddr": "127.0.0.1:51235",
+              "tailnetName": "my-tailnet",
+              "magicDNSSuffix": "tail000000.ts.net",
+              "self": {
+                "ID": "self-1",
+                "HostName": "devmbp-gotoo",
+                "DNSName": "devmbp-gotoo.tail000000.ts.net.",
+                "TailscaleIPs": ["100.100.10.1"],
+                "OS": "macOS",
+                "Online": true,
+                "Active": true
+              },
+              "peers": [
+                {
+                  "ID": "p1",
+                  "HostName": "prod-box",
+                  "DNSName": "prod-box.tail000000.ts.net.",
+                  "TailscaleIPs": ["100.64.0.12"],
+                  "OS": "linux",
+                  "Online": true,
+                  "Active": true,
+                  "CurAddr": "198.51.100.10:41641"
+                }
+              ]
             }
-          ]
-        }
-        """
+            """
 
         let snap = TailscaleService.parseEmbeddedStatusJSON(
             Data(runningJSON.utf8),
@@ -162,24 +162,24 @@ struct RemoteAndTailscaleTests {
 
         #expect(TailscaleService.resolveDialRoute(forHost: "prod-box.tail000000.ts.net", snapshot: snap) != nil)
         #expect(TailscaleService.resolveDialRoute(forHost: "192.168.1.50", snapshot: snap) == nil)
-        #expect(TailscaleService.resolveDialRoute(forHost: "100.130.0.1", snapshot: snap) == nil) // outside 100.64.0.0/10
+        #expect(TailscaleService.resolveDialRoute(forHost: "100.130.0.1", snapshot: snap) == nil)  // outside 100.64.0.0/10
 
         let loginJSON = """
-        {"enabled":true,"backendState":"NeedsLogin","authURL":"https://login.tailscale.com/a/abc123","peers":[]}
-        """
+            {"enabled":true,"backendState":"NeedsLogin","authURL":"https://login.tailscale.com/a/abc123","peers":[]}
+            """
         let loginSnap = TailscaleService.parseEmbeddedStatusJSON(Data(loginJSON.utf8), helperPath: "/tmp/h", socketPath: "/tmp/s")
         #expect(loginSnap.state == .needsLogin)
         #expect(loginSnap.authURL == "https://login.tailscale.com/a/abc123")
 
         let approvalJSON = """
-        {"enabled":true,"backendState":"NeedsMachineAuth","peers":[]}
-        """
+            {"enabled":true,"backendState":"NeedsMachineAuth","peers":[]}
+            """
         let approvalSnap = TailscaleService.parseEmbeddedStatusJSON(Data(approvalJSON.utf8), helperPath: "/tmp/h", socketPath: "/tmp/s")
         #expect(approvalSnap.state == .needsApproval)
 
         let stoppedJSON = """
-        {"enabled":false,"backendState":"Running","peers":[]}
-        """
+            {"enabled":false,"backendState":"Running","peers":[]}
+            """
         #expect(TailscaleService.parseEmbeddedStatusJSON(Data(stoppedJSON.utf8), helperPath: "/tmp/h", socketPath: "/tmp/s").state == .stopped)
 
         if case .success = TailscaleService.validateDNSLabel("my-mac-01") {} else { Issue.record("Valid DNS label rejected") }
@@ -209,7 +209,7 @@ struct RemoteAndTailscaleTests {
         }
         #expect(tsSpec.executable == "/usr/local/bin/tailscale")
         #expect(tsSpec.badgeText == "TS-SSH")
-        #expect(tsSpec.arguments == ["ssh", "tester@testers-studio.tail000000.ts.net"]) // "~" must not produce broken `cd '~'`
+        #expect(tsSpec.arguments == ["ssh", "tester@testers-studio.tail000000.ts.net"])  // "~" must not produce broken `cd '~'`
 
         let route = TailscaleDialRoute(
             helperPath: "/Applications/Gotoo.app/Contents/Helpers/gotoo-tsnet",
@@ -253,10 +253,10 @@ struct RemoteAndTailscaleTests {
         #expect(pwdArgs.contains("ProxyCommand=\(route.openSSHProxyCommand)"))
 
         let listing = """
-        Remote working directory: /home/alice
-        drwxr-xr-x    2 alice    alice        4096 Dec 10 10:15 docs
-        -rw-r--r--    1 alice    alice        2048 Dec  1  2025 report.pdf
-        """
+            Remote working directory: /home/alice
+            drwxr-xr-x    2 alice    alice        4096 Dec 10 10:15 docs
+            -rw-r--r--    1 alice    alice        2048 Dec  1  2025 report.pdf
+            """
         let entries = NetworkService.parseSFTPLongListing(listing, config: sftpCfg, parentPath: "home/alice/")
         #expect(entries.count == 2)
         #expect(entries[0].name == "docs")
@@ -275,8 +275,8 @@ struct RemoteAndTailscaleTests {
         #expect(parsed?.remotePath == "/srv/my docs/中文目录")
 
         let legacyServerJSON = """
-        {"name":"Legacy DAV","kind":"WebDAV","host":"dav.local","port":443,"username":"u","basePath":"/","useTLS":true}
-        """
+            {"name":"Legacy DAV","kind":"WebDAV","host":"dav.local","port":443,"username":"u","basePath":"/","useTLS":true}
+            """
         let srv = try JSONDecoder().decode(ServerConnectionConfig.self, from: Data(legacyServerJSON.utf8))
         #expect(srv.allowInsecureTLS == false)
 
@@ -296,8 +296,9 @@ struct RemoteAndTailscaleTests {
                 return true
             }
             if let btn = root as? NSButton,
-               !(btn is GotooPillButton),
-               btn.bezelStyle == .rounded || btn.bezelStyle == .recessed {
+                !(btn is GotooPillButton),
+                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+            {
                 return true
             }
             return root.subviews.contains(where: { containsLegacyControl(in: $0) })
@@ -618,12 +619,19 @@ struct RemoteAndTailscaleTests {
             lastSeen: nil
         )
         let nodes: [SidebarNode] = [
-            SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: [
-                SidebarNode(id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", subtitle: "tester@studio.tail000000.ts.net", sshConfigAlias: "studio")
-            ]),
-            SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: [
-                SidebarNode(id: "ts-peer-win-test", kind: .tailscaleNode, title: remotePeer.hostName, tailscaleNodeID: remotePeer.id, isOnline: true, supportsTailscaleSSH: true)
-            ]),
+            SidebarNode(
+                id: "sec-srv", kind: .section, title: "远程服务器",
+                children: [
+                    SidebarNode(
+                        id: "sshcfg-studio", kind: .sshConfigHost, title: "studio", subtitle: "tester@studio.tail000000.ts.net", sshConfigAlias: "studio")
+                ]),
+            SidebarNode(
+                id: "sec-tailscale", kind: .section, title: "Tailscale",
+                children: [
+                    SidebarNode(
+                        id: "ts-peer-win-test", kind: .tailscaleNode, title: remotePeer.hostName, tailscaleNodeID: remotePeer.id, isOnline: true,
+                        supportsTailscaleSSH: true)
+                ]),
         ]
         sidebar.setNodes(nodes)
         sidebar.layoutSubtreeIfNeeded()
@@ -633,17 +641,18 @@ struct RemoteAndTailscaleTests {
             let rowRect = sidebar.outlineView.rect(ofRow: row)
             let ptInOutline = NSPoint(x: rowRect.midX, y: rowRect.midY)
             let ptInWin = sidebar.outlineView.convert(ptInOutline, to: nil)
-            let event = try #require(NSEvent.mouseEvent(
-                with: .rightMouseDown,
-                location: ptInWin,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: win.windowNumber,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 1,
-                pressure: 1
-            ))
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown,
+                    location: ptInWin,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: win.windowNumber,
+                    context: nil,
+                    eventNumber: 0,
+                    clickCount: 1,
+                    pressure: 1
+                ))
             let responderView = try #require(win.contentView?.hitTest(ptInWin))
             return try #require(responderView.menu(for: event))
         }
@@ -944,29 +953,30 @@ struct RemoteAndTailscaleTests {
             case 1: lastSeenField = "\"LastSeen\": \"\(basicStr)\""
             default: lastSeenField = "\"LastSeen\": \"invalid\""
             }
-            peersJSON.append("""
-            {
-              "ID": "emb-\(i)",
-              "HostName": "node-\(String(format: "%03d", i))",
-              "DNSName": "node-\(String(format: "%03d", i)).tail2f2fd0.ts.net.",
-              "TailscaleIPs": ["100.114.0.\(i + 1)"],
-              "OS": "linux",
-              "Online": true,
-              "Active": false,
-              \(lastSeenField)
-            }
-            """)
+            peersJSON.append(
+                """
+                {
+                  "ID": "emb-\(i)",
+                  "HostName": "node-\(String(format: "%03d", i))",
+                  "DNSName": "node-\(String(format: "%03d", i)).tail2f2fd0.ts.net.",
+                  "TailscaleIPs": ["100.114.0.\(i + 1)"],
+                  "OS": "linux",
+                  "Online": true,
+                  "Active": false,
+                  \(lastSeenField)
+                }
+                """)
         }
 
         let embeddedJSON = """
-        {
-          "enabled": true,
-          "backendState": "Running",
-          "tailnetName": "my-tailnet",
-          "magicDNSSuffix": "tail2f2fd0.ts.net",
-          "peers": [\(peersJSON.joined(separator: ","))]
-        }
-        """
+            {
+              "enabled": true,
+              "backendState": "Running",
+              "tailnetName": "my-tailnet",
+              "magicDNSSuffix": "tail2f2fd0.ts.net",
+              "peers": [\(peersJSON.joined(separator: ","))]
+            }
+            """
         let embeddedData = Data(embeddedJSON.utf8)
 
         let clock = ContinuousClock()

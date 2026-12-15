@@ -234,7 +234,8 @@ struct DragAndDropTests {
             return found
         }
 
-        let innerTables = collectDescendants(of: NSTableView.self, in: listView)
+        let innerTables =
+            collectDescendants(of: NSTableView.self, in: listView)
             + collectDescendants(of: NSTableView.self, in: colView)
         #expect(innerTables.count >= 2)
         for tbl in innerTables {
@@ -243,7 +244,8 @@ struct DragAndDropTests {
             tbl.concludeDragOperation(moveInfo)
         }
 
-        let innerCollections = collectDescendants(of: NSCollectionView.self, in: iconsView)
+        let innerCollections =
+            collectDescendants(of: NSCollectionView.self, in: iconsView)
             + collectDescendants(of: NSCollectionView.self, in: galleryView)
         #expect(innerCollections.count >= 2)
         for cv in innerCollections {

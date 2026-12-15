@@ -289,14 +289,16 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
             if line.hasPrefix("- cmd: ") {
                 flush()
                 let raw = String(line.dropFirst(7))
-                currentCmd = raw
+                currentCmd =
+                    raw
                     .replacingOccurrences(of: "\\n", with: " ")
                     .replacingOccurrences(of: "\\\\", with: "\\")
             } else {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("when: "),
-                   let val = TimeInterval(trimmed.dropFirst(6).trimmingCharacters(in: .whitespaces)),
-                   val > 0 {
+                    let val = TimeInterval(trimmed.dropFirst(6).trimmingCharacters(in: .whitespaces)),
+                    val > 0
+                {
                     currentTS = Date(timeIntervalSince1970: val)
                 }
             }
@@ -372,7 +374,8 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
     private func importShellHistoryFileIfChanged(at url: URL, source: CommandMemorySource) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path),
-              let attrs = try? fm.attributesOfItem(atPath: url.path) else { return }
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+        else { return }
         let mod = attrs[.modificationDate] as? Date
         let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         let stamp = ImportedFileStamp(path: url.path, modified: mod, size: size)
@@ -552,8 +555,7 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
         guard records.count > maxRecords else { return }
         let now = Date()
         let sorted = records.sorted { lhs, rhs in
-            Self.frecencyScore(for: lhs.value, targetScope: "", now: now) >
-                Self.frecencyScore(for: rhs.value, targetScope: "", now: now)
+            Self.frecencyScore(for: lhs.value, targetScope: "", now: now) > Self.frecencyScore(for: rhs.value, targetScope: "", now: now)
         }
         var kept: [RecordKey: TerminalCommandRecord] = [:]
         kept.reserveCapacity(maxRecords)
@@ -763,12 +765,13 @@ public final class TerminalCommandMemoryStore: @unchecked Sendable {
             let portPart = rest[rest.index(after: colonIdx)...]
             let beforeColon = rest[..<colonIdx]
             if !beforeColon.isEmpty,
-               !beforeColon.hasSuffix(":"),
-               !portPart.isEmpty,
-               portPart.allSatisfy(\.isASCII),
-               portPart.allSatisfy(\.isNumber),
-               let p = Int(portPart),
-               (1...65535).contains(p) {
+                !beforeColon.hasSuffix(":"),
+                !portPart.isEmpty,
+                portPart.allSatisfy(\.isASCII),
+                portPart.allSatisfy(\.isNumber),
+                let p = Int(portPart),
+                (1...65535).contains(p)
+            {
                 rest = String(beforeColon)
             }
         }

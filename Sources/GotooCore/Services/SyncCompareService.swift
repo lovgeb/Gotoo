@@ -50,9 +50,10 @@ public enum SyncCompareService {
         case .newerInLeft:
             for item in left {
                 if let r = rightByName[item.name],
-                   let lDate = item.modificationDate,
-                   let rDate = r.modificationDate,
-                   lDate > rDate.addingTimeInterval(1) {
+                    let lDate = item.modificationDate,
+                    let rDate = r.modificationDate,
+                    lDate > rDate.addingTimeInterval(1)
+                {
                     leftSel.insert(item.url)
                 }
             }
@@ -60,9 +61,10 @@ public enum SyncCompareService {
         case .newerInRight:
             for item in right {
                 if let l = leftByName[item.name],
-                   let rDate = item.modificationDate,
-                   let lDate = l.modificationDate,
-                   rDate > lDate.addingTimeInterval(1) {
+                    let rDate = item.modificationDate,
+                    let lDate = l.modificationDate,
+                    rDate > lDate.addingTimeInterval(1)
+                {
                     rightSel.insert(item.url)
                 }
             }

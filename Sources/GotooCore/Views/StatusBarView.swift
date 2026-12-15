@@ -217,7 +217,10 @@ public final class StatusBarView: NSView {
             btn.action = sel
         }
         aiClusterSep.isHidden = true
-        for v: NSView in [summaryLabel, messageIconView, messageLabel, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, taskProgress, taskButton, freeSpaceLabel] {
+        for v: NSView in [
+            summaryLabel, messageIconView, messageLabel, aiBriefLabel, aiOrganizeBtn, aiInboxBtn, aiDedupeBtn, aiTimelineBtn, aiClusterSep, taskProgress,
+            taskButton, freeSpaceLabel,
+        ] {
             addSubview(v)
         }
         applyTheme()
@@ -419,7 +422,8 @@ public final class StatusBarView: NSView {
             let rMinX = floor(rightMinX)
             let rMaxX = floor(rightMaxX)
             let rightW = max(80, rMaxX - rMinX)
-            let desiredSpaceW: CGFloat = freeSpaceLabel.stringValue.isEmpty
+            let desiredSpaceW: CGFloat =
+                freeSpaceLabel.stringValue.isEmpty
                 ? 0
                 : min(max(180, ceil(180 * DesignTokens.activeTextScale)), ceil(freeSpaceLabel.intrinsicContentSize.width) + 4)
 
@@ -471,7 +475,8 @@ public final class StatusBarView: NSView {
         let showFreeSpace = w >= 420 && !freeSpaceLabel.stringValue.isEmpty
         freeSpaceLabel.isHidden = !showFreeSpace
         let maxSpaceW = compactBar ? 136 : max(220, ceil(220 * DesignTokens.activeTextScale))
-        let spaceW: CGFloat = showFreeSpace
+        let spaceW: CGFloat =
+            showFreeSpace
             ? min(maxSpaceW, max(92, ceil(freeSpaceLabel.intrinsicContentSize.width) + 6))
             : 0
         let spaceGap: CGFloat = spaceW > 0 ? 8 : 0
@@ -801,7 +806,8 @@ public final class StatusBarView: NSView {
 
         guard previousActive > 0 && currentActive > 0 else { return }
         if let lastAt = lastTaskMilestoneAnnouncementAt,
-           now.timeIntervalSince(lastAt) < Self.taskMilestoneInterval {
+            now.timeIntervalSince(lastAt) < Self.taskMilestoneInterval
+        {
             return
         }
 

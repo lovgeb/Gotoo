@@ -75,7 +75,7 @@ public enum SemanticEmbedder {
         (["design", "figma", "sketch", "mockup", "logo", "icon", "设计", "视觉", "原型", "海报"], "concept_design"),
         (["swift", "python", "typescript", "javascript", "code", "source", "代码", "脚本", "工程"], "concept_code"),
         (["photo", "camera", "vacation", "portrait", "照片", "摄影", "相册"], "concept_photo"),
-        (["report", "summary", "presentation", "deck", "slides", "报告", "总结", "方案", "汇报"], "concept_report")
+        (["report", "summary", "presentation", "deck", "slides", "报告", "总结", "方案", "汇报"], "concept_report"),
     ]
 
     public static func embed(text: String) -> [Float] {

@@ -26,18 +26,19 @@ struct FloatingPanelAndTerminalFocusTests {
         modifiers: NSEvent.ModifierFlags = [],
         isARepeat: Bool = false
     ) throws -> NSEvent {
-        try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: 0,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: isARepeat,
-            keyCode: keyCode
-        ))
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: isARepeat,
+                keyCode: keyCode
+            ))
     }
 
     // MARK: - 1. AccessibleFloatingPanel focus capture, restoration, fallback, and non-activating resignKey
@@ -71,7 +72,8 @@ struct FloatingPanelAndTerminalFocusTests {
         panel.orderFront(nil)
         panel.cancelOperation(nil)
         #expect(panel.isVisible == false)
-        let restoredIsPrior = (hostWindow.firstResponder === priorField)
+        let restoredIsPrior =
+            (hostWindow.firstResponder === priorField)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorField)
         #expect(restoredIsPrior == true)
 
@@ -87,7 +89,8 @@ struct FloatingPanelAndTerminalFocusTests {
         panel.orderFront(nil)
         panel.dismissRestoringFocus()
         #expect(fallbackCalled == true)
-        let restoredIsOther = (hostWindow.firstResponder === otherField)
+        let restoredIsOther =
+            (hostWindow.firstResponder === otherField)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === otherField)
         #expect(restoredIsOther == true)
     }
@@ -117,10 +120,11 @@ struct FloatingPanelAndTerminalFocusTests {
         // Open form -> closeForm restores focus to searchField
         popover.openCreateFormForTesting()
         #expect(popover.isFormVisibleForTesting == true)
-        panel.cancelOperation(nil) // Stage 1: Escape closes open form first
+        panel.cancelOperation(nil)  // Stage 1: Escape closes open form first
         #expect(popover.isFormVisibleForTesting == false)
         #expect(popover.isShown == true)
-        let focusedSearchAfterClose = (panel.firstResponder === popover.searchFieldForTesting)
+        let focusedSearchAfterClose =
+            (panel.firstResponder === popover.searchFieldForTesting)
             || ((panel.firstResponder as? NSTextView)?.delegate as? NSView === popover.searchFieldForTesting)
         #expect(focusedSearchAfterClose == true)
 
@@ -132,14 +136,15 @@ struct FloatingPanelAndTerminalFocusTests {
         popover.submitFormForTesting()
         #expect(savedName == "FocusTestWS")
         #expect(popover.isFormVisibleForTesting == false)
-        let focusedSearchAfterSubmit = (panel.firstResponder === popover.searchFieldForTesting)
+        let focusedSearchAfterSubmit =
+            (panel.firstResponder === popover.searchFieldForTesting)
             || ((panel.firstResponder as? NSTextView)?.delegate as? NSView === popover.searchFieldForTesting)
         #expect(focusedSearchAfterSubmit == true)
 
         // Stage 2: Escape clears non-empty search text second
         popover.searchFieldForTesting.stringValue = "abc"
         popover.applySearchQuery("abc")
-        panel.makeFirstResponder(panel.contentView) // Move focus off searchField to verify panel-level Escape
+        panel.makeFirstResponder(panel.contentView)  // Move focus off searchField to verify panel-level Escape
         panel.cancelOperation(nil)
         #expect(popover.isShown == true)
         #expect(popover.searchFieldForTesting.stringValue.isEmpty)
@@ -147,7 +152,8 @@ struct FloatingPanelAndTerminalFocusTests {
         // Stage 3: Escape closes popover third and restores host focus
         panel.cancelOperation(nil)
         #expect(popover.isShown == false)
-        let hostRestored = (hostWindow.firstResponder === priorControl)
+        let hostRestored =
+            (hostWindow.firstResponder === priorControl)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
         #expect(hostRestored == true)
 
@@ -160,7 +166,8 @@ struct FloatingPanelAndTerminalFocusTests {
         popover.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))
         #expect(popover.isShown == false)
         #expect(panel.savedHostWindowForTesting == nil)
-        let keptSecondary = (hostWindow.firstResponder === secondaryControl)
+        let keptSecondary =
+            (hostWindow.firstResponder === secondaryControl)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === secondaryControl)
         #expect(keptSecondary == true)
     }
@@ -188,7 +195,8 @@ struct FloatingPanelAndTerminalFocusTests {
         palette.makeFirstResponder(palette.tableForTesting)
         palette.cancelOperation(nil)
         #expect(palette.isVisible == false)
-        let restoredPrior = (hostWindow.firstResponder === priorControl)
+        let restoredPrior =
+            (hostWindow.firstResponder === priorControl)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
         #expect(restoredPrior == true)
 
@@ -199,7 +207,8 @@ struct FloatingPanelAndTerminalFocusTests {
         }
         palette.executeSelectedForTesting()
         #expect(palette.isVisible == false)
-        let keptNewTarget = (hostWindow.firstResponder === newTargetControl)
+        let keptNewTarget =
+            (hostWindow.firstResponder === newTargetControl)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === newTargetControl)
         #expect(keptNewTarget == true)
 
@@ -210,7 +219,8 @@ struct FloatingPanelAndTerminalFocusTests {
         palette.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: palette))
         #expect(palette.isVisible == false)
         #expect(palette.savedHostWindowForTesting == nil)
-        let keptAfterResign = (hostWindow.firstResponder === newTargetControl)
+        let keptAfterResign =
+            (hostWindow.firstResponder === newTargetControl)
             || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === newTargetControl)
         #expect(keptAfterResign == true)
     }

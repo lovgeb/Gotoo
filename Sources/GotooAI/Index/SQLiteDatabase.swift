@@ -44,9 +44,11 @@ public final class SQLiteDatabase: @unchecked Sendable {
     }
 
     public static var defaultDatabaseURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base
+        return
+            base
             .appendingPathComponent("Gotoo", isDirectory: true)
             .appendingPathComponent("Index", isDirectory: true)
             .appendingPathComponent("gotoo-ai.sqlite")
@@ -97,99 +99,99 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
     private func migrateSchema() throws {
         let schemaSQL = """
-        CREATE TABLE IF NOT EXISTS indexed_files (
-            file_id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            path            TEXT NOT NULL UNIQUE,
-            inode           INTEGER NOT NULL,
-            parent_path     TEXT NOT NULL,
-            file_name       TEXT NOT NULL,
-            ext             TEXT NOT NULL,
-            size_bytes      INTEGER NOT NULL,
-            modified_at     REAL NOT NULL,
-            content_hash    TEXT,
-            kind            TEXT NOT NULL,
-            ocr_text        TEXT,
-            summary_brief   TEXT,
-            indexed_at      REAL NOT NULL
-        );
+            CREATE TABLE IF NOT EXISTS indexed_files (
+                file_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                path            TEXT NOT NULL UNIQUE,
+                inode           INTEGER NOT NULL,
+                parent_path     TEXT NOT NULL,
+                file_name       TEXT NOT NULL,
+                ext             TEXT NOT NULL,
+                size_bytes      INTEGER NOT NULL,
+                modified_at     REAL NOT NULL,
+                content_hash    TEXT,
+                kind            TEXT NOT NULL,
+                ocr_text        TEXT,
+                summary_brief   TEXT,
+                indexed_at      REAL NOT NULL
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_indexed_files_parent ON indexed_files(parent_path);
+            CREATE INDEX IF NOT EXISTS idx_indexed_files_parent ON indexed_files(parent_path);
 
-        CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
-            file_name,
-            path_tokens,
-            extracted_text,
-            finder_comment,
-            tokenize='unicode61 remove_diacritics 2'
-        );
+            CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+                file_name,
+                path_tokens,
+                extracted_text,
+                finder_comment,
+                tokenize='unicode61 remove_diacritics 2'
+            );
 
-        CREATE TABLE IF NOT EXISTS file_embeddings (
-            file_id         INTEGER NOT NULL REFERENCES indexed_files(file_id) ON DELETE CASCADE,
-            chunk_index     INTEGER NOT NULL,
-            model_id        TEXT NOT NULL,
-            dim             INTEGER NOT NULL,
-            vector_blob     BLOB NOT NULL,
-            PRIMARY KEY (file_id, chunk_index, model_id)
-        );
+            CREATE TABLE IF NOT EXISTS file_embeddings (
+                file_id         INTEGER NOT NULL REFERENCES indexed_files(file_id) ON DELETE CASCADE,
+                chunk_index     INTEGER NOT NULL,
+                model_id        TEXT NOT NULL,
+                dim             INTEGER NOT NULL,
+                vector_blob     BLOB NOT NULL,
+                PRIMARY KEY (file_id, chunk_index, model_id)
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_file_embeddings_model ON file_embeddings(model_id, file_id);
+            CREATE INDEX IF NOT EXISTS idx_file_embeddings_model ON file_embeddings(model_id, file_id);
 
-        CREATE TABLE IF NOT EXISTS visual_prints (
-            file_id         INTEGER PRIMARY KEY REFERENCES indexed_files(file_id) ON DELETE CASCADE,
-            revision        INTEGER NOT NULL,
-            pixel_width     INTEGER NOT NULL,
-            pixel_height    INTEGER NOT NULL,
-            print_blob      BLOB NOT NULL
-        );
+            CREATE TABLE IF NOT EXISTS visual_prints (
+                file_id         INTEGER PRIMARY KEY REFERENCES indexed_files(file_id) ON DELETE CASCADE,
+                revision        INTEGER NOT NULL,
+                pixel_width     INTEGER NOT NULL,
+                pixel_height    INTEGER NOT NULL,
+                print_blob      BLOB NOT NULL
+            );
 
-        CREATE TABLE IF NOT EXISTS transactions (
-            tx_id           TEXT PRIMARY KEY,
-            origin          TEXT NOT NULL,
-            title           TEXT NOT NULL,
-            created_at      REAL NOT NULL,
-            status          TEXT NOT NULL
-        );
+            CREATE TABLE IF NOT EXISTS transactions (
+                tx_id           TEXT PRIMARY KEY,
+                origin          TEXT NOT NULL,
+                title           TEXT NOT NULL,
+                created_at      REAL NOT NULL,
+                status          TEXT NOT NULL
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions(created_at DESC);
 
-        CREATE TABLE IF NOT EXISTS transaction_ops (
-            op_id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            tx_id           TEXT NOT NULL REFERENCES transactions(tx_id) ON DELETE CASCADE,
-            seq             INTEGER NOT NULL,
-            op_kind         TEXT NOT NULL,
-            src_path        TEXT,
-            dst_path        TEXT,
-            trashed_path    TEXT,
-            prev_metadata   TEXT,
-            rolled_back     INTEGER NOT NULL DEFAULT 0
-        );
+            CREATE TABLE IF NOT EXISTS transaction_ops (
+                op_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                tx_id           TEXT NOT NULL REFERENCES transactions(tx_id) ON DELETE CASCADE,
+                seq             INTEGER NOT NULL,
+                op_kind         TEXT NOT NULL,
+                src_path        TEXT,
+                dst_path        TEXT,
+                trashed_path    TEXT,
+                prev_metadata   TEXT,
+                rolled_back     INTEGER NOT NULL DEFAULT 0
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_tx_ops_tx ON transaction_ops(tx_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_tx_ops_tx ON transaction_ops(tx_id, seq);
 
-        CREATE TABLE IF NOT EXISTS watch_rules (
-            rule_id         TEXT PRIMARY KEY,
-            name            TEXT NOT NULL,
-            natural_prompt  TEXT NOT NULL,
-            watch_dir       TEXT NOT NULL,
-            compiled_ast    TEXT NOT NULL,
-            execution_mode  TEXT NOT NULL,
-            enabled         INTEGER NOT NULL DEFAULT 1,
-            created_at      REAL NOT NULL
-        );
+            CREATE TABLE IF NOT EXISTS watch_rules (
+                rule_id         TEXT PRIMARY KEY,
+                name            TEXT NOT NULL,
+                natural_prompt  TEXT NOT NULL,
+                watch_dir       TEXT NOT NULL,
+                compiled_ast    TEXT NOT NULL,
+                execution_mode  TEXT NOT NULL,
+                enabled         INTEGER NOT NULL DEFAULT 1,
+                created_at      REAL NOT NULL
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_watch_rules_created_at ON watch_rules(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_watch_rules_created_at ON watch_rules(created_at DESC);
 
-        CREATE TABLE IF NOT EXISTS pending_inbox_items (
-            item_id         TEXT PRIMARY KEY,
-            rule_id         TEXT NOT NULL,
-            rule_name       TEXT NOT NULL,
-            matched_path    TEXT NOT NULL UNIQUE,
-            plan_json       TEXT NOT NULL,
-            created_at      REAL NOT NULL
-        );
+            CREATE TABLE IF NOT EXISTS pending_inbox_items (
+                item_id         TEXT PRIMARY KEY,
+                rule_id         TEXT NOT NULL,
+                rule_name       TEXT NOT NULL,
+                matched_path    TEXT NOT NULL UNIQUE,
+                plan_json       TEXT NOT NULL,
+                created_at      REAL NOT NULL
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_pending_inbox_created_at ON pending_inbox_items(created_at DESC);
-        """
+            CREATE INDEX IF NOT EXISTS idx_pending_inbox_created_at ON pending_inbox_items(created_at DESC);
+            """
         try executeBatch(schemaSQL)
         try ensureColumnExists(table: "transaction_ops", column: "rolled_back", definition: "INTEGER NOT NULL DEFAULT 0")
         try ensureColumnExists(table: "indexed_files", column: "ctime", definition: "REAL NOT NULL DEFAULT 0")
@@ -270,8 +272,9 @@ public final class SQLiteDatabase: @unchecked Sendable {
         sqlite3_reset(stmt)
         sqlite3_clear_bindings(stmt)
         if statementCache.count < maxCachedStatements,
-           statementCache[sql] == nil,
-           !sql.contains(" IN (") {
+            statementCache[sql] == nil,
+            !sql.contains(" IN (")
+        {
             statementCache[sql] = stmt
         } else {
             sqlite3_finalize(stmt)
@@ -366,7 +369,8 @@ public final class SQLiteDatabase: @unchecked Sendable {
 
         public func text(_ col: Int32) -> String? {
             guard sqlite3_column_type(stmt, col) != SQLITE_NULL,
-                  let ptr = sqlite3_column_text(stmt, col) else { return nil }
+                let ptr = sqlite3_column_text(stmt, col)
+            else { return nil }
             return String(cString: ptr)
         }
 

@@ -682,11 +682,13 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         anchorView: NSView,
         sidebarFrameInWindow: NSRect
     ) {
-        let refInWin = sidebarFrameInWindow.isEmpty
+        let refInWin =
+            sidebarFrameInWindow.isEmpty
             ? anchorView.convert(anchorView.bounds, to: nil)
             : sidebarFrameInWindow
         let sidebarOnScreen = hostWindow.convertToScreen(refInWin)
-        let visible = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
+        let visible =
+            (hostWindow.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         let frame = FloatingPopoverPlacement.frameBesideAnchor(
@@ -700,7 +702,8 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
 
     private func resizePanelPreservingTopEdge() {
         guard let panel = panelHost.panel, panel.isVisible else { return }
-        let visible = (panel.screen ?? panelHost.observedParentWindow?.screen ?? NSScreen.main)?.visibleFrame
+        let visible =
+            (panel.screen ?? panelHost.observedParentWindow?.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let targetFrame = FloatingPopoverPlacement.resizedFramePreservingTopEdge(
             currentFrame: panel.frame,
@@ -963,7 +966,8 @@ private final class CompactFilterResultRowView: NSView {
             } else if let tagCol = node.tagColor {
                 iconView.contentTintColor = tagCol
             } else if node.kind == .tailscaleNode {
-                iconView.contentTintColor = (node.isOnline == true)
+                iconView.contentTintColor =
+                    (node.isOnline == true)
                     ? theme.success
                     : theme.inkSecondary.withAlphaComponent(theme.isDark ? 0.80 : 0.85)
             } else if isKeyboardHighlighted {
@@ -972,7 +976,8 @@ private final class CompactFilterResultRowView: NSView {
                 iconView.contentTintColor = theme.inkSecondary
             }
 
-            titleLabel.textColor = (node.kind == .tailscaleNode && node.isOnline == false)
+            titleLabel.textColor =
+                (node.kind == .tailscaleNode && node.isOnline == false)
                 ? (theme.isDark ? theme.inkSecondary.withAlphaComponent(0.82) : theme.inkSecondary)
                 : theme.inkPrimary
         }

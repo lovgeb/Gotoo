@@ -69,7 +69,8 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
         self.tailscaleSelfDNSNames = Set(tailscaleSelfDNSNames.map { Self.normalizeHostToken($0) }.filter { !$0.isEmpty })
         self.tailscaleSelfIPs = Set(tailscaleSelfIPs.map { Self.normalizeIPToken($0) }.filter { !$0.isEmpty })
         if let suffix = magicDNSSuffix?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r")).lowercased(),
-           !suffix.isEmpty {
+            !suffix.isEmpty
+        {
             self.magicDNSSuffix = suffix
         } else {
             self.magicDNSSuffix = nil
@@ -99,7 +100,8 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
         let ipNormalized = Self.normalizeIPToken(host)
         if tailscaleSelfIPs.contains(ipNormalized)
             || tailscaleSelfDNSNames.contains(host)
-            || tailscaleSelfHostNames.contains(host) {
+            || tailscaleSelfHostNames.contains(host)
+        {
             return .local(.tailscaleSelf)
         }
 
@@ -125,26 +127,30 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
         }
 
         if let ipv4 = node.ipv4.map(Self.normalizeIPToken),
-           !ipv4.isEmpty,
-           (tailscaleSelfIPs.contains(ipv4) || interfaceIPs.contains(ipv4)) {
+            !ipv4.isEmpty,
+            (tailscaleSelfIPs.contains(ipv4) || interfaceIPs.contains(ipv4))
+        {
             return .local(.tailscaleSelf)
         }
 
         if let ipv6 = node.ipv6.map(Self.normalizeIPToken),
-           !ipv6.isEmpty,
-           (tailscaleSelfIPs.contains(ipv6) || interfaceIPs.contains(ipv6)) {
+            !ipv6.isEmpty,
+            (tailscaleSelfIPs.contains(ipv6) || interfaceIPs.contains(ipv6))
+        {
             return .local(.tailscaleSelf)
         }
 
         let normDNS = Self.normalizeHostToken(node.dnsName)
         let normHost = Self.normalizeHostToken(node.hostName)
         if (!normDNS.isEmpty && tailscaleSelfDNSNames.contains(normDNS))
-            || (!normHost.isEmpty && tailscaleSelfHostNames.contains(normHost)) {
+            || (!normHost.isEmpty && tailscaleSelfHostNames.contains(normHost))
+        {
             return .local(.tailscaleSelf)
         }
 
         if let curAddr = node.curAddr,
-           let curIP = Self.extractHostFromAddr(curAddr) {
+            let curIP = Self.extractHostFromAddr(curAddr)
+        {
             let normCur = Self.normalizeIPToken(curIP)
             if Self.isLoopbackAddress(normCur) || interfaceIPs.contains(normCur) || tailscaleSelfIPs.contains(normCur) {
                 return .local(.tailscaleColocatedService(serviceName: node.hostName))
@@ -290,8 +296,9 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
         }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
         if octets.count == 4,
-           let a = Int(octets[0]), let b = Int(octets[1]), let c = Int(octets[2]), let d = Int(octets[3]),
-           a == 127, (0...255).contains(b), (0...255).contains(c), (0...255).contains(d) {
+            let a = Int(octets[0]), let b = Int(octets[1]), let c = Int(octets[2]), let d = Int(octets[3]),
+            a == 127, (0...255).contains(b), (0...255).contains(c), (0...255).contains(d)
+        {
             return true
         }
         return false

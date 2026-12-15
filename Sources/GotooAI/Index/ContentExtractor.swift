@@ -243,18 +243,18 @@ public enum ContentExtractor {
     private static let codeExtensions: Set<String> = [
         "swift", "rs", "go", "py", "js", "ts", "tsx", "jsx", "c", "cc", "cpp", "h", "hpp",
         "m", "mm", "java", "kt", "rb", "php", "sh", "zsh", "bash", "sql", "json", "yaml",
-        "yml", "toml", "xml", "html", "css", "scss"
+        "yml", "toml", "xml", "html", "css", "scss",
     ]
     private static let docExtensions: Set<String> = [
-        "txt", "md", "markdown", "rtf", "csv", "log", "tex", "org", "docx", "pages"
+        "txt", "md", "markdown", "rtf", "csv", "log", "tex", "org", "docx", "pages",
     ]
     private static let archiveExtensions: Set<String> = [
-        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "iso"
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "iso",
     ]
     private static let audioExtensions: Set<String> = ["mp3", "m4a", "wav", "aac", "flac", "aiff", "ogg"]
     private static let videoExtensions: Set<String> = ["mp4", "mov", "mkv", "avi", "m4v", "webm"]
     private static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "tif", "gif", "bmp"
+        "png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "tif", "gif", "bmp",
     ]
 
     public static func classifyKind(for url: URL, isDirectory: Bool = false) -> String {
@@ -354,7 +354,8 @@ public enum ContentExtractor {
         let pageLimit = min(doc.pageCount, 12)
         for idx in 0..<pageLimit {
             if let pageText = doc.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !pageText.isEmpty {
+                !pageText.isEmpty
+            {
                 chunks.append(pageText)
                 totalLen += pageText.count
                 if totalLen >= 48_000 { break }
@@ -460,7 +461,8 @@ public enum ContentExtractor {
                 (pw, ph) = (orient >= 5 && orient <= 8) ? (rawH, rawW) : (rawW, rawH)
             }
             guard let cg = loadBoundedCGImage(from: src, maxPixelSize: 1024),
-                  let data = featurePrintData(for: cg) else {
+                let data = featurePrintData(for: cg)
+            else {
                 return nil
             }
             return (data, pw > 0 ? pw : cg.width, ph > 0 ? ph : cg.height)
@@ -471,7 +473,7 @@ public enum ContentExtractor {
         let thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ]
         if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
             return thumb
@@ -479,7 +481,7 @@ public enum ContentExtractor {
         let fallbackOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, fallbackOpts as CFDictionary)
     }
@@ -527,7 +529,8 @@ public enum ContentExtractor {
 
     public static func visualDistance(printDataA: Data, printDataB: Data) -> Float? {
         guard let obsA = unarchiveFeaturePrint(printDataA),
-              let obsB = unarchiveFeaturePrint(printDataB) else {
+            let obsB = unarchiveFeaturePrint(printDataB)
+        else {
             return nil
         }
         return visualDistance(obsA, obsB)
@@ -542,8 +545,9 @@ public enum ContentExtractor {
             return getxattr(url.path, finderCommentAttr, base, len, 0, 0)
         }
         guard readLen > 0,
-              let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
-              let str = plist as? String else {
+            let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
+            let str = plist as? String
+        else {
             return ""
         }
         return str

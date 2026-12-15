@@ -45,7 +45,7 @@ public enum WatchRuleCompiler {
         var exts: [String] = []
         let knownExts = [
             "pdf", "png", "jpg", "jpeg", "heic", "webp", "zip", "dmg", "pkg", "docx", "xlsx", "md", "txt", "csv",
-            "mp4", "mov", "mkv", "avi", "mp3", "wav", "flac", "aac"
+            "mp4", "mov", "mkv", "avi", "mp3", "wav", "flac", "aac",
         ]
         for ext in knownExts where containsWholeWord(ext, in: lowerWithoutDest) {
             exts.append(ext)
@@ -100,12 +100,14 @@ public enum WatchRuleCompiler {
         // 4. 时间龄期（要求带“前/超过/old/ago”等龄期语境，避免误把“5月15日”解析成 15 天）
         var minAgeDays: Int?
         if let re = Self.ageAgoRegex,
-           let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..<lower.endIndex, in: lower)),
-           let r = Range(m.range(at: 1), in: lower) {
+            let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..<lower.endIndex, in: lower)),
+            let r = Range(m.range(at: 1), in: lower)
+        {
             minAgeDays = Int(lower[r])
         } else if let re = Self.ageThresholdRegex,
-                  let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..<lower.endIndex, in: lower)),
-                  let r = Range(m.range(at: 1), in: lower) {
+            let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..<lower.endIndex, in: lower)),
+            let r = Range(m.range(at: 1), in: lower)
+        {
             minAgeDays = Int(lower[r])
         }
 
@@ -190,7 +192,8 @@ public enum WatchRuleCompiler {
             let isASCII = p.unicodeScalars.allSatisfy { $0.isASCII }
             let boundary = isASCII ? #"\b"# : ""
             if let re = try? NSRegularExpression(pattern: #"\#(boundary)\#(escaped)\s*(?:"(~?/[^"]+)"|(~?/[^\s，,。]+))"#, options: [.caseInsensitive]),
-               let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)) {
+                let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text))
+            {
                 for group in [1, 2] {
                     if m.range(at: group).location != NSNotFound, let r = Range(m.range(at: group), in: text) {
                         return String(text[r])
@@ -204,8 +207,9 @@ public enum WatchRuleCompiler {
     private static func extractDestinationPathAndRange(from text: String) -> (path: String, range: Range<String.Index>)? {
         let pattern = #"(?:到|至|移入|归入|->|→|\bto\b)\s*(?:"(~?/[^"]+)"|(~?/[^\s，,。]+))"#
         guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
-              let fullRange = Range(m.range(at: 0), in: text) else {
+            let m = re.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
+            let fullRange = Range(m.range(at: 0), in: text)
+        else {
             return nil
         }
         for group in [1, 2] {
@@ -224,6 +228,7 @@ public enum WatchRuleCompiler {
     private static func expandTilde(_ raw: String) -> String {
         (raw as NSString).expandingTildeInPath
     }
-    private static let ageAgoRegex = try? NSRegularExpression(pattern: #"(?:超过|大于|超过\s*|older\s+than|more\s+than)?\s*(\d+)\s*(?:天前|日前|天以前|日以前|天未|日未|days?\s+ago|days?\s+old)"#)
+    private static let ageAgoRegex = try? NSRegularExpression(
+        pattern: #"(?:超过|大于|超过\s*|older\s+than|more\s+than)?\s*(\d+)\s*(?:天前|日前|天以前|日以前|天未|日未|days?\s+ago|days?\s+old)"#)
     private static let ageThresholdRegex = try? NSRegularExpression(pattern: #"(?:超过|大于|older\s+than|more\s+than)\s*(\d+)\s*(?:天|日|days?)"#)
 }

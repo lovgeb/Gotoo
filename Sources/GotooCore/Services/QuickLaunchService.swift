@@ -21,11 +21,13 @@ public enum QuickLaunchService {
         let url = URL(fileURLWithPath: expanded)
         if let bundle = Bundle(url: url) {
             if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-               !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 return displayName
             }
             if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
-               !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 return bundleName
             }
         }
@@ -42,7 +44,8 @@ public enum QuickLaunchService {
         if let customPath {
             let expanded = (customPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
             if !expanded.isEmpty,
-               fm.fileExists(atPath: expanded) {
+                fm.fileExists(atPath: expanded)
+            {
                 let stdExpanded = URL(fileURLWithPath: expanded).standardizedFileURL.path
                 let alreadyIncluded = found.contains {
                     URL(fileURLWithPath: $0.path).standardizedFileURL.path == stdExpanded
@@ -114,7 +117,8 @@ public enum QuickLaunchService {
     public static func openInEditor(urls: [URL], configuredPath: String) -> Bool {
         let fm = FileManager.default
         let expandedConfigured = (configuredPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        let resolvedPath = (!expandedConfigured.isEmpty && fm.fileExists(atPath: expandedConfigured))
+        let resolvedPath =
+            (!expandedConfigured.isEmpty && fm.fileExists(atPath: expandedConfigured))
             ? expandedConfigured
             : defaultEditorPath()
         let appURL = URL(fileURLWithPath: resolvedPath)
@@ -166,7 +170,8 @@ public enum QuickLaunchService {
                 stash: stash,
                 shellEscape: true
             )
-            let expandedArgs = item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let expandedArgs =
+                item.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? ""
                 : " " + expandVariables(item.arguments, folder: folder, selection: selection, stash: stash, shellEscape: true)
             let command = expandedTarget + expandedArgs
