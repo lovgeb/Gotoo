@@ -13,6 +13,9 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public var onProposePendingPlan: ((AIActionPlan, [UUID: [UUID]]) -> Void)?
     public var onPendingChanged: (() -> Void)?
     public var onRulesChanged: (() -> Void)?
+    public var onAutoExecutionCompleted: ((AIWorkspaceCoordinator.AutoExecutionSummary) -> Void)?
+    public var confirmAutoExecution: ((WatchRule) -> Bool)?
+    public var journal: TransactionJournal?
     public var onUserDidMove: (() -> Void)?
     public var onRequestClose: (() -> Void)?
     var confirmAutoTrashMode: ((WatchRule) -> Bool)?
@@ -720,16 +723,27 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         cancelEditingRule()
     }
 
-    private func confirmAutoExecuteTrash(for rule: WatchRule) -> Bool {
-        if let confirmAutoTrashMode {
+    private func confirmAutoExecute(for rule: WatchRule) -> Bool {
+        if let confirmAutoExecution {
+            return confirmAutoExecution(rule)
+        }
+        if rule.ast.actionKind == .moveToTrash, let confirmAutoTrashMode {
             return confirmAutoTrashMode(rule)
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "确认开启废纸篓规则自动执行？"
-        alert.informativeText = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
-        alert.addButton(withTitle: "开启自动执行")
-        alert.addButton(withTitle: "保持先审后行")
+        if rule.ast.actionKind == .moveToTrash {
+            alert.messageText = "确认开启废纸篓规则自动执行？"
+            alert.informativeText = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
+            alert.addButton(withTitle: "开启自动执行")
+            alert.addButton(withTitle: "保持先审后行")
+        } else {
+            alert.messageText = "确认启用自动执行规则？"
+            alert.informativeText =
+                "命中该规则的文件将跳过 Ghost-Diff 审阅并自动执行（\(WatchRuleCompiler.describeAST(rule.ast))）。所有已执行变更均会记录在操作时间轴中，随时可一键撤销。"
+            alert.addButton(withTitle: "确认添加")
+            alert.addButton(withTitle: "取消")
+        }
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -770,9 +784,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             defaultWatchDirectory: fallbackDir,
             executionMode: mode
         )
-        if mode == .autoWithJournal && compiled.ast.actionKind == .moveToTrash && editingRule?.executionMode != .autoWithJournal {
-            guard confirmAutoExecuteTrash(for: compiled) else { return }
-        }
         let wasEditing = editingRule != nil
         let ruleToSave: WatchRule
         if let existing = editingRule {
@@ -789,7 +800,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         } else {
             ruleToSave = compiled
         }
-        try? engine.saveRule(ruleToSave)
+        if mode == .autoWithJournal && editingRule?.executionMode != .autoWithJournal {
+            guard confirmAutoExecute(for: ruleToSave) else { return }
+        }
+        _ = try? engine.saveRule(ruleToSave)
         editingRule = nil
         promptField.stringValue = ""
         updateEditingButtonState()
@@ -801,6 +815,15 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         onRulesChanged?()
     }
 
+    public static func formatScanSummary(
+        pendingCount: Int,
+        succeededCount: Int,
+        skippedCount: Int,
+        errorCount: Int
+    ) -> String {
+        "扫描完成：待审 \(pendingCount) · 自动执行 \(succeededCount) · 跳过 \(skippedCount) · 失败 \(errorCount)"
+    }
+
     @objc private func scanAllNow() {
         scanNowBtn.isEnabled = false
         scanNowIconBtn.isEnabled = false
@@ -810,26 +833,53 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         } else {
             statusLabel.stringValue = "正在按 AST 确定性规则扫描监听目录…"
         }
+        let settings = AppState.shared.settings.ai
+        let effectiveJournal = self.journal ?? AppState.shared.aiCoordinator.journal
         Task { [weak self] in
             guard let self else { return }
             let enabledRules = self.rules.filter(\.isEnabled)
+            var totalSucceeded = 0
+            var totalSkipped = 0
+            var totalErrors: [String] = []
             for rule in enabledRules {
-                let res = await self.engine.evaluateRule(rule)
+                let res = await self.engine.evaluateRule(rule, settings: settings)
                 for autoPlan in res.autoPlans {
-                    _ = AIPlanExecutor.execute(
+                    let report = AIPlanExecutor.execute(
                         plan: autoPlan,
-                        journal: AppState.shared.aiCoordinator.journal,
-                        settings: AppState.shared.settings.ai
+                        journal: effectiveJournal,
+                        settings: settings
                     )
+                    totalSucceeded += report.succeededCount
+                    totalSkipped += report.skippedCount
+                    totalErrors.append(contentsOf: report.errors)
                 }
             }
             await MainActor.run {
                 self.scanNowBtn.isEnabled = true
                 self.scanNowIconBtn.isEnabled = true
-                self.inlineStatusLabel.stringValue = ""
-                self.inlineStatusLabel.isHidden = true
                 self.reloadData()
+                let summaryText = Self.formatScanSummary(
+                    pendingCount: self.pendingItems.count,
+                    succeededCount: totalSucceeded,
+                    skippedCount: totalSkipped,
+                    errorCount: totalErrors.count
+                )
+                if self.isEmbedded {
+                    self.inlineStatusLabel.stringValue = summaryText
+                    self.inlineStatusLabel.isHidden = false
+                } else {
+                    self.statusLabel.stringValue = summaryText
+                }
                 self.onPendingChanged?()
+                let execSummary = AIWorkspaceCoordinator.AutoExecutionSummary(
+                    succeededCount: totalSucceeded,
+                    skippedCount: totalSkipped,
+                    errors: totalErrors,
+                    pendingCount: self.pendingItems.count
+                )
+                if execSummary.hasActivity {
+                    self.onAutoExecutionCompleted?(execSummary)
+                }
             }
         }
     }
@@ -885,8 +935,10 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     @objc private func switchRuleModeRow(_ sender: NSButton) {
         guard var rule = rules[safe: sender.tag] else { return }
         let nextMode: RuleExecutionMode = (rule.executionMode == .reviewFirst) ? .autoWithJournal : .reviewFirst
-        if nextMode == .autoWithJournal && rule.ast.actionKind == .moveToTrash {
-            guard confirmAutoExecuteTrash(for: rule) else { return }
+        if nextMode == .autoWithJournal && (rule.ast.actionKind == .moveToTrash || confirmAutoExecution != nil) {
+            var previewRule = rule
+            previewRule.executionMode = nextMode
+            guard confirmAutoExecute(for: previewRule) else { return }
         }
         rule.executionMode = nextMode
         try? engine.saveRule(rule)
@@ -965,6 +1017,35 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         let btn = NSButton()
         btn.tag = row
         deleteRuleRow(btn)
+    }
+
+    internal var inlineStatusTextForTesting: String { inlineStatusLabel.stringValue }
+    internal var inlineStatusHiddenForTesting: Bool { inlineStatusLabel.isHidden }
+    internal var standaloneStatusTextForTesting: String { statusLabel.stringValue }
+
+    internal func triggerInstallerPresetForTesting() {
+        applyInstallerPreset()
+    }
+
+    internal func setPromptAndModeForTesting(prompt: String, mode: RuleExecutionMode) {
+        promptField.stringValue = prompt
+        let idx = RuleExecutionMode.allCases.firstIndex(of: mode) ?? 0
+        execModePop.setItems(RuleExecutionMode.allCases.map(\.rawValue), selectedIndex: idx)
+        promptTextChanged()
+    }
+
+    internal func triggerAddRuleForTesting() {
+        addRuleClicked()
+    }
+
+    internal func triggerToggleRuleForTesting(row: Int, isOn: Bool) {
+        let toggle = GotooToggleSwitch(isOn: isOn)
+        toggle.tag = row
+        toggleRuleRow(toggle)
+    }
+
+    internal func triggerScanAllNowForTesting() {
+        scanAllNow()
     }
 }
 

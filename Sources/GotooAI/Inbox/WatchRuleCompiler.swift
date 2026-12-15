@@ -194,9 +194,13 @@ public enum WatchRuleCompiler {
         if let age = ast.minAgeDays {
             parts.append("超过 \(age) 天")
         }
-        if ast.actionKind == .moveToTrash {
+        switch ast.actionKind {
+        case .moveToTrash:
             parts.append("→ 废纸篓")
-        } else {
+        case .addFinderTag:
+            let tag = ast.tagName ?? "蓝色"
+            parts.append("→ 标签「\(tag)」")
+        case .moveToFolder, .renameAndMove:
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             let shortDst = ast.destinationTemplate.replacingOccurrences(of: home, with: "~")
             parts.append("→ \(shortDst)")

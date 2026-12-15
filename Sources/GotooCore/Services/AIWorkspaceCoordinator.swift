@@ -17,8 +17,29 @@ public final class AIWorkspaceCoordinator {
     private var inboxEvalPending = false
     private var pendingInboxEvalDirectories: Set<String>?
     private var inboxWatchersByPath: [String: DirectoryWatcher] = [:]
+
+    public struct AutoExecutionSummary: Sendable, Equatable {
+        public let succeededCount: Int
+        public let skippedCount: Int
+        public let errors: [String]
+        public let pendingCount: Int
+
+        public var hasActivity: Bool {
+            succeededCount > 0 || skippedCount > 0 || !errors.isEmpty
+        }
+
+        public init(succeededCount: Int, skippedCount: Int, errors: [String], pendingCount: Int) {
+            self.succeededCount = succeededCount
+            self.skippedCount = skippedCount
+            self.errors = errors
+            self.pendingCount = pendingCount
+        }
+    }
+
+    public var activeInboxWatcherCount: Int { inboxWatchersByPath.count }
     public var onIndexActivityChanged: ((Bool) -> Void)?
     public var onInboxUpdated: ((Int) -> Void)?
+    public var onAutoExecutionCompleted: ((AutoExecutionSummary) -> Void)?
 
     public var watchedAutoInboxDirectories: Set<String> {
         Set(inboxWatchersByPath.keys)
@@ -273,6 +294,7 @@ public final class AIWorkspaceCoordinator {
             }
             return
         }
+        let journal = self.journal
         activeInboxEvalTask = Task.detached(priority: .utility) { [weak self] in
             let rules = ((try? inboxEngine.listRules()) ?? []).filter { rule in
                 guard rule.isEnabled else { return false }
@@ -282,16 +304,31 @@ public final class AIWorkspaceCoordinator {
                 }
                 return true
             }
+            var totalSucceeded = 0
+            var totalSkipped = 0
+            var totalErrors: [String] = []
             for rule in rules {
                 let res = await inboxEngine.evaluateRule(rule, settings: settings)
                 for autoPlan in res.autoPlans {
-                    _ = AIPlanExecutor.execute(plan: autoPlan, journal: self?.journal, settings: settings)
+                    let report = AIPlanExecutor.execute(plan: autoPlan, journal: journal, settings: settings)
+                    totalSucceeded += report.succeededCount
+                    totalSkipped += report.skippedCount
+                    totalErrors.append(contentsOf: report.errors)
                 }
             }
             let count = inboxEngine.pendingCount()
+            let summary = AutoExecutionSummary(
+                succeededCount: totalSucceeded,
+                skippedCount: totalSkipped,
+                errors: totalErrors,
+                pendingCount: count
+            )
             await MainActor.run {
                 guard let self else { return }
                 self.onInboxUpdated?(count)
+                if summary.hasActivity {
+                    self.onAutoExecutionCompleted?(summary)
+                }
                 self.activeInboxEvalTask = nil
                 if self.inboxEvalPending {
                     let nextDirs = self.pendingInboxEvalDirectories

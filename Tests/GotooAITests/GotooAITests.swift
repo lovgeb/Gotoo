@@ -1415,3 +1415,78 @@ private final class MockAIProbeURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 }
+
+extension GotooAITests {
+    @Test("WatchRuleCompiler compiles Trash rules and describes Trash and Finder tag ASTs")
+    func watchRuleCompilerTrashAndTagDescriptions() throws {
+        let installerPrompt = "把 ~/Downloads 中超过 30 天的 dmg/pkg 安装包移入废纸篓"
+        let installerRule = WatchRuleCompiler.compile(prompt: installerPrompt)
+        #expect(installerRule.ast.actionKind == .moveToTrash)
+        #expect(installerRule.ast.extensions == ["dmg", "pkg"])
+        #expect(installerRule.ast.minAgeDays == 30)
+        #expect(WatchRuleCompiler.describeAST(installerRule.ast).contains("→ 废纸篓"))
+
+        let englishTrashRule = WatchRuleCompiler.compile(prompt: "Move old dmg files older than 14 days to Trash")
+        #expect(englishTrashRule.ast.actionKind == .moveToTrash)
+        #expect(englishTrashRule.ast.extensions == ["dmg"])
+        #expect(englishTrashRule.ast.minAgeDays == 14)
+        #expect(WatchRuleCompiler.describeAST(englishTrashRule.ast).contains("→ 废纸篓"))
+
+        let recycleRule = WatchRuleCompiler.compile(prompt: "将超过 7 天的 pkg 移到回收站")
+        #expect(recycleRule.ast.actionKind == .moveToTrash)
+        #expect(WatchRuleCompiler.describeAST(recycleRule.ast).contains("→ 废纸篓"))
+
+        let tagRule = WatchRuleCompiler.compile(prompt: "监控 ~/Downloads 中的 PDF 合同并打标签重要")
+        #expect(tagRule.ast.actionKind == .addFinderTag)
+        #expect(tagRule.ast.tagName == "重要")
+        #expect(WatchRuleCompiler.describeAST(tagRule.ast).contains("→ 标签「重要」"))
+
+        // Backward compatibility: decoding legacy WatchRuleAST JSON still succeeds
+        let legacyJSON = """
+            {"extensions":["pdf"],"nameKeywords":[],"contentKeywords":[],\
+            "actionKind":"moveToFolder","destinationTemplate":"~/Documents/Sorted/{YYYY}"}
+            """
+        let decoded = try JSONDecoder().decode(WatchRuleAST.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.actionKind == .moveToFolder)
+        #expect(decoded.extensions == ["pdf"])
+    }
+
+    @Test("AutoInboxEngine builds moveToTrash plans for old installers and bypasses destination loop guard")
+    func autoInboxEngineBuildsTrashPlan() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let watchDir = dir.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: watchDir, withIntermediateDirectories: true)
+
+        let oldDMG = watchDir.appendingPathComponent("LegacyApp.dmg")
+        let freshDMG = watchDir.appendingPathComponent("NewApp.dmg")
+        try Data("old-installer".utf8).write(to: oldDMG)
+        try Data("fresh-installer".utf8).write(to: freshDMG)
+
+        let oldDate = Date().addingTimeInterval(-45 * 86400)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: oldDMG.path)
+
+        let rule = WatchRuleCompiler.compile(
+            prompt: "监控 \(watchDir.path) 中超过 30 天的 dmg/pkg 安装包移入废纸篓",
+            executionMode: .autoWithJournal
+        )
+        #expect(rule.ast.actionKind == .moveToTrash)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("trash-inbox.sqlite"))
+        let engine = AutoInboxEngine(database: db)
+        try engine.saveRule(rule)
+
+        let loaded = try engine.listRules()
+        #expect(loaded.count == 1)
+        #expect(loaded.first?.ast.actionKind == .moveToTrash)
+
+        let res = await engine.evaluateRule(rule)
+        #expect(res.queued.isEmpty)
+        #expect(res.autoPlans.count == 1)
+        let plan = try #require(res.autoPlans.first)
+        #expect(plan.operations.count == 1)
+        #expect(plan.operations.first?.kind == .moveToTrash)
+        #expect(plan.operations.first?.sourceURL?.standardizedFileURL.path == oldDMG.standardizedFileURL.path)
+    }
+}

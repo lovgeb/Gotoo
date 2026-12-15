@@ -220,8 +220,8 @@ public final class AutoInboxEngine: Sendable {
         }
 
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: watchURL)
-        let shouldCheckDestLoop = rule.ast.actionKind != .moveToTrash
-        let destRoot = shouldCheckDestLoop ? expandDestinationPrefix(rule.ast.destinationTemplate) : ""
+        let needsDestinationLoopGuard = (rule.ast.actionKind == .moveToFolder || rule.ast.actionKind == .renameAndMove)
+        let destRoot = needsDestinationLoopGuard ? expandDestinationPrefix(rule.ast.destinationTemplate) : ""
         let watchLower = watchURL.path.lowercased()
         let destRootLower = destRoot.lowercased()
         let destRootPrefixLower = destRootLower.hasSuffix("/") ? destRootLower : destRootLower + "/"
@@ -262,7 +262,7 @@ public final class AutoInboxEngine: Sendable {
             }
 
             // 死循环保护：解析符号链接后，若文件本身或目标位于规则目标目录树内（且与监听目录不同），跳过
-            if shouldCheckDestLoop && destRootLower != watchLower {
+            if needsDestinationLoopGuard && destRootLower != watchLower {
                 let stdLower = std.path.lowercased()
                 let resLower = resolved.path.lowercased()
                 if stdLower == destRootLower || stdLower.hasPrefix(destRootPrefixLower) || resLower == destRootLower || resLower.hasPrefix(destRootPrefixLower)
@@ -370,7 +370,7 @@ public final class AutoInboxEngine: Sendable {
                 AIActionPlan(
                     origin: .autoInbox(ruleName: rule.name),
                     title: "收件箱清理：\(fileURL.lastPathComponent)",
-                    summary: "规则「\(rule.name)」建议移入废纸篓",
+                    summary: "命中规则「\(rule.name)」，移入废纸篓",
                     providerName: "AutoInbox AST 规则",
                     operations: [
                         AIFileOperation(
