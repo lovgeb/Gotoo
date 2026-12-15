@@ -414,9 +414,12 @@ struct RemoteAndTailscaleTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        var initial = UserSettings()
+        initial.showTailscaleInSidebar = true
+        initial.showSSHConfigHosts = true
         let state = AppState(
             settingsURL: dir.appendingPathComponent("settings.json"),
-            initialSettings: UserSettings(),
+            initialSettings: initial,
             cacheManager: CloudCacheManager(rootDirectory: dir.appendingPathComponent("cache")),
             monitorVolumes: false
         )
@@ -749,6 +752,8 @@ struct RemoteAndTailscaleTests {
         let savedSrv = ServerConnectionConfig(name: "Office SFTP", kind: .sftp, host: "files.example.com", port: 22)
         var initial = UserSettings()
         initial.savedServers = [savedSrv]
+        initial.showTailscaleInSidebar = true
+        initial.showSSHConfigHosts = true
         let state = AppState(
             settingsURL: dir.appendingPathComponent("settings.json"),
             initialSettings: initial,

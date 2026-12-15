@@ -51,6 +51,13 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         compactIconOnly: true,
         tooltip: "筛选侧栏"
     )
+    private let addIntegrationBtn = GotooPillButton(
+        title: "",
+        symbol: "plus",
+        style: .ghost,
+        compactIconOnly: true,
+        tooltip: "添加工作区、云盘或远程连接"
+    )
     private let filterContainer = BackgroundView(frame: .zero)
     private let filterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease", pointSize: 10.5, weight: .medium)
     private let filterField = SidebarFilterTextField(frame: .zero)
@@ -108,6 +115,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     internal var filterIconForTesting: NSView { filterIcon }
     internal var filterClearButtonForTesting: NSView { filterClearBtn }
     internal var filterTriggerButtonForTesting: NSView { filterTriggerBtn }
+    internal var addIntegrationButtonForTesting: NSView { addIntegrationBtn }
     internal var filterCountLabelForTesting: GotooCenteredLabel { filterCountLabel }
     internal var filterEmptyStateViewForTesting: NSView { filterEmptyStateView }
     internal var compactFilterClearButtonForTesting: NSView { compactFilterClearBtn }
@@ -118,12 +126,32 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         filterTriggerClicked()
     }
 
+    internal func buildAddIntegrationMenuForTesting() -> NSMenu {
+        buildAddIntegrationMenu()
+    }
+
+    internal func activateFooterIntegration(_ kind: SidebarIntegrationKind, in state: AppState = .shared) {
+        state.activateSidebarIntegration(kind)
+        switch kind {
+        case .workspace:
+            onSaveWorkspace?()
+        case .cloudDrive:
+            onAddCloudDrive?()
+        case .remoteServer:
+            onAddServer?()
+        case .tailscale:
+            onOpenTailscaleSettings?()
+        }
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
         let scale = DesignTokens.typography(for: tier)
         filterTriggerBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
         filterTriggerBtn.needsDisplay = true
+        addIntegrationBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
+        addIntegrationBtn.needsDisplay = true
         filterField.font = scale.controlFont
         filterCountLabel.font = scale.microMonoFont
         filterEmptyStateView.setTypographyTier(tier)
@@ -177,6 +205,16 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         filterTriggerBtn.verticalPadding = 2
         filterTriggerBtn.target = self
         filterTriggerBtn.action = #selector(filterTriggerClicked)
+
+        addIntegrationBtn.font = DesignTokens.fontMicro(10.5)
+        addIntegrationBtn.compactIconOnly = true
+        addIntegrationBtn.symbolPointSize = 10.5
+        addIntegrationBtn.cornerRadius = 5
+        addIntegrationBtn.horizontalPadding = 5
+        addIntegrationBtn.verticalPadding = 2
+        addIntegrationBtn.setAccessibilityLabel("添加侧栏集成")
+        addIntegrationBtn.target = self
+        addIntegrationBtn.action = #selector(addIntegrationClicked)
 
         filterContainer.cornerRadius = 7
         filterContainer.borderWidth = DesignTokens.strokeHairline
@@ -311,7 +349,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             guard let self, self.outline.numberOfRows > 0 else { return nil }
             return self.outline.rect(ofRow: self.outline.numberOfRows - 1).maxY + 12
         }
-        for v: NSView in [scrollView, filterEmptyStateView, bottomFadeScrim, filterTriggerBtn, compactFilterClearBtn, filterContainer] {
+        for v: NSView in [scrollView, filterEmptyStateView, bottomFadeScrim, filterTriggerBtn, addIntegrationBtn, compactFilterClearBtn, filterContainer] {
             addSubview(v)
         }
         applyTheme()
@@ -390,6 +428,47 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    @objc private func addIntegrationClicked() {
+        let menu = buildAddIntegrationMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: addIntegrationBtn.bounds.height + 4), in: addIntegrationBtn)
+    }
+
+    private func buildAddIntegrationMenu() -> NSMenu {
+        let menu = NSMenu(title: "添加侧栏集成")
+        let entries: [(title: String, symbol: String, action: Selector)] = [
+            ("新建工作区…", "square.stack.3d.up", #selector(footerAddWorkspace)),
+            ("添加云端存储…", "icloud.and.arrow.up", #selector(footerAddCloudDrive)),
+            ("连接远程服务器…", "server.rack", #selector(footerAddRemoteServer)),
+            ("配置 Tailscale…", "bolt.horizontal.circle", #selector(footerAddTailscale)),
+        ]
+        for entry in entries {
+            let item = NSMenuItem(title: entry.title, action: entry.action, keyEquivalent: "")
+            item.target = self
+            if let img = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: entry.title) {
+                img.isTemplate = true
+                item.image = img
+            }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func footerAddWorkspace() {
+        activateFooterIntegration(.workspace)
+    }
+
+    @objc private func footerAddCloudDrive() {
+        activateFooterIntegration(.cloudDrive)
+    }
+
+    @objc private func footerAddRemoteServer() {
+        activateFooterIntegration(.remoteServer)
+    }
+
+    @objc private func footerAddTailscale() {
+        activateFooterIntegration(.tailscale)
+    }
+
     private func openFilterBar() {
         guard !usesCompactFilterChrome else {
             openCompactFilterPopover()
@@ -397,6 +476,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         isFilterVisible = true
         filterTriggerBtn.isHidden = true
+        addIntegrationBtn.isHidden = true
         filterContainer.isHidden = false
         refreshFilterUIState()
         needsLayout = true
@@ -507,6 +587,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isFilterFocused = false
         filterContainer.isHidden = true
         filterTriggerBtn.isHidden = false
+        addIntegrationBtn.isHidden = false
         if filterField.currentEditor() != nil {
             window?.makeFirstResponder(outline)
         }
@@ -520,6 +601,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             isFilterVisible = false
             filterContainer.isHidden = true
             filterTriggerBtn.isHidden = false
+            addIntegrationBtn.isHidden = false
         }
         refreshFilterUIState()
         needsLayout = true
@@ -696,6 +778,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         filterCountLabel.font = scale.microMonoFont
         updateFilterPlaceholder(forFieldWidth: max(80, filterField.bounds.width), force: true)
         filterTriggerBtn.applyTheme()
+        addIntegrationBtn.applyTheme()
         filterEmptyStateView.applyTheme()
         if let pop = compactFilterPopover {
             pop.applyTheme()
@@ -852,10 +935,23 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
                 compactFilterClearBtn.isHidden = false
                 compactFilterClearBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: clearW, height: target)
+                addIntegrationBtn.isHidden = true
+                addIntegrationBtn.frame = .zero
             } else {
-                filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: target)
                 compactFilterClearBtn.isHidden = true
                 compactFilterClearBtn.frame = .zero
+                let gap: CGFloat = 4
+                if w >= trigW + gap + target + 4 {
+                    let totalW = trigW + gap + target
+                    let startX = floor((w - totalW) / 2)
+                    filterTriggerBtn.frame = NSRect(x: startX, y: btnY, width: trigW, height: target)
+                    addIntegrationBtn.isHidden = false
+                    addIntegrationBtn.frame = NSRect(x: startX + trigW + gap, y: btnY, width: target, height: target)
+                } else {
+                    filterTriggerBtn.frame = NSRect(x: floor((w - trigW) / 2), y: btnY, width: trigW, height: target)
+                    addIntegrationBtn.isHidden = true
+                    addIntegrationBtn.frame = .zero
+                }
             }
         } else {
             compactFilterClearBtn.isHidden = true
@@ -864,10 +960,12 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
             let showFilter = isFilterVisible || hasActiveFilter
             filterTriggerBtn.isHidden = showFilter
+            addIntegrationBtn.isHidden = showFilter
             filterContainer.isHidden = !showFilter
             filterIcon.isHidden = !showFilter
 
             if showFilter {
+                addIntegrationBtn.frame = .zero
                 let pad = DesignTokens.sidebarPillInset
                 let filterH = target
                 let fy: CGFloat = floor((footerH - filterH) / 2)
@@ -903,6 +1001,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 filterTriggerBtn.horizontalPadding = 5
                 let pad = DesignTokens.sidebarPillInset
                 filterTriggerBtn.frame = NSRect(x: pad, y: btnY, width: target, height: target)
+                addIntegrationBtn.compactIconOnly = true
+                addIntegrationBtn.horizontalPadding = 5
+                addIntegrationBtn.frame = NSRect(x: max(pad + target + 4, w - pad - target), y: btnY, width: target, height: target)
             }
         }
 

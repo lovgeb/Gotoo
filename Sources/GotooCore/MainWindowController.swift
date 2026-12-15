@@ -45,7 +45,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var contextMenuTarget: (paneID: UUID, entries: [FileEntry])?
 
     private var sidebarVisible: Bool = true
-    private var previewVisible: Bool = true
+    private var previewVisible: Bool = false
     private var rightPanelMode: RightPanelMode = .preview
     private var stashVisible: Bool = false
     public private(set) var bottomAIPanelVisible: Bool = false
@@ -428,7 +428,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             resyncVisibleLocalPanes()
         }
         let env = ProcessInfo.processInfo.environment
-        if env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
+        if shouldRunAutoStashWatcher && env["GOTOO_SNAPSHOT"] == nil && env["XCTestConfigurationFilePath"] == nil {
             autoStashService.ensureWatchersActiveAndScan()
         }
     }
@@ -2328,7 +2328,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             let env = ProcessInfo.processInfo.environment
             let isRunningTests = env["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
-            if env["GOTOO_SNAPSHOT"] == nil && !isRunningTests {
+            if shouldRunAutoStashWatcher && env["GOTOO_SNAPSHOT"] == nil && !isRunningTests {
                 autoStashService.ensureWatchersActiveAndScan()
             }
         }
@@ -7720,6 +7720,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - 自动化：自动暂存架 / 安装包自动安装 / 一键推出临时磁盘镜像
 
+    private var shouldRunAutoStashWatcher: Bool {
+        state.settings.autoStashNewItems || state.settings.autoInstallAppPackages
+    }
+
     public func syncAutoStashService(forceStartInTests: Bool = false) {
         autoStashService.onNewEntriesReady = { [weak self] entries in
             guard let self, self.state.settings.autoStashNewItems, !entries.isEmpty else { return }
@@ -7749,8 +7753,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let env = ProcessInfo.processInfo.environment
         let skipLiveWatcher = !forceStartInTests && (env["GOTOO_SNAPSHOT"] != nil || env["XCTestConfigurationFilePath"] != nil)
-        let shouldWatch = state.settings.autoStashNewItems || state.settings.autoInstallAppPackages
-        if shouldWatch && !skipLiveWatcher {
+        if shouldRunAutoStashWatcher && !skipLiveWatcher {
             autoStashService.configure(enabled: true, directoryPaths: state.settings.autoStashDirectories)
         } else {
             autoStashService.stop()

@@ -48,6 +48,14 @@ public enum SidebarToggleableSection: String, CaseIterable, Sendable {
     }
 }
 
+/// 侧栏底部快捷添加菜单支持的按需激活集成项。
+public enum SidebarIntegrationKind: String, CaseIterable, Sendable {
+    case workspace
+    case cloudDrive
+    case remoteServer
+    case tailscale
+}
+
 public struct StashItem: Identifiable, Equatable, Sendable {
     public var id: String { entry.id }
     public let entry: FileEntry
@@ -158,6 +166,8 @@ public final class AppState {
     public private(set) var cachedFinderFavorites: [FinderFavoriteEntry] = []
     private var lastTailscaleRefresh: Date?
     private var tailscalePollTask: Task<Void, Never>?
+    internal var tailscaleStatusFetcherForTesting: (@Sendable () async -> TailscaleStatusSnapshot)?
+    internal var sshConfigLoaderForTesting: (@Sendable () -> [SSHConfigHostEntry])?
 
     private enum ObserverEntry {
         case single(id: UUID, topic: ChangeTopic, callback: () -> Void)
@@ -276,7 +286,7 @@ public final class AppState {
                 || ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] != nil
             if !isTestEnv && loaded.tailscaleEmbeddedEnabled && loaded.tailscaleConnectionMode != .systemApp {
                 enableEmbeddedTailscale(authKey: nil)
-            } else {
+            } else if loaded.showTailscaleInSidebar || loaded.showSSHConfigHosts {
                 refreshTailscaleAndSSHAsync(force: true)
             }
             let center = NSWorkspace.shared.notificationCenter
@@ -408,6 +418,9 @@ public final class AppState {
             }
         }
         rebuildSidebarNodes()
+        if visible && section == .tailscale && monitorVolumes && lastTailscaleRefresh == nil {
+            refreshTailscaleAndSSHAsync(force: true)
+        }
     }
 
     @discardableResult
@@ -415,6 +428,30 @@ public final class AppState {
         let next = !isSidebarSectionVisible(section)
         setSidebarSectionVisible(section, visible: next)
         return next
+    }
+
+    public func activateSidebarIntegration(_ kind: SidebarIntegrationKind) {
+        switch kind {
+        case .workspace:
+            break
+        case .cloudDrive:
+            updateSettings { $0.showCloudLocations = true }
+            rebuildSidebarNodes()
+            if monitorVolumes {
+                refreshVolumesAndCloudsAsync(force: true)
+            }
+        case .remoteServer:
+            updateSettings {
+                $0.showRemoteLocations = true
+                $0.showSSHConfigHosts = true
+            }
+            rebuildSidebarNodes()
+            refreshTailscaleAndSSHAsync(force: true)
+        case .tailscale:
+            updateSettings { $0.showTailscaleInSidebar = true }
+            rebuildSidebarNodes()
+            refreshTailscaleAndSSHAsync(force: true)
+        }
     }
 
     public func isSidebarItemHidden(key: String) -> Bool {
@@ -501,25 +538,66 @@ public final class AppState {
     }
 
     public func refreshTailscaleAndSSHAsync(force: Bool = false) {
+        let shouldFetchTailscale = settings.showTailscaleInSidebar || settings.tailscaleEmbeddedEnabled
+        let shouldLoadSSHConfig = settings.showSSHConfigHosts
+        guard shouldFetchTailscale || shouldLoadSSHConfig else { return }
         if !force, let last = lastTailscaleRefresh, Date().timeIntervalSince(last) < 20 { return }
         guard !isRefreshingTailscale else { return }
         isRefreshingTailscale = true
         let mode = settings.tailscaleConnectionMode
         let embeddedEnabled = settings.tailscaleEmbeddedEnabled
         let customCLI = settings.customTailscaleCLIPath.isEmpty ? nil : settings.customTailscaleCLIPath
+        let tailscaleFetcher = tailscaleStatusFetcherForTesting
+        let sshConfigLoader = sshConfigLoaderForTesting
         Task { [weak self] in
-            async let tsTask: TailscaleStatusSnapshot = Self.fetchTailscaleSnapshot(
-                mode: mode,
-                embeddedEnabled: embeddedEnabled,
-                customCLIPath: customCLI
-            )
-            let sshTask = Task.detached(priority: .utility) {
-                SSHConfigParser.loadUserSSHConfig()
+            let tsSnapshot: TailscaleStatusSnapshot?
+            let sshHosts: [SSHConfigHostEntry]?
+            if shouldFetchTailscale && shouldLoadSSHConfig {
+                async let tsTask: TailscaleStatusSnapshot = Self.resolveTailscaleSnapshot(
+                    fetcher: tailscaleFetcher,
+                    mode: mode,
+                    embeddedEnabled: embeddedEnabled,
+                    customCLIPath: customCLI
+                )
+                let sshTask = Task.detached(priority: .utility) {
+                    sshConfigLoader?() ?? SSHConfigParser.loadUserSSHConfig()
+                }
+                let (ts, ssh) = await (tsTask, sshTask.value)
+                tsSnapshot = ts
+                sshHosts = ssh
+            } else if shouldFetchTailscale {
+                tsSnapshot = await Self.resolveTailscaleSnapshot(
+                    fetcher: tailscaleFetcher,
+                    mode: mode,
+                    embeddedEnabled: embeddedEnabled,
+                    customCLIPath: customCLI
+                )
+                sshHosts = nil
+            } else {
+                tsSnapshot = nil
+                sshHosts = await Task.detached(priority: .utility) {
+                    sshConfigLoader?() ?? SSHConfigParser.loadUserSSHConfig()
+                }.value
             }
-            let (tsSnapshot, sshHosts) = await (tsTask, sshTask.value)
             guard let self else { return }
-            self.applyTailscaleSnapshot(tsSnapshot, sshHosts: sshHosts)
+            self.applyTailscaleSnapshot(tsSnapshot ?? self.tailscaleStatus, sshHosts: sshHosts)
         }
+    }
+
+    private static func resolveTailscaleSnapshot(
+        fetcher: (@Sendable () async -> TailscaleStatusSnapshot)?,
+        mode: TailscaleConnectionMode,
+        embeddedEnabled: Bool,
+        customCLIPath: String?
+    ) async -> TailscaleStatusSnapshot {
+        if let fetcher {
+            return await fetcher()
+        }
+        return await fetchTailscaleSnapshot(
+            mode: mode,
+            embeddedEnabled: embeddedEnabled,
+            customCLIPath: customCLIPath
+        )
     }
 
     private static func fetchTailscaleSnapshot(
@@ -766,6 +844,7 @@ public final class AppState {
         let prevAutoStash = settings.autoStashNewItems
         let prevAutoStashDirs = settings.autoStashDirectories
         let prevHoverBarMenus = settings.hoverBarMenusEnabled
+        let prevShowSSHConfigHosts = settings.showSSHConfigHosts
         mutate(&settings)
         deferredSettingsSaveWork?.cancel()
         deferredSettingsSaveWork = nil
@@ -779,6 +858,9 @@ public final class AppState {
         }
         if settings.hoverBarMenusEnabled != prevHoverBarMenus {
             emit(.interactionSettings)
+        }
+        if settings.showSSHConfigHosts != prevShowSSHConfigHosts {
+            rebuildSidebarNodes()
         }
     }
 
@@ -2373,19 +2455,19 @@ public final class AppState {
             sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
         }
 
-        if !wsChildren.isEmpty || filter.isEmpty {
+        if !wsChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-ws", kind: .section, title: "工作区", children: wsChildren))
         }
-        if settings.showCloudLocations && (!cloudChildren.isEmpty || filter.isEmpty) {
+        if settings.showCloudLocations && !cloudChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-cloud", kind: .section, title: "云端存储", children: cloudChildren))
         }
         if settings.showVolumesSection && !volumeChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-vol", kind: .section, title: "磁盘卷", children: volumeChildren))
         }
-        if settings.showRemoteLocations && (!serverChildren.isEmpty || filter.isEmpty) {
+        if settings.showRemoteLocations && !serverChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-srv", kind: .section, title: "远程服务器", children: serverChildren))
         }
-        if settings.showTailscaleInSidebar && (!tailscaleChildren.isEmpty || filter.isEmpty) {
+        if settings.showTailscaleInSidebar && !tailscaleChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-tailscale", kind: .section, title: "Tailscale", children: tailscaleChildren))
         }
         if !tagChildren.isEmpty {
