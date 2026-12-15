@@ -552,8 +552,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func startInlineRename() -> Bool {
         switch currentMode {
         case .list:
-            listView.startInlineRename()
-            return true
+            return listView.startInlineRename()
         case .icons:
             return iconsView.startInlineRename()
         case .columns:

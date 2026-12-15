@@ -2219,7 +2219,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             statusText: state.statusMessage,
             activeTasks: TaskQueue.shared.activeCount,
             totalTasks: TaskQueue.shared.tasks.count,
-            showHidden: state.settings.showHiddenFiles
+            showHidden: state.settings.showHiddenFiles,
+            statusAction: state.statusAction
         )
     }
 
@@ -2282,7 +2283,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         onlyUpdateIfChanged: Bool = false,
         reloadSubcolumnsIfColumnsMode: Bool = false,
         selecting pendingSelection: Set<URL>? = nil,
-        updateStatusOnComplete: Bool = false
+        updateStatusOnComplete: Bool = false,
+        onLoaded: (@MainActor () -> Void)? = nil
     ) {
         let token = beginPaneLoad(for: paneID)
         let targetPath = url.standardizedFileURL.path
@@ -2354,6 +2356,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if (updateStatusOnComplete || wasInErrorState), paneID == self.state.activePane?.id {
                     self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
                 }
+                onLoaded?()
 
             case .failure(let error):
                 let errorChanged = currentPane.localLoadError != error
@@ -2376,6 +2379,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.setStatus(error.statusSummary, severity: .error)
                 }
             }
+            onLoaded?()
         }
     }
 
@@ -2580,7 +2584,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func reloadPane(_ paneID: UUID) {
-        reloadPane(paneID, selecting: nil)
+        reloadPane(paneID, selecting: nil, onLoaded: nil)
     }
 
     public func handlePaneLoadAction(_ action: PaneLoadAction, inPane paneID: UUID) {
@@ -2608,7 +2612,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func reloadPane(_ paneID: UUID, selecting pendingSelection: Set<URL>?) {
+    private func reloadPane(
+        _ paneID: UUID,
+        selecting pendingSelection: Set<URL>?,
+        onLoaded: (@MainActor () -> Void)? = nil
+    ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if let cloudID = pane.activeCloudAccountID {
             let folderID =
@@ -2658,7 +2666,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             customHiddenPatterns: settings.customHiddenPatterns,
             reloadSubcolumnsIfColumnsMode: true,
             selecting: pendingSelection,
-            updateStatusOnComplete: pane.localLoadError != nil
+            updateStatusOnComplete: pane.localLoadError != nil,
+            onLoaded: onLoaded
         )
     }
 
@@ -3145,7 +3154,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return pane.currentURL
     }
 
-    private func reloadAndSelect(urls: [URL], inPane paneID: UUID, directory: URL) {
+    private func reloadAndSelect(
+        urls: [URL],
+        inPane paneID: UUID,
+        directory: URL,
+        beginInlineRename: Bool = false
+    ) {
         guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
         if pane.viewMode == .columns,
             directory.standardizedFileURL.path != pane.currentURL.standardizedFileURL.path,
@@ -3155,15 +3169,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pv.browserView.columnsView.reloadColumn(at: depth, directory: directory, selecting: urls.first)
             let updatedSelection = pv.browserView.columnsView.selectedEntries
             handleSelectionChanged(paneID: paneID, entries: updatedSelection)
+            if beginInlineRename {
+                activateInlineRenameOrFallback(for: urls.first, inPane: paneID)
+            }
             return
         }
         let selection = Set(urls)
-        reloadPane(paneID, selecting: selection.isEmpty ? nil : selection)
+        let completion: (@MainActor () -> Void)?
+        if beginInlineRename {
+            completion = { [weak self] in
+                self?.activateInlineRenameOrFallback(for: urls.first, inPane: paneID)
+            }
+        } else {
+            completion = nil
+        }
+        reloadPane(paneID, selecting: selection.isEmpty ? nil : selection, onLoaded: completion)
         if !selection.isEmpty {
             state.updatePane(id: paneID) { $0.selection = selection }
             workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(selection)
             syncWorkspace()
             syncToolbarAndStatus()
+        }
+    }
+
+    private func supportsInlineCreationRename(in pane: PaneState) -> Bool {
+        pane.activeCloudAccountID == nil
+            && pane.activeServerID == nil
+            && pane.currentURL.isFileURL
+            && (pane.viewMode == .list || pane.viewMode == .icons || pane.viewMode == .columns)
+    }
+
+    private func activateInlineRenameOrFallback(for createdURL: URL?, inPane paneID: UUID) {
+        guard let pv = workspaceGrid.paneView(for: paneID) else { return }
+        pv.browserView.layoutSubtreeIfNeeded()
+        if pv.browserView.startInlineRename() {
+            return
+        }
+        guard let createdURL else { return }
+        let entry = FileService.makeEntry(for: createdURL)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let newName = await self.promptTextSheet(
+                    title: "重命名",
+                    message: "当前名称：\(entry.name)",
+                    initial: entry.name
+                )
+            else { return }
+            self.commitInlineRename(entry: entry, to: newName, paneID: paneID)
         }
     }
 
@@ -4094,72 +4147,84 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         let defaultName = pane.activeSmartFolderName ?? (query.isEmpty ? "新建智能文件夹" : query)
-        guard
-            let name = promptInput(
-                title: "保存为智能文件夹",
-                message: "将当前搜索条件保存至侧边栏「智能文件夹」分区，方便随时一键复用。",
-                initial: defaultName
-            )
-        else { return }
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return }
+        let searchScope = pane.searchScope
         let scopePath: String? = (pane.searchScope == .currentFolder && pane.currentURL.isFileURL) ? pane.currentURL.path : nil
-        let folder = SmartFolder(
-            name: trimmedName,
-            query: query,
-            scope: pane.searchScope,
-            scopePath: scopePath,
-            matchContent: pane.searchMatchContent,
-            rawSpotlightPredicate: rawPred,
-            rawSpotlightScopes: pane.activeRawSpotlightScopes,
-            isReadOnly: false
-        )
-        state.addSmartFolder(folder)
-        state.updatePane(id: paneID) { p in
-            p.activeSmartFolderID = folder.id
-            p.activeSmartFolderName = folder.name
+        let matchContent = pane.searchMatchContent
+        let rawSpotlightScopes = pane.activeRawSpotlightScopes
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let name = await self.promptTextSheet(
+                    title: "保存为智能文件夹",
+                    message: "将当前搜索条件保存至侧边栏「智能文件夹」分区，方便随时一键复用。",
+                    initial: defaultName
+                )
+            else { return }
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { return }
+            let folder = SmartFolder(
+                name: trimmedName,
+                query: query,
+                scope: searchScope,
+                scopePath: scopePath,
+                matchContent: matchContent,
+                rawSpotlightPredicate: rawPred,
+                rawSpotlightScopes: rawSpotlightScopes,
+                isReadOnly: false
+            )
+            self.state.addSmartFolder(folder)
+            self.state.updatePane(id: paneID) { p in
+                p.activeSmartFolderID = folder.id
+                p.activeSmartFolderName = folder.name
+            }
+            self.syncTabBar()
+            self.syncWorkspace()
+            self.syncToolbarAndStatus()
+            self.state.setStatus("已保存智能文件夹「\(trimmedName)」", severity: .success)
         }
-        syncTabBar()
-        syncWorkspace()
-        syncToolbarAndStatus()
-        state.setStatus("已保存智能文件夹「\(trimmedName)」", severity: .success)
     }
 
     private func promptRenameSmartFolder(id: UUID) {
         guard let sf = state.settings.smartFolders.first(where: { $0.id == id }) else { return }
-        guard
-            let name = promptInput(
-                title: "重命名智能文件夹",
-                message: "为智能文件夹设置新的显示名称：",
-                initial: sf.name
-            )
-        else { return }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        state.renameSmartFolder(id: id, name: trimmed)
-        if let activePane = state.activePane, activePane.activeSmartFolderID == id {
-            state.updatePane(id: activePane.id) { $0.activeSmartFolderName = trimmed }
-            syncTabBar()
-            syncToolbarAndStatus()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let name = await self.promptTextSheet(
+                    title: "重命名智能文件夹",
+                    message: "为智能文件夹设置新的显示名称：",
+                    initial: sf.name
+                )
+            else { return }
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            self.state.renameSmartFolder(id: id, name: trimmed)
+            if let activePane = self.state.activePane, activePane.activeSmartFolderID == id {
+                self.state.updatePane(id: activePane.id) { $0.activeSmartFolderName = trimmed }
+                self.syncTabBar()
+                self.syncToolbarAndStatus()
+            }
         }
     }
 
     private func promptEditSmartFolder(id: UUID) {
         guard var sf = state.settings.smartFolders.first(where: { $0.id == id }) else { return }
-        guard
-            let newQuery = promptInput(
-                title: "编辑智能文件夹条件",
-                message: "修改搜索语法条件（例如 ext:pdf modified:7d size:>1MB）：",
-                initial: sf.query
-            )
-        else { return }
-        let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        sf.query = trimmed
-        sf.rawSpotlightPredicate = nil
-        state.updateSmartFolder(sf)
-        if let activePane = state.activePane, activePane.activeSmartFolderID == id {
-            openSmartFolder(sf, in: activePane.id)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let newQuery = await self.promptTextSheet(
+                    title: "编辑智能文件夹条件",
+                    message: "修改搜索语法条件（例如 ext:pdf modified:7d size:>1MB）：",
+                    initial: sf.query
+                )
+            else { return }
+            let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            sf.query = trimmed
+            sf.rawSpotlightPredicate = nil
+            self.state.updateSmartFolder(sf)
+            if let activePane = self.state.activePane, activePane.activeSmartFolderID == id {
+                self.openSmartFolder(sf, in: activePane.id)
+            }
         }
     }
 
@@ -4337,28 +4402,55 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             state.setStatus("压缩包为只读虚拟目录，无法新建文件夹", severity: .info)
             return
         }
-        guard let name = promptInput(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
         if let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
             let parentID = pane.cloudFolderID ?? account.rootFolderID
-            createCloudFolder(name: name, account: account, parentFolderID: parentID, paneID: pane.id)
+            let paneID = pane.id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let name = await self.promptTextSheet(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+                self.createCloudFolder(name: name, account: account, parentFolderID: parentID, paneID: paneID)
+            }
             return
         }
         if let srvID = pane.activeServerID,
             let cfg = resolveServerConfig(id: srvID)
         {
-            createRemoteDirectory(name: name, config: cfg, parentRemotePath: pane.remotePath ?? "/", paneID: pane.id)
+            let parentRemotePath = pane.remotePath ?? "/"
+            let paneID = pane.id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let name = await self.promptTextSheet(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+                self.createRemoteDirectory(name: name, config: cfg, parentRemotePath: parentRemotePath, paneID: paneID)
+            }
             return
         }
         let dir = activeTargetDirectory(for: pane)
-        switch FileService.createNewFolder(at: dir, name: name) {
-        case .success(let created):
-            state.undoService.record(.createdCopies([created], label: "新建文件夹 \(name)"))
-            state.setStatus("已创建文件夹：\(name)", severity: .success)
-            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+        let paneID = pane.id
+        if supportsInlineCreationRename(in: pane) {
+            let uniqueName = FileService.uniqueTarget(dir, "新建文件夹").lastPathComponent
+            switch FileService.createNewFolder(at: dir, name: uniqueName) {
+            case .success(let created):
+                state.undoService.record(.createdCopies([created], label: "新建文件夹 \(uniqueName)"))
+                state.setStatus("已创建文件夹：\(uniqueName)", severity: .success)
+                reloadAndSelect(urls: [created], inPane: paneID, directory: dir, beginInlineRename: true)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let name = await self.promptTextSheet(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
+            switch FileService.createNewFolder(at: dir, name: name) {
+            case .success(let created):
+                self.state.undoService.record(.createdCopies([created], label: "新建文件夹 \(name)"))
+                self.state.setStatus("已创建文件夹：\(name)", severity: .success)
+                self.reloadAndSelect(urls: [created], inPane: paneID, directory: dir)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
         }
     }
 
@@ -4369,14 +4461,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         let dir = activeTargetDirectory(for: pane)
-        guard let name = promptInput(title: "新建文件", message: "输入文件名（含扩展名）", initial: "untitled.txt") else { return }
-        switch FileService.createNewFile(at: dir, name: name) {
-        case .success(let created):
-            state.undoService.record(.createdCopies([created], label: "新建文件 \(name)"))
-            state.setStatus("已创建文件：\(name)", severity: .success)
-            reloadAndSelect(urls: [created], inPane: pane.id, directory: dir)
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+        let paneID = pane.id
+        if supportsInlineCreationRename(in: pane) {
+            let uniqueName = FileService.uniqueTarget(dir, "untitled.txt").lastPathComponent
+            switch FileService.createNewFile(at: dir, name: uniqueName) {
+            case .success(let created):
+                state.undoService.record(.createdCopies([created], label: "新建文件 \(uniqueName)"))
+                state.setStatus("已创建文件：\(uniqueName)", severity: .success)
+                reloadAndSelect(urls: [created], inPane: paneID, directory: dir, beginInlineRename: true)
+            case .failure(let err):
+                state.setStatus(err.message, severity: .error)
+            }
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let name = await self.promptTextSheet(title: "新建文件", message: "输入文件名（含扩展名）", initial: "untitled.txt") else { return }
+            switch FileService.createNewFile(at: dir, name: name) {
+            case .success(let created):
+                self.state.undoService.record(.createdCopies([created], label: "新建文件 \(name)"))
+                self.state.setStatus("已创建文件：\(name)", severity: .success)
+                self.reloadAndSelect(urls: [created], inPane: paneID, directory: dir)
+            case .failure(let err):
+                self.state.setStatus(err.message, severity: .error)
+            }
         }
     }
 
@@ -4388,11 +4496,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let sel = activeSelection
         guard !sel.isEmpty else { return }
-        guard let name = promptInput(title: "用所选项目新建文件夹", message: "将 \(sel.count) 项移入新文件夹：", initial: "新建文件夹") else { return }
-        newFolderWithSelection(named: name)
+        if supportsInlineCreationRename(in: pane) {
+            newFolderWithSelection(named: "新建文件夹", beginInlineRename: true)
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let name = await self.promptTextSheet(
+                    title: "用所选项目新建文件夹",
+                    message: "将 \(sel.count) 项移入新文件夹：",
+                    initial: "新建文件夹"
+                )
+            else { return }
+            self.newFolderWithSelection(named: name)
+        }
     }
 
     public func newFolderWithSelection(named folderName: String) {
+        newFolderWithSelection(named: folderName, beginInlineRename: false)
+    }
+
+    private func newFolderWithSelection(named folderName: String, beginInlineRename: Bool) {
         guard let pane = state.activePane else { return }
         if pane.activeCloudAccountID != nil || pane.activeServerID != nil || !pane.currentURL.isFileURL {
             state.setStatus("云端/远程目录暂不支持用所选项目新建文件夹", severity: .info)
@@ -4401,6 +4526,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sel = activeSelection
         guard !sel.isEmpty else { return }
         let dir = activeTargetDirectory(for: pane)
+        let paneID = pane.id
         switch FileService.newFolderWithSelectionMoving(sel, in: dir, folderName: folderName) {
         case .success(let result):
             let label = "用所选项目新建文件夹 \(result.folder.lastPathComponent)"
@@ -4418,12 +4544,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.undoService.record(.createdCopies([result.folder], label: label))
             }
             state.setStatus("已移入新文件夹：\(result.folder.lastPathComponent)", severity: .success)
-            reloadPane(pane.id)
-            let createdSelection: Set<URL> = [result.folder]
-            state.updatePane(id: pane.id) { $0.selection = createdSelection }
-            workspaceGrid.paneView(for: pane.id)?.browserView.selectURLs(createdSelection)
-            syncWorkspace()
-            syncToolbarAndStatus()
+            reloadAndSelect(urls: [result.folder], inPane: paneID, directory: dir, beginInlineRename: beginInlineRename)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
         }
@@ -4455,12 +4576,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
-            guard let newName = promptInput(title: "重命名云端项目", message: "当前名称：\(first.name)", initial: first.name) else { return }
-            renameCloudEntry(first, to: newName, account: account, paneID: pane.id)
+            let paneID = pane.id
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let newName = await self.promptTextSheet(title: "重命名云端项目", message: "当前名称：\(first.name)", initial: first.name) else {
+                    return
+                }
+                self.renameCloudEntry(first, to: newName, account: account, paneID: paneID)
+            }
             return
         }
-        guard let newName = promptInput(title: "重命名", message: "当前名称：\(first.name)", initial: first.name) else { return }
-        commitInlineRename(entry: first, to: newName, paneID: state.activePane?.id)
+        let paneID = state.activePane?.id
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let newName = await self.promptTextSheet(title: "重命名", message: "当前名称：\(first.name)", initial: first.name) else { return }
+            self.commitInlineRename(entry: first, to: newName, paneID: paneID)
+        }
     }
 
     private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
@@ -4589,18 +4720,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         if !localURLs.isEmpty {
             let entries = localURLs.map { FileService.makeEntry(for: $0) }
-            let enqueuedTasks = enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dir)
+            let expectedCutPaths = isMove && state.clipboardService.mode == .cut ? state.clipboardService.activeCutPaths : []
+            let enqueuedTasks = enqueueTransferWithConflictCheck(entries: entries, isMove: isMove, destination: dir) {
+                [weak self] delayedTasks in
+                guard let self, !delayedTasks.isEmpty else { return }
+                self.state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
+                if !expectedCutPaths.isEmpty {
+                    self.observeCutCompletion(for: delayedTasks, expectedCutPaths: expectedCutPaths)
+                }
+            }
             if !enqueuedTasks.isEmpty {
                 state.setStatus("已加入任务队列：\(isMove ? "移动" : "粘贴") \(localURLs.count) 项 → \(dir.lastPathComponent)", severity: .info)
-                if isMove && state.clipboardService.mode == .cut {
-                    let expectedCutPaths = state.clipboardService.activeCutPaths
+                if !expectedCutPaths.isEmpty {
                     observeCutCompletion(for: enqueuedTasks, expectedCutPaths: expectedCutPaths)
                 }
             }
         }
     }
 
-    private func resolveTransferBatches(urls: [URL], destination: URL) -> [(policy: ConflictPolicy, urls: [URL])] {
+    private func resolveTransferBatches(urls: [URL], destination: URL) async -> [(policy: ConflictPolicy, urls: [URL])] {
         if let fixed = state.settings.defaultConflictPolicy.directPolicy {
             return [(fixed, urls)]
         }
@@ -4629,7 +4767,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if let cached = cachedApplyAllPolicy {
                 policy = cached
             } else {
-                let res = ConflictResolutionWindowController.presentModal(
+                let res = await ConflictResolutionWindowController.presentSheet(
+                    in: window,
                     source: src,
                     existing: existing,
                     remainingCount: remaining
@@ -4736,19 +4875,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let sel = overrideEntries ?? activeSelection
         guard !sel.isEmpty else { return }
         if state.settings.confirmDelete {
-            let alert = NSAlert()
-            alert.messageText = "移到废纸篓？"
-            alert.informativeText = "将把 \(sel.count) 个项目移到废纸篓：\(sel.prefix(5).map(\.name).joined(separator: "、"))"
-            alert.addButton(withTitle: "移到废纸篓")
-            alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: "移到废纸篓？",
+                    message: "将把 \(sel.count) 个项目移到废纸篓：\(sel.prefix(5).map(\.name).joined(separator: "、"))",
+                    confirmTitle: "移到废纸篓",
+                    cancelTitle: "取消",
+                    style: .warning
+                )
+                guard confirmed else { return }
+                self.performLocalMoveToTrash(sel)
+            }
+            return
         }
+        performLocalMoveToTrash(sel)
+    }
+
+    private func performLocalMoveToTrash(_ sel: [FileEntry]) {
         switch FileService.trashURLsReturningTrashed(sel.map(\.url)) {
         case .success(let trashedPairs):
             if !trashedPairs.isEmpty {
                 state.undoService.record(.trashed(trashedPairs, label: "移到废纸篓 \(trashedPairs.count) 项"))
             }
-            state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success)
             let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
             if let pid = state.activePane?.id {
                 state.updatePane(id: pid) {
@@ -4759,14 +4909,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             for dir in parentDirs {
                 reloadVisiblePanesMatching(url: dir)
             }
-            refresh()
+            if let pid = state.activePane?.id {
+                reloadPane(pid)
+            }
+            resyncVisibleLocalPanes()
+            let undoAction: StatusAction? =
+                trashedPairs.isEmpty
+                ? nil
+                : StatusAction(title: "撤销") { [weak self] in
+                    self?.undoLastFileOp()
+                }
+            state.setStatus("已移到废纸篓：\(sel.count) 项", severity: .success, action: undoAction)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
-            let errAlert = NSAlert()
-            errAlert.alertStyle = .warning
-            errAlert.messageText = "移到废纸篓失败"
-            errAlert.informativeText = err.message
-            errAlert.runModal()
         }
     }
 
@@ -4817,49 +4972,78 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 batches.append((.keepBoth, nonConflictURLs))
             }
             var remaining = max(0, conflictItems.count - 1)
-            var cachedApplyAllPolicy: ConflictPolicy?
-            for item in conflictItems {
-                let policy: ConflictPolicy
-                if let cached = cachedApplyAllPolicy {
-                    policy = cached
-                } else {
-                    let res = ConflictResolutionWindowController.presentModal(
-                        source: item.trashed,
-                        existing: item.existing,
-                        remainingCount: remaining
-                    )
-                    let chosen: ConflictPolicy
-                    switch res.decision {
-                    case .cancel:
-                        state.setStatus("已取消放回原处", severity: .info)
-                        return
-                    case .overwrite: chosen = .overwrite
-                    case .keepBoth: chosen = .keepBoth
-                    case .skip: chosen = .skip
-                    case .merge: chosen = .merge
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                var cachedApplyAllPolicy: ConflictPolicy?
+                for item in conflictItems {
+                    let policy: ConflictPolicy
+                    if let cached = cachedApplyAllPolicy {
+                        policy = cached
+                    } else {
+                        let res = await ConflictResolutionWindowController.presentSheet(
+                            in: self.window,
+                            source: item.trashed,
+                            existing: item.existing,
+                            remainingCount: remaining
+                        )
+                        let chosen: ConflictPolicy
+                        switch res.decision {
+                        case .cancel:
+                            self.state.setStatus("已取消放回原处", severity: .info)
+                            return
+                        case .overwrite: chosen = .overwrite
+                        case .keepBoth: chosen = .keepBoth
+                        case .skip: chosen = .skip
+                        case .merge: chosen = .merge
+                        }
+                        if res.applyToAll {
+                            cachedApplyAllPolicy = chosen
+                        }
+                        policy = chosen
                     }
-                    if res.applyToAll {
-                        cachedApplyAllPolicy = chosen
+                    if policy == .skip {
+                        skippedURLs.append(item.trashed)
+                    } else {
+                        batches.append((policy, [item.trashed]))
                     }
-                    policy = chosen
+                    remaining = max(0, remaining - 1)
                 }
-                if policy == .skip {
-                    skippedURLs.append(item.trashed)
-                } else {
-                    batches.append((policy, [item.trashed]))
-                }
-                remaining = max(0, remaining - 1)
-            }
 
-            for (policy, batchURLs) in batches {
-                let res = FileService.putBackTrashItems(batchURLs, journal: journal, conflictPolicy: policy)
-                restoredPairs.append(contentsOf: res.restoredPairs)
-                finderRestoredURLs.append(contentsOf: res.finderRestoredURLs)
-                skippedURLs.append(contentsOf: res.skippedURLs)
-                automationDenied = automationDenied || res.automationDenied
-                failures.append(contentsOf: res.failures)
+                for (policy, batchURLs) in batches {
+                    let res = FileService.putBackTrashItems(batchURLs, journal: journal, conflictPolicy: policy)
+                    restoredPairs.append(contentsOf: res.restoredPairs)
+                    finderRestoredURLs.append(contentsOf: res.finderRestoredURLs)
+                    skippedURLs.append(contentsOf: res.skippedURLs)
+                    automationDenied = automationDenied || res.automationDenied
+                    failures.append(contentsOf: res.failures)
+                }
+                self.finishLocalPutBack(
+                    restoredPairs: restoredPairs,
+                    finderRestoredURLs: finderRestoredURLs,
+                    skippedURLs: skippedURLs,
+                    automationDenied: automationDenied,
+                    failures: failures
+                )
             }
+            return
         }
+
+        finishLocalPutBack(
+            restoredPairs: restoredPairs,
+            finderRestoredURLs: finderRestoredURLs,
+            skippedURLs: skippedURLs,
+            automationDenied: automationDenied,
+            failures: failures
+        )
+    }
+
+    private func finishLocalPutBack(
+        restoredPairs: [(from: URL, to: URL)],
+        finderRestoredURLs: [URL],
+        skippedURLs: [URL],
+        automationDenied: Bool,
+        failures: [String]
+    ) {
 
         if !restoredPairs.isEmpty {
             state.undoService.record(.moves(restoredPairs, label: "放回原处 \(restoredPairs.count) 项"))
@@ -4897,14 +5081,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if confirm {
-            let alert = NSAlert()
-            alert.alertStyle = .critical
-            alert.messageText = "清倒废纸篓？"
-            alert.informativeText = "废纸篓中有 \(items.count) 个项目，清倒后将永久抹除且无法恢复。"
-            alert.addButton(withTitle: "清倒废纸篓")
-            alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: "清倒废纸篓？",
+                    message: "废纸篓中有 \(items.count) 个项目，清倒后将永久抹除且无法恢复。",
+                    confirmTitle: "清倒废纸篓",
+                    cancelTitle: "取消",
+                    style: .critical,
+                    isDestructive: true
+                )
+                guard confirmed else { return }
+                self.performEmptyTrash()
+            }
+            return
         }
+        performEmptyTrash()
+    }
+
+    private func performEmptyTrash() {
         switch FileService.emptyTrash() {
         case .success(let count):
             state.setStatus("已清倒废纸篓（移除 \(count) 项）", severity: .success)
@@ -4935,16 +5131,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
         let sel = overrideEntries ?? activeSelection
         guard !sel.isEmpty else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "永久删除 \(sel.count) 个项目？"
-        alert.informativeText = "此操作不可恢复，将直接从磁盘抹除。"
-        alert.addButton(withTitle: "立即删除")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: "永久删除 \(sel.count) 个项目？",
+                message: "此操作不可恢复，将直接从磁盘抹除。",
+                confirmTitle: "立即删除",
+                cancelTitle: "取消",
+                style: .critical,
+                isDestructive: true
+            )
+            guard confirmed else { return }
+            self.performDirectDelete(sel)
+        }
+    }
+
+    private func performDirectDelete(_ sel: [FileEntry]) {
         switch FileService.delete(sel, directly: true) {
         case .success:
-            state.setStatus("已永久删除 \(sel.count) 项", severity: .success)
             let parentDirs = Set(sel.map { $0.url.deletingLastPathComponent() })
             if let pid = state.activePane?.id {
                 state.updatePane(id: pid) {
@@ -4955,14 +5160,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             for dir in parentDirs {
                 reloadVisiblePanesMatching(url: dir)
             }
-            refresh()
+            if let pid = state.activePane?.id {
+                reloadPane(pid)
+            }
+            resyncVisibleLocalPanes()
+            state.setStatus("已永久删除 \(sel.count) 项", severity: .success)
         case .failure(let err):
             state.setStatus(err.message, severity: .error)
-            let errAlert = NSAlert()
-            errAlert.alertStyle = .warning
-            errAlert.messageText = "永久删除失败"
-            errAlert.informativeText = err.message
-            errAlert.runModal()
         }
     }
 
@@ -5254,7 +5458,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @discardableResult
-    private func enqueueTransferWithConflictCheck(entries: [FileEntry], isMove: Bool, destination: URL) -> [TaskQueue.TaskItem] {
+    private func enqueueTransferWithConflictCheck(
+        entries: [FileEntry],
+        isMove: Bool,
+        destination: URL,
+        onAsyncTasksEnqueued: (([TaskQueue.TaskItem]) -> Void)? = nil
+    ) -> [TaskQueue.TaskItem] {
         var enqueued: [TaskQueue.TaskItem] = []
         let entriesForConflictCheck: [FileEntry]
         if isMove {
@@ -5269,18 +5478,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             entriesForConflictCheck = entries.filter { !FileDragDrop.isSameParentDirectory($0.url, destination: destination) }
         }
         guard !entriesForConflictCheck.isEmpty else { return enqueued }
-        let batches = resolveTransferBatches(urls: entriesForConflictCheck.map(\.url), destination: destination)
-        let entryByPath = Dictionary(
-            entriesForConflictCheck.map { ($0.url.standardizedFileURL.path, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for (policy, batchURLs) in batches {
-            let batchEntries = batchURLs.compactMap { entryByPath[$0.standardizedFileURL.path] }
-            if !batchEntries.isEmpty {
-                enqueued.append(
-                    TaskQueue.shared.enqueue(batchEntries, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: policy)
-                )
+        let urls = entriesForConflictCheck.map(\.url)
+        if let fixed = state.settings.defaultConflictPolicy.directPolicy {
+            enqueued.append(
+                TaskQueue.shared.enqueue(entriesForConflictCheck, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: fixed)
+            )
+            return enqueued
+        }
+        if FileService.detectConflicts(sources: urls, destination: destination).isEmpty {
+            enqueued.append(
+                TaskQueue.shared.enqueue(entriesForConflictCheck, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: .keepBoth)
+            )
+            return enqueued
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let batches = await self.resolveTransferBatches(urls: urls, destination: destination)
+            let entryByPath = Dictionary(
+                entriesForConflictCheck.map { ($0.url.standardizedFileURL.path, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var delayed: [TaskQueue.TaskItem] = []
+            for (policy, batchURLs) in batches {
+                let batchEntries = batchURLs.compactMap { entryByPath[$0.standardizedFileURL.path] }
+                if !batchEntries.isEmpty {
+                    delayed.append(
+                        TaskQueue.shared.enqueue(batchEntries, kind: isMove ? .move : .copy, destination: destination, conflictPolicy: policy)
+                    )
+                }
             }
+            onAsyncTasksEnqueued?(delayed)
         }
         return enqueued
     }
@@ -6386,38 +6613,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let panel = NSSavePanel()
             panel.nameFieldStringValue = entry.name
             guard panel.runModal() == .OK, let rawDestURL = panel.url else { return }
-            let destDir = rawDestURL.deletingLastPathComponent()
-            let existingByName = localExistingEntriesByName(in: destDir)
-            guard
-                let planned = RemoteTransferConflictPlanner.resolve(
-                    items: [entry],
-                    nameForItem: { _ in rawDestURL.lastPathComponent },
-                    entryForItem: { $0 },
-                    existingByName: existingByName,
-                    policyOption: state.settings.defaultConflictPolicy
-                )
-            else {
-                state.setStatus("已取消下载", severity: .info)
-                return
-            }
-            guard let firstPlan = planned.first else {
-                state.setStatus("已跳过冲突下载项目：\(rawDestURL.lastPathComponent)", severity: .info)
-                return
-            }
-            let destURL = destDir.appendingPathComponent(firstPlan.resolvedName)
-            let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
-            state.setStatus("已加入任务队列下载：\(entry.name)…", severity: .info)
-            enqueueRemoteDownload(
-                config: cfg,
-                remotePath: remotePath,
-                password: pwd,
-                destination: destURL,
-                title: "下载 \(entry.name)"
-            ) { [weak self] res in
+            let policyOption = state.settings.defaultConflictPolicy
+            Task { @MainActor [weak self] in
                 guard let self else { return }
-                switch res {
-                case .success: self.state.setStatus("已下载到：\(destURL.lastPathComponent)", severity: .success)
-                case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                let destDir = rawDestURL.deletingLastPathComponent()
+                let existingByName = self.localExistingEntriesByName(in: destDir)
+                guard
+                    let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                        in: self.window,
+                        items: [entry],
+                        nameForItem: { _ in rawDestURL.lastPathComponent },
+                        entryForItem: { $0 },
+                        existingByName: existingByName,
+                        policyOption: policyOption
+                    )
+                else {
+                    self.state.setStatus("已取消下载", severity: .info)
+                    return
+                }
+                guard let firstPlan = planned.first else {
+                    self.state.setStatus("已跳过冲突下载项目：\(rawDestURL.lastPathComponent)", severity: .info)
+                    return
+                }
+                let destURL = destDir.appendingPathComponent(firstPlan.resolvedName)
+                let remotePath = entry.url.path.isEmpty ? self.joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+                self.state.setStatus("已加入任务队列下载：\(entry.name)…", severity: .info)
+                self.enqueueRemoteDownload(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: pwd,
+                    destination: destURL,
+                    title: "下载 \(entry.name)"
+                ) { [weak self] res in
+                    guard let self else { return }
+                    switch res {
+                    case .success: self.state.setStatus("已下载到：\(destURL.lastPathComponent)", severity: .success)
+                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    }
                 }
             }
             return
@@ -6656,11 +6888,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else {
                 existingEntries = []
             }
-            await MainActor.run { [weak self] in
+            await Task { @MainActor [weak self] in
                 guard let self else { return }
                 let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
                 guard
-                    let planned = RemoteTransferConflictPlanner.resolve(
+                    let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                        in: self.window,
                         items: urls,
                         nameForItem: { $0.lastPathComponent },
                         entryForItem: { FileService.makeEntry(for: $0) },
@@ -6755,7 +6988,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     }
                     return .success(())
                 }
-            }
+            }.value
         }
     }
 
@@ -6798,16 +7031,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func renameRemoteEntry() {
         guard let (pane, cfg) = activeRemoteContext(), let entry = activeSelection.first else { return }
-        guard let newName = promptInput(title: "重命名远程项目", message: "当前名称：\(entry.name)", initial: entry.name) else { return }
         let parentPath = pane.remotePath ?? "/"
         let fromPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
-        let toPath = joinedRemotePath(parent: parentPath, child: newName)
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
 
-        if cfg.kind == .webdav {
-            Task { [weak self] in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let newName = await self.promptTextSheet(title: "重命名远程项目", message: "当前名称：\(entry.name)", initial: entry.name) else {
+                return
+            }
+            let toPath = self.joinedRemotePath(parent: parentPath, child: newName)
+            if cfg.kind == .webdav {
                 let res = await NetworkService.moveWebDAV(
                     config: cfg,
                     fromPath: fromPath,
@@ -6815,26 +7051,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     password: pwd,
                     tailscaleRoute: tailscaleRoute
                 )
-                guard let self else { return }
                 switch res {
                 case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
                 case .failure(let err): self.state.setStatus(err.message, severity: .error)
                 }
-            }
-        } else if cfg.kind == .sftp {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.renameSFTP(
-                    config: cfg,
-                    fromPath: fromPath,
-                    toPath: toPath,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    switch res {
-                    case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
-                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+            } else if cfg.kind == .sftp {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let res = NetworkService.renameSFTP(
+                        config: cfg,
+                        fromPath: fromPath,
+                        toPath: toPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        switch res {
+                        case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
+                        case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                        }
                     }
                 }
             }
@@ -6846,26 +7081,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let targets = overrideEntries ?? activeSelection
         guard !targets.isEmpty else { return }
         let hasDirectories = targets.contains(where: \.isDirectory)
-        let alert = NSAlert()
-        alert.alertStyle = .warning
+        let title: String
+        let message: String
         if targets.count == 1, let first = targets.first {
-            alert.messageText = "删除远程项目「\(first.name)」？"
-            alert.informativeText =
+            title = "删除远程项目「\(first.name)」？"
+            message =
                 hasDirectories
                 ? "该文件夹及其全部内容将直接从远程服务器永久移除。"
                 : "将直接从远程服务器移除。"
         } else {
-            alert.messageText = "删除 \(targets.count) 个远程项目？"
+            title = "删除 \(targets.count) 个远程项目？"
             let previewNames = targets.prefix(5).map(\.name).joined(separator: "、")
             let suffix = targets.count > 5 ? " 等 \(targets.count) 项" : ""
-            alert.informativeText =
+            message =
                 hasDirectories
                 ? "将从远程服务器永久移除 \(previewNames)\(suffix)（包含文件夹及其全部子项）。"
                 : "将从远程服务器永久移除 \(previewNames)\(suffix)。"
         }
-        alert.addButton(withTitle: "删除")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         let parentPath = pane.remotePath ?? "/"
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
@@ -6879,8 +7111,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             )
         }
 
-        if cfg.kind == .webdav {
-            Task { [weak self] in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: title,
+                message: message,
+                confirmTitle: "删除",
+                cancelTitle: "取消",
+                style: .warning,
+                isDestructive: true
+            )
+            guard confirmed else { return }
+
+            if cfg.kind == .webdav {
                 var succeeded = 0
                 var lastError: FileOpError?
                 for spec in itemSpecs {
@@ -6895,7 +7139,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     case .failure(let err): lastError = err
                     }
                 }
-                guard let self else { return }
                 if let err = lastError {
                     self.state.setStatus(
                         succeeded > 0 ? "已删除 \(succeeded)/\(itemSpecs.count) 项，部分失败：\(err.message)" : err.message,
@@ -6910,40 +7153,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if succeeded > 0 {
                     self.reloadPane(pid)
                 }
-            }
-        } else if cfg.kind == .sftp {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                var succeeded = 0
-                var lastError: FileOpError?
-                for spec in itemSpecs {
-                    let res = NetworkService.deleteSFTP(
-                        config: cfg,
-                        remotePath: spec.path,
-                        isDirectory: spec.isDirectory,
-                        password: pwd,
-                        tailscaleRoute: tailscaleRoute
+            } else if cfg.kind == .sftp {
+                let resSummary: (succeeded: Int, lastError: FileOpError?) = await Task.detached(priority: .userInitiated) {
+                    var succeeded = 0
+                    var lastError: FileOpError?
+                    for spec in itemSpecs {
+                        let res = NetworkService.deleteSFTP(
+                            config: cfg,
+                            remotePath: spec.path,
+                            isDirectory: spec.isDirectory,
+                            password: pwd,
+                            tailscaleRoute: tailscaleRoute
+                        )
+                        switch res {
+                        case .success: succeeded += 1
+                        case .failure(let err): lastError = err
+                        }
+                    }
+                    return (succeeded, lastError)
+                }.value
+                if let err = resSummary.lastError {
+                    self.state.setStatus(
+                        resSummary.succeeded > 0
+                            ? "已删除 \(resSummary.succeeded)/\(itemSpecs.count) 项，部分失败：\(err.message)"
+                            : err.message,
+                        severity: .error
                     )
-                    switch res {
-                    case .success: succeeded += 1
-                    case .failure(let err): lastError = err
-                    }
+                } else {
+                    self.state.setStatus(
+                        itemSpecs.count == 1 ? "已删除远程项目：\(itemSpecs[0].name)" : "已删除 \(resSummary.succeeded) 个远程项目",
+                        severity: .success
+                    )
                 }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    if let err = lastError {
-                        self.state.setStatus(
-                            succeeded > 0 ? "已删除 \(succeeded)/\(itemSpecs.count) 项，部分失败：\(err.message)" : err.message,
-                            severity: .error
-                        )
-                    } else {
-                        self.state.setStatus(
-                            itemSpecs.count == 1 ? "已删除远程项目：\(itemSpecs[0].name)" : "已删除 \(succeeded) 个远程项目",
-                            severity: .success
-                        )
-                    }
-                    if succeeded > 0 {
-                        self.reloadPane(pid)
-                    }
+                if resSummary.succeeded > 0 {
+                    self.reloadPane(pid)
                 }
             }
         }
@@ -8431,14 +8674,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public func promptAIOrganizeActiveFolder() {
         guard let dir = state.activePane?.currentURL else { return }
         let defaultPrompt = "按文件类型与 OCR 主题智能分类整理当前目录"
-        guard
-            let intent = promptInput(
-                title: "AI 整理规划（先看 Ghost-Diff 再执行）",
-                message: "描述「\(dir.lastPathComponent)」的整理目标（如：按发票年份归档 / 把超过90天草稿移入 _Archive）",
-                initial: defaultPrompt
-            )
-        else { return }
-        runAIIntent(intent)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let intent = await self.promptTextSheet(
+                    title: "AI 整理规划（先看 Ghost-Diff 再执行）",
+                    message: "描述「\(dir.lastPathComponent)」的整理目标（如：按发票年份归档 / 把超过90天草稿移入 _Archive）",
+                    initial: defaultPrompt
+                )
+            else { return }
+            self.runAIIntent(intent)
+        }
     }
 
     public func runAIIntent(_ intent: String) {
@@ -8607,17 +8853,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func promptSaveWorkspace() {
-        guard
-            let name = promptInput(
-                title: "保存当前工作区",
-                message: "将所有标签页、分栏与窗口布局保存为命名工作区",
-                initial: state.activeWorkspace?.name ?? "我的工作区"
+        let initialName = state.activeWorkspace?.name ?? "我的工作区"
+        let iconName = state.activeWorkspace?.iconName ?? SavedWorkspace.defaultIconName
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard
+                let name = await self.promptTextSheet(
+                    title: "保存当前工作区",
+                    message: "将所有标签页、分栏与窗口布局保存为命名工作区",
+                    initial: initialName
+                )
+            else { return }
+            self.saveCurrentWorkspace(
+                name: name,
+                iconName: iconName
             )
-        else { return }
-        saveCurrentWorkspace(
-            name: name,
-            iconName: state.activeWorkspace?.iconName ?? SavedWorkspace.defaultIconName
-        )
+        }
     }
 
     // MARK: - 工作区切换、布局记忆与变动恢复
@@ -8914,23 +9165,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func promptSaveTabGroup() {
-        guard let name = promptInput(title: "保存标签页组", message: "为当前标签页集合命名", initial: "日常浏览") else { return }
-        state.saveTabGroup(name: name)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let name = await self.promptTextSheet(title: "保存标签页组", message: "为当前标签页集合命名", initial: "日常浏览") else { return }
+            self.state.saveTabGroup(name: name)
+        }
     }
 
-    private func promptInput(title: String, message: String, initial: String) -> String? {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        field.stringValue = initial
-        alert.accessoryView = field
-        alert.addButton(withTitle: "确定")
-        alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    private func promptTextSheet(title: String, message: String, initial: String, confirmTitle: String = "确定") async -> String? {
+        await WindowSheetCoordinator.promptText(
+            in: window,
+            title: title,
+            message: message,
+            initialValue: initial,
+            confirmTitle: confirmTitle
+        )
     }
 
     // MARK: - 供截屏自检调用的引用访问
@@ -9217,14 +9466,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let largeThreshold: Int64 = 256 * 1024 * 1024
         if (entry.fileSize ?? 0) > largeThreshold {
-            let alert = NSAlert()
-            alert.messageText = "文件超过 256 MB，确定要下载并打开吗？"
-            alert.informativeText = "「\(entry.name)」大小为 \(entry.formattedSize)，下载将占用本地缓存空间。"
-            alert.addButton(withTitle: "下载并打开")
-            alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: "文件超过 256 MB，确定要下载并打开吗？",
+                    message: "「\(entry.name)」大小为 \(entry.formattedSize)，下载将占用本地缓存空间。",
+                    confirmTitle: "下载并打开",
+                    cancelTitle: "取消",
+                    style: .warning
+                )
+                guard confirmed else { return }
+                self.continueOpeningCloudEntry(entry, account: account, inPane: paneID)
+            }
+            return
         }
 
+        continueOpeningCloudEntry(entry, account: account, inPane: paneID)
+    }
+
+    private func continueOpeningCloudEntry(_ entry: FileEntry, account: CloudDriveAccount, inPane paneID: UUID) {
         let service = state.cloudDriveService
         let cloudSourceURL = Self.cloudQuarantineSourceURL(account: account, entry: entry)
         if service.isMaterialized(account: account, entry: entry) {
@@ -9545,11 +9806,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             Task { [weak self] in
                 let listRes = await service.listDirectory(account: account, folderID: targetFolderID)
                 let existingEntries = (try? listRes.get()) ?? []
-                await MainActor.run { [weak self] in
+                await Task { @MainActor [weak self] in
                     guard let self else { return }
                     let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
                     guard
-                        let planned = RemoteTransferConflictPlanner.resolve(
+                        let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                            in: self.window,
                             items: validURLs,
                             nameForItem: { $0.lastPathComponent },
                             entryForItem: { FileService.makeEntry(for: $0) },
@@ -9573,7 +9835,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         )
                     }
                     self.state.setStatus("已加入任务队列上传 \(planned.count) 个文件 → \(account.displayName)", severity: .info)
-                }
+                }.value
             }
             return
         }
@@ -9624,35 +9886,40 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard !entries.isEmpty else { return }
         let hasDirectories = entries.contains(where: \.isDirectory)
         if !hasDirectories {
-            let existingByName = localExistingEntriesByName(in: destination)
-            guard
-                let planned = RemoteTransferConflictPlanner.resolve(
-                    items: entries,
-                    nameForItem: { [weak self] entry in
-                        let rawName = self?.state.cloudDriveService.resolvedDownloadFilename(account: account, entry: entry) ?? entry.name
-                        return self?.sanitizedLocalDownloadFilename(rawName) ?? entry.name
-                    },
-                    entryForItem: { $0 },
-                    existingByName: existingByName,
-                    policyOption: state.settings.defaultConflictPolicy
-                )
-            else {
-                state.setStatus("已取消云端下载", severity: .info)
-                return
-            }
-            var count = 0
-            for plan in planned {
-                let localTarget = destination.appendingPathComponent(plan.resolvedName)
-                guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
-                    continue
+            let policyOption = state.settings.defaultConflictPolicy
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let existingByName = self.localExistingEntriesByName(in: destination)
+                guard
+                    let planned = await RemoteTransferConflictPlanner.resolveAsync(
+                        in: self.window,
+                        items: entries,
+                        nameForItem: { [weak self] entry in
+                            let rawName = self?.state.cloudDriveService.resolvedDownloadFilename(account: account, entry: entry) ?? entry.name
+                            return self?.sanitizedLocalDownloadFilename(rawName) ?? entry.name
+                        },
+                        entryForItem: { $0 },
+                        existingByName: existingByName,
+                        policyOption: policyOption
+                    )
+                else {
+                    self.state.setStatus("已取消云端下载", severity: .info)
+                    return
                 }
-                state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item, to: localTarget)
-                count += 1
-            }
-            if count > 0 {
-                state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
-            } else {
-                state.setStatus("已跳过冲突下载项目", severity: .info)
+                var count = 0
+                for plan in planned {
+                    let localTarget = destination.appendingPathComponent(plan.resolvedName)
+                    guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
+                        continue
+                    }
+                    self.state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item, to: localTarget)
+                    count += 1
+                }
+                if count > 0 {
+                    self.state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
+                } else {
+                    self.state.setStatus("已跳过冲突下载项目", severity: .info)
+                }
             }
             return
         }
@@ -9890,13 +10157,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func trashCloudEntries(_ entries: [FileEntry], account: CloudDriveAccount, paneID: UUID) {
         if state.settings.confirmDelete {
-            let alert = NSAlert()
-            alert.messageText = "移到云端废纸篓？"
-            alert.informativeText = "将把 \(entries.count) 个云端项目移到废纸篓：\(entries.prefix(5).map(\.name).joined(separator: "、"))"
-            alert.addButton(withTitle: "移到废纸篓")
-            alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let confirmed = await WindowSheetCoordinator.confirm(
+                    in: self.window,
+                    title: "移到云端废纸篓？",
+                    message: "将把 \(entries.count) 个云端项目移到废纸篓：\(entries.prefix(5).map(\.name).joined(separator: "、"))",
+                    confirmTitle: "移到废纸篓",
+                    cancelTitle: "取消",
+                    style: .warning
+                )
+                guard confirmed else { return }
+                self.performTrashCloudEntries(entries, account: account, paneID: paneID)
+            }
+            return
         }
+        performTrashCloudEntries(entries, account: account, paneID: paneID)
+    }
+
+    private func performTrashCloudEntries(_ entries: [FileEntry], account: CloudDriveAccount, paneID: UUID) {
         let ids = entries.compactMap { $0.remoteID ?? CloudLocationURL.parse($0.url)?.remoteID }
         guard !ids.isEmpty else { return }
         state.setStatus("正在移到云端废纸篓…", severity: .info)
@@ -9915,50 +10194,57 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func deleteCloudEntriesPermanently(_ entries: [FileEntry], account: CloudDriveAccount, paneID: UUID) {
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "永久删除 \(entries.count) 个云端项目？"
-        alert.informativeText = "此操作将直接从云端彻底删除，不可恢复。"
-        alert.addButton(withTitle: "立即删除")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        let ids = entries.compactMap { $0.remoteID ?? CloudLocationURL.parse($0.url)?.remoteID }
-        guard !ids.isEmpty else { return }
-        state.setStatus("正在永久删除云端项目…", severity: .info)
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: "永久删除 \(entries.count) 个云端项目？",
+                message: "此操作将直接从云端彻底删除，不可恢复。",
+                confirmTitle: "立即删除",
+                cancelTitle: "取消",
+                style: .critical,
+                isDestructive: true
+            )
+            guard confirmed else { return }
+
+            let ids = entries.compactMap { $0.remoteID ?? CloudLocationURL.parse($0.url)?.remoteID }
+            guard !ids.isEmpty else { return }
+            self.state.setStatus("正在永久删除云端项目…", severity: .info)
             let result = await self.state.cloudDriveService.deletePermanently(account: account, fileIDs: ids)
-            await MainActor.run {
-                if let lastError = result.lastError {
-                    self.state.setStatus("永久删除失败：\(lastError.message)", severity: .error)
-                } else {
-                    self.state.setStatus("已永久删除云端项目：\(result.succeededCount) 项", severity: .success)
-                }
-                self.reloadPane(paneID)
+            if let lastError = result.lastError {
+                self.state.setStatus("永久删除失败：\(lastError.message)", severity: .error)
+            } else {
+                self.state.setStatus("已永久删除云端项目：\(result.succeededCount) 项", severity: .success)
             }
+            self.reloadPane(paneID)
         }
     }
 
     private func confirmAndSignOutCloudAccount(id: UUID) {
         guard let account = state.cloudAccount(id: id) else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "退出并移除云盘「\(account.displayName)」？"
-        alert.informativeText = "将清除钥匙串中的授权令牌及本地离线缓存，云端文件不会被删除。"
-        alert.addButton(withTitle: "退出并移除")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let confirmed = await WindowSheetCoordinator.confirm(
+                in: self.window,
+                title: "退出并移除云盘「\(account.displayName)」？",
+                message: "将清除钥匙串中的授权令牌及本地离线缓存，云端文件不会被删除。",
+                confirmTitle: "退出并移除",
+                cancelTitle: "取消",
+                style: .warning,
+                isDestructive: true
+            )
+            guard confirmed else { return }
 
-        state.deleteCloudAccount(id: id)
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let matchingPaneIDs = state.tabs.flatMap(\.panes)
-            .filter { $0.activeCloudAccountID == id }
-            .map(\.id)
-        for pid in matchingPaneIDs {
-            navigatePane(pid, to: home, recordHistory: false, propagateSync: false, fromSync: true)
+            self.state.deleteCloudAccount(id: id)
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let matchingPaneIDs = self.state.tabs.flatMap(\.panes)
+                .filter { $0.activeCloudAccountID == id }
+                .map(\.id)
+            for pid in matchingPaneIDs {
+                self.navigatePane(pid, to: home, recordHistory: false, propagateSync: false, fromSync: true)
+            }
+            self.state.setStatus("已退出并移除云盘账号：\(account.displayName)", severity: .info)
         }
-        state.setStatus("已退出并移除云盘账号：\(account.displayName)", severity: .info)
     }
 
     private func ejectVolume(at url: URL) {
@@ -9987,14 +10273,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
                 self.state.setStatus("已安全推出磁盘：\(volumeName)", severity: .success)
             } catch {
-                let msg = "无法推出磁盘: \(error.localizedDescription)"
+                let msg = "无法推出磁盘「\(volumeName)」：\(error.localizedDescription)"
                 self.state.setStatus(msg, severity: .error)
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "无法推出磁盘「\(volumeName)」"
-                alert.informativeText = msg
-                alert.addButton(withTitle: "好")
-                alert.runModal()
             }
         }
     }

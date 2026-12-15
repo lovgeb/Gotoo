@@ -1265,8 +1265,70 @@ public enum RemoteTransferConflictPlanner {
         planned.reserveCapacity(items.count)
 
         let prompt: (FileEntry, FileEntry, Int, Bool) -> (decision: ConflictDecision, applyToAll: Bool) =
+            askHandler ?? { _, _, _, _ in (.keepBoth, false) }
+
+        for item in items {
+            let rawName = nameForItem(item)
+            guard let existing = existingByName[rawName] else {
+                reservedNames.insert(rawName)
+                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+                continue
+            }
+
+            let srcEntry = entryForItem(item)
+            let policy: ConflictPolicy
+            if let fixed = policyOption.directPolicy {
+                policy = fixed
+            } else if let cached = cachedApplyAll {
+                policy = cached
+            } else {
+                let allowMerge = srcEntry.isDirectory && existing.isDirectory
+                let response = prompt(srcEntry, existing, remainingConflicts, allowMerge)
+                guard let chosen = conflictPolicy(for: response.decision) else {
+                    return nil
+                }
+                if response.applyToAll {
+                    cachedApplyAll = chosen
+                }
+                policy = chosen
+            }
+            remainingConflicts = max(0, remainingConflicts - 1)
+            appendPlannedItem(
+                item,
+                rawName: rawName,
+                srcEntry: srcEntry,
+                existing: existing,
+                policy: policy,
+                reservedNames: &reservedNames,
+                planned: &planned
+            )
+        }
+        return planned
+    }
+
+    /// 异步版本冲突解析（通过宿主窗口 Sheet 呈现冲突解决界面，不阻塞主事件循环）。
+    @MainActor
+    public static func resolveAsync<Item: Sendable>(
+        in hostWindow: NSWindow? = nil,
+        items: [Item],
+        nameForItem: (Item) -> String,
+        entryForItem: (Item) -> FileEntry,
+        existingByName: [String: FileEntry],
+        policyOption: ConflictPolicyOption,
+        askHandler: ((FileEntry, FileEntry, Int, Bool) async -> (decision: ConflictDecision, applyToAll: Bool))? = nil
+    ) async -> [PlannedItem<Item>]? {
+        guard !items.isEmpty else { return [] }
+        var reservedNames = Set(existingByName.keys)
+        let conflictingCount = items.filter { existingByName[nameForItem($0)] != nil }.count
+        var remainingConflicts = max(0, conflictingCount - 1)
+        var cachedApplyAll: ConflictPolicy?
+        var planned: [PlannedItem<Item>] = []
+        planned.reserveCapacity(items.count)
+
+        let prompt: (FileEntry, FileEntry, Int, Bool) async -> (decision: ConflictDecision, applyToAll: Bool) =
             askHandler ?? { srcEntry, existingEntry, remaining, allowMerge in
-                ConflictResolutionWindowController.presentModal(
+                await ConflictResolutionWindowController.presentSheet(
+                    in: hostWindow,
                     sourceEntry: srcEntry,
                     existingEntry: existingEntry,
                     remainingCount: remaining,
@@ -1290,19 +1352,9 @@ public enum RemoteTransferConflictPlanner {
                 policy = cached
             } else {
                 let allowMerge = srcEntry.isDirectory && existing.isDirectory
-                let response = prompt(srcEntry, existing, remainingConflicts, allowMerge)
-                let chosen: ConflictPolicy
-                switch response.decision {
-                case .cancel:
+                let response = await prompt(srcEntry, existing, remainingConflicts, allowMerge)
+                guard let chosen = conflictPolicy(for: response.decision) else {
                     return nil
-                case .overwrite:
-                    chosen = .overwrite
-                case .keepBoth:
-                    chosen = .keepBoth
-                case .skip:
-                    chosen = .skip
-                case .merge:
-                    chosen = .merge
                 }
                 if response.applyToAll {
                     cachedApplyAll = chosen
@@ -1310,28 +1362,57 @@ public enum RemoteTransferConflictPlanner {
                 policy = chosen
             }
             remainingConflicts = max(0, remainingConflicts - 1)
+            appendPlannedItem(
+                item,
+                rawName: rawName,
+                srcEntry: srcEntry,
+                existing: existing,
+                policy: policy,
+                reservedNames: &reservedNames,
+                planned: &planned
+            )
+        }
+        return planned
+    }
 
-            switch policy {
-            case .skip:
-                continue
-            case .overwrite:
+    private static func conflictPolicy(for decision: ConflictDecision) -> ConflictPolicy? {
+        switch decision {
+        case .cancel: return nil
+        case .overwrite: return .overwrite
+        case .keepBoth: return .keepBoth
+        case .skip: return .skip
+        case .merge: return .merge
+        }
+    }
+
+    private static func appendPlannedItem<Item: Sendable>(
+        _ item: Item,
+        rawName: String,
+        srcEntry: FileEntry,
+        existing: FileEntry,
+        policy: ConflictPolicy,
+        reservedNames: inout Set<String>,
+        planned: inout [PlannedItem<Item>]
+    ) {
+        switch policy {
+        case .skip:
+            return
+        case .overwrite:
+            reservedNames.insert(rawName)
+            planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
+        case .keepBoth:
+            let unique = uniqueRemoteName(rawName, existingNames: reservedNames)
+            reservedNames.insert(unique)
+            planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
+        case .merge:
+            if srcEntry.isDirectory && existing.isDirectory {
                 reservedNames.insert(rawName)
-                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .overwrite))
-            case .keepBoth:
+                planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .merge))
+            } else {
                 let unique = uniqueRemoteName(rawName, existingNames: reservedNames)
                 reservedNames.insert(unique)
                 planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
-            case .merge:
-                if srcEntry.isDirectory && existing.isDirectory {
-                    reservedNames.insert(rawName)
-                    planned.append(PlannedItem(item: item, resolvedName: rawName, policy: .merge))
-                } else {
-                    let unique = uniqueRemoteName(rawName, existingNames: reservedNames)
-                    reservedNames.insert(unique)
-                    planned.append(PlannedItem(item: item, resolvedName: unique, policy: .keepBoth))
-                }
             }
         }
-        return planned
     }
 }

@@ -516,15 +516,18 @@ public final class FileListView: NSView {
         )
     }
 
-    public func startInlineRename() {
+    @discardableResult
+    public func startInlineRename() -> Bool {
         let row = table.selectedRow
-        guard row >= 0, let entry = entryAtRow(row) else { return }
+        guard row >= 0, let entry = entryAtRow(row) else { return false }
         table.scrollRowToVisible(row)
-        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileNameCellView {
+        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileNameCellView {
             cell.beginRename(entry: entry) { [weak self] newName in
                 self?.onInlineRename?(entry, newName)
             }
+            return true
         }
+        return false
     }
 
     private func updateHeaderTitles() {

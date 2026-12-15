@@ -723,6 +723,11 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         cancelEditingRule()
     }
 
+    private func hasSynchronousConfirmHook(for rule: WatchRule) -> Bool {
+        if confirmAutoExecution != nil { return true }
+        return rule.ast.actionKind == .moveToTrash && confirmAutoTrashMode != nil
+    }
+
     private func confirmAutoExecute(for rule: WatchRule) -> Bool {
         if let confirmAutoExecution {
             return confirmAutoExecution(rule)
@@ -730,21 +735,34 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         if rule.ast.actionKind == .moveToTrash, let confirmAutoTrashMode {
             return confirmAutoTrashMode(rule)
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
+        return false
+    }
+
+    private func confirmAutoExecuteViaSheet(for rule: WatchRule) async -> Bool {
+        let title: String
+        let message: String
+        let confirmTitle: String
+        let cancelTitle: String
         if rule.ast.actionKind == .moveToTrash {
-            alert.messageText = "确认开启废纸篓规则自动执行？"
-            alert.informativeText = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
-            alert.addButton(withTitle: "开启自动执行")
-            alert.addButton(withTitle: "保持先审后行")
+            title = "确认开启废纸篓规则自动执行？"
+            message = "规则「\(rule.name)」匹配的文件将自动移入废纸篓并记入事务时间轴（可随时在时间轴中回滚）。"
+            confirmTitle = "开启自动执行"
+            cancelTitle = "保持先审后行"
         } else {
-            alert.messageText = "确认启用自动执行规则？"
-            alert.informativeText =
+            title = "确认启用自动执行规则？"
+            message =
                 "命中该规则的文件将跳过 Ghost-Diff 审阅并自动执行（\(WatchRuleCompiler.describeAST(rule.ast))）。所有已执行变更均会记录在操作时间轴中，随时可一键撤销。"
-            alert.addButton(withTitle: "确认添加")
-            alert.addButton(withTitle: "取消")
+            confirmTitle = "确认添加"
+            cancelTitle = "取消"
         }
-        return alert.runModal() == .alertFirstButtonReturn
+        return await WindowSheetCoordinator.confirm(
+            in: self.promptField.window ?? self.window,
+            title: title,
+            message: message,
+            confirmTitle: confirmTitle,
+            cancelTitle: cancelTitle,
+            style: .warning
+        )
     }
 
     @objc private func applyInvoicePreset() {
@@ -801,8 +819,22 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             ruleToSave = compiled
         }
         if mode == .autoWithJournal && editingRule?.executionMode != .autoWithJournal {
-            guard confirmAutoExecute(for: ruleToSave) else { return }
+            if hasSynchronousConfirmHook(for: ruleToSave) {
+                guard confirmAutoExecute(for: ruleToSave) else { return }
+                commitSavedRule(ruleToSave, wasEditing: wasEditing)
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard await self.confirmAutoExecuteViaSheet(for: ruleToSave) else { return }
+                    self.commitSavedRule(ruleToSave, wasEditing: wasEditing)
+                }
+            }
+            return
         }
+        commitSavedRule(ruleToSave, wasEditing: wasEditing)
+    }
+
+    private func commitSavedRule(_ ruleToSave: WatchRule, wasEditing: Bool) {
         _ = try? engine.saveRule(ruleToSave)
         editingRule = nil
         promptField.stringValue = ""
@@ -933,17 +965,32 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     @objc private func switchRuleModeRow(_ sender: NSButton) {
-        guard var rule = rules[safe: sender.tag] else { return }
+        guard let rule = rules[safe: sender.tag] else { return }
         let nextMode: RuleExecutionMode = (rule.executionMode == .reviewFirst) ? .autoWithJournal : .reviewFirst
         if nextMode == .autoWithJournal && (rule.ast.actionKind == .moveToTrash || confirmAutoExecution != nil) {
             var previewRule = rule
             previewRule.executionMode = nextMode
-            guard confirmAutoExecute(for: previewRule) else { return }
+            if hasSynchronousConfirmHook(for: previewRule) {
+                guard confirmAutoExecute(for: previewRule) else { return }
+                applySwitchedRuleMode(rule: rule, nextMode: nextMode)
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard await self.confirmAutoExecuteViaSheet(for: previewRule) else { return }
+                    self.applySwitchedRuleMode(rule: rule, nextMode: nextMode)
+                }
+            }
+            return
         }
-        rule.executionMode = nextMode
-        try? engine.saveRule(rule)
-        if editingRule?.id == rule.id {
-            editingRule = rule
+        applySwitchedRuleMode(rule: rule, nextMode: nextMode)
+    }
+
+    private func applySwitchedRuleMode(rule: WatchRule, nextMode: RuleExecutionMode) {
+        var updatedRule = rule
+        updatedRule.executionMode = nextMode
+        try? engine.saveRule(updatedRule)
+        if editingRule?.id == updatedRule.id {
+            editingRule = updatedRule
             execModePop.selectItem(withTitle: nextMode.rawValue)
         }
         reloadData()

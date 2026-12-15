@@ -998,11 +998,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             state.setStatus("已导出诊断信息：\(destinationURL.lastPathComponent)", severity: .success)
         } catch {
             DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "导出诊断信息失败"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
+            let errText = error.localizedDescription
+            Task { @MainActor [weak self] in
+                let host = self?.mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+                _ = await WindowSheetCoordinator.confirm(
+                    in: host,
+                    title: "导出诊断信息失败",
+                    message: errText,
+                    confirmTitle: "好",
+                    cancelTitle: "关闭",
+                    style: .warning
+                )
+            }
         }
     }
 
@@ -1014,9 +1021,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     private func presentSettingsRecoveryAlertIfNeeded() {
         guard let failure = state.consumeSettingsLoadFailure() else { return }
+        let hostWindow = mainController?.window ?? NSApp.keyWindow ?? NSApp.mainWindow
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "配置文件解析失败，已恢复默认设置"
+        alert.window.appearance = state.resolvedTheme.appearance
         if let backupURL = failure.backupURL {
             alert.informativeText = """
                 读取 settings.json 时发生错误，Gotoo 已使用默认配置启动，并将损坏文件备份为：
@@ -1027,19 +1036,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             alert.addButton(withTitle: "好")
             alert.addButton(withTitle: "在访达中显示备份")
             alert.addButton(withTitle: "打开配置目录")
-            let response = alert.runModal()
-            if response == .alertSecondButtonReturn {
-                NSWorkspace.shared.activateFileViewerSelecting([backupURL])
-            } else if response == .alertThirdButtonReturn {
-                openDataDirectory()
+            if let hostWindow {
+                alert.beginSheetModal(for: hostWindow) { [weak self] response in
+                    if response == .alertSecondButtonReturn {
+                        NSWorkspace.shared.activateFileViewerSelecting([backupURL])
+                    } else if response == .alertThirdButtonReturn {
+                        self?.openDataDirectory()
+                    }
+                }
+            } else {
+                state.setStatus("配置文件解析失败，已备份为 \(backupURL.lastPathComponent)", severity: .error)
             }
         } else {
             alert.informativeText = "读取 settings.json 时发生错误，Gotoo 已使用默认配置启动。你可以打开配置目录检查配置文件。"
             alert.addButton(withTitle: "好")
             alert.addButton(withTitle: "打开配置目录")
-            let response = alert.runModal()
-            if response == .alertSecondButtonReturn {
-                openDataDirectory()
+            if let hostWindow {
+                alert.beginSheetModal(for: hostWindow) { [weak self] response in
+                    if response == .alertSecondButtonReturn {
+                        self?.openDataDirectory()
+                    }
+                }
+            } else {
+                state.setStatus("配置文件解析失败，已恢复默认设置", severity: .error)
             }
         }
     }
@@ -1047,9 +1066,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func showAbout() {
         let versionInfo = DiagnosticsService.appVersionInfo()
         let copyableInfo = DiagnosticsService.aboutCopyableSummary()
-        let alert = NSAlert()
-        alert.messageText = versionInfo.displayTitle
-        alert.informativeText = """
+        let creditsText = """
             \(copyableInfo)
 
             纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。
@@ -1057,16 +1074,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             核心能力：多窗格工作区 / 5 种视图模式（含 ⌘5 空间语义星图）/ 暂存架 / 流式传输队列 / WebDAV & SFTP + Apple Vision/NL/FoundationModels 本地多模态语义索引、Ghost-Diff 可审批重构、自然语言智能收件箱、视觉去重、事务级时间旅行撤销与 Gotoo MCP Server。
             界面工艺：克制分层设计令牌 + macOS 26+ 选择性 Liquid Glass 浮层。
             """
-        alert.addButton(withTitle: "好")
-        alert.addButton(withTitle: "复制版本信息")
-        alert.addButton(withTitle: "反馈问题…")
-        let response = alert.runModal()
-        if response == .alertSecondButtonReturn {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(copyableInfo, forType: .string)
-            state.setStatus("已复制版本与系统信息", severity: .info)
-        } else if response == .alertThirdButtonReturn {
-            openGitHubIssues()
-        }
+        let credits = NSAttributedString(
+            string: creditsText,
+            attributes: [
+                .font: DesignTokens.fontSmall(11),
+                .foregroundColor: AppState.shared.resolvedTheme.inkSecondary,
+            ]
+        )
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "Gotoo",
+            .applicationVersion: versionInfo.displayTitle,
+            .credits: credits,
+        ])
     }
 }

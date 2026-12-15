@@ -767,16 +767,19 @@ public enum ConflictDecision: Sendable {
 public final class ConflictResolutionWindowController: NSWindowController {
 
     private var decision: ConflictDecision = .skip
+    private var didFinish = false
     private let applyAllCheck = GotooCheckBox(title: "应用于其余冲突项目", isChecked: false)
 
-    public static func presentModal(
+    public static func presentSheet(
+        in hostWindow: NSWindow?,
         source: URL,
         existing: URL,
         remainingCount: Int
-    ) -> (decision: ConflictDecision, applyToAll: Bool) {
+    ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let srcEntry = FileService.makeEntry(for: source)
         let dstEntry = FileService.makeEntry(for: existing)
-        return presentModal(
+        return await presentSheet(
+            in: hostWindow,
             sourceEntry: srcEntry,
             existingEntry: dstEntry,
             remainingCount: remainingCount,
@@ -784,12 +787,13 @@ public final class ConflictResolutionWindowController: NSWindowController {
         )
     }
 
-    public static func presentModal(
+    public static func presentSheet(
+        in hostWindow: NSWindow?,
         sourceEntry: FileEntry,
         existingEntry: FileEntry,
         remainingCount: Int,
         allowMerge: Bool? = nil
-    ) -> (decision: ConflictDecision, applyToAll: Bool) {
+    ) async -> (decision: ConflictDecision, applyToAll: Bool) {
         let canMerge = allowMerge ?? (sourceEntry.isDirectory && existingEntry.isDirectory)
         let ctrl = ConflictResolutionWindowController(
             sourceEntry: sourceEntry,
@@ -798,8 +802,10 @@ public final class ConflictResolutionWindowController: NSWindowController {
             allowMerge: canMerge
         )
         if let win = ctrl.window {
-            NSApp.runModal(for: win)
-            win.orderOut(nil)
+            let response = await WindowSheetCoordinator.presentCustomSheet(win, in: hostWindow)
+            if response == .cancel && !ctrl.didFinish {
+                ctrl.decision = .cancel
+            }
         }
         return (ctrl.decision, ctrl.applyAllCheck.isChecked)
     }
@@ -886,7 +892,7 @@ public final class ConflictResolutionWindowController: NSWindowController {
         let buttons: [(String, Selector, CGFloat, CGFloat, GotooPillButton.Style, String)]
         if allowMerge {
             buttons = [
-                ("取消", #selector(actCancel), 20, 74, .neutral, ""),
+                ("取消", #selector(actCancel), 20, 74, .neutral, "\u{1b}"),
                 ("跳过", #selector(actSkip), 160, 76, .neutral, ""),
                 ("保留两者", #selector(actKeepBoth), 244, 88, .neutral, ""),
                 ("合并", #selector(actMerge), 340, 88, .accent, "\r"),
@@ -894,7 +900,7 @@ public final class ConflictResolutionWindowController: NSWindowController {
             ]
         } else {
             buttons = [
-                ("取消", #selector(actCancel), 20, 88, .neutral, ""),
+                ("取消", #selector(actCancel), 20, 88, .neutral, "\u{1b}"),
                 ("跳过", #selector(actSkip), 202, 88, .neutral, ""),
                 ("保留两者", #selector(actKeepBoth), 292, 88, .accent, "\r"),
                 ("覆盖已有", #selector(actOverwrite), 392, 88, .destructive, ""),
@@ -912,11 +918,20 @@ public final class ConflictResolutionWindowController: NSWindowController {
 
     public override func cancelOperation(_ sender: Any?) { actCancel() }
 
-    @objc private func actCancel() { decision = .cancel; NSApp.stopModal() }
-    @objc private func actSkip() { decision = .skip; NSApp.stopModal() }
-    @objc private func actKeepBoth() { decision = .keepBoth; NSApp.stopModal() }
-    @objc private func actMerge() { decision = .merge; NSApp.stopModal() }
-    @objc private func actOverwrite() { decision = .overwrite; NSApp.stopModal() }
+    private func finish(with choice: ConflictDecision, returnCode: NSApplication.ModalResponse) {
+        guard !didFinish else { return }
+        didFinish = true
+        decision = choice
+        if let win = window {
+            WindowSheetCoordinator.endSheet(win, returnCode: returnCode)
+        }
+    }
+
+    @objc private func actCancel() { finish(with: .cancel, returnCode: .cancel) }
+    @objc private func actSkip() { finish(with: .skip, returnCode: .OK) }
+    @objc private func actKeepBoth() { finish(with: .keepBoth, returnCode: .OK) }
+    @objc private func actMerge() { finish(with: .merge, returnCode: .OK) }
+    @objc private func actOverwrite() { finish(with: .overwrite, returnCode: .OK) }
 }
 
 // MARK: - 3. 图像格式转换与缩放窗口
