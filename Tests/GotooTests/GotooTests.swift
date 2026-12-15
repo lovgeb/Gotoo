@@ -5876,9 +5876,15 @@ struct GotooTests {
         let multiTitles = multiMenu.items.map(\.title)
         #expect(multiTitles.contains("打开 2 个项目"))
         #expect(multiTitles.contains("打开方式"))
-        #expect(multiTitles.contains("复制到…"))
-        #expect(multiTitles.contains("共享…"))
+        #expect(multiTitles.contains("批量重命名…"))
         #expect(multiTitles.contains("显示多项简介 (2)"))
+        if let moreSub = multiMenu.items.first(where: { $0.title == "更多操作" })?.submenu {
+            let moreTitles = moreSub.items.map(\.title)
+            #expect(moreTitles.contains("复制到…"))
+            #expect(moreTitles.contains("共享…"))
+        } else {
+            Issue.record("Expected 更多操作 submenu for multi-file selection")
+        }
         if let openWithSub = multiMenu.items.first(where: { $0.title == "打开方式" })?.submenu {
             #expect(openWithSub.items.contains { $0.title == "其他应用…" })
         } else {
@@ -6066,6 +6072,161 @@ struct GotooTests {
         #expect(pop.keyboardHintText.contains("↑↓"))
         #expect(pop.keyboardHintText.contains("↵"))
         #expect(pop.keyboardHintText.contains("⌘S"))
+    }
+
+    @MainActor
+    @Test("FileContextMenu curates top-level hierarchy, Option-key alternates, submenus, and Sort menu")
+    func fileContextMenuHierarchyAlternatesAndSortSubmenu() throws {
+        func assertCleanSeparators(_ menu: NSMenu) {
+            #expect(menu.items.first?.isSeparatorItem != true)
+            #expect(menu.items.last?.isSeparatorItem != true)
+            for idx in 1..<menu.items.count {
+                #expect(!(menu.items[idx].isSeparatorItem && menu.items[idx - 1].isSeparatorItem))
+            }
+            for item in menu.items {
+                if let sub = item.submenu {
+                    assertCleanSeparators(sub)
+                }
+            }
+        }
+
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let origSettings = AppState.shared.settings
+        defer {
+            AppState.shared.updateSettings { $0 = origSettings }
+        }
+        AppState.shared.updateSettings { $0.customShortcuts = [:] }
+
+        let fileURL = dir.appendingPathComponent("report.txt")
+        let zipURL = dir.appendingPathComponent("bundle.zip")
+        try Data("hello".utf8).write(to: fileURL)
+        try Data("zip".utf8).write(to: zipURL)
+        let fileEntry = FileService.makeEntry(for: fileURL)
+        let zipEntry = FileService.makeEntry(for: zipURL)
+
+        let menuBuilder = FileContextMenu()
+
+        // 1. Single local file menu hierarchy & Option-key alternate
+        let singleMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        assertCleanSeparators(singleMenu)
+        let singleNonSep = singleMenu.items.filter { !$0.isSeparatorItem }
+        #expect(singleNonSep.count <= 14)
+
+        let singleTitles = singleNonSep.map(\.title)
+        #expect(!singleTitles.contains("批量重命名…"))
+        let expectedCoreOrder = ["打开", "快速查看", "打开方式", "重命名", "拷贝", "剪切", "制作副本", "显示简介", "移到废纸篓"]
+        let coreIndices = expectedCoreOrder.compactMap { singleTitles.firstIndex(of: $0) }
+        #expect(coreIndices.count == expectedCoreOrder.count)
+        #expect(coreIndices == coreIndices.sorted())
+
+        let devIdx = try #require(singleTitles.firstIndex(of: "开发者工具"))
+        #expect(try #require(singleTitles.firstIndex(of: "打开")) < devIdx)
+        #expect(try #require(singleTitles.firstIndex(of: "快速查看")) < devIdx)
+        #expect(try #require(singleTitles.firstIndex(of: "打开方式")) < devIdx)
+
+        let trashIdx = try #require(singleMenu.items.firstIndex { $0.title == "移到废纸篓" })
+        let deleteIdx = try #require(singleMenu.items.firstIndex { $0.title == "立即删除…" })
+        #expect(deleteIdx == trashIdx + 1)
+        let trashItem = singleMenu.items[trashIdx]
+        let deleteItem = singleMenu.items[deleteIdx]
+        #expect(deleteItem.isAlternate == true)
+        #expect(deleteItem.keyEquivalent == trashItem.keyEquivalent)
+        #expect(deleteItem.keyEquivalentModifierMask == trashItem.keyEquivalentModifierMask.union(.option))
+
+        let devSub = try #require(singleMenu.items.first { $0.title == "开发者工具" }?.submenu)
+        let devTitles = devSub.items.map(\.title)
+        #expect(devTitles.contains("在终端中打开所在目录"))
+        #expect(devTitles.contains("在编辑器中打开"))
+
+        let archiveSub = try #require(singleMenu.items.first { $0.title == "归档与压缩" }?.submenu)
+        #expect(archiveSub.items.contains { $0.title == "压缩为 ZIP" })
+        #expect(archiveSub.items.contains { $0.title == "压缩选项…" })
+
+        let moreSubNoOther = try #require(singleMenu.items.first { $0.title == "更多操作" }?.submenu)
+        let moreTitlesNoOther = moreSubNoOther.items.map(\.title)
+        #expect(moreTitlesNoOther.contains("复制到…"))
+        #expect(moreTitlesNoOther.contains("移动到…"))
+        #expect(moreTitlesNoOther.contains("添加到暂存架"))
+        #expect(moreTitlesNoOther.contains("计算哈希值 (MD5 / SHA / CRC32)…"))
+        #expect(!moreTitlesNoOther.contains("复制到另一窗格"))
+        #expect(!moreTitlesNoOther.contains("移动到另一窗格"))
+
+        let singleWithOtherPane = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: true)
+        let moreSubWithOther = try #require(singleWithOtherPane.items.first { $0.title == "更多操作" }?.submenu)
+        let moreTitlesWithOther = moreSubWithOther.items.map(\.title)
+        #expect(moreTitlesWithOther.contains("复制到另一窗格"))
+        #expect(moreTitlesWithOther.contains("移动到另一窗格"))
+
+        // 2. Archive file exposes extract actions inside 归档与压缩
+        let zipMenu = menuBuilder.buildMenu(for: [zipEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        assertCleanSeparators(zipMenu)
+        let zipArchiveSub = try #require(zipMenu.items.first { $0.title == "归档与压缩" }?.submenu)
+        let zipArchiveTitles = zipArchiveSub.items.map(\.title)
+        #expect(zipArchiveTitles.contains("浏览压缩包内容…"))
+        #expect(zipArchiveTitles.contains("解压到此处"))
+        #expect(zipArchiveTitles.contains("解压到指定文件夹…"))
+
+        // 3. Option-key alternate respects custom shortcuts
+        AppState.shared.updateSettings { s in
+            s.customShortcuts[ShortcutActionID.moveToTrash.rawValue] = KeyBinding(key: "k", modifiers: [.command])
+            s.customShortcuts[ShortcutActionID.deleteDirectly.rawValue] = KeyBinding(key: "k", modifiers: [.command, .option])
+        }
+        let customPairedMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let customPairedDelete = try #require(customPairedMenu.items.first { $0.title == "立即删除…" })
+        #expect(customPairedDelete.isAlternate == true)
+        #expect(customPairedDelete.keyEquivalent == "k")
+        #expect(customPairedDelete.keyEquivalentModifierMask == [.command, .option])
+
+        AppState.shared.updateSettings { s in
+            s.customShortcuts[ShortcutActionID.deleteDirectly.rawValue] = KeyBinding(key: "x", modifiers: [.command, .shift])
+        }
+        let customUnpairedMenu = menuBuilder.buildMenu(for: [fileEntry], directory: dir, hasClipboard: false, hasOtherPane: false)
+        let customUnpairedDelete = try #require(customUnpairedMenu.items.first { $0.title == "立即删除…" })
+        #expect(customUnpairedDelete.isAlternate == false)
+        #expect(customUnpairedDelete.keyEquivalent == "x")
+        #expect(customUnpairedDelete.keyEquivalentModifierMask == [.command, .shift])
+
+        AppState.shared.updateSettings { $0.customShortcuts = [:] }
+
+        // 4. Empty-directory background menu & trimmed Sort submenu
+        let bgMenu = menuBuilder.buildMenu(for: [], directory: dir, hasClipboard: false, hasOtherPane: false)
+        assertCleanSeparators(bgMenu)
+        let bgNonSep = bgMenu.items.filter { !$0.isSeparatorItem }
+        #expect(bgNonSep.count <= 10)
+        let bgTitles = bgNonSep.map(\.title)
+        #expect(!bgTitles.contains("AI 整理当前目录…"))
+        #expect(!bgTitles.contains("视觉与字节去重工作室…"))
+        #expect(!bgTitles.contains("立即更新当前目录语义索引"))
+        #expect(!bgTitles.contains("在终端中打开当前目录"))
+        #expect(!bgTitles.contains("在编辑器中打开当前目录"))
+
+        let bgDevSub = try #require(bgMenu.items.first { $0.title == "开发者工具" }?.submenu)
+        let bgDevTitles = bgDevSub.items.map(\.title)
+        #expect(bgDevTitles.contains("在终端中打开当前目录"))
+        #expect(bgDevTitles.contains("在编辑器中打开当前目录"))
+
+        let bgAISub = try #require(bgMenu.items.first { $0.title == "AI 智能" }?.submenu)
+        let bgAITitles = bgAISub.items.map(\.title)
+        #expect(bgAITitles.contains("AI 整理当前目录…"))
+        #expect(bgAITitles.contains("视觉与字节去重工作室…"))
+        #expect(bgAITitles.contains("立即更新当前目录语义索引"))
+
+        let sortSub = try #require(bgMenu.items.first { $0.title == "排序方式" }?.submenu)
+        let primarySortTitles = sortSub.items.prefix(4).map(\.title)
+        #expect(primarySortTitles == ["名称", "类型", "修改时间", "大小"])
+
+        let moreSortSub = try #require(sortSub.items.first { $0.title == "更多排序选项" }?.submenu)
+        let moreSortTitles = moreSortSub.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(moreSortTitles.contains("扩展名"))
+        #expect(moreSortTitles.contains("占用空间"))
+        #expect(moreSortTitles.contains("创建时间"))
+        #expect(moreSortTitles.contains("添加时间"))
+        #expect(moreSortTitles.contains("标签"))
+        #expect(moreSortTitles.contains("按文件夹记住排序"))
+        #expect(moreSortTitles.contains("将当前排序设为全局默认"))
+        #expect(moreSortTitles.contains("恢复此目录为默认排序"))
     }
 
     private func srgbLuminance(_ color: NSColor) -> Double {
