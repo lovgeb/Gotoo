@@ -2241,7 +2241,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 if (updateStatusOnComplete || errorChanged), paneID == self.state.activePane?.id {
-                    self.state.setStatus(error.statusMessage, severity: .warning)
+                    self.state.setStatus(error.statusMessage, severity: .error)
                 }
             }
         }

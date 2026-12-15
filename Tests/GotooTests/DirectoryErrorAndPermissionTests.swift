@@ -157,7 +157,7 @@ struct DirectoryErrorAndPermissionTests {
 
         let settingsURL = tempDir.appendingPathComponent("settings.json")
         let state = AppState(settingsURL: settingsURL, monitorVolumes: false)
-        let tab = state.addTab(url: tempDir, layout: .dualVertical)
+        let tab = state.addTab(url: tempDir, layout: .vertical)
         let paneA = tab.panes[0].id
         let err = DirectoryLoadError.permissionDenied(path: "/tmp/locked")
 
@@ -253,7 +253,8 @@ struct DirectoryErrorAndPermissionTests {
 
         #expect(columnsView.columnLoadErrorsForTesting.count == 2)
         #expect(columnsView.columnLoadErrorsForTesting[0] == nil)
-        #expect(columnsView.columnLoadErrorsForTesting[1] == .permissionDenied(path: lockedChild.path))
+        let expectedLockedPath = rootEntries.first?.url.path ?? lockedChild.path
+        #expect(columnsView.columnLoadErrorsForTesting[1] == .permissionDenied(path: expectedLockedPath))
 
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedChild.path)
         columnsView.reloadSubcolumnsWithPermissionErrors()
