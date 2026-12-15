@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 /// 可测试模块入口：由 GotooApp 的 @main 调用。
 @MainActor
@@ -87,6 +88,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
         } else {
             NSApp.activate()
+            presentSettingsRecoveryAlertIfNeeded()
         }
     }
 
@@ -496,6 +498,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         winMenuItem.submenu = winMenu
         mainMenu.addItem(winMenuItem)
         NSApp.windowsMenu = winMenu
+
+        // 7. 帮助菜单
+        let helpMenuItem = NSMenuItem()
+        let helpMenu = NSMenu(title: "帮助")
+        helpMenu.addItem(makeItem("Gotoo 使用文档", #selector(openDocumentation)))
+        helpMenu.addItem(makeItem("反馈问题（GitHub Issues）…", #selector(openGitHubIssues)))
+        helpMenu.addItem(.separator())
+        helpMenu.addItem(makeItem("导出诊断信息…", #selector(exportDiagnostics)))
+        helpMenu.addItem(makeItem("打开数据目录", #selector(openDataDirectory)))
+        helpMenuItem.submenu = helpMenu
+        mainMenu.addItem(helpMenuItem)
+        NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = mainMenu
         applyShortcuts(from: state.settings)
@@ -925,15 +939,100 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func saveWorkspace() { mainController?.promptSaveWorkspace() }
     @objc private func saveTabGroup() { mainController?.promptSaveTabGroup() }
 
-    @objc private func showAbout() {
+    @objc private func openDocumentation() {
+        if let url = URL(string: DiagnosticsService.documentationURLString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func openGitHubIssues() {
+        if let url = URL(string: DiagnosticsService.issuesURLString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func exportDiagnostics() {
+        let panel = NSSavePanel()
+        panel.title = "导出 Gotoo 诊断信息"
+        panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+        do {
+            try DiagnosticsService.exportDiagnosticsBundle(settings: state.settings, to: destinationURL)
+            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+            state.setStatus("已导出诊断信息：\(destinationURL.lastPathComponent)", severity: .success)
+        } catch {
+            DiagnosticsService.diagnosticsLogger.error("Diagnostics export failed: \(error.localizedDescription, privacy: .public)")
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "导出诊断信息失败"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    @objc private func openDataDirectory() {
+        let dir = SettingsStore.defaultDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
+    private func presentSettingsRecoveryAlertIfNeeded() {
+        guard let failure = state.consumeSettingsLoadFailure() else { return }
         let alert = NSAlert()
-        alert.messageText = "Gotoo 1.1"
+        alert.alertStyle = .warning
+        alert.messageText = "配置文件解析失败，已恢复默认设置"
+        if let backupURL = failure.backupURL {
+            alert.informativeText = """
+                读取 settings.json 时发生错误，Gotoo 已使用默认配置启动，并将损坏文件备份为：
+                \(backupURL.lastPathComponent)
+
+                你可以查看备份文件以手动恢复自定义配置。
+                """
+            alert.addButton(withTitle: "好")
+            alert.addButton(withTitle: "在访达中显示备份")
+            alert.addButton(withTitle: "打开配置目录")
+            let response = alert.runModal()
+            if response == .alertSecondButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([backupURL])
+            } else if response == .alertThirdButtonReturn {
+                openDataDirectory()
+            }
+        } else {
+            alert.informativeText = "读取 settings.json 时发生错误，Gotoo 已使用默认配置启动。你可以打开配置目录检查配置文件。"
+            alert.addButton(withTitle: "好")
+            alert.addButton(withTitle: "打开配置目录")
+            let response = alert.runModal()
+            if response == .alertSecondButtonReturn {
+                openDataDirectory()
+            }
+        }
+    }
+
+    @objc private func showAbout() {
+        let versionInfo = DiagnosticsService.appVersionInfo()
+        let copyableInfo = DiagnosticsService.aboutCopyableSummary()
+        let alert = NSAlert()
+        alert.messageText = versionInfo.displayTitle
         alert.informativeText = """
+            \(copyableInfo)
+
             纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。
 
             核心能力：多窗格工作区 / 5 种视图模式（含 ⌘5 空间语义星图）/ 暂存架 / 流式传输队列 / WebDAV & SFTP + Apple Vision/NL/FoundationModels 本地多模态语义索引、Ghost-Diff 可审批重构、自然语言智能收件箱、视觉去重、事务级时间旅行撤销与 Gotoo MCP Server。
             界面工艺：克制分层设计令牌 + macOS 26+ 选择性 Liquid Glass 浮层。
             """
-        alert.runModal()
+        alert.addButton(withTitle: "好")
+        alert.addButton(withTitle: "复制版本信息")
+        alert.addButton(withTitle: "反馈问题…")
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(copyableInfo, forType: .string)
+            state.setStatus("已复制版本与系统信息", severity: .info)
+        } else if response == .alertThirdButtonReturn {
+            openGitHubIssues()
+        }
     }
 }

@@ -2812,6 +2812,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
+        let exportDiagBtn = GotooPillButton(title: "导出诊断包…", symbol: "square.and.arrow.up", style: .neutral)
+        exportDiagBtn.controlSize = .small
+        exportDiagBtn.target = self
+        exportDiagBtn.action = #selector(exportDiagnosticsClicked)
+
         y = addSettingGroup(
             [
                 .action(
@@ -2828,6 +2833,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     title: "Gotoo MCP stdio 诊断命令",
                     subtitle: "\(mcpExe) --mcp-stdio",
                     buttons: [copyMCPBtn]
+                ),
+                .action(
+                    title: "系统与日志诊断包",
+                    subtitle: "导出应用版本、macOS 环境、近期日志与已脱敏的配置摘要（不含密钥与原始路径）",
+                    buttons: [exportDiagBtn]
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
@@ -3689,6 +3699,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         try? fm.createDirectory(at: target, withIntermediateDirectories: true)
         NSWorkspace.shared.activateFileViewerSelecting([target])
+    }
+
+    @objc private func exportDiagnosticsClicked() {
+        let panel = NSSavePanel()
+        panel.title = "导出 Gotoo 诊断信息"
+        panel.nameFieldStringValue = DiagnosticsService.defaultExportFilename()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+        do {
+            try DiagnosticsService.exportDiagnosticsBundle(
+                settings: AppState.shared.settings,
+                to: destinationURL
+            )
+            NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+            AppState.shared.setStatus("已导出诊断信息：\(destinationURL.lastPathComponent)", severity: .success)
+        } catch {
+            DiagnosticsService.diagnosticsLogger.error(
+                "Preferences diagnostics export failed: \(error.localizedDescription, privacy: .public)"
+            )
+            AppState.shared.setStatus("导出诊断信息失败：\(error.localizedDescription)", severity: .error)
+        }
     }
 
     @objc private func openTailscaleLoginURLClicked() {

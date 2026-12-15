@@ -580,6 +580,25 @@ public struct UserSettings: Codable, Sendable {
     }
 }
 
+public struct SettingsLoadResult: Sendable {
+    public let settings: UserSettings
+    public let didFailDecode: Bool
+    public let backupURL: URL?
+    public let errorDescription: String?
+
+    public init(
+        settings: UserSettings,
+        didFailDecode: Bool = false,
+        backupURL: URL? = nil,
+        errorDescription: String? = nil
+    ) {
+        self.settings = settings
+        self.didFailDecode = didFailDecode
+        self.backupURL = backupURL
+        self.errorDescription = errorDescription
+    }
+}
+
 public enum SettingsStore {
     public static var defaultDirectory: URL {
         let base =
@@ -596,22 +615,56 @@ public enum SettingsStore {
         defaultDirectory.appendingPathComponent("Plugins", isDirectory: true)
     }
 
-    public static func load(from url: URL = defaultFileURL) -> UserSettings {
+    public static func loadWithStatus(from url: URL = defaultFileURL, now: Date = Date()) -> SettingsLoadResult {
         guard let data = try? Data(contentsOf: url) else {
-            return UserSettings()
+            return SettingsLoadResult(settings: UserSettings())
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do {
-            return try decoder.decode(UserSettings.self, from: data)
+            let decoded = try decoder.decode(UserSettings.self, from: data)
+            return SettingsLoadResult(settings: decoded)
         } catch {
-            // 备份损坏的配置文件以免下次保存直接覆盖丢失用户数据
-            let backupURL = url.deletingLastPathComponent().appendingPathComponent("settings.json.bak")
-            if !FileManager.default.fileExists(atPath: backupURL.path) {
-                try? data.write(to: backupURL, options: .atomic)
+            // 写入带时间戳的损坏配置备份，避免覆盖历史备份或丢失用户数据
+            let backupURL = makeTimestampedBackupURL(for: url, now: now)
+            var writtenBackupURL: URL?
+            do {
+                try data.write(to: backupURL, options: .atomic)
+                writtenBackupURL = backupURL
+            } catch {
+                writtenBackupURL = nil
             }
-            return UserSettings()
+            DiagnosticsService.logSettingsRecovery(
+                errorDescription: error.localizedDescription,
+                backupFileName: writtenBackupURL?.lastPathComponent
+            )
+            return SettingsLoadResult(
+                settings: UserSettings(),
+                didFailDecode: true,
+                backupURL: writtenBackupURL,
+                errorDescription: error.localizedDescription
+            )
         }
+    }
+
+    public static func load(from url: URL = defaultFileURL) -> UserSettings {
+        loadWithStatus(from: url).settings
+    }
+
+    private static func makeTimestampedBackupURL(for url: URL, now: Date) -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let timestamp = formatter.string(from: now)
+        let dir = url.deletingLastPathComponent()
+        let baseName = url.lastPathComponent
+        let primary = dir.appendingPathComponent("\(baseName).\(timestamp).bak")
+        if !FileManager.default.fileExists(atPath: primary.path) {
+            return primary
+        }
+        let suffix = String(UUID().uuidString.prefix(6)).lowercased()
+        return dir.appendingPathComponent("\(baseName).\(timestamp)-\(suffix).bak")
     }
 
     private static let ioQueue = DispatchQueue(label: "com.gotoo.settings.io", qos: .utility)

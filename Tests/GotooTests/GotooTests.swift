@@ -9367,4 +9367,161 @@ struct GotooTests {
         let afterUnhide = try #require(state.sidebarNodes.first { $0.id == "sec-fav" }).children
         #expect(afterUnhide.contains(where: { $0.id == customNodeID }))
     }
+
+    @MainActor
+    @Test("AppDelegate buildMainMenuForTesting assigns NSApp.helpMenu with standard Help actions")
+    func helpMenuAssignedAndPopulated() throws {
+        let appDelegate = AppDelegate()
+        let mainMenu = appDelegate.buildMainMenuForTesting()
+        let helpMenu = try #require(NSApp.helpMenu)
+        #expect(helpMenu === mainMenu.items.last?.submenu)
+        #expect(helpMenu.title == "帮助")
+
+        let actions = Set(helpMenu.items.compactMap(\.action))
+        #expect(actions.contains(NSSelectorFromString("openDocumentation")))
+        #expect(actions.contains(NSSelectorFromString("openGitHubIssues")))
+        #expect(actions.contains(NSSelectorFromString("exportDiagnostics")))
+        #expect(actions.contains(NSSelectorFromString("openDataDirectory")))
+    }
+
+    @MainActor
+    @Test("SettingsStore.loadWithStatus writes timestamped backups on corrupt JSON and records failure on AppState")
+    func corruptSettingsWritesTimestampedBackupsAndTracksFailure() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settingsURL = dir.appendingPathComponent("settings.json")
+        let corruptData = Data("{not-valid-json".utf8)
+        try corruptData.write(to: settingsURL)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_765_000_000)
+        let firstResult = SettingsStore.loadWithStatus(from: settingsURL, now: fixedDate)
+        #expect(firstResult.didFailDecode == true)
+        let firstBackup = try #require(firstResult.backupURL)
+        #expect(firstBackup.lastPathComponent.hasPrefix("settings.json."))
+        #expect(firstBackup.lastPathComponent.hasSuffix(".bak"))
+        #expect(try Data(contentsOf: firstBackup) == corruptData)
+
+        // Second failure at the same timestamp must not overwrite the first backup
+        let secondResult = SettingsStore.loadWithStatus(from: settingsURL, now: fixedDate)
+        #expect(secondResult.didFailDecode == true)
+        let secondBackup = try #require(secondResult.backupURL)
+        #expect(secondBackup != firstBackup)
+        #expect(try Data(contentsOf: secondBackup) == corruptData)
+
+        // Existing SettingsStore.load(from:) API remains backward compatible
+        let fallbackSettings = SettingsStore.load(from: settingsURL)
+        #expect(fallbackSettings.themePreset == UserSettings().themePreset)
+
+        // AppState captures failure once and clears on consume
+        let failedState = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        let captured = try #require(failedState.settingsLoadFailure)
+        #expect(captured.didFailDecode == true)
+        #expect(captured.backupURL != nil)
+        let consumed = failedState.consumeSettingsLoadFailure()
+        #expect(consumed?.didFailDecode == true)
+        #expect(failedState.settingsLoadFailure == nil)
+
+        // Valid settings.json produces no failure
+        var validSettings = UserSettings()
+        validSettings.themePreset = .abyssal
+        #expect(SettingsStore.save(validSettings, to: settingsURL))
+        let cleanState = AppState(settingsURL: settingsURL, monitorVolumes: false)
+        #expect(cleanState.settingsLoadFailure == nil)
+        #expect(cleanState.settings.themePreset == .abyssal)
+    }
+
+    @Test("DiagnosticsService resolves Info.plist version with dev fallback and redacts secrets and raw paths")
+    func diagnosticsExportVersionFallbackAndSecretRedaction() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Version resolution with unbundled "dev" fallback
+        let devVersion = DiagnosticsService.appVersionInfo(infoDictionary: nil)
+        #expect(devVersion.shortVersion == "dev")
+        #expect(devVersion.buildVersion == "dev")
+        #expect(devVersion.displayTitle == "Gotoo dev")
+
+        let releaseVersion = DiagnosticsService.appVersionInfo(
+            infoDictionary: [
+                "CFBundleShortVersionString": "1.2.3",
+                "CFBundleVersion": "456",
+            ]
+        )
+        #expect(releaseVersion.shortVersion == "1.2.3")
+        #expect(releaseVersion.buildVersion == "456")
+        #expect(releaseVersion.displayTitle == "Gotoo 1.2.3 (456)")
+
+        // Build settings containing sensitive values that must not appear in diagnostics export
+        let syntheticHomePath = ["", "Users", "test-account", "SecretWorkspace"].joined(separator: "/")
+        let syntheticPluginPath = ["", "Users", "test-account", "LocalPlugin"].joined(separator: "/")
+        var settings = UserSettings()
+        settings.bookmarks = [SavedBookmark(title: "Private", path: syntheticHomePath)]
+        settings.sshDefaultUsername = "secret-ssh-user"
+        settings.sshPreferredUsernames = ["prod.internal.example": "root-secret-admin"]
+        settings.savedServers = [
+            ServerConnectionConfig(
+                name: "ProdSFTP",
+                kind: .sftp,
+                host: "sftp.internal.example",
+                username: "deploy-secret"
+            )
+        ]
+        settings.cloudAccounts = [
+            CloudDriveAccount(
+                provider: .googleDrive,
+                displayName: "PersonalDrive",
+                accountIdentifier: "private-email@example.com",
+                customClientID: "oauth-client-secret-id"
+            )
+        ]
+        settings.tailscaleEmbeddedHostname = "private-tailscale-node"
+        settings.tailscaleEmbeddedControlURL = "https://control.internal.example"
+        settings.pluginSystem.verbosePluginLogging = true
+        settings.pluginSystem.localDevPluginPaths = [syntheticPluginPath]
+
+        let exportURL = dir.appendingPathComponent("diagnostics.json")
+        try DiagnosticsService.exportDiagnosticsBundle(
+            settings: settings,
+            to: exportURL,
+            infoDictionary: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "1.2.3"],
+            includeOSLogs: false
+        )
+
+        let rawJSON = try String(contentsOf: exportURL, encoding: .utf8)
+        let decoded = try JSONDecoder().decode(DiagnosticsService.DiagnosticsBundle.self, from: Data(rawJSON.utf8))
+        #expect(decoded.appVersion == "1.2.3")
+        #expect(decoded.subsystem == "com.gotoo.app")
+        #expect(decoded.settingsMetadata.bookmarkCount == 1)
+        #expect(decoded.settingsMetadata.savedServerCount == 1)
+        #expect(decoded.settingsMetadata.cloudAccountCount == 1)
+        #expect(decoded.settingsMetadata.cloudProviderTypes == [CloudProviderKind.googleDrive.rawValue])
+        #expect(decoded.settingsMetadata.verbosePluginLogging == true)
+        #expect(decoded.settingsMetadata.localDevPluginCount == 1)
+
+        for forbidden in [
+            syntheticHomePath,
+            syntheticPluginPath,
+            "secret-ssh-user",
+            "root-secret-admin",
+            "sftp.internal.example",
+            "deploy-secret",
+            "private-email@example.com",
+            "oauth-client-secret-id",
+            "private-tailscale-node",
+            "control.internal.example",
+        ] {
+            #expect(!rawJSON.contains(forbidden), "Diagnostics export leaked sensitive value: \(forbidden)")
+        }
+
+        // Verify log message sanitizer strips tokens, passwords, URL credentials, and user paths
+        let rawLog = "Authorization: Bearer super_secret_token_123 password=my_pw ssh://alice:pw@host.local/dir \(syntheticHomePath)/doc.txt"
+        let sanitized = DiagnosticsService.sanitizeLogMessage(rawLog)
+        #expect(!sanitized.contains("super_secret_token_123"))
+        #expect(!sanitized.contains("my_pw"))
+        #expect(!sanitized.contains("alice:pw@host.local"))
+        #expect(!sanitized.contains(syntheticHomePath))
+        #expect(sanitized.contains("[REDACTED]"))
+        #expect(sanitized.contains("<redacted-path>"))
+    }
 }
