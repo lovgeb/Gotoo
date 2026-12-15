@@ -122,6 +122,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         errorOverlayView.isHidden = true
         errorOverlayView.onOpenSystemSettings = { [weak self] in
+            self?.onFocused?()
             if let handler = self?.onOpenSystemSettings {
                 handler()
             } else {
@@ -129,7 +130,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             }
         }
         errorOverlayView.onRetry = { [weak self] in
+            self?.onFocused?()
             self?.onRetryLoad?()
+        }
+        errorOverlayView.onGoUp = { [weak self] in
+            self?.onFocused?()
+            self?.onGoUp?()
         }
         addSubview(errorOverlayView)
 
@@ -365,12 +371,13 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public func showMode(_ mode: ViewMode, pushEntries: Bool = true) {
         let modeChanged = (currentMode != mode)
         currentMode = mode
-        listView.isHidden = (mode != .list)
-        iconsView.isHidden = (mode != .icons)
-        galleryView.isHidden = (mode != .gallery)
-        columnsView.isHidden = (mode != .columns)
-        spatialView.isHidden = (mode != .spatial)
-        if pushEntries && modeChanged {
+        let hasLocalError = (lastPane?.localLoadError != nil)
+        listView.isHidden = hasLocalError || (mode != .list)
+        iconsView.isHidden = hasLocalError || (mode != .icons)
+        galleryView.isHidden = hasLocalError || (mode != .gallery)
+        columnsView.isHidden = hasLocalError || (mode != .columns)
+        spatialView.isHidden = hasLocalError || (mode != .spatial)
+        if !hasLocalError && pushEntries && modeChanged {
             pushEntriesToActiveView()
         }
     }
@@ -382,7 +389,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             currentBrief = nil
             folderBriefBar.update(brief: nil)
         }
-        if newPath != lastDirectoryPath && isQuickFilterOpen {
+        if (newPath != lastDirectoryPath || pane.localLoadError != nil) && isQuickFilterOpen {
             lastDirectoryPath = newPath
             filterText = ""
             quickFilterField.stringValue = ""
@@ -407,9 +414,12 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             isReadOnlySmartFolder: isReadOnlySF
         )
         columnsView.currentArchiveAllEntries = pane.archiveAllEntries
+        let canGoUp = pane.currentURL.isFileURL && pane.currentURL.deletingLastPathComponent().path != pane.currentURL.path
+        errorOverlayView.configure(error: pane.localLoadError, canGoUp: canGoUp)
         showMode(pane.viewMode, pushEntries: false)
-        pushEntriesToActiveView()
-        errorOverlayView.configure(error: pane.localLoadError)
+        if pane.localLoadError == nil {
+            pushEntriesToActiveView()
+        }
         loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
         needsLayout = true
     }
@@ -596,6 +606,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     public func focusContentView(selectFirstIfEmpty: Bool = false) {
+        if !errorOverlayView.isHidden {
+            errorOverlayView.focusPrimaryAction()
+            return
+        }
         switch currentMode {
         case .list: listView.focusTable(selectFirstIfEmpty: selectFirstIfEmpty)
         case .icons: iconsView.focusCollection(selectFirstIfEmpty: selectFirstIfEmpty)

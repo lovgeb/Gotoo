@@ -88,6 +88,10 @@ public final class FileColumnsView: NSView {
         columnViews.map(\.groupTitles)
     }
 
+    internal func triggerColumnRetryForTesting(at depth: Int) {
+        columnViews[safe: depth]?.triggerRetryForTesting()
+    }
+
     public var horizontalScrollOffset: CGFloat {
         scrollView.contentView.bounds.origin.x
     }
@@ -426,6 +430,30 @@ public final class FileColumnsView: NSView {
                     groupBy: self.groupBy,
                     folderPlacement: self.folderPlacement
                 )
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
+                if let selected = col.selectedEntry {
+                    self.selectedEntries = [selected]
+                    self.onSelectionChanged?(self.selectedEntries)
+                    if selected.isDirectory && !selected.isRemote {
+                        // 若下一栏曾显示重命名前的子目录，重新按新路径刷新下一栏而不折叠前置列
+                        if self.columnViews.count > depth + 1 {
+                            self.clearColumns(from: depth + 1)
+                            self.handleSelection([selected], atDepth: depth)
+                        }
+                    } else {
+                        self.clearColumns(from: depth + 1)
+                        self.layoutColumns()
+                    }
+                } else {
+                    self.selectedEntries = []
+                    self.onSelectionChanged?([])
+                    if self.columnViews.count > depth + 1 {
+                        self.clearColumns(from: depth + 1)
+                        self.layoutColumns()
+                    }
+                }
+
             case .failure(let error):
                 if depth == 0 {
                     self.rootEntries = []
@@ -439,29 +467,11 @@ public final class FileColumnsView: NSView {
                     folderPlacement: self.folderPlacement
                 )
                 col.setLoadError(error)
-            }
-            self.layoutColumns()
-            self.updateActiveColumnFlags()
-            if let selected = col.selectedEntry {
-                self.selectedEntries = [selected]
-                self.onSelectionChanged?(self.selectedEntries)
-                if selected.isDirectory && !selected.isRemote {
-                    // 若下一栏曾显示重命名前的子目录，重新按新路径刷新下一栏而不折叠前置列
-                    if self.columnViews.count > depth + 1 {
-                        self.clearColumns(from: depth + 1)
-                        self.handleSelection([selected], atDepth: depth)
-                    }
-                } else {
-                    self.clearColumns(from: depth + 1)
-                    self.layoutColumns()
-                }
-            } else {
+                self.clearColumns(from: depth + 1)
                 self.selectedEntries = []
                 self.onSelectionChanged?([])
-                if self.columnViews.count > depth + 1 {
-                    self.clearColumns(from: depth + 1)
-                    self.layoutColumns()
-                }
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
             }
         }
         columnReloadTasks[depth] = (id: taskID, task: task)
@@ -558,6 +568,14 @@ public final class FileColumnsView: NSView {
                 if prevMulti.count > 1 {
                     col.select(urls: prevMulti, scrollToSelection: false)
                 }
+                self.pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
+                if depth == self.activeColumnDepth {
+                    self.selectedEntries = col.selectedEntries
+                    self.onSelectionChanged?(self.selectedEntries)
+                }
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
+
             case .failure(let error):
                 guard col.loadError != error || !col.entries.isEmpty else { return }
                 if depth == 0 {
@@ -573,14 +591,14 @@ public final class FileColumnsView: NSView {
                     scrollToSelection: false
                 )
                 col.setLoadError(error)
+                self.clearColumns(from: depth + 1)
+                if depth == self.activeColumnDepth {
+                    self.selectedEntries = []
+                    self.onSelectionChanged?([])
+                }
+                self.layoutColumns()
+                self.updateActiveColumnFlags()
             }
-            self.pruneInvalidSubcolumns(from: depth, notifySelectionChange: true)
-            if depth == self.activeColumnDepth {
-                self.selectedEntries = col.selectedEntries
-                self.onSelectionChanged?(self.selectedEntries)
-            }
-            self.layoutColumns()
-            self.updateActiveColumnFlags()
         }
         columnReloadTasks[depth] = (id: taskID, task: task)
     }
@@ -1351,8 +1369,11 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             self.onRetryColumn?(self.depth, dir)
         }
         errorOverlay.configure(error: loadError)
+        errorOverlay.isHidden = (loadError == nil)
+        scrollView.isHidden = (loadError != nil)
         addSubview(errorOverlay)
         addSubview(rightHairline)
+
         applyTheme()
         table.reloadData()
         bottomFadeScrim.refreshVisibility()
@@ -1361,7 +1382,17 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     func setLoadError(_ error: DirectoryLoadError?) {
         loadError = error
         errorOverlay.configure(error: error)
+        scrollView.isHidden = (error != nil)
+        if error != nil {
+            bottomFadeScrim.isHidden = true
+        } else {
+            bottomFadeScrim.refreshVisibility()
+        }
         needsLayout = true
+    }
+
+    func triggerRetryForTesting() {
+        errorOverlay.retryButton.performClick(nil)
     }
 
     override func layout() {
@@ -1401,6 +1432,10 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     }
 
     func focusTable() {
+        if !errorOverlay.isHidden {
+            errorOverlay.focusPrimaryAction()
+            return
+        }
         window?.makeFirstResponder(table)
         refreshRowHighlights()
     }
@@ -1418,6 +1453,9 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         folderPlacement: FolderPlacement,
         scrollToSelection: Bool = true
     ) {
+        loadError = nil
+        errorOverlay.configure(error: nil)
+        scrollView.isHidden = false
         self.sortKey = sortKey
         self.sortAscending = ascending
         self.groupBy = groupBy

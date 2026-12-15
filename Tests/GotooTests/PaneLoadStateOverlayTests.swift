@@ -161,8 +161,7 @@ struct PaneLoadStateOverlayTests {
             initialSettings: UserSettings(),
             monitorVolumes: false
         )
-        state.setActiveTabLayout(.dualVertical)
-        let tab = try #require(state.activeTab)
+        let tab = state.addTab(url: tempDir, layout: .vertical)
         let pane0ID = tab.panes[0].id
         let accountID = UUID()
 

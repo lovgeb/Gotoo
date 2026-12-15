@@ -494,4 +494,289 @@ struct AsyncDirectoryLoadingTests {
         #expect(reloadColumnDuration < threshold, "reloadColumn main-thread duration \(reloadColumnDuration) (sync baseline: \(syncDuration))")
         #expect(siblingMenuDuration < threshold, "showSiblingMenu main-thread duration \(siblingMenuDuration) (sync baseline: \(syncDuration))")
     }
+
+    // MARK: - 7. Typed DirectoryLoadError & Recovery Overlay
+
+    @Test("FileService.loadEntriesResultAsync and loadSiblingDirectoriesResultAsync classify errors and keep cancellation separate")
+    func typedDirectoryReadErrorClassificationAndCancellation() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let restricted = root.appendingPathComponent("Restricted", isDirectory: true)
+        try FileManager.default.createDirectory(at: restricted, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        }
+
+        let missing = root.appendingPathComponent("DoesNotExist", isDirectory: true)
+        let regularFile = root.appendingPathComponent("note.txt")
+        try Data("hello".utf8).write(to: regularFile)
+
+        let permResult = await FileService.loadEntriesResultAsync(at: restricted)
+        #expect(permResult == .failure(.permissionDenied(path: restricted.path)))
+
+        let siblingPermResult = await FileService.loadSiblingDirectoriesResultAsync(in: restricted)
+        #expect(siblingPermResult == .failure(.permissionDenied(path: restricted.path)))
+
+        let missingResult = await FileService.loadEntriesResultAsync(at: missing)
+        #expect(missingResult == .failure(.notFound(path: missing.path)))
+
+        let fileResult = await FileService.loadEntriesResultAsync(at: regularFile)
+        #expect(fileResult == .failure(.notADirectory(path: regularFile.path)))
+
+        let cancelledTask = Task {
+            await FileService.loadEntriesResultAsync(at: restricted)
+        }
+        cancelledTask.cancel()
+        let cancelledResult = await cancelledTask.value
+        if case .failure = cancelledResult {
+            Issue.record("Cancelled loadEntriesResultAsync must not return a DirectoryLoadError")
+        }
+
+        let unmountedVolumeURL = URL(fileURLWithPath: "/Volumes/GotooUnmountedTestDrive-\(UUID().uuidString)/Projects")
+        let enoent = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))
+        #expect(
+            FileService.classifyDirectoryError(enoent, path: unmountedVolumeURL.path)
+                == .volumeUnavailable(path: unmountedVolumeURL.path)
+        )
+    }
+
+    @MainActor
+    @Test("DirectoryErrorOverlayView covers all five view modes on chmod 000, supports Retry, Privacy Settings, and Go Up")
+    func fileBrowserRecoveryOverlayAcrossAllViewModes() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let restricted = root.appendingPathComponent("LockedFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: restricted, withIntermediateDirectories: true)
+        let innerFile = restricted.appendingPathComponent("inside.txt")
+        try Data("secret".utf8).write(to: innerFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        var openedSettingsURLs: [URL] = []
+        controller.onOpenSystemSettingsURLForTesting = { url in
+            openedSettingsURLs.append(url)
+            return true
+        }
+
+        let paneID = try #require(state.activePane?.id)
+        controller.navigatePane(paneID, to: restricted)
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneAfterError = try #require(state.activePane)
+        if case .permissionDenied(let errPath) = paneAfterError.localLoadError {
+            let resolvedErrPath = URL(fileURLWithPath: errPath).resolvingSymlinksInPath().standardizedFileURL.path
+            #expect(resolvedErrPath == restricted.resolvingSymlinksInPath().standardizedFileURL.path)
+        } else {
+            Issue.record("Expected permissionDenied error on pane, got \(String(describing: paneAfterError.localLoadError))")
+        }
+        #expect(state.statusSeverity == .error)
+        #expect(!state.statusMessage.contains("0 个项目"))
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let browser = paneView.browserView
+        let overlay = browser.errorOverlayView
+
+        for mode in [ViewMode.list, .icons, .gallery, .columns, .spatial] {
+            controller.setViewMode(mode, paneID: paneID)
+            #expect(!overlay.isHidden)
+            #expect(browser.listView.isHidden)
+            #expect(browser.iconsView.isHidden)
+            #expect(browser.galleryView.isHidden)
+            #expect(browser.columnsView.isHidden)
+            #expect(browser.spatialView.isHidden)
+        }
+
+        #expect(!overlay.retryButton.isHidden)
+        #expect(!overlay.openPrivacySettingsButton.isHidden)
+        #expect(!overlay.goUpButton.isHidden)
+        #expect(overlay.retryButton.accessibilityLabel() == "重试读取此文件夹")
+        #expect(overlay.openPrivacySettingsButton.accessibilityLabel() == "打开系统设置中的隐私与安全性")
+        #expect(overlay.goUpButton.accessibilityLabel() == "返回上一级文件夹")
+
+        // Clicking Open Privacy Settings invokes system preferences URL
+        overlay.openPrivacySettingsButton.performClick(nil)
+        #expect(openedSettingsURLs.first?.absoluteString.contains("Privacy_AllFiles") == true)
+
+        // Restore permissions and click Retry -> entries load, localReadError clears, overlay hides
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restricted.path)
+        overlay.retryButton.performClick(nil)
+        await controller.waitForPendingDirectoryLoads()
+
+        #expect(state.activePane?.localLoadError == nil)
+        #expect(state.activePane?.entries.map(\.name) == ["inside.txt"])
+        #expect(overlay.isHidden)
+
+        // Re-lock and verify Go Up navigates to parent directory
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restricted.path)
+        controller.reloadPane(paneID)
+        await controller.waitForPendingDirectoryLoads()
+        #expect(!overlay.isHidden)
+
+        overlay.goUpButton.performClick(nil)
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.currentURL.standardizedFileURL.path == root.standardizedFileURL.path)
+        #expect(state.activePane?.localLoadError == nil)
+        #expect(overlay.isHidden)
+    }
+
+    @MainActor
+    @Test("Deleting an open local folder externally and triggering resyncVisibleLocalPanes surfaces missing-folder error even when onlyUpdateIfChanged is true")
+    func resyncVisibleLocalPanesSurfacesDeletedFolderError() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let emptyFolder = root.appendingPathComponent("EphemeralEmpty", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyFolder, withIntermediateDirectories: true)
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneID = try #require(state.activePane?.id)
+        controller.navigatePane(paneID, to: emptyFolder)
+        await controller.waitForPendingDirectoryLoads()
+        #expect(state.activePane?.entries.isEmpty == true)
+        #expect(state.activePane?.localLoadError == nil)
+
+        // Externally delete the open empty folder and resync (which passes onlyUpdateIfChanged: true)
+        try FileManager.default.removeItem(at: emptyFolder)
+        controller.resyncVisibleLocalPanes()
+        await controller.waitForPendingDirectoryLoads()
+
+        if case .notFound(let errPath) = state.activePane?.localLoadError {
+            let resolvedErrPath = URL(fileURLWithPath: errPath).resolvingSymlinksInPath().standardizedFileURL.path
+            #expect(resolvedErrPath == emptyFolder.resolvingSymlinksInPath().standardizedFileURL.path)
+        } else {
+            Issue.record("Expected notFound error after deleting open folder, got \(String(describing: state.activePane?.localLoadError))")
+        }
+        let overlay = try #require(controller.workspaceGrid.paneView(for: paneID)?.browserView.errorOverlayView)
+        #expect(!overlay.isHidden)
+        #expect(overlay.openPrivacySettingsButton.isHidden)
+        #expect(!overlay.goUpButton.isHidden)
+    }
+
+    @MainActor
+    @Test("FileColumnsView shows inline error state for restricted subcolumn and recovers on Retry")
+    func fileColumnsViewInlineSubcolumnErrorAndRetry() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let restrictedSub = root.appendingPathComponent("PrivateSub", isDirectory: true)
+        try FileManager.default.createDirectory(at: restrictedSub, withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: restrictedSub.appendingPathComponent("recovered.txt"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: restrictedSub.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restrictedSub.path)
+        }
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 720, height: 320))
+        colView.currentDirectory = root
+        colView.setEntries(FileService.loadEntries(at: root))
+
+        colView.selectURLs([restrictedSub])
+        await colView.waitForPendingColumnLoads()
+
+        #expect(colView.columnLoadErrorsForTesting.count == 2)
+        #expect(colView.columnLoadErrorsForTesting[0] == nil)
+        if case .permissionDenied(let errPath) = colView.columnLoadErrorsForTesting[1] {
+            let resolvedErrPath = URL(fileURLWithPath: errPath).resolvingSymlinksInPath().standardizedFileURL.path
+            #expect(resolvedErrPath == restrictedSub.resolvingSymlinksInPath().standardizedFileURL.path)
+        } else {
+            Issue.record("Expected permissionDenied error in subcolumn 1, got \(String(describing: colView.columnLoadErrorsForTesting[1]))")
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: restrictedSub.path)
+        colView.triggerColumnRetryForTesting(at: 1)
+        await colView.waitForPendingColumnLoads()
+
+        #expect(colView.columnLoadErrorsForTesting[1] == nil)
+        #expect(colView.columnEntryNames[1] == ["recovered.txt"])
+    }
+
+    @MainActor
+    @Test("PathBarView.showSiblingMenu presents disabled explanatory NSMenuItem when parent directory is unreadable")
+    func pathBarViewSiblingMenuShowsDisabledErrorItem() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let lockedParent = root.appendingPathComponent("LockedParent", isDirectory: true)
+        let child = lockedParent.appendingPathComponent("Child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lockedParent.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedParent.path)
+        }
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        let pathBar = PathBarView(frame: NSRect(x: 0, y: 0, width: 560, height: 28))
+        let anchor = NSView(frame: NSRect(x: 0, y: 0, width: 80, height: 20))
+        pathBar.addSubview(anchor)
+        win.contentView?.addSubview(pathBar)
+
+        var presentedMenus: [NSMenu] = []
+        pathBar.onPresentSiblingMenuForTesting = { menu, _ in
+            presentedMenus.append(menu)
+        }
+
+        pathBar.triggerSiblingMenuForTesting(for: child, anchor: anchor)
+        await pathBar.waitForPendingSiblingMenuLoad()
+
+        #expect(presentedMenus.count == 1)
+        let menu = try #require(presentedMenus.first)
+        #expect(menu.items.count == 1)
+        let item = try #require(menu.items.first)
+        #expect(!item.isEnabled)
+        #expect(item.title.contains("没有权限"))
+    }
 }

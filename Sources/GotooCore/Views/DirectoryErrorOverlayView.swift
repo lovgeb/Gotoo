@@ -5,10 +5,13 @@ import AppKit
 public final class DirectoryErrorOverlayView: NSView {
     public var onOpenSystemSettings: (() -> Void)?
     public var onRetry: (() -> Void)?
+    public var onGoUp: (() -> Void)?
 
     public private(set) var currentError: DirectoryLoadError?
     public let openSettingsButton: GotooPillButton
+    public var openPrivacySettingsButton: GotooPillButton { openSettingsButton }
     public let retryButton: GotooPillButton
+    public let goUpButton: GotooPillButton
 
     private let isCompact: Bool
     private let contentStack = NSStackView()
@@ -32,7 +35,14 @@ public final class DirectoryErrorOverlayView: NSView {
             symbol: "arrow.clockwise",
             style: .neutral,
             compactIconOnly: false,
-            tooltip: "重新读取此文件夹"
+            tooltip: "重新读取此文件夹 (⌘R)"
+        )
+        self.goUpButton = GotooPillButton(
+            title: "返回上一级",
+            symbol: "arrow.up",
+            style: .neutral,
+            compactIconOnly: false,
+            tooltip: "返回上一级文件夹 (⌘↑)"
         )
         super.init(frame: frameRect)
         setup()
@@ -61,19 +71,31 @@ public final class DirectoryErrorOverlayView: NSView {
         openSettingsButton.action = #selector(handleOpenSystemSettings)
         openSettingsButton.horizontalPadding = isCompact ? 10 : 14
         openSettingsButton.verticalPadding = isCompact ? 4 : 6
-        openSettingsButton.setAccessibilityLabel("打开系统设置")
+        openSettingsButton.setAccessibilityRole(.button)
+        openSettingsButton.setAccessibilityLabel("打开系统设置中的隐私与安全性")
 
         retryButton.target = self
         retryButton.action = #selector(handleRetry)
         retryButton.horizontalPadding = isCompact ? 10 : 14
         retryButton.verticalPadding = isCompact ? 4 : 6
-        retryButton.setAccessibilityLabel("重试读取目录")
+        retryButton.setAccessibilityRole(.button)
+        retryButton.setAccessibilityLabel("重试读取此文件夹")
+
+        goUpButton.target = self
+        goUpButton.action = #selector(handleGoUp)
+        goUpButton.horizontalPadding = isCompact ? 10 : 14
+        goUpButton.verticalPadding = isCompact ? 4 : 6
+        goUpButton.setAccessibilityRole(.button)
+        goUpButton.setAccessibilityLabel("返回上一级文件夹")
+        goUpButton.isHidden = true
 
         buttonStack.orientation = isCompact ? .vertical : .horizontal
         buttonStack.alignment = .centerX
         buttonStack.spacing = isCompact ? 6 : 8
+        buttonStack.detachesHiddenViews = true
         buttonStack.addArrangedSubview(openSettingsButton)
         buttonStack.addArrangedSubview(retryButton)
+        buttonStack.addArrangedSubview(goUpButton)
 
         contentStack.orientation = .vertical
         contentStack.alignment = .centerX
@@ -105,7 +127,7 @@ public final class DirectoryErrorOverlayView: NSView {
         applyTheme()
     }
 
-    public func configure(error: DirectoryLoadError?) {
+    public func configure(error: DirectoryLoadError?, canGoUp: Bool = false) {
         currentError = error
         guard let error else {
             isHidden = true
@@ -113,32 +135,43 @@ public final class DirectoryErrorOverlayView: NSView {
         }
         isHidden = false
 
-        let symbolName: String
-        switch error {
-        case .permissionDenied:
-            symbolName = "lock.shield.fill"
-        case .notFound:
-            symbolName = "folder.badge.questionmark"
-        case .readFailed:
-            symbolName = "exclamationmark.triangle.fill"
-        }
-
         let pointSize: CGFloat = isCompact ? 24 : 34
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: error.title) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            iconView.image = styled
+        if let img = GotooSymbolMetrics.configuredImage(
+            error.symbolName,
+            pointSize: pointSize,
+            weight: .medium,
+            accessibilityDescription: error.title
+        ) {
+            img.isTemplate = true
+            iconView.image = img
         }
 
         titleLabel.stringValue = error.title
         detailLabel.stringValue =
             isCompact && error.isPermissionDenied
             ? "无权读取「\(error.displayName)」，请在系统设置中授予完全磁盘访问权限。"
-            : error.detailMessage
-        openSettingsButton.isHidden = !error.isPermissionDenied
+            : (isCompact ? error.shortReason : error.detailMessage)
+        openSettingsButton.isHidden = !error.showsPrivacySettingsAction
+        goUpButton.isHidden = !(canGoUp && !isCompact)
+        updateKeyViewChain()
         applyTheme()
         needsLayout = true
+    }
+
+    public func focusPrimaryAction() {
+        window?.makeFirstResponder(retryButton)
+    }
+
+    public var visibleActionButtons: [GotooPillButton] {
+        [openSettingsButton, retryButton, goUpButton].filter { !$0.isHidden }
+    }
+
+    private func updateKeyViewChain() {
+        let buttons = visibleActionButtons
+        for idx in buttons.indices {
+            let next = idx + 1 < buttons.count ? buttons[idx + 1] : buttons.first
+            buttons[idx].nextKeyView = next
+        }
     }
 
     public func setTypographyTier(_ tier: TypographyTier) {
@@ -153,20 +186,25 @@ public final class DirectoryErrorOverlayView: NSView {
         detailLabel.font = isCompact ? DesignTokens.fontSmall(11) : DesignTokens.fontSmall(12)
         openSettingsButton.font = scale.controlFont
         retryButton.font = scale.controlFont
+        goUpButton.font = scale.controlFont
     }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = theme.canvasBackground.cgColor
-        if currentError?.isPermissionDenied == true {
+        switch currentError {
+        case .permissionDenied, .volumeUnavailable:
             iconView.contentTintColor = theme.warning
-        } else {
+        case .notFound, .notADirectory, .readFailed:
+            iconView.contentTintColor = theme.danger
+        case .none:
             iconView.contentTintColor = theme.inkTertiary
         }
         titleLabel.textColor = theme.inkPrimary
         detailLabel.textColor = theme.inkSecondary
         openSettingsButton.applyTheme()
         retryButton.applyTheme()
+        goUpButton.applyTheme()
     }
 
     @objc private func handleOpenSystemSettings() {
@@ -179,5 +217,9 @@ public final class DirectoryErrorOverlayView: NSView {
 
     @objc private func handleRetry() {
         onRetry?()
+    }
+
+    @objc private func handleGoUp() {
+        onGoUp?()
     }
 }

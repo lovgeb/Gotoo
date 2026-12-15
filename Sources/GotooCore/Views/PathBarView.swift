@@ -900,7 +900,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         let token = siblingMenuToken
         siblingMenuTask?.cancel()
         siblingMenuTask = Task { @MainActor [weak self, weak anchor] in
-            let siblings = await FileService.loadSiblingDirectoriesAsync(
+            let result = await FileService.loadSiblingDirectoriesResultAsync(
                 in: parent,
                 showHidden: showHidden,
                 limit: 30
@@ -914,20 +914,41 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             guard !Task.isCancelled,
                 self.siblingMenuToken == token,
                 let anchor,
-                anchor.window != nil,
-                !siblings.isEmpty
+                anchor.window != nil
             else {
                 return
             }
 
             let menu = NSMenu()
-            for entry in siblings {
-                let item = NSMenuItem(title: entry.name, action: #selector(self.siblingPicked(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = entry.url
-                item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
-                if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
-                    item.state = .on
+            switch result {
+            case .success(let siblings):
+                guard !siblings.isEmpty else { return }
+                for entry in siblings {
+                    let item = NSMenuItem(title: entry.name, action: #selector(self.siblingPicked(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = entry.url
+                    item.image = ThumbnailService.shared.immediateIcon(for: entry, size: 14)
+                    if entry.url.standardizedFileURL.path == url.standardizedFileURL.path {
+                        item.state = .on
+                    }
+                    menu.addItem(item)
+                }
+            case .failure(let readError):
+                menu.autoenablesItems = false
+                let item = NSMenuItem(
+                    title: "无法加载同级目录：\(readError.shortReason)",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                if let img = GotooSymbolMetrics.configuredImage(
+                    readError.symbolName,
+                    pointSize: 12,
+                    weight: .medium,
+                    accessibilityDescription: readError.title
+                ) {
+                    img.isTemplate = true
+                    item.image = img
                 }
                 menu.addItem(item)
             }

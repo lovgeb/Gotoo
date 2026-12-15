@@ -1343,8 +1343,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
         paneProxy.onRetryLoad = { [weak self] pid in self?.reloadPane(pid) }
-        paneProxy.onOpenSystemSettings = {
-            FileService.openFullDiskAccessSettings()
+        paneProxy.onOpenSystemSettings = { [weak self] in
+            if let self {
+                self.openPrivacyAndSecuritySettings()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
         }
         paneProxy.onSearchFilterQueryChanged = { [weak self] pid, query in
             guard let self else { return }
@@ -2253,6 +2257,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    internal var onOpenSystemSettingsURLForTesting: ((URL) -> Bool)?
+
+    public func openPrivacyAndSecuritySettings() {
+        let primaryURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        let fallbackURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy")
+        let openURL: (URL) -> Bool = onOpenSystemSettingsURLForTesting ?? { NSWorkspace.shared.open($0) }
+        if let primaryURL, openURL(primaryURL) {
+            return
+        }
+        if let fallbackURL {
+            _ = openURL(fallbackURL)
+        }
+    }
+
     private func scheduleLocalDirectoryLoad(
         for paneID: UUID,
         url: URL,
@@ -2355,7 +2373,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
                 if (updateStatusOnComplete || errorChanged), paneID == self.state.activePane?.id {
-                    self.state.setStatus(error.statusMessage, severity: .error)
+                    self.state.setStatus(error.statusSummary, severity: .error)
                 }
             }
         }
@@ -2644,7 +2662,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
     }
 
-    private func resyncVisibleLocalPanes() {
+    internal func resyncVisibleLocalPanes() {
         guard let tab = state.activeTab else { return }
         let settings = state.settings
         for pane in tab.panes.prefix(tab.layout.paneCount) {
@@ -3740,6 +3758,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeSmartFolderName = smartFolder?.name
             p.activeRawSpotlightPredicate = nil
             p.activeRawSpotlightScopes = []
+            p.localLoadError = nil
         }
 
         if let cloudID = pane.activeCloudAccountID {
@@ -5933,6 +5952,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.searchScope = .spotlight
                     p.selection = []
                     p.resolvedSelectedEntries = []
+                    p.localLoadError = nil
                     p.entries = sorted
                 }
                 self.syncWorkspace()
@@ -8576,6 +8596,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: pid) { p in
                     p.isSearching = true
                     p.searchQuery = title
+                    p.localLoadError = nil
                     p.entries = [target] + results
                 }
                 self.syncWorkspace()
