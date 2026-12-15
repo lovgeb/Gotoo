@@ -1,11 +1,6 @@
 import AppKit
 import GotooAI
 
-@MainActor
-private final class AutoInboxEmptyOverlayView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 /// 自然语言「智能收件箱（Auto-Inbox）」窗口：待审变更收件箱 + 自然语言声明式规则管理器。
 @MainActor
 public final class AutoInboxRulesWindowController: NSWindowController, NSWindowDelegate {
@@ -38,10 +33,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     private let pendingContainer = NSView(frame: .zero)
     private let pendingCard = GotooCardView(frame: .zero)
     private let pendingTable = NSTableView(frame: .zero)
-    private let emptyPendingBox = AutoInboxEmptyOverlayView(frame: .zero)
-    private let emptyPendingIcon = NSImageView()
-    private let emptyPendingTitle = NSTextField(labelWithString: "暂无待审归档建议")
-    private let emptyPendingSub = NSTextField(labelWithString: "点击顶部扫描图标，或切到「规则」新建自然语言规则")
+    private let emptyPendingBox: PanelEmptyOverlayView
     private let approveAllBtn = GotooPillButton(title: "全部送入 Ghost-Diff 审批", style: .accent)
     private let dismissAllBtn = GotooPillButton(title: "清空待审", style: .neutral)
 
@@ -73,19 +65,23 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     public init(engine: AutoInboxEngine, embedded: Bool = false) {
         self.engine = engine
         self.isEmbedded = embedded
+        self.emptyPendingBox = PanelEmptyOverlayView(
+            symbolName: "tray",
+            title: "暂无待审归档建议",
+            subtitle: "点击顶部扫描图标，或切到「规则」新建自然语言规则",
+            symbolPointSize: embedded ? 18 : 22,
+            iconBoxSize: embedded ? 22 : 26,
+            titleFontSize: embedded ? 11.5 : 12
+        )
         if embedded {
             super.init(window: nil)
         } else {
-            let window = NSWindow(
+            let window = DualHostWindowChrome.makeStandaloneWindow(
+                title: "AI 智能收件箱与自动规则 (Auto-Inbox)",
                 contentRect: NSRect(x: 0, y: 0, width: 760, height: 510),
-                styleMask: [.titled, .closable, .resizable],
-                backing: .buffered,
-                defer: false
+                minSize: NSSize(width: 640, height: 400),
+                contentView: rootView
             )
-            window.title = "AI 智能收件箱与自动规则 (Auto-Inbox)"
-            window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 640, height: 400)
-            window.contentView = rootView
             super.init(window: window)
             window.delegate = self
         }
@@ -101,13 +97,12 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
     private func buildUI() {
         let theme = AppState.shared.resolvedTheme
-        if let window {
-            window.appearance = theme.appearance
-            window.titlebarAppearsTransparent = true
-            window.backgroundColor = theme.windowBackground
-        }
-        rootView.wantsLayer = true
-        rootView.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        DualHostWindowChrome.configureInitialChrome(
+            window: window,
+            rootView: rootView,
+            isEmbedded: isEmbedded,
+            theme: theme
+        )
 
         tabSeg.selectedIndex = 0
         tabSeg.onSelect = { [weak self] idx in
@@ -214,8 +209,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
         // Pending edge-to-edge list + empty state
         configureTable(pendingTable, identifier: "pending", rowHeight: 38)
-        let pendingScroll = makeEdgeScroll(for: pendingTable)
-        configureEmptyPendingBox()
+        let pendingScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: pendingTable)
         pendingContainer.addSubview(pendingScroll)
         pendingContainer.addSubview(emptyPendingBox)
         NSLayoutConstraint.activate([
@@ -273,7 +267,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         astPreviewStrip.addSubview(astPreviewHairline)
 
         configureTable(rulesTable, identifier: "rule", rowHeight: 40)
-        let rulesScroll = makeEdgeScroll(for: rulesTable)
+        let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
         configureEmptyRulesBox()
 
         for v: NSView in [rulesInputStrip, astPreviewStrip, rulesScroll, emptyRulesBox] {
@@ -349,8 +343,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-
         for v: NSView in [tabSeg, scanNowBtn, pendingContainer, rulesContainer, footerDivider, statusLabel] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rootView.addSubview(v)
@@ -359,9 +351,8 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         // Pending tab
         pendingCard.showsShadow = false
         configureTable(pendingTable, identifier: "pending", rowHeight: 46)
-        let pendingScroll = makeEdgeScroll(for: pendingTable)
+        let pendingScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: pendingTable)
         pendingCard.contentContainer.addSubview(pendingScroll)
-        configureEmptyPendingBox()
         pendingCard.contentContainer.addSubview(emptyPendingBox)
         NSLayoutConstraint.activate([
             pendingScroll.topAnchor.constraint(equalTo: pendingCard.contentContainer.topAnchor, constant: 4),
@@ -413,7 +404,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
 
         rulesCard.showsShadow = false
         configureTable(rulesTable, identifier: "rule", rowHeight: 52)
-        let rulesScroll = makeEdgeScroll(for: rulesTable)
+        let rulesScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: rulesTable)
         rulesCard.contentContainer.addSubview(rulesScroll)
         configureEmptyRulesBox()
         rulesCard.contentContainer.addSubview(emptyRulesBox)
@@ -503,50 +494,6 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         tableView.delegate = self
     }
 
-    private func makeEdgeScroll(for tableView: NSTableView) -> GotooScrollView {
-        let scroll = GotooScrollView(frame: .zero)
-        scroll.documentView = tableView
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        return scroll
-    }
-
-    private func configureEmptyPendingBox() {
-        if let img = NSImage(systemSymbolName: "tray", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: isEmbedded ? 18 : 22, weight: .light)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            emptyPendingIcon.image = styled
-        }
-        emptyPendingIcon.imageScaling = .scaleProportionallyUpOrDown
-        emptyPendingTitle.font = DesignTokens.fontMedium(isEmbedded ? 11.5 : 12)
-        emptyPendingTitle.alignment = .center
-        emptyPendingSub.font = DesignTokens.fontSmall(10.5)
-        emptyPendingSub.alignment = .center
-        emptyPendingSub.lineBreakMode = .byTruncatingTail
-
-        emptyPendingBox.translatesAutoresizingMaskIntoConstraints = false
-        for v: NSView in [emptyPendingIcon, emptyPendingTitle, emptyPendingSub] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            emptyPendingBox.addSubview(v)
-        }
-        let iconSz: CGFloat = isEmbedded ? 22 : 26
-        NSLayoutConstraint.activate([
-            emptyPendingIcon.topAnchor.constraint(equalTo: emptyPendingBox.topAnchor),
-            emptyPendingIcon.centerXAnchor.constraint(equalTo: emptyPendingBox.centerXAnchor),
-            emptyPendingIcon.widthAnchor.constraint(equalToConstant: iconSz),
-            emptyPendingIcon.heightAnchor.constraint(equalToConstant: iconSz),
-            emptyPendingTitle.topAnchor.constraint(equalTo: emptyPendingIcon.bottomAnchor, constant: 4),
-            emptyPendingTitle.centerXAnchor.constraint(equalTo: emptyPendingBox.centerXAnchor),
-            emptyPendingSub.topAnchor.constraint(equalTo: emptyPendingTitle.bottomAnchor, constant: 2),
-            emptyPendingSub.leadingAnchor.constraint(equalTo: emptyPendingBox.leadingAnchor),
-            emptyPendingSub.trailingAnchor.constraint(equalTo: emptyPendingBox.trailingAnchor),
-            emptyPendingSub.bottomAnchor.constraint(equalTo: emptyPendingBox.bottomAnchor),
-        ])
-    }
-
     private func configureEmptyRulesBox() {
         if let img = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil) {
             let cfg = NSImage.SymbolConfiguration(pointSize: isEmbedded ? 18 : 20, weight: .light)
@@ -596,20 +543,20 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     public func rebuildKeyViewLoop() {
-        guard !isEmbedded, let window else { return }
-        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [rootView])
+        DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: rootView, isEmbedded: isEmbedded)
     }
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        if let window {
-            window.appearance = theme.appearance
-            window.backgroundColor = theme.windowBackground
-        }
-        rootView.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        DualHostWindowChrome.applyTheme(
+            window: window,
+            rootView: rootView,
+            footerDivider: footerDivider,
+            isEmbedded: isEmbedded,
+            theme: theme
+        )
         statusLabel.textColor = theme.inkTertiary
         inlineStatusLabel.textColor = theme.inkTertiary
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         astPreviewLbl.textColor = promptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasCompiledMessage
             ? theme.inkTertiary
             : theme.accent
@@ -626,9 +573,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             scanNowBtn.needsDisplay = true
             dismissAllBtn.needsDisplay = true
         }
-        emptyPendingIcon.contentTintColor = theme.inkTertiary
-        emptyPendingTitle.textColor = theme.inkSecondary
-        emptyPendingSub.textColor = theme.inkTertiary
+        emptyPendingBox.applyTheme(theme)
         emptyRulesIcon.contentTintColor = theme.inkTertiary
         emptyRulesTitle.textColor = theme.inkSecondary
         presetInvoiceBtn.needsDisplay = true
@@ -694,11 +639,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
     }
 
     public override func cancelOperation(_ sender: Any?) {
-        if isEmbedded {
-            onRequestClose?()
-        } else {
-            close()
-        }
+        DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
     @objc private func applyInvoicePreset() {
