@@ -1213,7 +1213,6 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
-        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -1223,18 +1222,16 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         scrollView.borderType = .noBorder
         scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
         addSubview(scrollView)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleScrollBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clipView
-        )
         bottomFadeScrim.isHidden = true
+        bottomFadeScrim.attach(to: scrollView) { [weak self] in
+            guard let self, self.table.numberOfRows > 0 else { return nil }
+            return self.table.rect(ofRow: self.table.numberOfRows - 1).maxY
+        }
         addSubview(bottomFadeScrim)
         addSubview(rightHairline)
         applyTheme()
         table.reloadData()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     override func layout() {
@@ -1251,21 +1248,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             col.width = colW
         }
         table.setFrameSize(NSSize(width: colW, height: max(table.frame.height, scrollView.contentSize.height)))
-        updateBottomFadeVisibility()
-    }
-
-    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
-        updateBottomFadeVisibility()
-    }
-
-    private func updateBottomFadeVisibility() {
-        guard table.numberOfRows > 0, scrollView.frame.height > 20 else {
-            bottomFadeScrim.isHidden = true
-            return
-        }
-        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY
-        let visibleMaxY = scrollView.contentView.bounds.maxY
-        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        bottomFadeScrim.refreshVisibility()
     }
 
     func applyTheme() {
@@ -1282,7 +1265,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.reloadData()
         refreshRowHighlights()
         updateColumnDropBorder(force: true)
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     func focusTable() {

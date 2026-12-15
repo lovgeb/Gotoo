@@ -127,15 +127,14 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         scrollView.borderType = .noBorder
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: 6, left: 0, bottom: 12, right: 0)
-        scrollView.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleScrollBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView
-        )
 
         bottomFade.isHidden = true
+        bottomFade.attach(to: scrollView) { [weak self] in
+            guard let self, !self.container.isUsingLiquidGlass, !self.filtered.isEmpty, self.table.numberOfRows > 0 else {
+                return nil
+            }
+            return self.table.rect(ofRow: self.table.numberOfRows - 1).maxY + 12
+        }
 
         emptyLabel.font = DesignTokens.fontBody(13)
         emptyLabel.alignment = .center
@@ -175,25 +174,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         emptyLabel.frame = NSRect(x: 20, y: 30 + max(0, h - 80) / 2, width: w - 40, height: 20)
         footerDivider.frame = NSRect(x: 0, y: 28, width: w, height: 0.5)
         footerHintLabel.frame = NSRect(x: 14, y: -1, width: max(60, w - 28), height: 29)
-        updateBottomFadeVisibility()
-    }
-
-    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
-        updateBottomFadeVisibility()
-    }
-
-    private func updateBottomFadeVisibility() {
-        if container.isUsingLiquidGlass {
-            bottomFade.isHidden = true
-            return
-        }
-        guard !filtered.isEmpty, table.numberOfRows > 0, scrollView.frame.height > 20 else {
-            bottomFade.isHidden = true
-            return
-        }
-        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY + 12
-        let visibleMaxY = scrollView.contentView.bounds.maxY
-        bottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        bottomFade.refreshVisibility()
     }
 
     private func updateSearchContainerAppearance(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
@@ -223,7 +204,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         bottomFade.baseColor = theme.surfaceRaised
         scrollView.applyThemeToScrollers()
         table.reloadData()
-        updateBottomFadeVisibility()
+        bottomFade.refreshVisibility()
     }
 
     public func open(relativeTo parentWindow: NSWindow?, activeEntries: [FileEntry]) {
@@ -640,7 +621,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             table.scrollRowToVisible(0)
         }
-        updateBottomFadeVisibility()
+        bottomFade.refreshVisibility()
         announceFilterResults(isSemanticUpdate: false)
     }
 
@@ -670,7 +651,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         if !filtered.isEmpty && table.selectedRow < 0 {
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
-        updateBottomFadeVisibility()
+        bottomFade.refreshVisibility()
         if filtered.count != previousCount {
             announceFilterResults(isSemanticUpdate: true)
         }

@@ -246,17 +246,14 @@ public final class PreviewPanelView: NSView {
         codeScroll.borderType = .noBorder
         codeScroll.automaticallyAdjustsContentInsets = false
         codeScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
-        codeScroll.contentView.postsBoundsChangedNotifications = true
         codeScroll.translatesAutoresizingMaskIntoConstraints = false
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleCodeScrollChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: codeScroll.contentView
-        )
 
         codeBottomFade.isHidden = true
         codeBottomFade.translatesAutoresizingMaskIntoConstraints = false
+        codeBottomFade.attach(to: codeScroll) { [weak self] in
+            guard let self, !self.codeCard.isHidden else { return nil }
+            return self.codeDocView.frame.height
+        }
 
         codeCard.addSubview(codeHeaderLabel)
         codeCard.addSubview(codeScroll)
@@ -988,21 +985,7 @@ public final class PreviewPanelView: NSView {
         let fitting = codeLabel.fittingSize
         let docH = max(codeScroll.contentSize.height, ceil(fitting.height) + 22)
         codeDocView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
-        updateCodeBottomFade()
-    }
-
-    @objc private func handleCodeScrollChanged(_ notification: Notification) {
-        updateCodeBottomFade()
-    }
-
-    private func updateCodeBottomFade() {
-        guard !codeCard.isHidden, codeScroll.frame.height > 20 else {
-            codeBottomFade.isHidden = true
-            return
-        }
-        let contentMaxY = codeDocView.frame.height
-        let visibleMaxY = codeScroll.contentView.bounds.maxY
-        codeBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        codeBottomFade.refreshVisibility()
     }
 
     public func applyTheme() {

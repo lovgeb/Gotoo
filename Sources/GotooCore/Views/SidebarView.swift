@@ -294,7 +294,6 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
-        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = outline
         scrollView.hasVerticalScroller = true
@@ -306,14 +305,11 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 12, right: 0)
         scrollView.configureCompactVerticalScroller(isCompactRail)
 
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleScrollBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clipView
-        )
-
         bottomFadeScrim.isHidden = true
+        bottomFadeScrim.attach(to: scrollView) { [weak self] in
+            guard let self, self.outline.numberOfRows > 0 else { return nil }
+            return self.outline.rect(ofRow: self.outline.numberOfRows - 1).maxY + 12
+        }
         for v: NSView in [scrollView, filterEmptyStateView, bottomFadeScrim, filterTriggerBtn, compactFilterClearBtn, filterContainer] {
             addSubview(v)
         }
@@ -709,7 +705,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
         outline.reloadData()
         expandAllSections()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
         needsLayout = true
         needsDisplay = true
     }
@@ -937,21 +933,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 rv.needsDisplay = true
             }
         }
-        updateBottomFadeVisibility()
-    }
-
-    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
-        updateBottomFadeVisibility()
-    }
-
-    private func updateBottomFadeVisibility() {
-        guard outline.numberOfRows > 0, scrollView.frame.height > 20 else {
-            bottomFadeScrim.isHidden = true
-            return
-        }
-        let contentMaxY = outline.rect(ofRow: outline.numberOfRows - 1).maxY + 12
-        let visibleMaxY = scrollView.contentView.bounds.maxY
-        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func toggleSectionExpansion(_ node: SidebarNode) {
@@ -1127,7 +1109,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             rv.isHovered = false
             rv.needsDisplay = true
         }
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     private func collapseHoverExpandedSection() {
@@ -1163,7 +1145,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             rv.isHovered = false
             rv.needsDisplay = true
         }
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func setNodes(_ newNodes: [SidebarNode]) {
@@ -1198,7 +1180,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             )
         }
         refreshFilterUIState()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
         needsLayout = true
     }
 
@@ -1491,7 +1473,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 }
             }
         }
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func outlineViewItemDidCollapse(_ notification: Notification) {
@@ -1517,7 +1499,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
                 }
             }
         }
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {

@@ -54,7 +54,7 @@ public final class FileListView: NSView {
         }
         table.reloadData()
         syncColumnsAndLayout()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
     private var groupBy: GroupByKey = .none
     private var folderPlacement: FolderPlacement = .top
@@ -173,7 +173,6 @@ public final class FileListView: NSView {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
-        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -185,14 +184,11 @@ public final class FileListView: NSView {
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 4, right: 0)
         addSubview(scrollView)
 
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleScrollBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clipView
-        )
-
         bottomFadeScrim.isHidden = true
+        bottomFadeScrim.attach(to: scrollView) { [weak self] in
+            guard let self, self.emptyView.isHidden, self.table.numberOfRows > 0 else { return nil }
+            return self.table.rect(ofRow: self.table.numberOfRows - 1).maxY
+        }
         addSubview(bottomFadeScrim)
 
         emptyView.isHidden = true
@@ -209,21 +205,7 @@ public final class FileListView: NSView {
         bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: min(16, scrollView.frame.height))
         emptyView.frame = bounds
         syncColumnsAndLayout()
-        updateBottomFadeVisibility()
-    }
-
-    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
-        updateBottomFadeVisibility()
-    }
-
-    private func updateBottomFadeVisibility() {
-        guard emptyView.isHidden, table.numberOfRows > 0, scrollView.frame.height > 20 else {
-            bottomFadeScrim.isHidden = true
-            return
-        }
-        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY
-        let visibleMaxY = scrollView.contentView.bounds.maxY
-        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func syncColumnsFromSettings() {
@@ -340,7 +322,7 @@ public final class FileListView: NSView {
         table.reloadData()
         updateHeaderTitles()
         emptyView.applyTheme()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func refreshWindowFocusState() {
@@ -422,7 +404,7 @@ public final class FileListView: NSView {
             }
         }
         refreshRowStates()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func selectURLs(_ urls: Set<URL>) {

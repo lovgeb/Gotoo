@@ -4543,6 +4543,111 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("BottomFadeScrimView enforces height guard, nil provider, 1.0pt overflow boundary, bounds notifications, and clean reattach")
+    func bottomFadeScrimViewVisibilityAndObservation() {
+        @MainActor
+        final class ProviderState {
+            var contentHeight: CGFloat?
+            var callCount = 0
+
+            init(contentHeight: CGFloat? = 240) {
+                self.contentHeight = contentHeight
+            }
+        }
+
+        let scrim = BottomFadeScrimView(frame: NSRect(x: 0, y: 0, width: 200, height: 16))
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        scrollView.borderType = .noBorder
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 240))
+        scrollView.documentView = docView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let firstState = ProviderState(contentHeight: 240)
+        scrim.attach(to: scrollView) {
+            firstState.callCount += 1
+            return firstState.contentHeight
+        }
+        #expect(scrollView.contentView.postsBoundsChangedNotifications == true)
+        #expect(scrim.isHidden == false)
+
+        // Height <= 20 guard hides the scrim even when content overflows.
+        scrollView.frame = NSRect(x: 0, y: 0, width: 200, height: 20)
+        scrollView.layoutSubtreeIfNeeded()
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == true)
+
+        scrollView.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        scrollView.layoutSubtreeIfNeeded()
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == false)
+
+        // Returning nil from contentMaxY hides the scrim.
+        firstState.contentHeight = nil
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == true)
+
+        // Exact 1.0pt overflow threshold: <= 1.0 hides, > 1.0 shows.
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        firstState.contentHeight = visibleMaxY + 1.0
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == true)
+
+        firstState.contentHeight = visibleMaxY + 1.1
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == false)
+
+        // Bounds change notifications update visibility automatically.
+        firstState.contentHeight = 240
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == false)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 140))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        #expect(scrim.isHidden == true)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        #expect(scrim.isHidden == false)
+
+        // Reattaching to the same scroll view does not register duplicate observers.
+        let reattachSameState = ProviderState(contentHeight: 240)
+        scrim.attach(to: scrollView) {
+            reattachSameState.callCount += 1
+            return reattachSameState.contentHeight
+        }
+        reattachSameState.callCount = 0
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+        #expect(reattachSameState.callCount == 1)
+
+        // Reattaching to a different scroll view detaches the previous clip view observer.
+        let secondScrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        secondScrollView.borderType = .noBorder
+        let secondDocView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 240))
+        secondScrollView.documentView = secondDocView
+        secondScrollView.layoutSubtreeIfNeeded()
+
+        let secondState = ProviderState(contentHeight: 240)
+        scrim.attach(to: secondScrollView) {
+            secondState.callCount += 1
+            return secondState.contentHeight
+        }
+        secondState.callCount = 0
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+        #expect(secondState.callCount == 0)
+
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification,
+            object: secondScrollView.contentView
+        )
+        #expect(secondState.callCount == 1)
+    }
+
+    @MainActor
     @Test("Small-screen compact rail allows dragging right to expand full sidebar and dragging back to collapse")
     func compactWindowSidebarDragExpandAndCollapse() throws {
         let state = AppState.shared
