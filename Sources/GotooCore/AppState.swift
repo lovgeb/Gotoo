@@ -161,6 +161,7 @@ public final class AppState {
     public private(set) var recentCustomTags: [String] = []
     private let tagCatalogDiscovery = FinderTagCatalogDiscovery()
     private var lastTagCatalogRefresh: Date?
+    public private(set) var cachedFinderSmartFolders: [FinderSmartFolderEntry] = []
     private var lastTailscaleRefresh: Date?
     private var tailscalePollTask: Task<Void, Never>?
 
@@ -424,6 +425,11 @@ public final class AppState {
         rebuildSidebarNodes()
     }
 
+    public func setCachedFinderSmartFoldersForTesting(_ items: [FinderSmartFolderEntry]) {
+        self.cachedFinderSmartFolders = items
+        rebuildSidebarNodes()
+    }
+
     public func refreshFinderFavoritesAsync(force: Bool = false) {
         if !force, let last = lastFinderFavoritesRefresh, Date().timeIntervalSince(last) < 15 { return }
         guard !isRefreshingFinderFavorites else { return }
@@ -442,11 +448,14 @@ public final class AppState {
                 return
             }
 
-            let items = FinderFavoritesService.loadFinderFavorites()
+            let sidebarItems = FinderFavoritesService.loadFinderSidebarItems()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                let changed = self.cachedFinderFavorites != items
-                self.cachedFinderFavorites = items
+                let changed =
+                    self.cachedFinderFavorites != sidebarItems.favorites
+                    || self.cachedFinderSmartFolders != sidebarItems.smartFolders
+                self.cachedFinderFavorites = sidebarItems.favorites
+                self.cachedFinderSmartFolders = sidebarItems.smartFolders
                 self.lastFinderFavoritesModDate = currentModDate
                 self.lastFinderFavoritesRefresh = Date()
                 self.isRefreshingFinderFavorites = false
@@ -1457,6 +1466,80 @@ public final class AppState {
         rebuildSidebarNodes()
     }
 
+    // MARK: - 智能文件夹 (Smart Folders)
+
+    @discardableResult
+    public func addSmartFolder(_ folder: SmartFolder) -> SmartFolder {
+        var clean = folder
+        let trimmedName = clean.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        clean.name = trimmedName.isEmpty ? "未命名智能文件夹" : trimmedName
+        clean.isReadOnly = false
+        clean.updatedAt = Date()
+        updateSettings { $0.smartFolders.append(clean) }
+        rebuildSidebarNodes()
+        setStatus("已保存智能文件夹：\(clean.name)", severity: .success)
+        return clean
+    }
+
+    public func updateSmartFolder(_ folder: SmartFolder) {
+        var clean = folder
+        let trimmedName = clean.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty {
+            clean.name = trimmedName
+        }
+        clean.updatedAt = Date()
+        updateSettings { s in
+            if let idx = s.smartFolders.firstIndex(where: { $0.id == clean.id }) {
+                s.smartFolders[idx] = clean
+            }
+        }
+        rebuildSidebarNodes()
+        setStatus("已更新智能文件夹：\(clean.name)", severity: .success)
+    }
+
+    public func renameSmartFolder(id: UUID, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSettings { s in
+            if let idx = s.smartFolders.firstIndex(where: { $0.id == id }) {
+                s.smartFolders[idx].name = trimmed
+                s.smartFolders[idx].updatedAt = Date()
+            }
+        }
+        rebuildSidebarNodes()
+        setStatus("已重命名智能文件夹：\(trimmed)", severity: .success)
+    }
+
+    public func deleteSmartFolder(id: UUID) {
+        let existingName = settings.smartFolders.first(where: { $0.id == id })?.name
+        updateSettings { $0.smartFolders.removeAll { $0.id == id } }
+        rebuildSidebarNodes()
+        if let existingName {
+            setStatus("已删除智能文件夹：\(existingName)", severity: .info)
+        }
+    }
+
+    @discardableResult
+    public func duplicateSmartFolder(_ source: SmartFolder, customName: String? = nil) -> SmartFolder {
+        let baseName = customName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let copyName = (baseName?.isEmpty == false) ? (baseName ?? source.name) : "\(source.name) 副本"
+        let duplicated = SmartFolder(
+            id: UUID(),
+            name: copyName,
+            query: source.query,
+            scope: source.scope,
+            scopePath: source.scopePath,
+            matchContent: source.matchContent,
+            rawSpotlightPredicate: source.rawSpotlightPredicate,
+            rawSpotlightScopes: source.rawSpotlightScopes,
+            isReadOnly: false,
+            sourceFilePath: nil,
+            iconName: source.iconName,
+            updatedAt: Date()
+        )
+        return addSmartFolder(duplicated)
+    }
+
     public var activeWorkspaceID: UUID? {
         settings.activeWorkspaceID
     }
@@ -2441,9 +2524,57 @@ public final class AppState {
             )
         }
 
+        // 1b. 智能文件夹（用户保存的 Gotoo Smart Folders + 只读导入的 Finder .cannedsearch）
+        var smartChildren: [SidebarNode] = []
+        for sf in settings.smartFolders {
+            guard matches(sf.name) || matches(sf.query) else { continue }
+            smartChildren.append(
+                SidebarNode(
+                    id: "smart-\(sf.id.uuidString)",
+                    kind: .smartFolder,
+                    title: sf.name,
+                    iconName: sf.iconName,
+                    subtitle: sf.query.isEmpty ? nil : sf.query,
+                    smartFolderID: sf.id,
+                    smartFolder: sf
+                )
+            )
+        }
+        for finderSF in cachedFinderSmartFolders {
+            guard matches(finderSF.title) || matches(finderSF.rawQuery) else { continue }
+            let imported = SmartFolder(
+                id: UUID(),
+                name: finderSF.title,
+                query: "",
+                scope: .spotlight,
+                scopePath: finderSF.scopePaths.first,
+                matchContent: false,
+                rawSpotlightPredicate: finderSF.rawQuery,
+                rawSpotlightScopes: finderSF.scopePaths,
+                isReadOnly: true,
+                sourceFilePath: finderSF.path,
+                iconName: SmartFolder.defaultIconName
+            )
+            smartChildren.append(
+                SidebarNode(
+                    id: "finder-smart-\(finderSF.path)",
+                    kind: .smartFolder,
+                    title: finderSF.title,
+                    iconName: SmartFolder.defaultIconName,
+                    path: finderSF.path,
+                    subtitle: "Finder",
+                    smartFolderID: imported.id,
+                    smartFolder: imported
+                )
+            )
+        }
+
         var sections: [SidebarNode] = []
         if !favChildren.isEmpty {
             sections.append(SidebarNode(id: "sec-fav", kind: .section, title: "个人收藏", children: favChildren))
+        }
+        if !smartChildren.isEmpty {
+            sections.append(SidebarNode(id: "sec-smart", kind: .section, title: "智能文件夹", children: smartChildren))
         }
 
         if !wsChildren.isEmpty || filter.isEmpty {

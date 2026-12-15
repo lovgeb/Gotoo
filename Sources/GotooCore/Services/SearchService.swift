@@ -4,7 +4,7 @@ import Foundation
 /// 支持：空格(AND)、OR / |、-排除、"短语"、/正则/、ext:、kind:、size:>5MB/<10KB、modified:today|7d|30d、tag:名称。
 public struct SearchQuery: Sendable {
 
-    public enum Term: Sendable {
+    public enum Term: Equatable, Hashable, Sendable {
         case text(String, negated: Bool)
         case regex(String, negated: Bool)
         case ext(String, negated: Bool)
@@ -14,8 +14,26 @@ public struct SearchQuery: Sendable {
         case tag(String, negated: Bool)
     }
 
-    public enum KindFilter: String, Sendable {
-        case folder, image, video, audio, document, code, archive
+    public enum KindFilter: String, CaseIterable, Equatable, Hashable, Sendable {
+        case folder
+        case image
+        case video
+        case audio
+        case document
+        case code
+        case archive
+
+        public var displayName: String {
+            switch self {
+            case .folder: return "文件夹"
+            case .image: return "图片"
+            case .video: return "视频"
+            case .audio: return "音频"
+            case .document: return "文档"
+            case .code: return "代码"
+            case .archive: return "压缩包"
+            }
+        }
 
         public static func parse(_ raw: String) -> KindFilter? {
             switch raw.lowercased() {
@@ -31,9 +49,25 @@ public struct SearchQuery: Sendable {
         }
     }
 
-    public enum SizeOp: Sendable {
+    public enum SizeOp: Equatable, Hashable, Sendable {
         case greaterThan
         case lessThan
+    }
+
+    public struct FilterChip: Identifiable, Equatable, Hashable, Sendable {
+        public let id: String
+        public let groupIndex: Int
+        public let termIndex: Int
+        public let term: Term
+        public let label: String
+
+        public init(groupIndex: Int, termIndex: Int, term: Term, label: String) {
+            self.id = "\(groupIndex)-\(termIndex)-\(label)"
+            self.groupIndex = groupIndex
+            self.termIndex = termIndex
+            self.term = term
+            self.label = label
+        }
     }
 
     /// 顶层是 OR 组，每组内部是 AND 条件。
@@ -470,6 +504,218 @@ public struct SearchQuery: Sendable {
         guard product.isFinite, product <= Double(Int64.max / 2) else { return nil }
         return (op, Int64(product))
     }
+
+    // MARK: - 双向芯片同步 & 文本序列化
+
+    /// 提取结构化条件芯片（用于 `SearchFilterBarView` 与搜索框双向同步）。
+    public var filterChips: [FilterChip] {
+        var chips: [FilterChip] = []
+        for (gIdx, group) in orGroups.enumerated() {
+            for (tIdx, term) in group.enumerated() {
+                if let label = Self.chipLabel(for: term) {
+                    chips.append(FilterChip(groupIndex: gIdx, termIndex: tIdx, term: term, label: label))
+                }
+            }
+        }
+        return chips
+    }
+
+    public static func chipLabel(for term: Term) -> String? {
+        switch term {
+        case .text, .regex:
+            return nil
+        case .ext(let ext, let negated):
+            let prefix = negated ? "排除类型" : "类型"
+            return "\(prefix): \(ext.uppercased())"
+        case .kind(let kind, let negated):
+            let prefix = negated ? "排除类型" : "类型"
+            return "\(prefix): \(kind.displayName)"
+        case .size(let op, let bytes, let negated):
+            let opStr = op == .greaterThan ? ">" : "<"
+            let sizeStr = formatCompactSize(bytes)
+            let prefix = negated ? "排除大小" : "大小"
+            return "\(prefix): \(opStr) \(sizeStr)"
+        case .modifiedWithinDays(let days, let negated):
+            let val = days == 1 ? "今天" : "\(days)天内"
+            let prefix = negated ? "排除修改" : "修改"
+            return "\(prefix): \(val)"
+        case .tag(let tag, let negated):
+            let prefix = negated ? "排除标签" : "标签"
+            return "\(prefix): \(tag)"
+        }
+    }
+
+    public static func formatCompactSize(_ bytes: Int64) -> String {
+        let tb: Int64 = 1024 * 1024 * 1024 * 1024
+        let gb: Int64 = 1024 * 1024 * 1024
+        let mb: Int64 = 1024 * 1024
+        let kb: Int64 = 1024
+        if bytes >= tb && bytes % tb == 0 { return "\(bytes / tb)TB" }
+        if bytes >= gb && bytes % gb == 0 { return "\(bytes / gb)GB" }
+        if bytes >= mb && bytes % mb == 0 { return "\(bytes / mb)MB" }
+        if bytes >= kb && bytes % kb == 0 { return "\(bytes / kb)KB" }
+        if bytes >= gb { return String(format: "%.1fGB", Double(bytes) / Double(gb)) }
+        if bytes >= mb { return String(format: "%.1fMB", Double(bytes) / Double(mb)) }
+        if bytes >= kb { return String(format: "%.1fKB", Double(bytes) / Double(kb)) }
+        return "\(bytes)B"
+    }
+
+    public static func serializeTerm(_ term: Term) -> String {
+        switch term {
+        case .text(let s, let negated):
+            let quoted = s.contains(where: \.isWhitespace) ? "\"\(s)\"" : s
+            return negated ? "-\(quoted)" : quoted
+        case .regex(let pattern, let negated):
+            return negated ? "-/\(pattern)/" : "/\(pattern)/"
+        case .ext(let ext, let negated):
+            return "\(negated ? "-" : "")ext:\(ext)"
+        case .kind(let kind, let negated):
+            return "\(negated ? "-" : "")kind:\(kind.rawValue)"
+        case .size(let op, let bytes, let negated):
+            let opStr = op == .greaterThan ? ">" : "<"
+            return "\(negated ? "-" : "")size:\(opStr)\(formatCompactSize(bytes))"
+        case .modifiedWithinDays(let days, let negated):
+            let val = days == 1 ? "today" : "\(days)d"
+            return "\(negated ? "-" : "")modified:\(val)"
+        case .tag(let tag, let negated):
+            let escaped = tag.contains(where: \.isWhitespace) ? "\"\(tag)\"" : tag
+            return "\(negated ? "-" : "")tag:\(escaped)"
+        }
+    }
+
+    public func serializedQueryString() -> String {
+        let groupStrings = orGroups.compactMap { group -> String? in
+            let parts = group.map(Self.serializeTerm)
+            return parts.isEmpty ? nil : parts.joined(separator: " ")
+        }
+        return groupStrings.joined(separator: " OR ")
+    }
+
+    public func addingTerm(_ term: Term) -> SearchQuery {
+        var groups = orGroups
+        if groups.isEmpty {
+            groups = [[term]]
+        } else {
+            if !groups[0].contains(term) {
+                groups[0].append(term)
+            }
+        }
+        let serialized = groups.map { $0.map(Self.serializeTerm).joined(separator: " ") }.joined(separator: " OR ")
+        return SearchQuery(rawQuery: serialized)
+    }
+
+    public func removingTerm(groupIndex: Int, termIndex: Int) -> SearchQuery {
+        var groups = orGroups
+        guard groups.indices.contains(groupIndex), groups[groupIndex].indices.contains(termIndex) else {
+            return self
+        }
+        groups[groupIndex].remove(at: termIndex)
+        let nonEmpty = groups.filter { !$0.isEmpty }
+        let serialized = nonEmpty.map { $0.map(Self.serializeTerm).joined(separator: " ") }.joined(separator: " OR ")
+        return SearchQuery(rawQuery: serialized)
+    }
+
+    // MARK: - Spotlight NSPredicate 编译
+
+    /// 将解析后的 `SearchQuery` 编译为 Spotlight (`NSMetadataQuery`) 可执行的复合 `NSPredicate`。
+    public func spotlightPredicate(matchContent: Bool = false, now: Date = Date()) -> NSPredicate? {
+        guard !isEmpty else { return nil }
+        var orSubpredicates: [NSPredicate] = []
+        for group in orGroups {
+            var andSubpredicates: [NSPredicate] = []
+            for term in group {
+                if let pred = Self.spotlightPredicate(for: term, matchContent: matchContent, now: now) {
+                    andSubpredicates.append(pred)
+                }
+            }
+            if andSubpredicates.count == 1 {
+                orSubpredicates.append(andSubpredicates[0])
+            } else if andSubpredicates.count > 1 {
+                orSubpredicates.append(NSCompoundPredicate(andPredicateWithSubpredicates: andSubpredicates))
+            }
+        }
+        if orSubpredicates.isEmpty { return nil }
+        if orSubpredicates.count == 1 { return orSubpredicates[0] }
+        return NSCompoundPredicate(orPredicateWithSubpredicates: orSubpredicates)
+    }
+
+    private static func spotlightPredicate(for term: Term, matchContent: Bool, now: Date) -> NSPredicate? {
+        let base: NSPredicate
+        let negated: Bool
+
+        switch term {
+        case .text(let needle, let neg):
+            negated = neg
+            let namePred = NSPredicate(format: "%K CONTAINS[cd] %@", kMDItemFSName as String, needle)
+            if matchContent {
+                let contentPred = NSPredicate(format: "%K CONTAINS[cd] %@", kMDItemTextContent as String, needle)
+                base = NSCompoundPredicate(orPredicateWithSubpredicates: [namePred, contentPred])
+            } else {
+                base = namePred
+            }
+
+        case .regex(let pattern, let neg):
+            negated = neg
+            base = NSPredicate(format: "%K MATCHES[cd] %@", kMDItemFSName as String, ".*\(pattern).*")
+
+        case .ext(let ext, let neg):
+            negated = neg
+            base = NSPredicate(format: "%K ENDSWITH[cd] %@", kMDItemFSName as String, ".\(ext)")
+
+        case .kind(let kind, let neg):
+            negated = neg
+            base = spotlightKindPredicate(for: kind)
+
+        case .size(let op, let bytes, let neg):
+            negated = neg
+            switch op {
+            case .greaterThan:
+                base = NSPredicate(format: "%K > %lld", kMDItemFSSize as String, bytes)
+            case .lessThan:
+                base = NSPredicate(format: "%K < %lld", kMDItemFSSize as String, bytes)
+            }
+
+        case .modifiedWithinDays(let days, let neg):
+            negated = neg
+            let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 86400)
+            base = NSPredicate(format: "%K >= %@", kMDItemFSContentChangeDate as String, cutoff as NSDate)
+
+        case .tag(let tag, let neg):
+            negated = neg
+            base = NSPredicate(format: "kMDItemUserTags ==[cd] %@", tag)
+        }
+
+        return negated ? NSCompoundPredicate(notPredicateWithSubpredicate: base) : base
+    }
+
+    private static func spotlightKindPredicate(for kind: KindFilter) -> NSPredicate {
+        let utis: [String]
+        switch kind {
+        case .folder:
+            utis = ["public.folder"]
+        case .image:
+            utis = ["public.image"]
+        case .video:
+            utis = ["public.movie"]
+        case .audio:
+            utis = ["public.audio"]
+        case .document:
+            utis = ["com.adobe.pdf", "public.composite-content", "public.plain-text"]
+        case .code:
+            utis = ["public.source-code"]
+        case .archive:
+            utis = ["public.archive"]
+        }
+        let preds = utis.map { NSPredicate(format: "%K == %@", kMDItemContentTypeTree as String, $0) }
+        return preds.count == 1 ? preds[0] : NSCompoundPredicate(orPredicateWithSubpredicates: preds)
+    }
+
+    /// 将 Finder `.cannedsearch` / `.savedSearch` 中的 `RawQuery` 字符串转换为 `NSPredicate`。
+    public static func spotlightPredicate(fromRawQuery rawQuery: String) -> NSPredicate? {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return NSPredicate(fromMetadataQueryString: trimmed)
+    }
 }
 
 public final class CancellationToken: @unchecked Sendable {
@@ -623,6 +869,123 @@ public enum SearchService {
         )
         return (results, diagnostics)
     }
+
+    public typealias RemoteDirectoryLister = @Sendable (
+        ServerConnectionConfig, String, String?, TailscaleDialRoute?
+    ) async -> Result<[FileEntry], FileOpError>
+
+    public static func defaultRemoteDirectoryLister(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    ) async -> Result<[FileEntry], FileOpError> {
+        switch config.kind {
+        case .webdav:
+            return await NetworkService.listWebDAV(
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            )
+        case .sftp:
+            return await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let res = NetworkService.listSFTP(
+                        config: config,
+                        remotePath: remotePath,
+                        password: password,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    continuation.resume(returning: res)
+                }
+            }
+        case .ssh, .smb, .ftp:
+            return .failure(FileOpError(message: "当前远程协议 (\(config.kind.rawValue)) 暂不支持目录搜索"))
+        }
+    }
+
+    /// 可取消的远程 SFTP / WebDAV 递归目录搜索，完整支持 `SearchQuery` 结构化语法。
+    public static func searchRemoteDirectory(
+        config: ServerConnectionConfig,
+        rootPath: String,
+        query: SearchQuery,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        maxDepth: Int = 4,
+        limit: Int = 300,
+        isCancelled: @Sendable @escaping () -> Bool,
+        listDirectory: RemoteDirectoryLister = defaultRemoteDirectoryLister
+    ) async -> Result<[FileEntry], FileOpError> {
+        let normalizedRoot = normalizeRemotePath(rootPath)
+        var results: [FileEntry] = []
+        var visitedPaths = Set<String>([normalizedRoot])
+        var queue: [(path: String, depth: Int)] = [(normalizedRoot, 0)]
+        let searchNow = Date()
+        var firstError: FileOpError?
+        var succeededAtLeastOnce = false
+
+        while !queue.isEmpty {
+            if isCancelled() || Task.isCancelled || results.count >= limit {
+                break
+            }
+            let (dirPath, depth) = queue.removeFirst()
+            let listing = await listDirectory(config, dirPath, password, tailscaleRoute)
+            if isCancelled() || Task.isCancelled {
+                break
+            }
+
+            switch listing {
+            case .failure(let err):
+                if firstError == nil {
+                    firstError = err
+                }
+                if !succeededAtLeastOnce && depth == 0 {
+                    return .failure(err)
+                }
+            case .success(let entries):
+                succeededAtLeastOnce = true
+                for entry in entries {
+                    if isCancelled() || Task.isCancelled || results.count >= limit {
+                        break
+                    }
+                    if query.matches(entry, now: searchNow) {
+                        results.append(entry)
+                    }
+                    if entry.isDirectory && !entry.isPackage && depth < maxDepth {
+                        let childPath = remotePathForEntry(entry, parentPath: dirPath)
+                        if visitedPaths.insert(childPath).inserted {
+                            queue.append((childPath, depth + 1))
+                        }
+                    }
+                }
+            }
+        }
+
+        if !succeededAtLeastOnce, let firstError {
+            return .failure(firstError)
+        }
+        return .success(results)
+    }
+
+    private static func normalizeRemotePath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "/" }
+        if trimmed == "/" { return "/" }
+        var normalized = trimmed
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    private static func remotePathForEntry(_ entry: FileEntry, parentPath: String) -> String {
+        if let parsed = RemoteLocationURL.parse(entry.url) {
+            return normalizeRemotePath(parsed.remotePath)
+        }
+        let base = parentPath == "/" ? "" : parentPath
+        return normalizeRemotePath("\(base)/\(entry.name)")
+    }
 }
 
 /// Spotlight (NSMetadataQuery) 搜索会话，支持全盘 / 当前目录 / Finder 标签检索。
@@ -671,6 +1034,10 @@ public final class SpotlightSearchSession {
         queryText: String,
         scopeURL: URL?,
         tagFilter: String? = nil,
+        searchQuery: SearchQuery? = nil,
+        matchContent: Bool = false,
+        rawPredicate: NSPredicate? = nil,
+        scopeURLs: [URL]? = nil,
         limit: Int = 300,
         onComplete: @escaping @MainActor ([FileEntry]) -> Void
     ) {
@@ -678,19 +1045,30 @@ public final class SpotlightSearchSession {
         let token = UUID()
         activeToken = token
 
+        let resolvedPredicate: NSPredicate
+        if let rawPredicate {
+            resolvedPredicate = rawPredicate
+        } else if let tagFilter, !tagFilter.isEmpty {
+            resolvedPredicate = Self.tagSearchPredicate(for: tagFilter)
+        } else {
+            let effectiveQuery = searchQuery ?? SearchQuery(rawQuery: queryText)
+            guard let compiled = effectiveQuery.spotlightPredicate(matchContent: matchContent) else {
+                onComplete([])
+                return
+            }
+            resolvedPredicate = compiled
+        }
+
         let mq = NSMetadataQuery()
-        if let scopeURL {
+        if let scopeURLs, !scopeURLs.isEmpty {
+            mq.searchScopes = scopeURLs
+        } else if let scopeURL {
             mq.searchScopes = [scopeURL]
         } else {
             mq.searchScopes = [NSMetadataQueryLocalComputerScope]
         }
 
-        if let tagFilter, !tagFilter.isEmpty {
-            mq.predicate = Self.tagSearchPredicate(for: tagFilter)
-        } else {
-            let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
-            mq.predicate = NSPredicate(format: "kMDItemFSName CONTAINS[cd] %@", trimmed)
-        }
+        mq.predicate = resolvedPredicate
         mq.sortDescriptors = [NSSortDescriptor(key: kMDItemFSContentChangeDate as String, ascending: false)]
 
         observer = NotificationCenter.default.addObserver(

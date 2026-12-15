@@ -9,6 +9,10 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public var onDeleteWorkspace: ((UUID) -> Void)?
     public var onRemoveBookmark: ((UUID) -> Void)?
     public var onAddBookmarkPath: ((URL) -> Void)?
+    public var onRenameSmartFolder: ((UUID) -> Void)?
+    public var onEditSmartFolder: ((UUID) -> Void)?
+    public var onDuplicateSmartFolder: ((SmartFolder) -> Void)?
+    public var onDeleteSmartFolder: ((UUID) -> Void)?
     public var onConnectServer: ((UUID) -> Void)?
     public var onConnectServerSFTP: ((UUID) -> Void)?
     public var onConnectServerSSH: ((UUID) -> Void)?
@@ -1769,6 +1773,53 @@ extension SidebarView: NSMenuDelegate {
                 del.representedObject = wid
                 menu.addItem(del)
             }
+        case .smartFolder:
+            let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.representedObject = node
+            menu.addItem(openItem)
+
+            let openTabItem = NSMenuItem(title: "在新标签页中打开", action: #selector(ctxOpenInNewTab(_:)), keyEquivalent: "")
+            openTabItem.target = self
+            openTabItem.representedObject = node
+            menu.addItem(openTabItem)
+
+            menu.addItem(.separator())
+            if let sf = node.smartFolder {
+                if sf.isReadOnly {
+                    let dup = NSMenuItem(title: "复制为 Gotoo 智能文件夹", action: #selector(ctxDuplicateSmartFolder(_:)), keyEquivalent: "")
+                    dup.target = self
+                    dup.representedObject = sf
+                    menu.addItem(dup)
+                    if let sourcePath = sf.sourceFilePath ?? node.path {
+                        let reveal = NSMenuItem(title: "在访达中显示", action: #selector(ctxRevealPath(_:)), keyEquivalent: "")
+                        reveal.target = self
+                        reveal.representedObject = sourcePath
+                        menu.addItem(reveal)
+                    }
+                } else {
+                    let rename = NSMenuItem(title: "重命名…", action: #selector(ctxRenameSmartFolder(_:)), keyEquivalent: "")
+                    rename.target = self
+                    rename.representedObject = sf.id
+                    menu.addItem(rename)
+
+                    let edit = NSMenuItem(title: "编辑搜索条件…", action: #selector(ctxEditSmartFolder(_:)), keyEquivalent: "")
+                    edit.target = self
+                    edit.representedObject = sf.id
+                    menu.addItem(edit)
+
+                    let dup = NSMenuItem(title: "制作副本", action: #selector(ctxDuplicateSmartFolder(_:)), keyEquivalent: "")
+                    dup.target = self
+                    dup.representedObject = sf
+                    menu.addItem(dup)
+
+                    menu.addItem(.separator())
+                    let del = NSMenuItem(title: "删除智能文件夹", action: #selector(ctxDeleteSmartFolder(_:)), keyEquivalent: "")
+                    del.target = self
+                    del.representedObject = sf.id
+                    menu.addItem(del)
+                }
+            }
         case .volume:
             let openItem = NSMenuItem(title: "打开", action: #selector(ctxOpenNode(_:)), keyEquivalent: "")
             openItem.target = self
@@ -2255,6 +2306,12 @@ extension SidebarView: NSMenuDelegate {
     @objc private func ctxSaveWorkspace() { onSaveWorkspace?() }
     @objc private func ctxRemoveBookmark(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRemoveBookmark?(id) } }
     @objc private func ctxDeleteWorkspace(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteWorkspace?(id) } }
+    @objc private func ctxRenameSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onRenameSmartFolder?(id) } }
+    @objc private func ctxEditSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onEditSmartFolder?(id) } }
+    @objc private func ctxDuplicateSmartFolder(_ s: NSMenuItem) {
+        if let sf = s.representedObject as? SmartFolder { onDuplicateSmartFolder?(sf) }
+    }
+    @objc private func ctxDeleteSmartFolder(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onDeleteSmartFolder?(id) } }
     @objc private func ctxConnectServer(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServer?(id) } }
     @objc private func ctxConnectServerSFTP(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServerSFTP?(id) } }
     @objc private func ctxConnectServerSSH(_ s: NSMenuItem) { if let id = s.representedObject as? UUID { onConnectServerSSH?(id) } }

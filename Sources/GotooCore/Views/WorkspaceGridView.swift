@@ -40,6 +40,10 @@ public final class PaneView: GotooFocusableView {
     public var onNavigateToSidebar: ((UUID) -> Bool)?
     public var onRetryLoad: ((UUID) -> Void)?
     public var onOpenSystemSettings: (() -> Void)?
+    public var onSearchFilterQueryChanged: ((UUID, String) -> Void)?
+    public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
+    public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
+    public var onSaveSmartFolderRequested: ((UUID) -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -241,6 +245,22 @@ public final class PaneView: GotooFocusableView {
             } else {
                 FileService.openFullDiskAccessSettings()
             }
+        }
+        browserView.onSearchFilterQueryChanged = { [weak self] q in
+            guard let self else { return }
+            self.onSearchFilterQueryChanged?(self.paneID, q)
+        }
+        browserView.onSearchFilterScopeChanged = { [weak self] scope in
+            guard let self else { return }
+            self.onSearchFilterScopeChanged?(self.paneID, scope)
+        }
+        browserView.onSearchFilterMatchContentChanged = { [weak self] matchContent in
+            guard let self else { return }
+            self.onSearchFilterMatchContentChanged?(self.paneID, matchContent)
+        }
+        browserView.onSaveSmartFolderRequested = { [weak self] in
+            guard let self else { return }
+            self.onSaveSmartFolderRequested?(self.paneID)
         }
 
         watcher.onChange = { [weak self] in
@@ -1719,6 +1739,12 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
                 FileService.openFullDiskAccessSettings()
             }
         }
+        pv.onSearchFilterQueryChanged = { [weak self] pid, q in self?.paneActionProxy?.onSearchFilterQueryChanged?(pid, q) }
+        pv.onSearchFilterScopeChanged = { [weak self] pid, scope in self?.paneActionProxy?.onSearchFilterScopeChanged?(pid, scope) }
+        pv.onSearchFilterMatchContentChanged = { [weak self] pid, matchContent in
+            self?.paneActionProxy?.onSearchFilterMatchContentChanged?(pid, matchContent)
+        }
+        pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1757,6 +1783,10 @@ public final class PaneViewActionProxy {
     public var onNavigateToSidebar: ((UUID) -> Bool)?
     public var onRetryLoad: ((UUID) -> Void)?
     public var onOpenSystemSettings: (() -> Void)?
+    public var onSearchFilterQueryChanged: ((UUID, String) -> Void)?
+    public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
+    public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
+    public var onSaveSmartFolderRequested: ((UUID) -> Void)?
 
     public init() {}
 }

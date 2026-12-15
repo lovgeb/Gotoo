@@ -28,6 +28,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onNavigateToSidebar: (() -> Bool)?
     public var onRetryLoad: (() -> Void)?
     public var onOpenSystemSettings: (() -> Void)?
+    public var onSearchFilterQueryChanged: ((String) -> Void)?
+    public var onSearchFilterScopeChanged: ((SearchScope) -> Void)?
+    public var onSearchFilterMatchContentChanged: ((Bool) -> Void)?
+    public var onSaveSmartFolderRequested: (() -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -44,6 +48,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
     public let folderBriefBar = FolderBriefBarView(frame: .zero)
+    public let searchFilterBar = SearchFilterBarView(frame: .zero)
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
@@ -77,6 +82,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         galleryView.setTypographyTier(tier)
         folderBriefBar.setTypographyTier(tier)
         errorOverlayView.setTypographyTier(tier)
+        searchFilterBar.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -156,6 +162,21 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.needsLayout = true
         }
         addSubview(folderBriefBar)
+
+        searchFilterBar.isHidden = true
+        searchFilterBar.onQueryChanged = { [weak self] q in
+            self?.onSearchFilterQueryChanged?(q)
+        }
+        searchFilterBar.onScopeChanged = { [weak self] scope in
+            self?.onSearchFilterScopeChanged?(scope)
+        }
+        searchFilterBar.onMatchContentChanged = { [weak self] matchContent in
+            self?.onSearchFilterMatchContentChanged?(matchContent)
+        }
+        searchFilterBar.onSaveSmartFolder = { [weak self] in
+            self?.onSaveSmartFolderRequested?()
+        }
+        addSubview(searchFilterBar)
 
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
         listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -262,8 +283,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public override func layout() {
         super.layout()
         let barH: CGFloat = isQuickFilterOpen ? 30 : 0
+        let showSearchBar =
+            (lastPane?.isSearchFilterBarVisible == true)
+            || (lastPane?.isSearching == true)
+            || (lastPane?.activeSmartFolderID != nil)
+        let searchBarH: CGFloat = showSearchBar ? SearchFilterBarView.barHeight : 0
         folderBriefBar.isHidden = true
         folderBriefBar.frame = .zero
+
+        searchFilterBar.isHidden = !showSearchBar
+        if showSearchBar {
+            searchFilterBar.frame = NSRect(x: 0, y: max(0, bounds.height - searchBarH), width: bounds.width, height: searchBarH)
+        } else {
+            searchFilterBar.frame = .zero
+        }
 
         quickFilterBar.isHidden = !isQuickFilterOpen
         quickFilterBar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
@@ -280,7 +313,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
             }
         }
-        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH))
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH))
         for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, errorOverlayView] {
             v.frame = contentFrame
         }
@@ -326,6 +359,16 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.currentDirectory = pane.currentURL
         galleryView.currentDirectory = pane.currentURL
         columnsView.currentDirectory = pane.currentURL
+        let isSearchOrSmart = pane.isSearching || pane.activeSmartFolderID != nil
+        listView.setSearchResultsMode(isSearchOrSmart)
+        let isReadOnlySF = pane.activeRawSpotlightPredicate != nil
+        searchFilterBar.update(
+            queryText: pane.searchQuery,
+            scope: pane.activeServerID != nil ? .remote : pane.searchScope,
+            matchContent: pane.searchMatchContent,
+            isRemotePane: pane.activeServerID != nil,
+            isReadOnlySmartFolder: isReadOnlySF
+        )
         showMode(pane.viewMode, pushEntries: false)
         pushEntriesToActiveView()
         errorOverlayView.configure(error: pane.localLoadError)
@@ -569,6 +612,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         spatialView.applyTheme()
         folderBriefBar.applyTheme()
         errorOverlayView.applyTheme()
+        searchFilterBar.applyTheme()
         applyQuickFilterTheme()
     }
 

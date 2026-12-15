@@ -236,6 +236,7 @@ public struct UserSettings: Codable, Sendable {
     public var bottomAIPanelMode: BottomAIPanelMode = .inbox
 
     public var bookmarks: [SavedBookmark] = []
+    public var smartFolders: [SmartFolder] = []
     public var workspaces: [SavedWorkspace] = []
     public var activeWorkspaceID: UUID? = nil
     public var tabGroups: [SavedTabGroup] = []
@@ -290,7 +291,7 @@ public struct UserSettings: Codable, Sendable {
             tailscaleEmbeddedOutbound
         case defaultViewMode, sidebarWidth, sidebarCompactRail, previewWidth, showSidebar, showPreview, alwaysShowPaneHeaders, bottomAIPanelHeight,
             bottomAIPanelMode
-        case bookmarks, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
+        case bookmarks, smartFolders, workspaces, activeWorkspaceID, tabGroups, recentLocations, lastPanePaths, savedServers, customShortcuts, ai
         case cloudAccounts, locationColors, volumeSpaceDisplay, locationIndicationMode
         case showCloudLocations, showVolumesSection, showRemoteLocations
         case hiddenSidebarItemIDs, showHiddenSidebarItems
@@ -406,6 +407,7 @@ public struct UserSettings: Codable, Sendable {
         bottomAIPanelMode = try c.decodeIfPresent(BottomAIPanelMode.self, forKey: .bottomAIPanelMode) ?? .inbox
 
         bookmarks = try c.decodeIfPresent([SavedBookmark].self, forKey: .bookmarks) ?? []
+        smartFolders = try c.decodeIfPresent([SmartFolder].self, forKey: .smartFolders) ?? []
         workspaces = try c.decodeIfPresent([SavedWorkspace].self, forKey: .workspaces) ?? []
         activeWorkspaceID = try c.decodeIfPresent(UUID.self, forKey: .activeWorkspaceID)
         tabGroups = try c.decodeIfPresent([SavedTabGroup].self, forKey: .tabGroups) ?? []
