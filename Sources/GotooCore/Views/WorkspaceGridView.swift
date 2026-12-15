@@ -38,6 +38,8 @@ public final class PaneView: GotooFocusableView {
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: ((UUID) -> Bool)?
+    public var onRetryLoad: ((UUID) -> Void)?
+    public var onOpenSystemSettings: (() -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -228,6 +230,17 @@ public final class PaneView: GotooFocusableView {
         browserView.onNavigateToSidebar = { [weak self] in
             guard let self else { return false }
             return self.onNavigateToSidebar?(self.paneID) ?? false
+        }
+        browserView.onRetryLoad = { [weak self] in
+            guard let self else { return }
+            self.onRetryLoad?(self.paneID)
+        }
+        browserView.onOpenSystemSettings = { [weak self] in
+            if let handler = self?.onOpenSystemSettings {
+                handler()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
         }
 
         watcher.onChange = { [weak self] in
@@ -1698,6 +1711,14 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onMaterializeCluster = { [weak self] pid, cl, dir in self?.paneActionProxy?.onMaterializeCluster?(pid, cl, dir) }
         pv.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.paneActionProxy?.onRequestSpatialRelations?(pid, entry, dir) }
         pv.onNavigateToSidebar = { [weak self] pid in self?.paneActionProxy?.onNavigateToSidebar?(pid) ?? false }
+        pv.onRetryLoad = { [weak self] pid in self?.paneActionProxy?.onRetryLoad?(pid) }
+        pv.onOpenSystemSettings = { [weak self] in
+            if let handler = self?.paneActionProxy?.onOpenSystemSettings {
+                handler()
+            } else {
+                FileService.openFullDiskAccessSettings()
+            }
+        }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1734,6 +1755,8 @@ public final class PaneViewActionProxy {
     public var onMaterializeCluster: ((UUID, SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((UUID, FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: ((UUID) -> Bool)?
+    public var onRetryLoad: ((UUID) -> Void)?
+    public var onOpenSystemSettings: (() -> Void)?
 
     public init() {}
 }

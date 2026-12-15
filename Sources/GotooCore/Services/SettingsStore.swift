@@ -275,6 +275,7 @@ public struct UserSettings: Codable, Sendable {
     public var enableBackgroundAccessibilityAnnouncements: Bool = true
     public var pluginSystem: PluginSystemSettings = PluginSystemSettings()
     public var notifications: NotificationSettings = NotificationSettings()
+    public var hasCompletedPermissionOnboarding: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
@@ -301,6 +302,7 @@ public struct UserSettings: Codable, Sendable {
         case stashAutoHideSeconds, stashAutoExpireMinutes, stashSmartClassifyScope
         case hoverBarMenusEnabled, enableBackgroundAccessibilityAnnouncements
         case pluginSystem, notifications
+        case hasCompletedPermissionOnboarding
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -445,6 +447,7 @@ public struct UserSettings: Codable, Sendable {
         enableBackgroundAccessibilityAnnouncements = try c.decodeIfPresent(Bool.self, forKey: .enableBackgroundAccessibilityAnnouncements) ?? true
         pluginSystem = try c.decodeIfPresent(PluginSystemSettings.self, forKey: .pluginSystem) ?? PluginSystemSettings()
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
+        hasCompletedPermissionOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedPermissionOnboarding) ?? false
     }
 
     public mutating func recordRecent(path: String, maxCount: Int = 12) {

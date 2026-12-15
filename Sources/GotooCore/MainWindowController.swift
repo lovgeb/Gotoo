@@ -104,6 +104,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
     private var autoInboxWindow: AutoInboxRulesWindowController?
+    private var permissionOnboardingSheet: PermissionOnboardingSheetController?
 
     private struct PaneAIRequestKey: Equatable, Sendable {
         let directoryPath: String
@@ -136,6 +137,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var folderBriefTasks: [UUID: Task<Void, Never>] = [:]
     private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
 
     internal private(set) var syncWorkspaceCountForTesting: Int = 0
     internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
@@ -213,6 +215,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         folderBriefTasks.removeAll()
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
+        }
+        if let appDidBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(appDidBecomeActiveObserver)
         }
         let obs = observerIDs
         let tid = taskListenerID
@@ -1317,6 +1322,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onMaterializeCluster = { [weak self] _, cl, dir in self?.materializeCluster(cl, in: dir) }
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
+        paneProxy.onRetryLoad = { [weak self] pid in self?.reloadPane(pid) }
+        paneProxy.onOpenSystemSettings = {
+            FileService.openFullDiskAccessSettings()
+        }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
@@ -1642,6 +1651,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 }
             }
         }
+
+        appDidBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reloadVisiblePanesWithPermissionErrors()
+            }
+        }
+    }
+
+    public func presentPermissionOnboardingSheet(onOpenSystemSettings: (() -> Void)? = nil) {
+        guard permissionOnboardingSheet == nil, let parentWindow = window else { return }
+        let controller = PermissionOnboardingSheetController(
+            onOpenSystemSettings: onOpenSystemSettings ?? {
+                FileService.openFullDiskAccessSettings()
+            },
+            onDismiss: { [weak self] in
+                guard let self else { return }
+                self.state.updateSettings { $0.hasCompletedPermissionOnboarding = true }
+                self.permissionOnboardingSheet = nil
+            }
+        )
+        permissionOnboardingSheet = controller
+        controller.present(asSheetOn: parentWindow)
+    }
+
+    public func reloadVisiblePanesWithPermissionErrors() {
+        guard let tab = state.activeTab else { return }
+        for pane in tab.panes.prefix(tab.layout.paneCount) {
+            if pane.localLoadError?.isPermissionDenied == true {
+                reloadPane(pane.id)
+            } else if pane.viewMode == .columns {
+                workspaceGrid.paneView(for: pane.id)?.browserView.columnsView.reloadSubcolumnsWithPermissionErrors()
+            }
+        }
     }
 
     public func bootstrap() {
@@ -1736,6 +1782,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         taskListWindow?.applyTheme()
         cloudDriveController?.applyTheme()
         ghostDiffWindow?.applyTheme()
+        permissionOnboardingSheet?.applyTheme()
         terminalPanel.applyFont(
             familyName: state.settings.terminalFontFamily,
             size: CGFloat(state.settings.embeddedTerminalFontSize)
@@ -2108,7 +2155,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let token = beginPaneLoad(for: paneID)
         let targetPath = url.standardizedFileURL.path
         directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
-            let loaded = await FileService.loadEntriesAsync(
+            let loadResult = await FileService.loadEntriesResultAsync(
                 at: url,
                 showHidden: showHidden,
                 sortKey: sortKey,
@@ -2134,42 +2181,68 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 return
             }
 
-            let latestPlacement = self.state.settings.folderPlacement
-            let finalEntries: [FileEntry]
-            if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
-                finalEntries = FileService.sortEntries(
-                    loaded,
-                    by: currentPane.sortKey,
-                    ascending: currentPane.sortAscending,
-                    folderPlacement: latestPlacement
-                )
-            } else {
-                finalEntries = loaded
-            }
+            switch loadResult {
+            case .success(let loaded):
+                let latestPlacement = self.state.settings.folderPlacement
+                let finalEntries: [FileEntry]
+                if currentPane.sortKey != sortKey || currentPane.sortAscending != ascending || latestPlacement != folderPlacement {
+                    finalEntries = FileService.sortEntries(
+                        loaded,
+                        by: currentPane.sortKey,
+                        ascending: currentPane.sortAscending,
+                        folderPlacement: latestPlacement
+                    )
+                } else {
+                    finalEntries = loaded
+                }
 
-            if onlyUpdateIfChanged && FileEntry.listContentEquals(finalEntries, currentPane.entries) {
+                let wasInErrorState = currentPane.localLoadError != nil
+                if onlyUpdateIfChanged && !wasInErrorState && FileEntry.listContentEquals(finalEntries, currentPane.entries) {
+                    if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
+                        self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                    }
+                    return
+                }
+
+                self.state.updatePane(id: paneID) { p in
+                    p.entries = finalEntries
+                    p.localLoadError = nil
+                    if let pendingSelection, !pendingSelection.isEmpty {
+                        p.selection = pendingSelection
+                    }
+                }
+                self.syncWorkspace()
+                if let pendingSelection, !pendingSelection.isEmpty {
+                    self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(pendingSelection)
+                }
                 if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
                     self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
                 }
-                return
-            }
-
-            self.state.updatePane(id: paneID) { p in
-                p.entries = finalEntries
-                if let pendingSelection, !pendingSelection.isEmpty {
-                    p.selection = pendingSelection
+                self.syncToolbarAndStatus()
+                if (updateStatusOnComplete || wasInErrorState), paneID == self.state.activePane?.id {
+                    self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
                 }
-            }
-            self.syncWorkspace()
-            if let pendingSelection, !pendingSelection.isEmpty {
-                self.workspaceGrid.paneView(for: paneID)?.browserView.selectURLs(pendingSelection)
-            }
-            if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
-                self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
-            }
-            self.syncToolbarAndStatus()
-            if updateStatusOnComplete, paneID == self.state.activePane?.id {
-                self.state.setStatus("\(finalEntries.count) 个项目 · \(url.lastPathComponent)", severity: .info)
+
+            case .failure(let error):
+                let errorChanged = currentPane.localLoadError != error
+                if onlyUpdateIfChanged && !errorChanged && currentPane.entries.isEmpty {
+                    if reloadSubcolumnsIfColumnsMode && currentPane.viewMode == .columns {
+                        self.workspaceGrid.paneView(for: paneID)?.browserView.columnsView.reloadSubcolumns()
+                    }
+                    return
+                }
+
+                self.state.updatePane(id: paneID) { p in
+                    p.entries = []
+                    p.selection = []
+                    p.resolvedSelectedEntries = []
+                    p.localLoadError = error
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                if (updateStatusOnComplete || errorChanged), paneID == self.state.activePane?.id {
+                    self.state.setStatus(error.statusMessage, severity: .warning)
+                }
             }
         }
     }
@@ -2210,11 +2283,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let std = url.isFileURL ? url.standardizedFileURL : url
         if std.isFileURL {
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: std.path, isDirectory: &isDir) else {
+            let exists = FileManager.default.fileExists(atPath: std.path, isDirectory: &isDir)
+            if !exists && !FileService.isPathPermissionDenied(std.path) {
                 state.setStatus("路径不存在：\(std.path)", severity: .error)
                 return
             }
-            if !isDir.boolValue {
+            if exists && !isDir.boolValue {
                 NSWorkspace.shared.open(std)
                 return
             }
@@ -2250,6 +2324,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             if prevPath != nextPath {
                 pane.entries = []
+                pane.localLoadError = nil
             }
             paneSortKey = pane.sortKey
             paneSortAscending = pane.sortAscending
@@ -2387,7 +2462,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showHidden: settings.showHiddenFiles,
             customHiddenPatterns: settings.customHiddenPatterns,
             reloadSubcolumnsIfColumnsMode: true,
-            selecting: pendingSelection
+            selecting: pendingSelection,
+            updateStatusOnComplete: pane.localLoadError != nil
         )
     }
 
@@ -4691,6 +4767,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.cloudFolderID = nil
                         p.cloudBreadcrumbs = []
                         p.cloudErrorMessage = nil
+                        p.localLoadError = nil
                         if self.state.settings.rememberFolderSort {
                             let pref = self.state.settings.resolvedSortPreference(for: url)
                             p.sortKey = pref.sortKey
@@ -7114,6 +7191,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.cloudFolderID = resolvedFolderID
             p.cloudBreadcrumbs = nextBreadcrumbs
             p.cloudErrorMessage = nil
+            p.localLoadError = nil
             p.activeServerID = nil
             p.remotePath = nil
             p.isSearching = false
