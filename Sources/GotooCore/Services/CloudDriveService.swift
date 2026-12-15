@@ -1,6 +1,16 @@
 import AppKit
 import Foundation
 
+public struct CloudDownloadPlan: Sendable {
+    public let directoriesToCreate: [URL]
+    public let files: [(entry: FileEntry, destination: URL)]
+
+    public init(directoriesToCreate: [URL], files: [(entry: FileEntry, destination: URL)]) {
+        self.directoriesToCreate = directoriesToCreate
+        self.files = files
+    }
+}
+
 public struct CloudBatchOpResult: Sendable {
     public let succeededIDs: [String]
     public let lastError: FileOpError?
@@ -156,6 +166,166 @@ public final class CloudDriveService {
             return .failure(err)
         } catch {
             return .failure(FileOpError(message: error.localizedDescription))
+        }
+    }
+
+    public func copy(
+        account: CloudDriveAccount,
+        entry: FileEntry,
+        toParentID: String,
+        newName: String? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) async -> Result<FileEntry, FileOpError> {
+        let sourceID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? ""
+        guard !sourceID.isEmpty else {
+            return .failure(FileOpError(message: "无法识别云端项目 ID：\(entry.name)"))
+        }
+        var visited: Set<String> = []
+        return await copyRecursive(
+            account: account,
+            entry: entry,
+            sourceID: sourceID,
+            toParentID: toParentID.isEmpty ? account.rootFolderID : toParentID,
+            newName: newName,
+            isCancelled: isCancelled,
+            visitedFolderIDs: &visited
+        )
+    }
+
+    public func copy(
+        account: CloudDriveAccount,
+        fileID: String,
+        toParentID: String,
+        newName: String? = nil,
+        isDirectory: Bool = false,
+        mimeType: String? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) async -> Result<FileEntry, FileOpError> {
+        let virtualURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: fileID)
+        let syntheticEntry = FileEntry(
+            url: virtualURL,
+            name: newName ?? fileID,
+            isDirectory: isDirectory,
+            isRemote: true,
+            remoteID: fileID,
+            mimeType: mimeType,
+            cloudSyncState: .cloudOnly
+        )
+        return await copy(
+            account: account,
+            entry: syntheticEntry,
+            toParentID: toParentID,
+            newName: newName,
+            isCancelled: isCancelled
+        )
+    }
+
+    private func copyRecursive(
+        account: CloudDriveAccount,
+        entry: FileEntry,
+        sourceID: String,
+        toParentID: String,
+        newName: String?,
+        isCancelled: @Sendable () -> Bool,
+        visitedFolderIDs: inout Set<String>
+    ) async -> Result<FileEntry, FileOpError> {
+        if Task.isCancelled || isCancelled() {
+            return .failure(FileOpError(message: "复制操作已取消"))
+        }
+        let targetName = (newName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? newName!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : entry.name
+
+        if entry.isDirectory {
+            guard visitedFolderIDs.insert(sourceID).inserted else {
+                return .failure(FileOpError(message: "检测到循环文件夹引用：\(entry.name)"))
+            }
+            let createdFolder: FileEntry
+            switch await createFolder(account: account, parentFolderID: toParentID, name: targetName) {
+            case .success(let folder):
+                createdFolder = folder
+            case .failure(let err):
+                return .failure(err)
+            }
+            let newFolderID = createdFolder.remoteID ?? CloudLocationURL.parse(createdFolder.url)?.remoteID ?? ""
+            guard !newFolderID.isEmpty else {
+                return .failure(FileOpError(message: "创建目标云端文件夹失败：缺少目录 ID"))
+            }
+            let children: [FileEntry]
+            switch await listDirectory(account: account, folderID: sourceID) {
+            case .success(let list):
+                children = list
+            case .failure(let err):
+                return .failure(err)
+            }
+            for child in children {
+                if Task.isCancelled || isCancelled() {
+                    return .failure(FileOpError(message: "复制操作已取消"))
+                }
+                let childID = child.remoteID ?? CloudLocationURL.parse(child.url)?.remoteID ?? ""
+                guard !childID.isEmpty else { continue }
+                if case .failure(let err) = await copyRecursive(
+                    account: account,
+                    entry: child,
+                    sourceID: childID,
+                    toParentID: newFolderID,
+                    newName: nil,
+                    isCancelled: isCancelled,
+                    visitedFolderIDs: &visitedFolderIDs
+                ) {
+                    return .failure(err)
+                }
+            }
+            return .success(createdFolder)
+        }
+
+        switch account.provider {
+        case .googleDrive:
+            do {
+                let copied = try await googleClient.copy(
+                    account: account,
+                    fileID: sourceID,
+                    toParentID: toParentID,
+                    newName: newName
+                )
+                return .success(copied)
+            } catch let err as FileOpError {
+                return .failure(err)
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+
+        case .cloud123:
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("gotoo-cloud-copy-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+            let safeName = Self.sanitizeDownloadFilename(targetName)
+            let stagingFile = tempDir.appendingPathComponent(safeName, isDirectory: false)
+            let downloadRes = await downloadFile(
+                account: account,
+                fileID: sourceID,
+                filename: entry.name,
+                mimeType: entry.mimeType,
+                to: stagingFile
+            )
+            if case .failure(let err) = downloadRes {
+                return .failure(err)
+            }
+            if Task.isCancelled || isCancelled() {
+                return .failure(FileOpError(message: "复制操作已取消"))
+            }
+            return await uploadFile(
+                account: account,
+                localURL: stagingFile,
+                parentFolderID: toParentID,
+                filename: targetName,
+                mimeType: entry.mimeType
+            )
         }
     }
 
@@ -395,6 +565,157 @@ public final class CloudDriveService {
             return "untitled"
         }
         return cleaned
+    }
+
+    public static func sanitizedRelativeURL(
+        under destination: URL,
+        relativeSegments: [String]
+    ) -> URL? {
+        guard !relativeSegments.isEmpty else { return nil }
+        let resolvedRoot = destination.resolvingSymlinksInPath().standardizedFileURL
+        let rootPath = resolvedRoot.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var target = resolvedRoot
+        for rawSegment in relativeSegments {
+            let trimmed = rawSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty
+                || trimmed == "."
+                || trimmed == ".."
+                || trimmed.contains("/")
+                || trimmed.contains("\\")
+                || trimmed.contains("\0")
+            {
+                return nil
+            }
+            target.appendPathComponent(trimmed, isDirectory: false)
+        }
+        let resolvedTargetPath = target.standardizedFileURL.path
+        guard resolvedTargetPath.hasPrefix(rootPrefix) else {
+            return nil
+        }
+        return target
+    }
+
+    public func collectRecursiveDownloadPlan(
+        account: CloudDriveAccount,
+        entries: [FileEntry],
+        destinationRoot: URL,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) async -> Result<CloudDownloadPlan, FileOpError> {
+        var directories: [URL] = []
+        var files: [(entry: FileEntry, destination: URL)] = []
+        var visitedFolderIDs: Set<String> = []
+
+        func walk(items: [FileEntry], parentSegments: [String]) async -> FileOpError? {
+            for entry in items {
+                if Task.isCancelled || isCancelled() {
+                    return FileOpError(message: "下载扫描已取消")
+                }
+                if entry.isDirectory {
+                    let folderID = entry.remoteID ?? CloudLocationURL.parse(entry.url)?.remoteID ?? ""
+                    guard !folderID.isEmpty else { continue }
+                    guard visitedFolderIDs.insert(folderID).inserted else { continue }
+                    let safeDirName = Self.sanitizeDownloadFilename(entry.name)
+                    let nextSegments = parentSegments + [safeDirName]
+                    guard let localDir = Self.sanitizedRelativeURL(under: destinationRoot, relativeSegments: nextSegments) else {
+                        return FileOpError(message: "检测到不安全的云端目录名：\(entry.name)")
+                    }
+                    directories.append(localDir)
+                    switch await listDirectory(account: account, folderID: folderID) {
+                    case .success(let children):
+                        if let err = await walk(items: children, parentSegments: nextSegments) {
+                            return err
+                        }
+                    case .failure(let err):
+                        return err
+                    }
+                } else {
+                    let safeFileName = resolvedDownloadFilename(account: account, entry: entry)
+                    let nextSegments = parentSegments + [safeFileName]
+                    guard let localFile = Self.sanitizedRelativeURL(under: destinationRoot, relativeSegments: nextSegments) else {
+                        return FileOpError(message: "检测到不安全的云端文件名：\(entry.name)")
+                    }
+                    files.append((entry: entry, destination: localFile))
+                }
+            }
+            return nil
+        }
+
+        if let err = await walk(items: entries, parentSegments: []) {
+            return .failure(err)
+        }
+        return .success(CloudDownloadPlan(directoriesToCreate: directories, files: files))
+    }
+
+    public func uploadDirectoryTree(
+        account: CloudDriveAccount,
+        localURLs: [URL],
+        parentFolderID: String,
+        taskQueue: TaskQueue = .shared,
+        isCancelled: @Sendable () -> Bool = { false }
+    ) async -> Result<(foldersCreated: Int, filesEnqueued: Int), FileOpError> {
+        let fm = FileManager.default
+        let rootTargetID = parentFolderID.isEmpty ? account.rootFolderID : parentFolderID
+        var foldersCreated = 0
+        var filesEnqueued = 0
+
+        func walkLocal(url: URL, remoteParentID: String) async -> FileOpError? {
+            if Task.isCancelled || isCancelled() {
+                return FileOpError(message: "上传操作已取消")
+            }
+            guard url.isFileURL else { return nil }
+            let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if rv?.isSymbolicLink == true {
+                return nil
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
+            if !isDir.boolValue {
+                uploadWithTaskQueue(
+                    account: account,
+                    localURL: url,
+                    parentFolderID: remoteParentID,
+                    taskQueue: taskQueue
+                )
+                filesEnqueued += 1
+                return nil
+            }
+            let createdFolder: FileEntry
+            switch await createFolder(account: account, parentFolderID: remoteParentID, name: url.lastPathComponent) {
+            case .success(let folder):
+                createdFolder = folder
+            case .failure(let err):
+                return err
+            }
+            foldersCreated += 1
+            let createdID = createdFolder.remoteID ?? CloudLocationURL.parse(createdFolder.url)?.remoteID ?? ""
+            guard !createdID.isEmpty else {
+                return FileOpError(message: "创建云端目录失败：\(url.lastPathComponent)")
+            }
+            let children: [URL]
+            do {
+                children = try fm.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: []
+                )
+            } catch {
+                return FileOpError(message: "无法读取本地目录 \(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+            for child in children {
+                if let err = await walkLocal(url: child, remoteParentID: createdID) {
+                    return err
+                }
+            }
+            return nil
+        }
+
+        for url in localURLs {
+            if let err = await walkLocal(url: url, remoteParentID: rootTargetID) {
+                return .failure(err)
+            }
+        }
+        return .success((foldersCreated: foldersCreated, filesEnqueued: filesEnqueued))
     }
 
     public func cachedFileURL(account: CloudDriveAccount, entry: FileEntry) -> URL {

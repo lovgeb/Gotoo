@@ -44,6 +44,8 @@ public final class PaneView: GotooFocusableView {
     public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
+    public var onRetryRemoteLoad: ((UUID) -> Void)?
+    public var onReconnectRemote: ((UUID) -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -261,6 +263,14 @@ public final class PaneView: GotooFocusableView {
         browserView.onSaveSmartFolderRequested = { [weak self] in
             guard let self else { return }
             self.onSaveSmartFolderRequested?(self.paneID)
+        }
+        browserView.onRetryRemoteLoad = { [weak self] in
+            guard let self else { return }
+            self.onRetryRemoteLoad?(self.paneID)
+        }
+        browserView.onReconnectRemote = { [weak self] in
+            guard let self else { return }
+            self.onReconnectRemote?(self.paneID)
         }
 
         watcher.onChange = { [weak self] in
@@ -1745,6 +1755,8 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
             self?.paneActionProxy?.onSearchFilterMatchContentChanged?(pid, matchContent)
         }
         pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
+        pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
+        pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1787,6 +1799,8 @@ public final class PaneViewActionProxy {
     public var onSearchFilterScopeChanged: ((UUID, SearchScope) -> Void)?
     public var onSearchFilterMatchContentChanged: ((UUID, Bool) -> Void)?
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
+    public var onRetryRemoteLoad: ((UUID) -> Void)?
+    public var onReconnectRemote: ((UUID) -> Void)?
 
     public init() {}
 }

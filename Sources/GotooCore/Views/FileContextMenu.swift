@@ -84,6 +84,7 @@ public final class FileContextMenu: NSObject {
         case cloudUpload
         case cloudNewFolder
         case cloudRename
+        case cloudDuplicate
         case cloudTrash
         case cloudDelete
     }
@@ -114,7 +115,7 @@ public final class FileContextMenu: NSObject {
                 let openTitle = (single && entries[0].isDirectory) ? "打开云端文件夹" : "打开"
                 add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
 
-                let canDownloadNow = entries.contains { !$0.isDirectory && $0.cloudSyncState != .materialized }
+                let canDownloadNow = entries.contains { $0.isDirectory || $0.cloudSyncState != .materialized }
                 let canRemoveDownload = entries.contains { !$0.isDirectory && $0.cloudSyncState == .materialized }
                 if canDownloadNow {
                     add(menu, "立即下载到本地", #selector(actCloudDownloadNow), enabled: true)
@@ -125,6 +126,7 @@ public final class FileContextMenu: NSObject {
 
                 menu.addItem(.separator())
                 add(menu, "重命名…", #selector(actCloudRename), enabled: single)
+                add(menu, "制作副本", #selector(actCloudDuplicate), enabled: true, actionID: .duplicate)
                 add(menu, "移到云端废纸篓", #selector(actCloudTrash), enabled: true)
                 add(menu, "永久删除…", #selector(actCloudDelete), enabled: true)
 
@@ -147,12 +149,13 @@ public final class FileContextMenu: NSObject {
             if hasSel {
                 if single && entries[0].isDirectory {
                     add(menu, "打开远程目录", #selector(actOpen), enabled: true, actionID: .openSelected)
-                } else {
-                    add(menu, "下载到本地…", #selector(actRemoteDownload), enabled: single && !entries[0].isDirectory)
                 }
                 add(menu, "打开所在文件夹", #selector(actOpenEnclosingFolder), enabled: single)
+                let downloadTitle = entries.count > 1 ? "下载 \(entries.count) 项到本地…" : "下载到本地…"
+                add(menu, downloadTitle, #selector(actRemoteDownload), enabled: true)
                 add(menu, "重命名远程项目…", #selector(actRemoteRename), enabled: single)
-                add(menu, "删除远程项目…", #selector(actRemoteDelete), enabled: single)
+                let deleteTitle = entries.count > 1 ? "删除 \(entries.count) 个远程项目…" : "删除远程项目…"
+                add(menu, deleteTitle, #selector(actRemoteDelete), enabled: true)
                 menu.addItem(.separator())
             }
             add(menu, "上传本地文件到此远程目录…", #selector(actRemoteUpload), enabled: true)
@@ -679,6 +682,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actCloudUpload() { onAction?(.cloudUpload) }
     @objc private func actCloudNewFolder() { onAction?(.cloudNewFolder) }
     @objc private func actCloudRename() { onAction?(.cloudRename) }
+    @objc private func actCloudDuplicate() { onAction?(.cloudDuplicate) }
     @objc private func actCloudTrash() { onAction?(.cloudTrash) }
     @objc private func actCloudDelete() { onAction?(.cloudDelete) }
     @objc private func actCalcHash() { onAction?(.calculateHash) }

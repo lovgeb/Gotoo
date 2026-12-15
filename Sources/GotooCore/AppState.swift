@@ -1409,6 +1409,7 @@ public final class AppState {
         swap(&a.cloudBreadcrumbs, &b.cloudBreadcrumbs)
         swap(&a.cloudErrorMessage, &b.cloudErrorMessage)
         swap(&a.localLoadError, &b.localLoadError)
+        swap(&a.remoteErrorMessage, &b.remoteErrorMessage)
         tabs[tIdx].panes[0] = a
         tabs[tIdx].panes[1] = b
         if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
@@ -1438,6 +1439,7 @@ public final class AppState {
         tabs[tIdx].panes[targetIdx].cloudBreadcrumbs = sourcePane.cloudBreadcrumbs
         tabs[tIdx].panes[targetIdx].cloudErrorMessage = sourcePane.cloudErrorMessage
         tabs[tIdx].panes[targetIdx].localLoadError = sourcePane.localLoadError
+        tabs[tIdx].panes[targetIdx].remoteErrorMessage = sourcePane.remoteErrorMessage
         tabs[tIdx].panes[targetIdx].selection = []
         if sourcePane.currentURL.isFileURL && sourcePane.activeServerID == nil && sourcePane.activeCloudAccountID == nil {
             settings.setPanePath(sourcePane.currentURL.path, at: targetIdx)

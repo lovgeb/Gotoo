@@ -1382,6 +1382,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onSaveSmartFolderRequested = { [weak self] pid in
             self?.promptSaveSmartFolder(paneID: pid)
         }
+        paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
+        paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
@@ -2386,6 +2388,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.cloudFolderID = nil
             pane.cloudBreadcrumbs = []
             pane.cloudErrorMessage = nil
+            pane.remoteErrorMessage = nil
             if state.settings.rememberFolderSort {
                 let pref = state.settings.resolvedSortPreference(for: std)
                 pane.sortKey = pref.sortKey
@@ -4089,6 +4092,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.cloudFolderID = active.cloudFolderID
                         p.cloudBreadcrumbs = active.cloudBreadcrumbs
                         p.cloudErrorMessage = active.cloudErrorMessage
+                        p.remoteErrorMessage = active.remoteErrorMessage
                         p.activeServerID = active.activeServerID
                         p.remotePath = active.remotePath
                         p.entries = active.entries
@@ -4447,8 +4451,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func duplicateSelected() {
-        if let pane = state.activePane, (pane.activeCloudAccountID != nil || pane.activeServerID != nil) {
-            state.setStatus("云端/远程目录暂不支持制作副本", severity: .info)
+        if let pane = state.activePane,
+            let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
+            let sel = activeSelection
+            guard !sel.isEmpty else { return }
+            let targetFolderID = pane.cloudFolderID ?? account.rootFolderID
+            copyCloudEntries(sel, toAccount: account, folderID: targetFolderID, paneID: pane.id, appendCopySuffix: true)
+            return
+        }
+        if let pane = state.activePane, pane.activeServerID != nil {
+            state.setStatus("远程目录暂不支持制作副本", severity: .info)
             return
         }
         let sel = activeSelection
@@ -4479,7 +4493,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let pane = state.activePane, pane.activeServerID != nil {
-            deleteRemoteEntry()
+            deleteRemoteEntry(entries: overrideEntries)
             return
         }
         let sel = overrideEntries ?? activeSelection
@@ -4555,7 +4569,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
         if let pane = state.activePane, pane.activeServerID != nil {
-            deleteRemoteEntry()
+            deleteRemoteEntry(entries: overrideEntries)
             return
         }
         let sel = overrideEntries ?? activeSelection
@@ -4603,7 +4617,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
-        // 云端目标：本地 -> 云端上传 或 同账号云端移动
+        // 云端目标：本地 -> 云端上传 或 同账号云端移动/复制
         if let dstCloudID = dst.activeCloudAccountID,
             let dstAccount = state.cloudAccount(id: dstCloudID)
         {
@@ -4612,31 +4626,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 uploadLocalURLsToCloud(entries.map(\.url), account: dstAccount, folderID: dstFolderID, paneID: dst.id)
                 return
             }
-            if src.activeCloudAccountID == dstCloudID, isMove {
-                let sourceParentIDs: [String]? = {
-                    guard let srcFolder = src.cloudFolderID,
-                        !srcFolder.isEmpty,
-                        srcFolder != GoogleDriveClient.sharedDrivesVirtualID
-                    else {
-                        return nil
-                    }
-                    return [srcFolder]
-                }()
-                moveCloudEntries(
-                    entries,
-                    toAccount: dstAccount,
-                    folderID: dstFolderID,
-                    paneID: dst.id,
-                    sourcePaneID: src.id,
-                    currentParentIDs: sourceParentIDs
-                )
+            if src.activeCloudAccountID == dstCloudID {
+                if isMove {
+                    let sourceParentIDs: [String]? = {
+                        guard let srcFolder = src.cloudFolderID,
+                            !srcFolder.isEmpty,
+                            srcFolder != GoogleDriveClient.sharedDrivesVirtualID
+                        else {
+                            return nil
+                        }
+                        return [srcFolder]
+                    }()
+                    moveCloudEntries(
+                        entries,
+                        toAccount: dstAccount,
+                        folderID: dstFolderID,
+                        paneID: dst.id,
+                        sourcePaneID: src.id,
+                        currentParentIDs: sourceParentIDs
+                    )
+                } else {
+                    copyCloudEntries(
+                        entries,
+                        toAccount: dstAccount,
+                        folderID: dstFolderID,
+                        paneID: dst.id,
+                        appendCopySuffix: (src.cloudFolderID ?? dstAccount.rootFolderID) == dstFolderID
+                    )
+                }
                 return
             }
             state.setStatus("暂不支持跨云端账号直接传输，请先下载到本地", severity: .info)
             return
         }
 
-        // 云端源 -> 本地目标下载
+        // 云端源 -> 本地目标下载（支持递归文件夹）
         if let srcCloudID = src.activeCloudAccountID,
             let srcAccount = state.cloudAccount(id: srcCloudID)
         {
@@ -4644,41 +4668,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.setStatus("目标窗格不支持接收云端下载", severity: .error)
                 return
             }
-            let files = entries.filter { !$0.isDirectory }
-            guard !files.isEmpty else {
-                state.setStatus("请选择文件进行下载（暂不支持直接下载整个云端文件夹）", severity: .info)
-                return
-            }
-            let existingByName = localExistingEntriesByName(in: dst.currentURL)
-            guard
-                let planned = RemoteTransferConflictPlanner.resolve(
-                    items: files,
-                    nameForItem: { [weak self] entry in
-                        let rawName = self?.state.cloudDriveService.resolvedDownloadFilename(account: srcAccount, entry: entry) ?? entry.name
-                        return self?.sanitizedLocalDownloadFilename(rawName) ?? entry.name
-                    },
-                    entryForItem: { $0 },
-                    existingByName: existingByName,
-                    policyOption: state.settings.defaultConflictPolicy
-                )
-            else {
-                state.setStatus("已取消下载", severity: .info)
-                return
-            }
-            var enqueued = 0
-            for plan in planned {
-                let target = dst.currentURL.appendingPathComponent(plan.resolvedName)
-                guard target.deletingLastPathComponent().standardizedFileURL == dst.currentURL.standardizedFileURL else {
-                    continue
-                }
-                state.cloudDriveService.downloadWithTaskQueue(account: srcAccount, entry: plan.item, to: target)
-                enqueued += 1
-            }
-            if enqueued > 0 {
-                state.setStatus("已加入任务队列：下载 \(enqueued) 项 → \(dst.currentURL.lastPathComponent)", severity: .info)
-            } else {
-                state.setStatus("已跳过冲突下载项目", severity: .info)
-            }
+            downloadCloudEntriesToLocal(entries, account: srcAccount, destination: dst.currentURL)
             return
         }
 
@@ -4784,7 +4774,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             let sameAccountCloud = urls.filter { CloudLocationURL.parse($0)?.accountID == parsedDest.accountID }
             if !sameAccountCloud.isEmpty {
-                moveCloudURLs(sameAccountCloud, toAccount: account, folderID: parsedDest.remoteID, paneID: paneID)
+                if forceCopy {
+                    copyCloudURLs(sameAccountCloud, toAccount: account, folderID: parsedDest.remoteID, paneID: paneID)
+                } else {
+                    moveCloudURLs(sameAccountCloud, toAccount: account, folderID: parsedDest.remoteID, paneID: paneID)
+                }
                 return
             }
             return
@@ -5290,6 +5284,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.cloudBreadcrumbs = []
                         p.cloudErrorMessage = nil
                         p.localLoadError = nil
+                        p.remoteErrorMessage = nil
                         if self.state.settings.rememberFolderSort {
                             let pref = self.state.settings.resolvedSortPreference(for: url)
                             p.sortKey = pref.sortKey
@@ -5309,6 +5304,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.syncToolbarAndStatus()
                     self.state.setStatus("WebDAV 已连接 · \(resultCount) 项", severity: .success)
                 case .failure(let err):
+                    let url = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
+                    self.state.updatePane(id: paneID) { p in
+                        p.currentURL = url
+                        p.activeServerID = config.id
+                        p.remotePath = effectivePath
+                        p.activeCloudAccountID = nil
+                        p.cloudFolderID = nil
+                        p.cloudBreadcrumbs = []
+                        p.cloudErrorMessage = nil
+                        p.remoteErrorMessage = err.message
+                        p.entries = []
+                        p.selection = []
+                        p.resolvedSelectedEntries = []
+                    }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
                     self.state.setStatus(err.message, severity: .error)
                 }
             }
@@ -5351,6 +5362,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.cloudFolderID = nil
                             p.cloudBreadcrumbs = []
                             p.cloudErrorMessage = nil
+                            p.remoteErrorMessage = nil
                             if self.state.settings.rememberFolderSort {
                                 let pref = self.state.settings.resolvedSortPreference(for: url)
                                 p.sortKey = pref.sortKey
@@ -5370,10 +5382,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.syncToolbarAndStatus()
                         self.state.setStatus("SFTP 已连接 · \(resultCount) 项", severity: .success)
                     case .failure(let err):
+                        let fallbackPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? config.basePath : path
+                        let url = RemoteLocationURL.make(serverID: config.id, remotePath: fallbackPath)
+                        self.state.updatePane(id: paneID) { p in
+                            p.currentURL = url
+                            p.activeServerID = config.id
+                            p.remotePath = fallbackPath
+                            p.activeCloudAccountID = nil
+                            p.cloudFolderID = nil
+                            p.cloudBreadcrumbs = []
+                            p.cloudErrorMessage = nil
+                            p.remoteErrorMessage = err.message
+                            p.entries = []
+                            p.selection = []
+                            p.resolvedSelectedEntries = []
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
                         self.state.setStatus(err.message, severity: .error)
                     }
                 }
             }
+        }
+    }
+
+    private func retryRemoteLoad(inPane paneID: UUID) {
+        reloadPane(paneID)
+    }
+
+    private func reconnectRemote(inPane paneID: UUID) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        if let cloudID = pane.activeCloudAccountID {
+            let account = state.cloudAccount(id: cloudID)
+            openConnectCloudDrive(editing: account, autoStartOAuth: account?.provider == .googleDrive)
+            return
+        }
+        if pane.activeServerID != nil {
+            showConnectServer()
         }
     }
 
@@ -5446,47 +5491,190 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return map
     }
 
-    private func downloadRemoteEntry() {
-        guard let (pane, cfg) = activeRemoteContext(),
-            let entry = activeSelection.first, !entry.isDirectory
-        else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = entry.name
-        guard panel.runModal() == .OK, let rawDestURL = panel.url else { return }
-        let destDir = rawDestURL.deletingLastPathComponent()
-        let existingByName = localExistingEntriesByName(in: destDir)
-        guard
-            let planned = RemoteTransferConflictPlanner.resolve(
-                items: [entry],
-                nameForItem: { _ in rawDestURL.lastPathComponent },
-                entryForItem: { $0 },
-                existingByName: existingByName,
-                policyOption: state.settings.defaultConflictPolicy
-            )
-        else {
-            state.setStatus("已取消下载", severity: .info)
-            return
-        }
-        guard let firstPlan = planned.first else {
-            state.setStatus("已跳过冲突下载项目：\(rawDestURL.lastPathComponent)", severity: .info)
-            return
-        }
-        let destURL = destDir.appendingPathComponent(firstPlan.resolvedName)
-        let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: pane.remotePath ?? "/", child: entry.name) : entry.url.path
+    private func downloadRemoteEntry(entries overrideEntries: [FileEntry]? = nil) {
+        guard let (pane, cfg) = activeRemoteContext() else { return }
+        let targets = overrideEntries ?? activeSelection
+        guard !targets.isEmpty else { return }
+        let parentPath = pane.remotePath ?? "/"
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
-        state.setStatus("已加入任务队列下载：\(entry.name)…", severity: .info)
-        enqueueRemoteDownload(
-            config: cfg,
-            remotePath: remotePath,
-            password: pwd,
-            destination: destURL,
-            title: "下载 \(entry.name)"
-        ) { [weak self] res in
-            guard let self else { return }
-            switch res {
-            case .success: self.state.setStatus("已下载到：\(destURL.lastPathComponent)", severity: .success)
-            case .failure(let err): self.state.setStatus(err.message, severity: .error)
+
+        if targets.count == 1, let entry = targets.first, !entry.isDirectory {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = entry.name
+            guard panel.runModal() == .OK, let rawDestURL = panel.url else { return }
+            let destDir = rawDestURL.deletingLastPathComponent()
+            let existingByName = localExistingEntriesByName(in: destDir)
+            guard
+                let planned = RemoteTransferConflictPlanner.resolve(
+                    items: [entry],
+                    nameForItem: { _ in rawDestURL.lastPathComponent },
+                    entryForItem: { $0 },
+                    existingByName: existingByName,
+                    policyOption: state.settings.defaultConflictPolicy
+                )
+            else {
+                state.setStatus("已取消下载", severity: .info)
+                return
             }
+            guard let firstPlan = planned.first else {
+                state.setStatus("已跳过冲突下载项目：\(rawDestURL.lastPathComponent)", severity: .info)
+                return
+            }
+            let destURL = destDir.appendingPathComponent(firstPlan.resolvedName)
+            let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+            state.setStatus("已加入任务队列下载：\(entry.name)…", severity: .info)
+            enqueueRemoteDownload(
+                config: cfg,
+                remotePath: remotePath,
+                password: pwd,
+                destination: destURL,
+                title: "下载 \(entry.name)"
+            ) { [weak self] res in
+                guard let self else { return }
+                switch res {
+                case .success: self.state.setStatus("已下载到：\(destURL.lastPathComponent)", severity: .success)
+                case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                }
+            }
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "选择下载位置"
+        guard panel.runModal() == .OK, let destDir = panel.url else { return }
+
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+        var enqueuedCount = 0
+        for entry in targets {
+            let remotePath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
+            let safeName = sanitizedLocalDownloadFilename(entry.name)
+            let localTarget = FileService.uniqueTarget(destDir, safeName)
+            guard localTarget.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL else {
+                continue
+            }
+            if entry.isDirectory && cfg.kind == .webdav {
+                enqueueWebDAVDirectoryDownload(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute,
+                    destinationDir: localTarget,
+                    title: "下载目录 \(entry.name)"
+                )
+            } else {
+                enqueueRemoteDownload(
+                    config: cfg,
+                    remotePath: remotePath,
+                    password: pwd,
+                    destination: localTarget,
+                    title: "下载 \(entry.name)"
+                ) { [weak self] res in
+                    guard let self else { return }
+                    if case .failure(let err) = res {
+                        self.state.setStatus("下载 \(entry.name) 失败：\(err.message)", severity: .error)
+                    }
+                }
+            }
+            enqueuedCount += 1
+        }
+        state.setStatus("已加入任务队列下载 \(enqueuedCount) 个远程项目 → \(destDir.lastPathComponent)", severity: .info)
+    }
+
+    private func enqueueWebDAVDirectoryDownload(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?,
+        destinationDir: URL,
+        title: String
+    ) {
+        _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+            kind: .download,
+            title: title,
+            destination: destinationDir
+        ) { [weak self] taskItem, report in
+            let fm = FileManager.default
+            do {
+                try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+            } catch {
+                return .failure(FileOpError(message: error.localizedDescription))
+            }
+            var visitedPaths: Set<String> = []
+            func walk(remoteDir: String, relativeSegments: [String]) async -> FileOpError? {
+                if Task.isCancelled || taskItem.isCancelled {
+                    return FileOpError(message: "远程目录下载已取消")
+                }
+                let normalized = remoteDir.hasSuffix("/") && remoteDir != "/" ? String(remoteDir.dropLast()) : remoteDir
+                guard visitedPaths.insert(normalized).inserted else { return nil }
+                let listRes = await NetworkService.listWebDAV(
+                    config: config,
+                    remotePath: normalized,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+                guard case .success(let items) = listRes else {
+                    if case .failure(let err) = listRes { return err }
+                    return FileOpError(message: "无法读取远程目录：\(normalized)")
+                }
+                for item in items {
+                    if Task.isCancelled || taskItem.isCancelled {
+                        return FileOpError(message: "远程目录下载已取消")
+                    }
+                    let nextSegments = relativeSegments + [item.name]
+                    guard let localTarget = CloudDriveService.sanitizedRelativeURL(
+                        under: destinationDir,
+                        relativeSegments: nextSegments
+                    ) else {
+                        return FileOpError(message: "检测到不安全的远程路径：\(item.name)")
+                    }
+                    let childRemotePath = item.url.path.isEmpty ? "\(normalized)/\(item.name)" : item.url.path
+                    if item.isDirectory {
+                        do {
+                            try fm.createDirectory(at: localTarget, withIntermediateDirectories: true)
+                        } catch {
+                            return FileOpError(message: error.localizedDescription)
+                        }
+                        if let err = await walk(remoteDir: childRemotePath, relativeSegments: nextSegments) {
+                            return err
+                        }
+                    } else {
+                        let res = NetworkService.downloadWebDAVStreaming(
+                            config: config,
+                            remotePath: childRemotePath,
+                            password: password,
+                            to: localTarget,
+                            tailscaleRoute: tailscaleRoute,
+                            onProgress: report,
+                            onTaskCreated: { urlTask in
+                                let prev = taskItem.cancelHook
+                                taskItem.cancelHook = {
+                                    urlTask.cancel()
+                                    prev?()
+                                }
+                                if taskItem.isCancelled { urlTask.cancel() }
+                            }
+                        )
+                        if case .failure(let err) = res {
+                            return err
+                        }
+                    }
+                }
+                return nil
+            }
+            if let err = await walk(remoteDir: remotePath, relativeSegments: []) {
+                await MainActor.run { [weak self] in
+                    self?.state.setStatus("下载远程目录失败：\(err.message)", severity: .error)
+                }
+                return .failure(err)
+            }
+            await MainActor.run { [weak self] in
+                self?.state.setStatus("已下载远程目录：\(destinationDir.lastPathComponent)", severity: .success)
+            }
+            return .success(())
         }
     }
 
@@ -5767,51 +5955,106 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func deleteRemoteEntry() {
-        guard let (pane, cfg) = activeRemoteContext(), let entry = activeSelection.first else { return }
+    private func deleteRemoteEntry(entries overrideEntries: [FileEntry]? = nil) {
+        guard let (pane, cfg) = activeRemoteContext() else { return }
+        let targets = overrideEntries ?? activeSelection
+        guard !targets.isEmpty else { return }
+        let hasDirectories = targets.contains(where: \.isDirectory)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "删除远程项目「\(entry.name)」？"
-        alert.informativeText = "将直接从远程服务器移除。"
+        if targets.count == 1, let first = targets.first {
+            alert.messageText = "删除远程项目「\(first.name)」？"
+            alert.informativeText = hasDirectories
+                ? "该文件夹及其全部内容将直接从远程服务器永久移除。"
+                : "将直接从远程服务器移除。"
+        } else {
+            alert.messageText = "删除 \(targets.count) 个远程项目？"
+            let previewNames = targets.prefix(5).map(\.name).joined(separator: "、")
+            let suffix = targets.count > 5 ? " 等 \(targets.count) 项" : ""
+            alert.informativeText = hasDirectories
+                ? "将从远程服务器永久移除 \(previewNames)\(suffix)（包含文件夹及其全部子项）。"
+                : "将从远程服务器永久移除 \(previewNames)\(suffix)。"
+        }
         alert.addButton(withTitle: "删除")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         let parentPath = pane.remotePath ?? "/"
-        let targetPath = entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path
         let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
         let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
         let pid = pane.id
-        let isDir = entry.isDirectory
+        let itemSpecs = targets.map { entry in
+            (
+                name: entry.name,
+                path: entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path,
+                isDirectory: entry.isDirectory
+            )
+        }
 
         if cfg.kind == .webdav {
             Task { [weak self] in
-                let res = await NetworkService.deleteWebDAV(
-                    config: cfg,
-                    remotePath: targetPath,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
+                var succeeded = 0
+                var lastError: FileOpError?
+                for spec in itemSpecs {
+                    let res = await NetworkService.deleteWebDAV(
+                        config: cfg,
+                        remotePath: spec.path,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    switch res {
+                    case .success: succeeded += 1
+                    case .failure(let err): lastError = err
+                    }
+                }
                 guard let self else { return }
-                switch res {
-                case .success: self.state.setStatus("已删除远程项目：\(entry.name)", severity: .success); self.reloadPane(pid)
-                case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                if let err = lastError {
+                    self.state.setStatus(
+                        succeeded > 0 ? "已删除 \(succeeded)/\(itemSpecs.count) 项，部分失败：\(err.message)" : err.message,
+                        severity: .error
+                    )
+                } else {
+                    self.state.setStatus(
+                        itemSpecs.count == 1 ? "已删除远程项目：\(itemSpecs[0].name)" : "已删除 \(succeeded) 个远程项目",
+                        severity: .success
+                    )
+                }
+                if succeeded > 0 {
+                    self.reloadPane(pid)
                 }
             }
         } else if cfg.kind == .sftp {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let res = NetworkService.deleteSFTP(
-                    config: cfg,
-                    remotePath: targetPath,
-                    isDirectory: isDir,
-                    password: pwd,
-                    tailscaleRoute: tailscaleRoute
-                )
+                var succeeded = 0
+                var lastError: FileOpError?
+                for spec in itemSpecs {
+                    let res = NetworkService.deleteSFTP(
+                        config: cfg,
+                        remotePath: spec.path,
+                        isDirectory: spec.isDirectory,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    switch res {
+                    case .success: succeeded += 1
+                    case .failure(let err): lastError = err
+                    }
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    switch res {
-                    case .success: self.state.setStatus("已删除远程项目：\(entry.name)", severity: .success); self.reloadPane(pid)
-                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    if let err = lastError {
+                        self.state.setStatus(
+                            succeeded > 0 ? "已删除 \(succeeded)/\(itemSpecs.count) 项，部分失败：\(err.message)" : err.message,
+                            severity: .error
+                        )
+                    } else {
+                        self.state.setStatus(
+                            itemSpecs.count == 1 ? "已删除远程项目：\(itemSpecs[0].name)" : "已删除 \(succeeded) 个远程项目",
+                            severity: .success
+                        )
+                    }
+                    if succeeded > 0 {
+                        self.reloadPane(pid)
                     }
                 }
             }
@@ -5991,18 +6234,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 state.aiCoordinator.scheduleBackgroundIndex(for: dir, settings: state.settings.ai, force: true)
                 state.setStatus("正在后台更新 \(dir.lastPathComponent) 多模态语义索引…", severity: .info)
             }
-        case .remoteDownload: downloadRemoteEntry()
+        case .remoteDownload: downloadRemoteEntry(entries: sel)
         case .remoteUpload: uploadToRemoteDirectory()
         case .remoteNewFolder: newFolder()
         case .remoteRename: renameRemoteEntry()
-        case .remoteDelete: deleteRemoteEntry()
+        case .remoteDelete: deleteRemoteEntry(entries: sel)
         case .cloudDownloadNow: downloadCloudEntriesNow(sel, paneID: pid)
         case .cloudRemoveDownload: evictCloudEntries(sel, paneID: pid)
         case .cloudUpload: uploadToCloudDirectory(paneID: pid)
         case .cloudNewFolder: newFolder()
+        case .cloudDuplicate:
+            if let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
+                let cloudID = pane.activeCloudAccountID,
+                let account = state.cloudAccount(id: cloudID)
+            {
+                let folderID = pane.cloudFolderID ?? account.rootFolderID
+                copyCloudEntries(sel, toAccount: account, folderID: folderID, paneID: pid, appendCopySuffix: true)
+            }
         case .cloudRename: renameSelected()
-        case .cloudTrash: moveToTrash()
-        case .cloudDelete: deleteDirectly()
+        case .cloudTrash: moveToTrash(entries: sel)
+        case .cloudDelete: deleteDirectly(entries: sel)
         }
     }
 
@@ -6690,12 +6941,54 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public var currentFolderSyncWindow: FolderSyncWindowController? { folderSyncWindow }
 
+    private func makeSyncEndpoint(for pane: PaneState) -> (any SyncEndpoint)? {
+        if let cloudID = pane.activeCloudAccountID,
+            let account = state.cloudAccount(id: cloudID)
+        {
+            let folderID = pane.cloudFolderID ?? account.rootFolderID
+            let name = pane.cloudBreadcrumbs.last?.name ?? account.displayName
+            return CloudSyncEndpoint(
+                account: account,
+                folderID: folderID,
+                displayName: name,
+                service: state.cloudDriveService
+            )
+        }
+        if let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID)
+        {
+            let pwd = KeychainHelper.loadPassword(account: cfg.id.uuidString)
+            let route = TailscaleService.resolveDialRoute(forHost: cfg.host, snapshot: state.tailscaleStatus)
+            let remotePath = pane.remotePath ?? cfg.basePath
+            switch cfg.kind {
+            case .webdav:
+                return WebDAVSyncEndpoint(config: cfg, remotePath: remotePath, password: pwd, tailscaleRoute: route)
+            case .sftp:
+                return SFTPSyncEndpoint(config: cfg, remotePath: remotePath, password: pwd, tailscaleRoute: route)
+            default:
+                break
+            }
+        }
+        if pane.currentURL.isFileURL {
+            return LocalSyncEndpoint(rootURL: pane.currentURL)
+        }
+        return nil
+    }
+
     public func showFolderSync(left: URL? = nil, right: URL? = nil) {
-        let fallback = state.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+        let fallbackURL =
+            (state.activePane?.currentURL.isFileURL == true ? state.activePane?.currentURL : nil)
+            ?? FileManager.default.homeDirectoryForCurrentUser
         let panes = state.activeTab?.panes ?? []
-        let resolvedLeft = left ?? (panes.first?.currentURL.isFileURL == true ? panes[0].currentURL : fallback)
-        let resolvedRight = right ?? ((panes.count >= 2 && panes[1].currentURL.isFileURL) ? panes[1].currentURL : resolvedLeft.deletingLastPathComponent())
-        let ctrl = FolderSyncWindowController(leftURL: resolvedLeft, rightURL: resolvedRight)
+        let leftEndpoint: any SyncEndpoint =
+            left.map { LocalSyncEndpoint(rootURL: $0) }
+            ?? panes.first.flatMap { makeSyncEndpoint(for: $0) }
+            ?? LocalSyncEndpoint(rootURL: fallbackURL)
+        let rightEndpoint: any SyncEndpoint =
+            right.map { LocalSyncEndpoint(rootURL: $0) }
+            ?? (panes.count >= 2 ? makeSyncEndpoint(for: panes[1]) : nil)
+            ?? LocalSyncEndpoint(rootURL: (leftEndpoint.localRootURL ?? fallbackURL).deletingLastPathComponent())
+        let ctrl = FolderSyncWindowController(leftEndpoint: leftEndpoint, rightEndpoint: rightEndpoint)
         ctrl.onSyncCompleted = { [weak self] result in
             guard let self else { return }
             self.state.setStatus("文件夹同步完成：成功 \(result.succeeded) 项，失败 \(result.failed) 项", severity: result.failed == 0 ? .success : .error)
@@ -7673,7 +7966,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     // MARK: - 云端存储管理与磁盘卷控制
 
-    public func openConnectCloudDrive(editing account: CloudDriveAccount? = nil) {
+    public func openConnectCloudDrive(editing account: CloudDriveAccount? = nil, autoStartOAuth: Bool = false) {
         cloudDriveController?.close()
         let ctrl = CloudDriveWindowController()
         let isEditing = (account != nil)
@@ -7706,6 +7999,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         positionCloudDriveWindow()
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+        if autoStartOAuth {
+            ctrl.startGoogleOAuthIfReady()
+        }
     }
 
     private func selectCloudAccount(id: UUID) {
@@ -7738,6 +8034,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.activeCloudAccountID = accountID
                 p.cloudFolderID = folderID
                 p.cloudErrorMessage = "云盘账号不存在或已断开，请重新连接"
+                p.remoteErrorMessage = nil
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.isSearching = false
@@ -7763,6 +8060,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.cloudFolderID = resolvedFolderID
                 p.cloudBreadcrumbs = [CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)]
                 p.cloudErrorMessage = "云盘账号已断开或停用，请重新连接"
+                p.remoteErrorMessage = nil
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.isSearching = false
@@ -7811,6 +8109,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.cloudBreadcrumbs = nextBreadcrumbs
             p.cloudErrorMessage = nil
             p.localLoadError = nil
+            p.remoteErrorMessage = nil
             p.activeServerID = nil
             p.remotePath = nil
             p.isSearching = false
@@ -8083,15 +8382,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
         {
-            let files = entries.filter { !$0.isDirectory }
-            guard !files.isEmpty else {
-                state.setStatus("请选择云端文件进行下载", severity: .info)
+            let hasDirectories = entries.contains(where: \.isDirectory)
+            if !hasDirectories {
+                for entry in entries {
+                    state.cloudDriveService.materializeWithTaskQueue(account: account, entry: entry)
+                }
+                state.setStatus("已加入任务队列下载到本地：\(entries.count) 项", severity: .info)
                 return
             }
-            for entry in files {
-                state.cloudDriveService.materializeWithTaskQueue(account: account, entry: entry)
+            let service = state.cloudDriveService
+            state.setStatus("正在扫描云端文件夹以准备本地下载…", severity: .info)
+            Task { [weak self] in
+                let stagingRoot = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("gotoo-materialize-plan", isDirectory: true)
+                let planRes = await service.collectRecursiveDownloadPlan(
+                    account: account,
+                    entries: entries,
+                    destinationRoot: stagingRoot
+                )
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    switch planRes {
+                    case .failure(let err):
+                        self.state.setStatus("扫描云端文件夹失败：\(err.message)", severity: .error)
+                    case .success(let plan):
+                        guard !plan.files.isEmpty else {
+                            self.state.setStatus("所选云端文件夹中没有可下载的文件", severity: .info)
+                            return
+                        }
+                        for item in plan.files {
+                            self.state.cloudDriveService.materializeWithTaskQueue(account: account, entry: item.entry)
+                        }
+                        self.state.setStatus("已加入任务队列下载到本地：\(plan.files.count) 个文件", severity: .info)
+                    }
+                }
             }
-            state.setStatus("已加入任务队列下载到本地：\(files.count) 项", severity: .info)
             return
         }
 
@@ -8157,7 +8482,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.prompt = "上传到云盘"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
@@ -8167,50 +8492,80 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func uploadLocalURLsToCloud(_ urls: [URL], account: CloudDriveAccount, folderID: String, paneID: UUID?) {
         let fm = FileManager.default
-        let files = urls.filter { url in
-            var isDir: ObjCBool = false
-            return url.isFileURL && fm.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        let validURLs = urls.filter { url in
+            url.isFileURL && fm.fileExists(atPath: url.path)
         }
-        guard !files.isEmpty else {
-            state.setStatus("请选择文件进行上传（暂不支持直接上传文件夹）", severity: .info)
+        guard !validURLs.isEmpty else {
+            state.setStatus("请选择要上传的本地文件或文件夹", severity: .info)
             return
         }
         let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
-        let policyOption = state.settings.defaultConflictPolicy
+        let hasDirectories = validURLs.contains { url in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        }
         let service = state.cloudDriveService
-        state.setStatus("正在检查云端目录冲突…", severity: .info)
+        if !hasDirectories {
+            let policyOption = state.settings.defaultConflictPolicy
+            state.setStatus("正在检查云端目录冲突…", severity: .info)
 
+            Task { [weak self] in
+                let listRes = await service.listDirectory(account: account, folderID: targetFolderID)
+                let existingEntries = (try? listRes.get()) ?? []
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+                    guard
+                        let planned = RemoteTransferConflictPlanner.resolve(
+                            items: validURLs,
+                            nameForItem: { $0.lastPathComponent },
+                            entryForItem: { FileService.makeEntry(for: $0) },
+                            existingByName: existingByName,
+                            policyOption: policyOption
+                        )
+                    else {
+                        self.state.setStatus("已取消云端上传", severity: .info)
+                        return
+                    }
+                    guard !planned.isEmpty else {
+                        self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
+                        return
+                    }
+                    for plan in planned {
+                        self.state.cloudDriveService.uploadWithTaskQueue(
+                            account: account,
+                            localURL: plan.item,
+                            parentFolderID: targetFolderID,
+                            filename: plan.resolvedName
+                        )
+                    }
+                    self.state.setStatus("已加入任务队列上传 \(planned.count) 个文件 → \(account.displayName)", severity: .info)
+                }
+            }
+            return
+        }
+
+        state.setStatus("正在准备递归上传文件夹 → \(account.displayName)…", severity: .info)
         Task { [weak self] in
-            let listRes = await service.listDirectory(account: account, folderID: targetFolderID)
-            let existingEntries = (try? listRes.get()) ?? []
+            let res = await service.uploadDirectoryTree(
+                account: account,
+                localURLs: validURLs,
+                parentFolderID: targetFolderID
+            )
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                let existingByName = Dictionary(existingEntries.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-                guard
-                    let planned = RemoteTransferConflictPlanner.resolve(
-                        items: files,
-                        nameForItem: { $0.lastPathComponent },
-                        entryForItem: { FileService.makeEntry(for: $0) },
-                        existingByName: existingByName,
-                        policyOption: policyOption
+                switch res {
+                case .success(let summary):
+                    self.state.setStatus(
+                        "已创建 \(summary.foldersCreated) 个云端目录并加入队列上传 \(summary.filesEnqueued) 个文件 → \(account.displayName)",
+                        severity: .info
                     )
-                else {
-                    self.state.setStatus("已取消云端上传", severity: .info)
-                    return
+                    if let paneID {
+                        self.reloadPane(paneID)
+                    }
+                case .failure(let err):
+                    self.state.setStatus("上传文件夹失败：\(err.message)", severity: .error)
                 }
-                guard !planned.isEmpty else {
-                    self.state.setStatus("已跳过所有冲突上传项目", severity: .info)
-                    return
-                }
-                for plan in planned {
-                    self.state.cloudDriveService.uploadWithTaskQueue(
-                        account: account,
-                        localURL: plan.item,
-                        parentFolderID: targetFolderID,
-                        filename: plan.resolvedName
-                    )
-                }
-                self.state.setStatus("已加入任务队列上传 \(planned.count) 个文件 → \(account.displayName)", severity: .info)
             }
         }
     }
@@ -8228,17 +8583,95 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return replaced
     }
 
+    private func downloadCloudEntriesToLocal(
+        _ entries: [FileEntry],
+        account: CloudDriveAccount,
+        destination: URL
+    ) {
+        guard !entries.isEmpty else { return }
+        let hasDirectories = entries.contains(where: \.isDirectory)
+        if !hasDirectories {
+            let existingByName = localExistingEntriesByName(in: destination)
+            guard
+                let planned = RemoteTransferConflictPlanner.resolve(
+                    items: entries,
+                    nameForItem: { [weak self] entry in
+                        let rawName = self?.state.cloudDriveService.resolvedDownloadFilename(account: account, entry: entry) ?? entry.name
+                        return self?.sanitizedLocalDownloadFilename(rawName) ?? entry.name
+                    },
+                    entryForItem: { $0 },
+                    existingByName: existingByName,
+                    policyOption: state.settings.defaultConflictPolicy
+                )
+            else {
+                state.setStatus("已取消云端下载", severity: .info)
+                return
+            }
+            var count = 0
+            for plan in planned {
+                let localTarget = destination.appendingPathComponent(plan.resolvedName)
+                guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
+                    continue
+                }
+                state.cloudDriveService.downloadWithTaskQueue(account: account, entry: plan.item, to: localTarget)
+                count += 1
+            }
+            if count > 0 {
+                state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
+            } else {
+                state.setStatus("已跳过冲突下载项目", severity: .info)
+            }
+            return
+        }
+
+        let service = state.cloudDriveService
+        state.setStatus("正在扫描云端目录结构以准备下载…", severity: .info)
+        Task { [weak self] in
+            let planRes = await service.collectRecursiveDownloadPlan(
+                account: account,
+                entries: entries,
+                destinationRoot: destination
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                switch planRes {
+                case .failure(let err):
+                    self.state.setStatus("扫描云端目录失败：\(err.message)", severity: .error)
+                case .success(let plan):
+                    let fm = FileManager.default
+                    for dir in plan.directoriesToCreate {
+                        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    }
+                    var count = 0
+                    for item in plan.files {
+                        let parentDir = item.destination.deletingLastPathComponent()
+                        try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                        let uniqueDest = FileService.uniqueTarget(parentDir, item.destination.lastPathComponent)
+                        self.state.cloudDriveService.downloadWithTaskQueue(
+                            account: account,
+                            entry: item.entry,
+                            to: uniqueDest
+                        )
+                        count += 1
+                    }
+                    self.state.setStatus(
+                        "已创建 \(plan.directoriesToCreate.count) 个目录并加入队列下载 \(count) 个文件 → \(destination.lastPathComponent)",
+                        severity: .info
+                    )
+                }
+            }
+        }
+    }
+
     private func downloadCloudURLs(_ urls: [URL], toLocalDirectory destination: URL) {
-        var candidates: [(account: CloudDriveAccount, entry: FileEntry, safeName: String)] = []
+        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
+        var grouped: [UUID: (account: CloudDriveAccount, entries: [FileEntry])] = [:]
         for url in urls {
             guard let parsed = CloudLocationURL.parse(url),
                 let account = state.cloudAccount(id: parsed.accountID)
             else { continue }
             let matchedEntry =
-                state.tabs
-                .flatMap(\.panes)
-                .flatMap(\.entries)
-                .first(where: { $0.url == url })
+                allEntries.first(where: { $0.url == url })
                 ?? FileEntry(
                     url: url,
                     name: parsed.remoteID,
@@ -8247,41 +8680,83 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     remoteID: parsed.remoteID,
                     cloudSyncState: .cloudOnly
                 )
-            guard !matchedEntry.isDirectory else { continue }
-            let rawName = state.cloudDriveService.resolvedDownloadFilename(account: account, entry: matchedEntry)
-            let safeName = sanitizedLocalDownloadFilename(rawName)
-            candidates.append((account: account, entry: matchedEntry, safeName: safeName))
+            var bucket = grouped[account.id] ?? (account: account, entries: [])
+            bucket.entries.append(matchedEntry)
+            grouped[account.id] = bucket
         }
-        guard !candidates.isEmpty else { return }
+        for bucket in grouped.values {
+            downloadCloudEntriesToLocal(bucket.entries, account: bucket.account, destination: destination)
+        }
+    }
 
-        let existingByName = localExistingEntriesByName(in: destination)
-        guard
-            let planned = RemoteTransferConflictPlanner.resolve(
-                items: candidates.indices.map { $0 },
-                nameForItem: { candidates[$0].safeName },
-                entryForItem: { candidates[$0].entry },
-                existingByName: existingByName,
-                policyOption: state.settings.defaultConflictPolicy
-            )
-        else {
-            state.setStatus("已取消云端下载", severity: .info)
-            return
+    private func copyCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {
+        let allEntries = state.tabs.flatMap(\.panes).flatMap(\.entries)
+        let entries = urls.compactMap { url in
+            allEntries.first(where: { $0.url == url })
+                ?? CloudLocationURL.parse(url).map { parsed in
+                    FileEntry(url: url, name: parsed.remoteID, isDirectory: false, isRemote: true, remoteID: parsed.remoteID)
+                }
         }
-        var count = 0
-        for plan in planned {
-            let item = candidates[plan.item]
-            let localTarget = destination.appendingPathComponent(plan.resolvedName)
-            guard localTarget.deletingLastPathComponent().standardizedFileURL == destination.standardizedFileURL else {
-                continue
+        copyCloudEntries(entries, toAccount: account, folderID: folderID, paneID: paneID, appendCopySuffix: false)
+    }
+
+    private func copyCloudEntries(
+        _ entries: [FileEntry],
+        toAccount account: CloudDriveAccount,
+        folderID: String,
+        paneID: UUID,
+        appendCopySuffix: Bool
+    ) {
+        guard !entries.isEmpty else { return }
+        let targetFolderID = folderID.isEmpty ? account.rootFolderID : folderID
+        let service = state.cloudDriveService
+        state.setStatus("正在云端复制 \(entries.count) 个项目…", severity: .info)
+        Task { [weak self] in
+            var succeeded = 0
+            var lastError: FileOpError?
+            for entry in entries {
+                let newName: String? = appendCopySuffix ? Self.cloudCopyName(for: entry) : nil
+                let res = await service.copy(
+                    account: account,
+                    entry: entry,
+                    toParentID: targetFolderID,
+                    newName: newName
+                )
+                switch res {
+                case .success:
+                    succeeded += 1
+                case .failure(let err):
+                    lastError = err
+                }
             }
-            state.cloudDriveService.downloadWithTaskQueue(account: item.account, entry: item.entry, to: localTarget)
-            count += 1
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let err = lastError {
+                    self.state.setStatus(
+                        succeeded > 0 ? "已复制 \(succeeded)/\(entries.count) 项，部分失败：\(err.message)" : "云端复制失败：\(err.message)",
+                        severity: .error
+                    )
+                } else {
+                    self.state.setStatus("已在云端复制 \(succeeded) 个项目", severity: .success)
+                }
+                if succeeded > 0 {
+                    self.reloadPane(paneID)
+                }
+            }
         }
-        if count > 0 {
-            state.setStatus("已加入任务队列下载 \(count) 项 → \(destination.lastPathComponent)", severity: .info)
-        } else {
-            state.setStatus("已跳过冲突下载项目", severity: .info)
+    }
+
+    private static func cloudCopyName(for entry: FileEntry) -> String {
+        if entry.isDirectory {
+            return "\(entry.name) 副本"
         }
+        let ns = entry.name as NSString
+        let ext = ns.pathExtension
+        let stem = ns.deletingPathExtension
+        if ext.isEmpty || stem.isEmpty {
+            return "\(entry.name) 副本"
+        }
+        return "\(stem) 副本.\(ext)"
     }
 
     private func moveCloudURLs(_ urls: [URL], toAccount account: CloudDriveAccount, folderID: String, paneID: UUID) {

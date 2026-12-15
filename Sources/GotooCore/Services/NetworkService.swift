@@ -857,23 +857,127 @@ public enum NetworkService {
         ).map { _ in () }
     }
 
+    public static func buildSFTPPostOrderDeleteCommands(
+        rootPath: String,
+        childrenProvider: (String) -> Result<[FileEntry], FileOpError>,
+        isCancelled: () -> Bool = { false }
+    ) -> Result<[String], FileOpError> {
+        var commands: [String] = []
+        var visited: Set<String> = []
+
+        func normalizePath(_ raw: String) -> String {
+            var p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while p.contains("//") {
+                p = p.replacingOccurrences(of: "//", with: "/")
+            }
+            if p.count > 1 && p.hasSuffix("/") {
+                p.removeLast()
+            }
+            return p.isEmpty ? "/" : p
+        }
+
+        func walk(directoryPath: String) -> FileOpError? {
+            if isCancelled() {
+                return FileOpError(message: "SFTP 删除已取消")
+            }
+            let normalized = normalizePath(directoryPath)
+            guard visited.insert(normalized).inserted else {
+                return nil
+            }
+            guard case .success(let escDir) = validatedSFTPPath(normalized) else {
+                return FileOpError(message: "SFTP 路径包含非法控制字符或换行符")
+            }
+            let children: [FileEntry]
+            switch childrenProvider(normalized) {
+            case .success(let list):
+                children = list
+            case .failure(let err):
+                return err
+            }
+            for child in children {
+                if isCancelled() {
+                    return FileOpError(message: "SFTP 删除已取消")
+                }
+                if child.name == "." || child.name == ".." || child.name.isEmpty {
+                    continue
+                }
+                let childPath: String
+                if !child.url.path.isEmpty {
+                    childPath = normalizePath(child.url.path)
+                } else {
+                    let prefix = normalized == "/" ? "" : normalized
+                    childPath = "\(prefix)/\(child.name)"
+                }
+                if child.isDirectory && !child.isSymlink {
+                    if let err = walk(directoryPath: childPath) {
+                        return err
+                    }
+                } else {
+                    guard case .success(let escChild) = validatedSFTPPath(childPath) else {
+                        return FileOpError(message: "SFTP 路径包含非法控制字符或换行符")
+                    }
+                    commands.append("rm \(escChild)")
+                }
+            }
+            commands.append("rmdir \(escDir)")
+            return nil
+        }
+
+        if let err = walk(directoryPath: rootPath) {
+            return .failure(err)
+        }
+        return .success(commands)
+    }
+
     public static func deleteSFTP(
         config: ServerConnectionConfig,
         remotePath: String,
         isDirectory: Bool,
         password: String? = nil,
-        tailscaleRoute: TailscaleDialRoute? = nil
+        tailscaleRoute: TailscaleDialRoute? = nil,
+        isCancelled: @Sendable () -> Bool = { false }
     ) -> OpResult {
         guard case .success(let escRemote) = validatedSFTPPath(remotePath) else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
-        let cmd = isDirectory ? "rmdir \(escRemote)" : "rm \(escRemote)"
-        return runSFTPBatch(
-            config: config,
-            commands: [cmd],
-            password: password,
-            tailscaleRoute: tailscaleRoute
-        ).map { _ in () }
+        if !isDirectory {
+            return runSFTPBatch(
+                config: config,
+                commands: ["rm \(escRemote)"],
+                password: password,
+                tailscaleRoute: tailscaleRoute
+            ).map { _ in () }
+        }
+        let commandsResult = buildSFTPPostOrderDeleteCommands(
+            rootPath: remotePath,
+            childrenProvider: { dirPath in
+                listSFTP(
+                    config: config,
+                    remotePath: dirPath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            },
+            isCancelled: isCancelled
+        )
+        switch commandsResult {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let commands):
+            guard !commands.isEmpty else {
+                return .success(())
+            }
+            if isCancelled() {
+                return .failure(FileOpError(message: "SFTP 删除已取消"))
+            }
+            return runSFTPBatch(
+                config: config,
+                commands: commands,
+                password: password,
+                tailscaleRoute: tailscaleRoute,
+                timeoutSeconds: 120
+            ).map { _ in () }
+        }
     }
 
     public static func renameSFTP(

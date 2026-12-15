@@ -1442,6 +1442,7 @@ public struct PaneState: Identifiable, Sendable {
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
     public var cloudErrorMessage: String? = nil
     public var localLoadError: DirectoryLoadError? = nil
+    public var remoteErrorMessage: String? = nil
 
     public init(
         id: UUID = UUID(),
@@ -1456,7 +1457,8 @@ public struct PaneState: Identifiable, Sendable {
         cloudFolderID: String? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
         cloudErrorMessage: String? = nil,
-        localLoadError: DirectoryLoadError? = nil
+        localLoadError: DirectoryLoadError? = nil,
+        remoteErrorMessage: String? = nil
     ) {
         self.id = id
         self.currentURL = currentURL
@@ -1471,6 +1473,7 @@ public struct PaneState: Identifiable, Sendable {
         self.cloudBreadcrumbs = cloudBreadcrumbs
         self.cloudErrorMessage = cloudErrorMessage
         self.localLoadError = localLoadError
+        self.remoteErrorMessage = remoteErrorMessage
     }
 
     public var selectedEntries: [FileEntry] {
