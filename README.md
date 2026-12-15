@@ -56,6 +56,44 @@ GOTOO_SNAPSHOT=/tmp/gotoo-verify/s ./dist/Gotoo.app/Contents/MacOS/Gotoo
 
 ---
 
+## 发布与校验 (Releases & Verification)
+
+### 触发自动发布
+本项目通过 [`.github/workflows/release.yml`](.github/workflows/release.yml) 自动构建、打包、生成 `SHA256SUMS.txt` 与 SLSA 构建来源证明（Build Provenance），并发布到 GitHub Releases：
+
+```bash
+# 推送语义化版本标签（支持预发布标签，如 v1.2.0-rc.1）
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+也可在 GitHub Actions 页面通过 **Run workflow (`workflow_dispatch`)** 手动指定已有语义化版本标签重新触发发布流程。
+
+### 可选 Apple Developer ID 签名与公证 Secrets
+在仓库的 **Settings → Secrets and variables → Actions** 中配置以下 Secrets 时，发布流水线会自动使用 Developer ID 硬化运行时签名（先签 `Contents/Helpers/gotoo-tsnet`，再签 `Gotoo.app`），并通过 `xcrun notarytool` 提交 Apple 公证与 `xcrun stapler` 装订票据：
+
+- `APPLE_CERT_P12_BASE64`：Base64 编码的 Developer ID Application `.p12` 证书
+- `APPLE_CERT_PASSWORD`：`.p12` 证书导出密码
+- `APPLE_SIGNING_IDENTITY`：签名身份名称（例如 `Developer ID Application: Your Name (TEAMID)`）
+- `APPLE_NOTARY_KEY_ID`：App Store Connect API Key ID
+- `APPLE_NOTARY_ISSUER_ID`：App Store Connect API Issuer ID
+- `APPLE_NOTARY_PRIVATE_KEY`：App Store Connect `.p8` 私钥（支持原始 PEM 或 Base64 编码）
+
+若未配置上述 Secrets，流水线会自动回退至 ad-hoc 签名（`GOTOO_SIGN_IDENTITY=-`），跳过 Apple 公证，并在 Release 说明中标明 ad-hoc 签名状态。
+
+### 下载校验
+从 GitHub Releases 下载 `Gotoo-<version>-macos-<arch>.zip` 与 `SHA256SUMS.txt` 后，可使用以下命令校验文件完整性与构建来源：
+
+```bash
+# 1. 校验 SHA-256 摘要
+shasum -a 256 -c SHA256SUMS.txt
+
+# 2. 校验 GitHub SLSA 构建来源证明
+gh attestation verify Gotoo-<version>-macos-<arch>.zip --repo lovgeb/Gotoo
+```
+
+---
+
 ## 开源许可
 
 本项目采用 [MIT License](LICENSE) 开源。

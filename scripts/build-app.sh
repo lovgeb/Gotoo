@@ -8,7 +8,10 @@ CONFIG="release"
 INSTALL=0
 ALLOW_MISSING_TSNET=0
 APP_VERSION="${GOTOO_VERSION:-}"
-BUILD_NUMBER="${GOTOO_BUILD_NUMBER:-}"
+BUILD_NUMBER="${GOTOO_BUILD_NUMBER:-${GOTOO_BUILD_VERSION:-}}"
+REQUIRE_TSNET="${GOTOO_REQUIRE_TSNET:-0}"
+HARDENED_RUNTIME="${GOTOO_HARDENED_RUNTIME:-0}"
+KEYCHAIN_PATH="${GOTOO_KEYCHAIN_PATH:-}"
 TMP_ICONGEN=""
 TMP_ACTOOL=""
 
@@ -90,7 +93,13 @@ if [ -z "$APP_VERSION" ]; then
 fi
 BUILD_NUMBER="${BUILD_NUMBER:-$APP_VERSION}"
 
-echo "==> 构建 ($CONFIG)"
+VERSION_REGEX='^[0-9A-Za-z._-]+$'
+if [[ ! "$APP_VERSION" =~ $VERSION_REGEX ]] || [[ ! "$BUILD_NUMBER" =~ $VERSION_REGEX ]]; then
+  echo "无效版本号: APP_VERSION='$APP_VERSION', BUILD_NUMBER='$BUILD_NUMBER'" >&2
+  exit 1
+fi
+
+echo "==> 构建 ($CONFIG, 版本 $APP_VERSION)"
 cd "$ROOT"
 swift build -c "$CONFIG"
 
@@ -113,7 +122,7 @@ if [ -n "$GO_BIN" ] && [ -f "$TSNET_DIR/go.mod" ]; then
   echo "==> 编译内置 Tailscale 服务 (gotoo-tsnet)"
   (
     cd "$TSNET_DIR"
-    GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+    GOPROXY="${GOPROXY:-https://proxy.golang.org,https://goproxy.cn,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
   )
   chmod +x "$TSNET_BIN"
   cp "$TSNET_BIN" "$ROOT/.build/gotoo-tsnet" 2>/dev/null || true
@@ -121,6 +130,9 @@ elif [ -x "$ROOT/.build/gotoo-tsnet" ]; then
   echo "==> 复制预编译 gotoo-tsnet"
   cp "$ROOT/.build/gotoo-tsnet" "$TSNET_BIN"
   chmod +x "$TSNET_BIN"
+elif [ "$REQUIRE_TSNET" = "1" ]; then
+  echo "错误: 未找到 Go 工具链或预编译 gotoo-tsnet，且已启用 GOTOO_REQUIRE_TSNET=1" >&2
+  exit 1
 elif [ "$CONFIG" = "debug" ] && [ "$ALLOW_MISSING_TSNET" -eq 1 ]; then
   echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，因 --allow-missing-tsnet 跳过内置 Tailscale 助手打包" >&2
 else
@@ -227,14 +239,17 @@ else
 fi
 
 echo "==> 代码签名（${SIGN_LABEL}）"
-CODESIGN_FLAGS=(--force --sign "$SIGN_IDENTITY")
-if [ "$SIGN_IDENTITY" != "-" ]; then
-  CODESIGN_FLAGS+=(--options runtime --timestamp)
+CODESIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+if [ "$HARDENED_RUNTIME" = "1" ] && [ "$SIGN_IDENTITY" != "-" ]; then
+  CODESIGN_ARGS+=(--options runtime --timestamp)
+fi
+if [ -n "$KEYCHAIN_PATH" ]; then
+  CODESIGN_ARGS+=(--keychain "$KEYCHAIN_PATH")
 fi
 if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
-  codesign "${CODESIGN_FLAGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+  codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
 fi
-codesign "${CODESIGN_FLAGS[@]}" "$APP" 2>&1 | tail -2
+codesign "${CODESIGN_ARGS[@]}" "$APP" 2>&1 | tail -2
 codesign --verify --deep --strict -vvv "$APP"
 
 echo "==> 完成: $APP"
