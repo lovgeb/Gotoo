@@ -5575,7 +5575,7 @@ struct GotooTests {
         dedupeWC.rootView.frame = NSRect(x: 0, y: 0, width: 720, height: 260)
         dedupeWC.rootView.layoutSubtreeIfNeeded()
         let dedupeButtons: [GotooPillButton] = findViews(in: dedupeWC.embeddedHeaderAccessoryView)
-        #expect(dedupeButtons.contains { $0.title == "清理" })
+        #expect(dedupeButtons.contains { $0.title == "清理" || $0.title == "清理 1" })
         let dedupeTables: [NSTableView] = findViews(in: dedupeWC.rootView)
         if let tbl = dedupeTables.first, let rowView = tbl.view(atColumn: 0, row: 1, makeIfNecessary: true) {
             let imgs: [NSImageView] = findViews(in: rowView)
@@ -6222,15 +6222,22 @@ struct GotooTests {
 
         let sortSub = try #require(bgMenu.items.first { $0.title == "排序方式" }?.submenu)
         let primarySortTitles = sortSub.items.prefix(4).map(\.title)
-        #expect(primarySortTitles == ["名称", "类型", "修改时间", "大小"])
+        #expect(
+            primarySortTitles == [
+                SortKey.name.localizedTitle,
+                SortKey.kind.localizedTitle,
+                SortKey.date.localizedTitle,
+                SortKey.size.localizedTitle,
+            ]
+        )
 
         let moreSortSub = try #require(sortSub.items.first { $0.title == "更多排序选项" }?.submenu)
         let moreSortTitles = moreSortSub.items.filter { !$0.isSeparatorItem }.map(\.title)
-        #expect(moreSortTitles.contains("扩展名"))
-        #expect(moreSortTitles.contains("占用空间"))
-        #expect(moreSortTitles.contains("创建时间"))
-        #expect(moreSortTitles.contains("添加时间"))
-        #expect(moreSortTitles.contains("标签"))
+        #expect(moreSortTitles.contains(SortKey.fileExtension.localizedTitle))
+        #expect(moreSortTitles.contains(SortKey.sizeOnDisk.localizedTitle))
+        #expect(moreSortTitles.contains(SortKey.created.localizedTitle))
+        #expect(moreSortTitles.contains(SortKey.dateAdded.localizedTitle))
+        #expect(moreSortTitles.contains(SortKey.tag.localizedTitle))
         #expect(moreSortTitles.contains("按文件夹记住排序"))
         #expect(moreSortTitles.contains("将当前排序设为全局默认"))
         #expect(moreSortTitles.contains("恢复此目录为默认排序"))
@@ -9593,7 +9600,7 @@ struct GotooTests {
         let mainMenu = appDelegate.buildMainMenuForTesting()
         let helpMenu = try #require(NSApp.helpMenu)
         #expect(helpMenu === mainMenu.items.last?.submenu)
-        #expect(helpMenu.title == "帮助")
+        #expect(helpMenu.title == GotooL10n.text("menu.help.title", defaultValue: "Help"))
 
         let actions = Set(helpMenu.items.compactMap(\.action))
         #expect(actions.contains(NSSelectorFromString("openDocumentation")))

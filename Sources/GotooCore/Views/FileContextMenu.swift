@@ -771,7 +771,7 @@ public final class FileContextMenu: NSObject {
         currentSort: SortKey,
         shortcut: ShortcutActionID?
     ) -> NSMenuItem {
-        let si = NSMenuItem(title: key.rawValue, action: #selector(actSort(_:)), keyEquivalent: "")
+        let si = NSMenuItem(title: key.localizedTitle, action: #selector(actSort(_:)), keyEquivalent: "")
         si.target = self
         si.representedObject = key.rawValue
         si.image = NSImage(systemSymbolName: key.symbolName, accessibilityDescription: key.rawValue)

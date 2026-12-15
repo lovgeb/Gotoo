@@ -54,8 +54,12 @@ struct RecoveryParityTests {
         _ = NSApplication.shared
         let delegate = AppDelegate()
         let mainMenu = delegate.buildMainMenuForTesting()
-        let editMenu = mainMenu.items.compactMap(\.submenu).first { $0.title == "编辑" }
-        let putBackItem = editMenu?.items.first { $0.title == "放回原处" }
+        let editMenu = mainMenu.items.compactMap(\.submenu).first {
+            $0.title == GotooL10n.text("menu.edit", defaultValue: "Edit")
+        }
+        let putBackItem = editMenu?.items.first {
+            $0.title == GotooL10n.text("menu.edit.putBack", defaultValue: "Put Back")
+        }
         #expect(putBackItem != nil)
 
         let savedTabs = AppState.shared.tabs

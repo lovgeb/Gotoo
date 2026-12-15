@@ -27,6 +27,24 @@ public enum UserFacingErrorMapper {
             return mapAppInstallerError(installerError, action: action)
         }
 
+        if let ejectError = error as? DiskImageEjectError,
+            case .commandFailed(let rawDetail) = ejectError
+        {
+            let trimmed = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !UserFacingErrorCore.looksLikeRawSystemError(trimmed) {
+                return UserFacingError(
+                    message: applyActionPrefix(trimmed, action: action),
+                    recoverySuggestion: "请确认磁盘映像未被访达或其他应用占用后重试。",
+                    technicalDetail: trimmed
+                )
+            }
+            return UserFacingError(
+                message: action.map { "\($0)失败" } ?? "未能执行磁盘操作",
+                recoverySuggestion: "请确认磁盘映像未被访达或其他应用占用后重试。",
+                technicalDetail: trimmed.isEmpty ? nil : trimmed
+            )
+        }
+
         if let journalError = error as? TransactionJournal.JournalError {
             if !UserFacingErrorCore.looksLikeRawSystemError(journalError.message) {
                 return UserFacingError(
