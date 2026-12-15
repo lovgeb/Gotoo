@@ -2,7 +2,6 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
-import UniformTypeIdentifiers
 
 public struct FileOpError: Error, Sendable {
     public let message: String
