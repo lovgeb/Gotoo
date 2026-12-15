@@ -392,8 +392,8 @@ public enum TailscaleService {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        let outBox = StreamBox()
-        let errBox = StreamBox()
+        let outBox = LockedDataBuffer()
+        let errBox = LockedDataBuffer()
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
@@ -721,19 +721,5 @@ public enum TailscaleService {
             return true
         }
         return false
-    }
-}
-
-private final class StreamBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
-    }
-
-    func snapshot() -> Data {
-        lock.withLock { data }
     }
 }
