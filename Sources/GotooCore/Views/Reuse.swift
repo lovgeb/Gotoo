@@ -2327,6 +2327,17 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public var onSelect: ((Int) -> Void)?
+    public var isEnabled: Bool = true {
+        didSet {
+            if isEnabled != oldValue {
+                if !isEnabled {
+                    hoveredIndex = nil
+                    showsKeyboardFocusRing = false
+                }
+                needsDisplay = true
+            }
+        }
+    }
     public var selectedIndex: Int = 0 {
         didSet {
             if selectedIndex != oldValue {
@@ -2425,6 +2436,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
         let idx = index(at: convert(event.locationInWindow, from: nil))
         hoveredIndex = idx
         needsDisplay = true
@@ -2434,6 +2446,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override func mouseMoved(with event: NSEvent) {
+        guard isEnabled else { return }
         let idx = index(at: convert(event.locationInWindow, from: nil))
         if idx != hoveredIndex {
             hoveredIndex = idx
@@ -2455,6 +2468,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
         showsKeyboardFocusRing = false
         GotooTooltipController.shared.hide(for: self)
         let pt = convert(event.locationInWindow, from: nil)
@@ -2473,11 +2487,11 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override var acceptsFirstResponder: Bool {
-        !items.isEmpty && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        isEnabled && !items.isEmpty && !isCurrentEventMouseClick() && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     public override var canBecomeKeyView: Bool {
-        !items.isEmpty && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
+        isEnabled && !items.isEmpty && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
     }
 
     private func showTooltipForFocusedSegment() {
@@ -2512,7 +2526,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     }
 
     public override func keyDown(with event: NSEvent) {
-        guard !items.isEmpty else {
+        guard isEnabled, !items.isEmpty else {
             super.keyDown(with: event)
             return
         }
@@ -2564,7 +2578,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                 value: { [weak self] in (self?.selectedIndex == idx) ? 1 : 0 },
                 isSelected: { [weak self] in self?.selectedIndex == idx },
                 onPress: { [weak self] in
-                    guard let self, self.items.indices.contains(idx) else { return false }
+                    guard let self, self.isEnabled, self.items.indices.contains(idx) else { return false }
                     self.selectedIndex = idx
                     self.needsDisplay = true
                     self.onSelect?(idx)
@@ -2635,7 +2649,8 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
 
             let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
 
-            let tint = isSelected ? theme.inkPrimary : theme.inkSecondary
+            let baseTint = isSelected ? theme.inkPrimary : theme.inkSecondary
+            let tint = isEnabled ? baseTint : theme.inkTertiary
             let titleText = item.title ?? ""
             let hasTitle = !titleText.isEmpty
             let weight: NSFont.Weight = isSelected ? .semibold : .medium
