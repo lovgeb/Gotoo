@@ -3206,6 +3206,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @discardableResult
+    public func focusActivePaneFromTerminal() -> Bool {
+        guard let activePV = workspaceGrid.activePaneView(for: state.activeTab) else { return false }
+        activePV.browserView.focusContentView(selectFirstIfEmpty: true)
+        workspaceGrid.refreshWindowFocusState()
+        return true
+    }
+
+    @discardableResult
     public func focusSidebarFromActivePane() -> Bool {
         guard sidebarVisible,
             !sidebarView.isHidden,
@@ -3333,6 +3341,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func handleTerminalPerformKeyEquivalent(_ event: NSEvent) -> Bool {
         guard previewVisible && rightPanelMode == .terminal else { return false }
+        if let responder = window?.firstResponder as? NSView,
+            responder === terminalPanel || responder.isDescendant(of: terminalPanel),
+            !terminalPanel.canvasView.hasMarkedText(),
+            state.binding(for: .cyclePane).matches(event: event)
+        {
+            if !event.isARepeat {
+                exitTerminalFocusToActivePane()
+            }
+            return true
+        }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if terminalPanel.activeSessionCount >= 2,
             event.keyCode == 48,

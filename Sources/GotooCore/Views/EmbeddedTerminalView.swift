@@ -169,6 +169,22 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
 
+    public static func focusExitHelpText(for shortcutDisplay: String) -> String {
+        let trimmed = shortcutDisplay.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "使用切换活动窗格快捷键将焦点移回活动文件窗格（保持终端打开）"
+        }
+        return "按 \(trimmed) 将焦点移回活动文件窗格（保持终端打开）"
+    }
+
+    public override func accessibilityHelp() -> String? {
+        if let explicit = super.accessibilityHelp(), !explicit.isEmpty {
+            return explicit
+        }
+        let sc = AppState.shared.binding(for: .cyclePane).displayString
+        return Self.focusExitHelpText(for: sc)
+    }
+
     public override func setNeedsDisplay(_ invalidRect: NSRect) {
         onSetNeedsDisplayRectForTesting?(invalidRect)
         super.setNeedsDisplay(invalidRect)
@@ -1844,6 +1860,12 @@ public final class EmbeddedTerminalPanelView: NSView {
     public let canvasView = TerminalCanvasView(frame: .zero)
     public let completionPopup = TerminalCompletionPopupView(frame: .zero)
 
+    private let footerBar = NSView(frame: .zero)
+    private let footerHairline = HairlineView(frame: .zero)
+    private let exitHintLabel = NSTextField(labelWithString: "")
+
+    public var focusExitHintText: String { exitHintLabel.stringValue }
+
     private let exitedBanner = BackgroundView(frame: .zero)
     private let exitedLabel = NSTextField(labelWithString: "终端会话已结束 · 按回车或点击重启")
     private let exitedRestartBtn = GotooPillButton(title: "重启会话", style: .accent)
@@ -1885,6 +1907,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         shellBadge.font = scale.microFont
         exitedLabel.font = scale.metaFont
         exitedRestartBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
+        exitHintLabel.font = DesignTokens.fontMicro(tier == .standard ? 10 : scale.microSize)
         tabBarView.setTypographyTier(tier)
         completionPopup.setTypographyTier(tier)
         shellBadge.needsDisplay = true
@@ -2007,9 +2030,22 @@ public final class EmbeddedTerminalPanelView: NSView {
         exitedBanner.addSubview(exitedLabel)
         exitedBanner.addSubview(exitedRestartBtn)
 
+        footerBar.translatesAutoresizingMaskIntoConstraints = false
+        footerHairline.translatesAutoresizingMaskIntoConstraints = false
+        let exitHintCell = OpticallyCenteredTextFieldCell(textCell: "")
+        exitHintCell.lineBreakMode = .byTruncatingTail
+        exitHintLabel.cell = exitHintCell
+        exitHintLabel.font = DesignTokens.fontMicro(10)
+        exitHintLabel.lineBreakMode = .byTruncatingTail
+        exitHintLabel.maximumNumberOfLines = 1
+        exitHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerBar.addSubview(footerHairline)
+        footerBar.addSubview(exitHintLabel)
+
         cardContainer.addSubview(headerBar)
         cardContainer.addSubview(tabBarView)
         cardContainer.addSubview(canvasView)
+        cardContainer.addSubview(footerBar)
         cardContainer.addSubview(exitedBanner)
         cardContainer.addSubview(completionPopup)
 
@@ -2089,11 +2125,26 @@ public final class EmbeddedTerminalPanelView: NSView {
             canvasView.topAnchor.constraint(equalTo: tabBarView.bottomAnchor),
             canvasView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
             canvasView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            canvasView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+            canvasView.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
+
+            footerBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
+            footerBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
+            footerBar.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
+            footerBar.heightAnchor.constraint(equalToConstant: 22),
+
+            footerHairline.topAnchor.constraint(equalTo: footerBar.topAnchor),
+            footerHairline.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
+            footerHairline.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
+            footerHairline.heightAnchor.constraint(equalToConstant: DesignTokens.strokeHairline),
+
+            exitHintLabel.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 10),
+            exitHintLabel.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -10),
+            exitHintLabel.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            exitHintLabel.heightAnchor.constraint(equalToConstant: 16),
 
             exitedBanner.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 10),
             exitedBanner.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -10),
-            exitedBanner.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -10),
+            exitedBanner.bottomAnchor.constraint(equalTo: footerBar.topAnchor, constant: -10),
             exitedBanner.heightAnchor.constraint(equalToConstant: 32),
 
             exitedLabel.leadingAnchor.constraint(equalTo: exitedBanner.leadingAnchor, constant: 10),
@@ -2190,14 +2241,11 @@ public final class EmbeddedTerminalPanelView: NSView {
             sshSC.isEmpty ? nil : "SSH \(sshSC)",
         ].compactMap { $0 }.joined(separator: " · ")
         shellBadge.toolTip = hints.isEmpty ? "切换或新建本地 / SSH / Tailscale 会话" : "切换或新建会话 (\(hints))"
-
         let cycleSC = AppState.shared.binding(for: .cyclePane).displayString
-        if cycleSC.isEmpty {
-            canvasView.setAccessibilityHelp("内置终端。使用快捷键返回文件窗格（保持终端面板可见）。")
-        } else {
-            canvasView.setAccessibilityHelp("内置终端。按 \(cycleSC) 返回文件窗格（保持终端打开）")
-        }
-
+        exitHintLabel.stringValue = cycleSC.isEmpty ? "使用切换活动窗格快捷键返回文件窗格" : "按 \(cycleSC) 返回文件窗格"
+        let exitHelp = TerminalCanvasView.focusExitHelpText(for: cycleSC)
+        exitHintLabel.toolTip = exitHelp
+        canvasView.setAccessibilityHelp(exitHelp)
         tabBarView.refreshShortcutTooltips()
         refreshHeaderState()
     }
@@ -2216,6 +2264,8 @@ public final class EmbeddedTerminalPanelView: NSView {
         cardContainer.innerRimLayer.borderColor = theme.paneInnerRim.cgColor
 
         headerHairline.lineColor = theme.hairline
+        footerHairline.lineColor = theme.hairline
+        exitHintLabel.textColor = theme.inkTertiary
         folderLabel.textColor = theme.inkPrimary
         shellBadge.needsDisplay = true
         tabBarView.applyTheme()
