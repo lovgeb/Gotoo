@@ -89,7 +89,10 @@ struct InlineArchiveBrowsingTests {
     @Test("ArchiveBrowseService rejects Zip-Slip traversal paths")
     func zipSlipSanitization() {
         #expect(ArchiveBrowseService.sanitizeRelativePath("../escape.txt") == nil)
-        #expect(ArchiveBrowseService.sanitizeRelativePath("/etc/passwd") == nil)
+        #expect(ArchiveBrowseService.sanitizeRelativePath("/etc/passwd") == "etc/passwd")
+        #expect(ArchiveBrowseService.sanitizeRelativePath("~/secret") == nil)
+        #expect(ArchiveBrowseService.sanitizeRelativePath("a\\b") == nil)
+        #expect(ArchiveBrowseService.sanitizeRelativePath("bad\0name") == nil)
         #expect(ArchiveBrowseService.sanitizeRelativePath("docs/../../escape.txt") == nil)
         #expect(ArchiveBrowseService.sanitizeRelativePath("docs/release-notes.pdf") == "docs/release-notes.pdf")
     }

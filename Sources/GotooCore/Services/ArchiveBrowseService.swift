@@ -114,11 +114,14 @@ public enum ArchiveBrowseService {
     /// 规范化归档相对路径并防 Zip-Slip (`../` 逃逸与绝对路径)。
     public static func sanitizeRelativePath(_ raw: String) -> String? {
         var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.hasPrefix("/") || cleaned.hasPrefix("~") || cleaned.contains("\0") || cleaned.contains("\\") {
+        if cleaned.hasPrefix("~") || cleaned.contains("\0") || cleaned.contains("\\") {
             return nil
         }
         while cleaned.hasPrefix("./") {
             cleaned.removeFirst(2)
+        }
+        while cleaned.hasPrefix("/") {
+            cleaned.removeFirst()
         }
         while cleaned.hasSuffix("/") {
             cleaned.removeLast()
