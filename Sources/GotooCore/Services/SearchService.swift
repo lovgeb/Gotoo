@@ -253,7 +253,7 @@ public struct SearchQuery: Sendable {
             return neg ? !hit : hit
 
         case .tag(let t, let neg):
-            let hit = entry.tagNames.contains { $0.localizedCaseInsensitiveContains(t) }
+            let hit = Self.matchesTagQuery(entry.tagNames, needle: t)
             return neg ? !hit : hit
         }
     }
@@ -299,9 +299,18 @@ public struct SearchQuery: Sendable {
             return neg ? !hit : hit
 
         case .tag(let t, let neg):
-            let hit = candidate.tagNames.contains { $0.localizedCaseInsensitiveContains(t) }
+            let hit = Self.matchesTagQuery(candidate.tagNames, needle: t)
             return neg ? !hit : hit
         }
+    }
+
+    private static func matchesTagQuery(_ tagNames: [String], needle: String) -> Bool {
+        if let aliases = FileService.standardTagAliases(for: needle) {
+            return tagNames.contains { tag in
+                aliases.contains { tag.caseInsensitiveCompare($0) == .orderedSame }
+            }
+        }
+        return tagNames.contains { $0.localizedCaseInsensitiveContains(needle) }
     }
 
     private func matchesKind(
@@ -649,6 +658,15 @@ public final class SpotlightSearchSession {
         metadataQuery = nil
     }
 
+    public static func tagSearchPredicate(for tagFilter: String) -> NSPredicate {
+        let trimmed = tagFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let aliases = FileService.standardTagAliases(for: trimmed), aliases.count > 1 {
+            let subpredicates = aliases.map { NSPredicate(format: "kMDItemUserTags ==[cd] %@", $0) }
+            return NSCompoundPredicate(orPredicateWithSubpredicates: subpredicates)
+        }
+        return NSPredicate(format: "kMDItemUserTags ==[cd] %@", trimmed)
+    }
+
     public func search(
         queryText: String,
         scopeURL: URL?,
@@ -668,7 +686,7 @@ public final class SpotlightSearchSession {
         }
 
         if let tagFilter, !tagFilter.isEmpty {
-            mq.predicate = NSPredicate(format: "kMDItemUserTags ==[cd] %@", tagFilter)
+            mq.predicate = Self.tagSearchPredicate(for: tagFilter)
         } else {
             let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
             mq.predicate = NSPredicate(format: "kMDItemFSName CONTAINS[cd] %@", trimmed)
@@ -708,5 +726,139 @@ public final class SpotlightSearchSession {
 
         metadataQuery = mq
         mq.start()
+    }
+}
+
+/// 异步离主线程通过 Spotlight (`kMDItemUserTags`) 发现本机自定义 Finder 标签，并做去抖合并。
+@MainActor
+public final class FinderTagCatalogDiscovery {
+    private let discoveryQueue: OperationQueue
+    nonisolated(unsafe) private var activeQuery: NSMetadataQuery?
+    nonisolated(unsafe) private var activeObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var debounceWork: DispatchWorkItem?
+    private var activeToken = UUID()
+
+    public init() {
+        let queue = OperationQueue()
+        queue.name = "com.gotoo.tag-catalog-discovery"
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 1
+        self.discoveryQueue = queue
+    }
+
+    deinit {
+        debounceWork?.cancel()
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
+        if let activeQuery {
+            nonisolated(unsafe) let queryToStop = activeQuery
+            let queue = discoveryQueue
+            queue.addOperation {
+                queryToStop.stop()
+            }
+        }
+    }
+
+    public func stop() {
+        debounceWork?.cancel()
+        debounceWork = nil
+        activeToken = UUID()
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
+        if let activeQuery {
+            self.activeQuery = nil
+            nonisolated(unsafe) let queryToStop = activeQuery
+            discoveryQueue.addOperation {
+                queryToStop.stop()
+            }
+        }
+    }
+
+    public func scheduleDiscovery(
+        debounceInterval: TimeInterval = 1.0,
+        onComplete: @escaping @MainActor ([String]) -> Void
+    ) {
+        debounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.startDiscovery(onComplete: onComplete)
+            }
+        }
+        debounceWork = work
+        if debounceInterval <= 0 {
+            startDiscovery(onComplete: onComplete)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + debounceInterval, execute: work)
+        }
+    }
+
+    private func startDiscovery(onComplete: @escaping @MainActor ([String]) -> Void) {
+        stop()
+        let token = UUID()
+        activeToken = token
+
+        let mq = NSMetadataQuery()
+        mq.operationQueue = discoveryQueue
+        mq.searchScopes = [NSMetadataQueryLocalComputerScope]
+        mq.predicate = NSPredicate(format: "kMDItemUserTags LIKE '*'")
+        mq.valueListAttributes = ["kMDItemUserTags"]
+
+        activeQuery = mq
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: .NSMetadataQueryDidFinishGathering,
+            object: mq,
+            queue: discoveryQueue
+        ) { [weak self] notification in
+            guard let query = notification.object as? NSMetadataQuery else { return }
+            query.disableUpdates()
+            let discovered = Self.extractTagNames(from: query)
+            query.stop()
+            Task { @MainActor [weak self] in
+                guard let self, self.activeToken == token else { return }
+                self.stop()
+                onComplete(discovered)
+            }
+        }
+        nonisolated(unsafe) let queryToStart = mq
+        discoveryQueue.addOperation {
+            queryToStart.start()
+        }
+    }
+
+    nonisolated private static func extractTagNames(from query: NSMetadataQuery, maxFallbackItems: Int = 2000) -> [String] {
+        var found: [String] = []
+        var seen: Set<String> = []
+
+        if let tuples = query.valueLists["kMDItemUserTags"] {
+            for tuple in tuples {
+                if let raw = tuple.value as? String, let normalized = FileService.normalizedTagName(raw) {
+                    let key = normalized.lowercased()
+                    if seen.insert(key).inserted {
+                        found.append(normalized)
+                    }
+                }
+            }
+        }
+
+        if found.isEmpty {
+            let count = min(query.resultCount, maxFallbackItems)
+            for idx in 0..<count {
+                guard let item = query.result(at: idx) as? NSMetadataItem else { continue }
+                if let tags = item.value(forAttribute: "kMDItemUserTags") as? [String] {
+                    for raw in tags {
+                        guard let normalized = FileService.normalizedTagName(raw) else { continue }
+                        let key = normalized.lowercased()
+                        if seen.insert(key).inserted {
+                            found.append(normalized)
+                        }
+                    }
+                }
+            }
+        }
+
+        return found
     }
 }

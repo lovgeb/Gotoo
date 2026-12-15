@@ -156,8 +156,20 @@ public final class AppState {
     public private(set) var isRefreshingTailscale = false
     public private(set) var sshConfigHosts: [SSHConfigHostEntry] = []
     public private(set) var cachedFinderFavorites: [FinderFavoriteEntry] = []
+    public private(set) var discoveredCustomTags: [String] = []
+    public private(set) var recentCustomTags: [String] = []
+    private let tagCatalogDiscovery = FinderTagCatalogDiscovery()
+    private var lastTagCatalogRefresh: Date?
     private var lastTailscaleRefresh: Date?
     private var tailscalePollTask: Task<Void, Never>?
+
+    public var tagCatalog: [FileService.FinderTagCatalogEntry] {
+        FileService.mergedTagCatalog(
+            standardPalette: FileService.standardTagPalette,
+            discoveredTags: discoveredCustomTags,
+            recentTags: recentCustomTags
+        )
+    }
 
     private enum ObserverEntry {
         case single(id: UUID, topic: ChangeTopic, callback: () -> Void)
@@ -263,12 +275,16 @@ public final class AppState {
             refreshVolumesAndCloudsAsync(force: true)
             if !Self.isRunningUnitTests {
                 refreshFinderFavoritesAsync(force: true)
+                refreshTagCatalogAsync(force: true)
                 appActiveObserver = NotificationCenter.default.addObserver(
                     forName: NSApplication.didBecomeActiveNotification,
                     object: nil,
                     queue: .main
                 ) { [weak self] _ in
-                    Task { @MainActor in self?.refreshFinderFavoritesAsync(force: false) }
+                    Task { @MainActor in
+                        self?.refreshFinderFavoritesAsync(force: false)
+                        self?.refreshTagCatalogAsync(force: false)
+                    }
                 }
             }
             let isTestEnv =
@@ -339,6 +355,43 @@ public final class AppState {
             secretStore: secretStore,
             cacheManager: cacheManager
         )
+    }
+
+    public func recordUsedTags(_ tags: [String]) {
+        var changed = false
+        for raw in tags {
+            guard let normalized = FileService.normalizedTagName(raw) else { continue }
+            guard !FileService.isStandardColorOnlyTag(normalized) else { continue }
+            if !recentCustomTags.contains(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                recentCustomTags.append(normalized)
+                changed = true
+            }
+        }
+        if changed {
+            rebuildSidebarNodes()
+        }
+    }
+
+    public func refreshTagCatalogAsync(force: Bool = false) {
+        if !force, let last = lastTagCatalogRefresh, Date().timeIntervalSince(last) < 10.0 {
+            return
+        }
+        lastTagCatalogRefresh = Date()
+        let debounce: TimeInterval = force ? 0.35 : 1.5
+        tagCatalogDiscovery.scheduleDiscovery(debounceInterval: debounce) { [weak self] tags in
+            guard let self else { return }
+            let filtered = tags.filter { !FileService.isStandardColorOnlyTag($0) }
+            if filtered != self.discoveredCustomTags {
+                self.discoveredCustomTags = filtered
+                self.rebuildSidebarNodes()
+            }
+        }
+    }
+
+    public func setDiscoveredCustomTagsForTesting(_ tags: [String], recent: [String] = []) {
+        discoveredCustomTags = tags
+        recentCustomTags = recent
+        rebuildSidebarNodes()
     }
 
     internal func setRemoteDiscoveryForTesting(
@@ -2340,15 +2393,15 @@ public final class AppState {
             }
         }
 
-        // 4. Finder 标签
-        let tagChildren = FileService.standardTagPalette.compactMap { pair -> SidebarNode? in
-            guard matches(pair.name) else { return nil }
+        // 4. Finder 标签（标准 7 色 + Spotlight 发现与最近使用的自定义标签）
+        let tagChildren = tagCatalog.compactMap { entry -> SidebarNode? in
+            guard matches(entry.name) else { return nil }
             return SidebarNode(
-                id: "tag-\(pair.name)",
+                id: "tag-\(entry.name)",
                 kind: .tag,
-                title: pair.name,
-                iconName: FileService.finderTagSymbolName(for: pair.name),
-                tagColor: pair.color
+                title: entry.name,
+                iconName: entry.symbolName,
+                tagColor: entry.color
             )
         }
 

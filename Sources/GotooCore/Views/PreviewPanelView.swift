@@ -7,6 +7,7 @@ public final class PreviewPanelView: NSView {
 
     public var onCalculateHash: ((FileEntry) -> Void)?
     public var onSetTag: (([FileEntry], String?) -> Void)?
+    public var onCommitTags: (([FileEntry], [String], [String]) -> Void)?
     public var onBatchRename: (([FileEntry]) -> Void)?
     public var onCompress: (([FileEntry]) -> Void)?
     public var onFindSimilar: ((FileEntry) -> Void)?
@@ -58,6 +59,8 @@ public final class PreviewPanelView: NSView {
     private let tagBar = NSStackView()
     private var dotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
     private let clearTagBtn = GotooPillButton(title: "清除", style: .neutral, tooltip: "清除标签")
+    private let tagTokenField = FinderTagTokenField(frame: .zero)
+    private var previousCommonTags: [String] = []
     private let actionBar = NSStackView()
     private let hashBtn = GotooPillButton(title: "哈希", symbol: "number", style: .neutral, tooltip: "哈希 (⌥⌘H)")
     private let similarBtn = GotooPillButton(title: "查找相似", symbol: "sparkles", style: .neutral, tooltip: "查找相似文件")
@@ -84,6 +87,7 @@ public final class PreviewPanelView: NSView {
         let showPreview: Bool
         let showMetaCard: Bool
         let showTagBar: Bool
+        let showCustomTagField: Bool
         let showActionBar: Bool
         let edgePad: CGFloat
         let gap: CGFloat
@@ -108,6 +112,14 @@ public final class PreviewPanelView: NSView {
             )
         }
     }
+    public var tagSelectionStatesForTesting: [String: FileService.FinderTagSelectionState] {
+        var result: [String: FileService.FinderTagSelectionState] = [:]
+        for pair in dotButtons {
+            result[pair.name] = pair.button.tagSelectionState
+        }
+        return result
+    }
+    public var isCustomTagFieldVisibleForTesting: Bool { !tagTokenField.isHidden }
     public var activeTypographyTier: TypographyTier { inspectorTypographyTier }
     public var titleFontSize: CGFloat { titleLabel.font?.pointSize ?? 0 }
     public var subtitleFontSize: CGFloat { subtitleLabel.font?.pointSize ?? 0 }
@@ -135,6 +147,7 @@ public final class PreviewPanelView: NSView {
         if !quickLookContainer.isHidden { frames.append(quickLookContainer.frame) }
         if !metaCard.isHidden { frames.append(metaCard.frame) }
         if !tagBar.isHidden { frames.append(tagBar.frame) }
+        if !tagTokenField.isHidden { frames.append(tagTokenField.frame) }
         if !actionBar.isHidden { frames.append(actionBar.frame) }
         return frames
     }
@@ -389,6 +402,16 @@ public final class PreviewPanelView: NSView {
         clearTagBtn.action = #selector(clearTagsClicked)
         tagBar.addArrangedSubview(clearTagBtn)
 
+        tagTokenField.setContentHuggingPriority(.required, for: .vertical)
+        tagTokenField.setContentCompressionResistancePriority(.required, for: .vertical)
+        tagTokenField.onCommitTags = { [weak self] newTags in
+            guard let self, !self.currentEntries.isEmpty else { return }
+            let prev = self.previousCommonTags
+            self.previousCommonTags = newTags
+            self.onCommitTags?(self.currentEntries, prev, newTags)
+        }
+        tagTokenField.isHidden = true
+
         actionBar.orientation = .horizontal
         actionBar.spacing = 5
         actionBar.distribution = .fillEqually
@@ -414,7 +437,7 @@ public final class PreviewPanelView: NSView {
         actionBarHeightConstraints = barHeights
         NSLayoutConstraint.activate(barHeights)
 
-        for v: NSView in [headerIcon, titleLabel, subtitleLabel, quickLookContainer, metaDivider, metaCard, tagBar, actionDivider, actionBar] {
+        for v: NSView in [headerIcon, titleLabel, subtitleLabel, quickLookContainer, metaDivider, metaCard, tagBar, tagTokenField, actionDivider, actionBar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             cardContainer.addSubview(v)
         }
@@ -468,6 +491,10 @@ public final class PreviewPanelView: NSView {
 
             tagBar.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 8),
             tagBar.trailingAnchor.constraint(lessThanOrEqualTo: cardContainer.trailingAnchor, constant: -8),
+
+            tagTokenField.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
+            tagTokenField.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
+            tagTokenField.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
 
             actionDivider.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 12),
             actionDivider.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -12),
@@ -618,6 +645,7 @@ public final class PreviewPanelView: NSView {
             metaDivider.isHidden = true
             metaCard.isHidden = true
             tagBar.isHidden = true
+            tagTokenField.isHidden = true
             actionDivider.isHidden = true
             actionBar.isHidden = true
             let sig = VerticalLayoutSignature(
@@ -625,6 +653,7 @@ public final class PreviewPanelView: NSView {
                 showPreview: true,
                 showMetaCard: false,
                 showTagBar: false,
+                showCustomTagField: false,
                 showActionBar: false,
                 edgePad: 12,
                 gap: 10,
@@ -643,7 +672,9 @@ public final class PreviewPanelView: NSView {
         let useTransparentPreviewCard = (currentEntries.count == 1 && currentEntries[0].isDirectory)
         quickLookContainer.backgroundColor = useTransparentPreviewCard ? .clear : AppState.shared.resolvedTheme.surfaceBackground
 
+        let hasLocalSelection = !FileService.localFileURLs(from: currentEntries).isEmpty
         if cardH <= 20 {
+            let showCustomTagField = !isCompactInspector && hasLocalSelection
             headerIcon.isHidden = !headerWantedVisible
             titleLabel.isHidden = !headerWantedVisible
             subtitleLabel.isHidden = !headerWantedVisible
@@ -651,6 +682,7 @@ public final class PreviewPanelView: NSView {
             metaCard.isHidden = false
             metaDivider.isHidden = suppressVisualPreviewForGallery
             tagBar.isHidden = false
+            tagTokenField.isHidden = !showCustomTagField
             actionDivider.isHidden = false
             actionBar.isHidden = false
             var mask = 0
@@ -664,6 +696,7 @@ public final class PreviewPanelView: NSView {
                 showPreview: !suppressVisualPreviewForGallery,
                 showMetaCard: true,
                 showTagBar: true,
+                showCustomTagField: showCustomTagField,
                 showActionBar: true,
                 edgePad: 12,
                 gap: 10,
@@ -787,6 +820,7 @@ public final class PreviewPanelView: NSView {
             if visible { mask |= (1 << idx) }
         }
 
+        let showCustomTagField = showTagBar && !isCompactInspector && hasLocalSelection && cardH >= 320
         headerIcon.isHidden = !showHeader
         titleLabel.isHidden = !showHeader
         subtitleLabel.isHidden = !showHeader
@@ -794,6 +828,7 @@ public final class PreviewPanelView: NSView {
         metaCard.isHidden = !showMetaCard
         metaDivider.isHidden = !(showPreview && showMetaCard)
         tagBar.isHidden = !showTagBar
+        tagTokenField.isHidden = !showCustomTagField
         actionDivider.isHidden = !(showActionBar && (showMetaCard || showTagBar))
         actionBar.isHidden = !showActionBar
 
@@ -802,6 +837,7 @@ public final class PreviewPanelView: NSView {
             showPreview: showPreview,
             showMetaCard: showMetaCard,
             showTagBar: showTagBar,
+            showCustomTagField: showCustomTagField,
             showActionBar: showActionBar,
             edgePad: edgePad,
             gap: gap,
@@ -862,6 +898,10 @@ public final class PreviewPanelView: NSView {
             if sig.showTagBar {
                 next.append(tagBar.topAnchor.constraint(equalTo: prevBottom, constant: sig.gap))
                 prevBottom = tagBar.bottomAnchor
+                if sig.showCustomTagField {
+                    next.append(tagTokenField.topAnchor.constraint(equalTo: prevBottom, constant: max(4, floor(sig.gap * 0.5))))
+                    prevBottom = tagTokenField.bottomAnchor
+                }
             }
             if sig.showActionBar {
                 if !actionDivider.isHidden {
@@ -878,6 +918,7 @@ public final class PreviewPanelView: NSView {
             var topSections: [NSView] = []
             if sig.showMetaCard { topSections.append(metaCard) }
             if sig.showTagBar { topSections.append(tagBar) }
+            if sig.showTagBar && sig.showCustomTagField { topSections.append(tagTokenField) }
 
             var lastTopBottom: NSLayoutYAxisAnchor?
             var hasHeaderOnlyAnchor = false
@@ -979,6 +1020,7 @@ public final class PreviewPanelView: NSView {
                 btn.horizontalPadding = 8
             }
         }
+        applyVerticalAdaptiveLayout(availableCardHeight: currentCardHeight())
     }
 
     private func syncCodeDocumentSize() {
@@ -1028,7 +1070,8 @@ public final class PreviewPanelView: NSView {
             row.applyTheme()
         }
         refreshTagButtonsAppearance(compact: isCompactInspector)
-        updateTagBarEnabled(!currentEntries.isEmpty)
+        tagTokenField.applyTheme()
+        updateTagBarEnabled(!FileService.localFileURLs(from: currentEntries).isEmpty)
         for btn in [downloadPreviewBtn, clearTagBtn, hashBtn, similarBtn] {
             btn.needsDisplay = true
         }
@@ -1067,7 +1110,7 @@ public final class PreviewPanelView: NSView {
 
         setHeaderVisible(true)
         emptyPreviewBox.isHidden = true
-        updateTagBarEnabled(true)
+        updateTagBarEnabled(!FileService.localFileURLs(from: entries).isEmpty)
 
         let useTransparentPreviewCard = (entries.count == 1 && entries[0].isDirectory)
         quickLookContainer.backgroundColor = useTransparentPreviewCard ? .clear : AppState.shared.resolvedTheme.surfaceBackground
@@ -1316,13 +1359,30 @@ public final class PreviewPanelView: NSView {
     private func updateTagBarEnabled(_ enabled: Bool) {
         let isDark = AppState.shared.resolvedTheme.isDark
         let dotAlpha: CGFloat = enabled ? 1.0 : (isDark ? 0.36 : 0.48)
+        let localEntries = currentEntries.filter { !$0.isRemote && $0.url.isFileURL }
+        let hasAnyTags = localEntries.contains { !$0.tagNames.isEmpty }
         for pair in dotButtons {
+            let state = enabled ? FileService.tagState(for: pair.name, in: localEntries) : .off
             pair.button.isEnabled = enabled
             pair.button.alphaValue = dotAlpha
+            pair.button.tagSelectionState = state
+            pair.button.tagRingColor = pair.color
+            switch state {
+            case .on:
+                pair.button.setAccessibilityValue("已选")
+            case .mixed:
+                pair.button.setAccessibilityValue("部分已选")
+            case .off:
+                pair.button.setAccessibilityValue("未选")
+            }
         }
-        clearTagBtn.isEnabled = enabled
+        let common = enabled ? FileService.commonTagNames(in: localEntries) : []
+        previousCommonTags = common
+        tagTokenField.isEnabled = enabled
+        tagTokenField.setTags(common)
+        clearTagBtn.isEnabled = enabled && hasAnyTags
         clearTagBtn.isHidden = !enabled
-        clearTagBtn.alphaValue = enabled ? 1.0 : (isDark ? 0.45 : 0.56)
+        clearTagBtn.alphaValue = (enabled && hasAnyTags) ? 1.0 : (isDark ? 0.45 : 0.56)
     }
 
     private func refreshTagButtonsAppearance(compact: Bool? = nil) {

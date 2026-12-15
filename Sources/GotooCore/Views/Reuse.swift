@@ -4887,6 +4887,52 @@ public final class GotooHoverButton: NSButton {
         }
     }
 
+    /// 可选标签三态指示环（`.on` 实线高亮环、`.mixed` 虚线半选环、`.off` 无环）。
+    public var tagSelectionState: FileService.FinderTagSelectionState = .off {
+        didSet {
+            if oldValue != tagSelectionState {
+                needsDisplay = true
+            }
+        }
+    }
+
+    /// 标签三态指示环配色；为 `nil` 时回退到 `contentTintColor` 或主题强调色。
+    public var tagRingColor: NSColor? = nil {
+        didSet {
+            if tagSelectionState != .off {
+                needsDisplay = true
+            }
+        }
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        if tagSelectionState != .off {
+            let ringColor = tagRingColor ?? contentTintColor ?? AppState.shared.resolvedTheme.accent
+            let insetRect = bounds.insetBy(dx: 2.0, dy: 2.0)
+            let radius = min(insetRect.width, insetRect.height) / 2.0
+            let path = NSBezierPath(roundedRect: insetRect, xRadius: radius, yRadius: radius)
+            switch tagSelectionState {
+            case .on:
+                ringColor.withAlphaComponent(0.16).setFill()
+                path.fill()
+                ringColor.withAlphaComponent(0.92).setStroke()
+                path.lineWidth = 1.5
+                path.stroke()
+            case .mixed:
+                ringColor.withAlphaComponent(0.08).setFill()
+                path.fill()
+                ringColor.withAlphaComponent(0.75).setStroke()
+                path.lineWidth = 1.4
+                let pattern: [CGFloat] = [3.0, 2.0]
+                path.setLineDash(pattern, count: pattern.count, phase: 0)
+                path.stroke()
+            case .off:
+                break
+            }
+        }
+        super.draw(dirtyRect)
+    }
+
     public override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         let isIconOnly = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && image != nil

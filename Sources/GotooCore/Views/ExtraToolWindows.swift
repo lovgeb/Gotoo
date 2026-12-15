@@ -37,7 +37,18 @@ public final class FileInfoWindowController: NSWindowController {
 
     private let commentField = GotooCapsuleTextField(frame: .zero)
     private let clearTagBtn = GotooPillButton(title: "清除标签", style: .neutral)
+    private var tagDotButtons: [(button: GotooHoverButton, name: String, color: NSColor)] = []
+    private let tagTokenField = FinderTagTokenField(frame: .zero)
+    private var previousCommonTags: [String] = []
     private let lockedCheck = GotooCheckBox(title: "已锁定 (防止修改与删除)", isChecked: false)
+
+    public var tagSelectionStatesForTesting: [String: FileService.FinderTagSelectionState] {
+        var result: [String: FileService.FinderTagSelectionState] = [:]
+        for pair in tagDotButtons {
+            result[pair.name] = pair.button.tagSelectionState
+        }
+        return result
+    }
     private var permChecks: [[GotooPillButton]] = []
     private let permCodeLabel = NSTextField(labelWithString: "")
     private let statusHintLabel = NSTextField(labelWithString: "")
@@ -60,11 +71,11 @@ public final class FileInfoWindowController: NSWindowController {
 
         let initialH: CGFloat
         if isMulti {
-            initialH = 382
+            initialH = 414
         } else {
             let extraImage: CGFloat = primary.isImage ? 28 : 0
             let extraOrig: CGFloat = origURL != nil ? 28 : 0
-            initialH = 524 + extraImage + extraOrig
+            initialH = 556 + extraImage + extraOrig
         }
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 472, height: initialH),
@@ -190,6 +201,7 @@ public final class FileInfoWindowController: NSWindowController {
         tagTitle.frame = NSRect(x: 28, y: y + 4, width: 44, height: 16)
         content.addSubview(tagTitle)
 
+        tagDotButtons.removeAll()
         var tx: CGFloat = 76
         for pair in FileService.standardTagPalette {
             let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
@@ -198,16 +210,25 @@ public final class FileInfoWindowController: NSWindowController {
             dot.setAccessibilityLabel("标记为「\(pair.name)」")
             dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
             dot.image = circleImage(color: pair.color, size: 15)
-            dot.frame = NSRect(x: tx, y: y + 2, width: 20, height: 20)
+            dot.tagRingColor = pair.color
+            dot.frame = NSRect(x: tx, y: y + 2, width: 22, height: 22)
             content.addSubview(dot)
+            tagDotButtons.append((dot, pair.name, pair.color))
             tx += 24
         }
         clearTagBtn.controlSize = .small
-        clearTagBtn.isEnabled = !entry.tagNames.isEmpty && !entry.isRemote
         clearTagBtn.target = self
         clearTagBtn.action = #selector(clearTag)
         clearTagBtn.frame = NSRect(x: W - 104, y: y, width: 76, height: 24)
         content.addSubview(clearTagBtn)
+
+        y -= 32
+        tagTokenField.frame = NSRect(x: 76, y: y + 2, width: W - 104, height: 24)
+        tagTokenField.onCommitTags = { [weak self] newTags in
+            self?.commitTokenFieldTags(newTags)
+        }
+        content.addSubview(tagTokenField)
+        refreshTagUI()
 
         let div1 = HairlineView(frame: NSRect(x: 28, y: y - 9, width: W - 56, height: 0.5))
         div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
@@ -419,7 +440,7 @@ public final class FileInfoWindowController: NSWindowController {
         let kindSummary = kindSet.count == 1 ? (kindSet.first ?? "项目") : "\(kindSet.count) 种类型"
         addMultiRow("种类", dimsValLabel, rowY: rowY, text: kindSummary)
 
-        let metaCardH: CGFloat = 90
+        let metaCardH: CGFloat = 122
         y -= (metaCardH + 12)
         infoCard.showsShadow = false
         metaCard.showsShadow = false
@@ -434,6 +455,7 @@ public final class FileInfoWindowController: NSWindowController {
         tagTitle.frame = NSRect(x: 28, y: tagRowY + 4, width: 58, height: 16)
         content.addSubview(tagTitle)
 
+        tagDotButtons.removeAll()
         var tx: CGFloat = 90
         for pair in FileService.standardTagPalette {
             let dot = GotooHoverButton(title: "", target: self, action: #selector(applyTag(_:)))
@@ -442,19 +464,28 @@ public final class FileInfoWindowController: NSWindowController {
             dot.setAccessibilityLabel("批量标记为「\(pair.name)」")
             dot.identifier = NSUserInterfaceItemIdentifier(pair.name)
             dot.image = circleImage(color: pair.color, size: 15)
+            dot.tagRingColor = pair.color
             dot.isEnabled = !localEntries.isEmpty
-            dot.frame = NSRect(x: tx, y: tagRowY + 2, width: 20, height: 20)
+            dot.frame = NSRect(x: tx, y: tagRowY + 2, width: 22, height: 22)
             content.addSubview(dot)
+            tagDotButtons.append((dot, pair.name, pair.color))
             tx += 24
         }
         clearTagBtn.controlSize = .small
-        clearTagBtn.isEnabled = !localEntries.isEmpty
         clearTagBtn.target = self
         clearTagBtn.action = #selector(clearTag)
         clearTagBtn.frame = NSRect(x: W - 104, y: tagRowY, width: 76, height: 24)
         content.addSubview(clearTagBtn)
 
-        let div1 = HairlineView(frame: NSRect(x: 28, y: tagRowY - 8, width: W - 56, height: 0.5))
+        let tokenRowY = tagRowY - 32
+        tagTokenField.frame = NSRect(x: 90, y: tokenRowY + 2, width: W - 118, height: 24)
+        tagTokenField.onCommitTags = { [weak self] newTags in
+            self?.commitTokenFieldTags(newTags)
+        }
+        content.addSubview(tagTokenField)
+        refreshTagUI()
+
+        let div1 = HairlineView(frame: NSRect(x: 28, y: tokenRowY - 8, width: W - 56, height: 0.5))
         div1.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         content.addSubview(div1)
 
@@ -580,60 +611,94 @@ public final class FileInfoWindowController: NSWindowController {
         }
     }
 
-    @objc private func applyTag(_ sender: NSButton) {
-        guard let name = sender.identifier?.rawValue else { return }
-        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
-        guard !localURLs.isEmpty else { return }
-        if entries.count == 1 {
-            var tags = entry.tagNames
-            if let idx = tags.firstIndex(of: name) {
-                tags.remove(at: idx)
-            } else {
-                tags.append(name)
-            }
-            if case .success = FileService.setFinderTags(tags, for: [entry.url]) {
-                self.entry = FileService.makeEntry(for: entry.url)
-                clearTagBtn.isEnabled = !self.entry.tagNames.isEmpty && !self.entry.isRemote
-                statusHintLabel.stringValue = tags.contains(name) ? "已添加标签「\(name)」" : "已移除标签「\(name)」"
-                statusHintLabel.textColor = AppState.shared.resolvedTheme.success
-                onMetadataChanged?()
-            }
-        } else {
-            let failures = applyBatchTag(name, to: entries)
-            if failures == 0 {
-                statusHintLabel.stringValue = "已为 \(localURLs.count) 项添加标签「\(name)」"
-                statusHintLabel.textColor = AppState.shared.resolvedTheme.success
-                onMetadataChanged?()
-            }
+    private func refreshLocalEntriesFromDisk() {
+        entries = entries.map { item in
+            guard !item.isRemote && item.url.isFileURL else { return item }
+            return FileService.makeEntry(for: item.url)
         }
     }
 
-    private func applyBatchTag(_ name: String, to targets: [FileEntry]) -> Int {
-        var failCount = 0
-        for item in targets where !item.isRemote && item.url.isFileURL {
-            var tags = item.tagNames
-            if !tags.contains(name) {
-                tags.append(name)
-            }
-            if case .failure = FileService.setFinderTags(tags, for: [item.url]) {
-                failCount += 1
+    private func refreshTagUI() {
+        let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+        let hasLocal = !localEntries.isEmpty
+        for pair in tagDotButtons {
+            let state = hasLocal ? FileService.tagState(for: pair.name, in: localEntries) : .off
+            pair.button.isEnabled = hasLocal
+            pair.button.tagSelectionState = state
+            pair.button.tagRingColor = pair.color
+            switch state {
+            case .on: pair.button.setAccessibilityValue("已选")
+            case .mixed: pair.button.setAccessibilityValue("部分已选")
+            case .off: pair.button.setAccessibilityValue("未选")
             }
         }
-        return failCount
+        let common = FileService.commonTagNames(in: localEntries)
+        previousCommonTags = common
+        tagTokenField.isEnabled = hasLocal
+        tagTokenField.setTags(common)
+        clearTagBtn.isEnabled = hasLocal && localEntries.contains { !$0.tagNames.isEmpty }
+    }
+
+    private func reportTagOperation(_ report: FileService.FinderTagOperationReport) {
+        if report.hasFailures {
+            statusHintLabel.stringValue = "部分标签写入失败（成功 \(report.affectedCount) 项）：\(report.failures.first ?? "")"
+            statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
+            return
+        }
+        switch report.action {
+        case .added(let name):
+            statusHintLabel.stringValue = entries.count > 1 ? "已为 \(report.affectedCount) 项添加标签「\(name)」" : "已添加标签「\(name)」"
+        case .removed(let name):
+            statusHintLabel.stringValue = entries.count > 1 ? "已从 \(report.affectedCount) 项移除标签「\(name)」" : "已移除标签「\(name)」"
+        case .updated:
+            statusHintLabel.stringValue = entries.count > 1 ? "已更新 \(report.affectedCount) 项标签" : "已更新标签"
+        case .cleared:
+            statusHintLabel.stringValue = entries.count > 1 ? "已清除 \(report.affectedCount) 项标签" : "已清除标签"
+        }
+        statusHintLabel.textColor = AppState.shared.resolvedTheme.success
+    }
+
+    @objc private func applyTag(_ sender: NSButton) {
+        guard let name = sender.identifier?.rawValue else { return }
+        let localURLs = FileService.localFileURLs(from: entries)
+        guard !localURLs.isEmpty else { return }
+        let skipped = entries.count - localURLs.count
+        let report = FileService.toggleFinderTag(name, for: localURLs, skippedExternalCount: skipped)
+        if case .added(let addedName) = report.action {
+            AppState.shared.recordUsedTags([addedName])
+        }
+        refreshLocalEntriesFromDisk()
+        refreshTagUI()
+        reportTagOperation(report)
+        onMetadataChanged?()
+    }
+
+    private func commitTokenFieldTags(_ newTags: [String]) {
+        let localURLs = FileService.localFileURLs(from: entries)
+        guard !localURLs.isEmpty else { return }
+        let skipped = entries.count - localURLs.count
+        let report = FileService.applyTokenFieldChanges(
+            previousCommonTags: previousCommonTags,
+            newTags: newTags,
+            to: localURLs,
+            skippedExternalCount: skipped
+        )
+        AppState.shared.recordUsedTags(newTags)
+        refreshLocalEntriesFromDisk()
+        refreshTagUI()
+        reportTagOperation(report)
+        onMetadataChanged?()
     }
 
     @objc private func clearTag() {
-        let localURLs = entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+        let localURLs = FileService.localFileURLs(from: entries)
         guard !localURLs.isEmpty else { return }
-        if case .success = FileService.setFinderTags([], for: localURLs) {
-            if entries.count == 1 {
-                self.entry = FileService.makeEntry(for: entry.url)
-                clearTagBtn.isEnabled = false
-            }
-            statusHintLabel.stringValue = entries.count > 1 ? "已清除 \(localURLs.count) 项标签" : "已清除标签"
-            statusHintLabel.textColor = AppState.shared.resolvedTheme.success
-            onMetadataChanged?()
-        }
+        let skipped = entries.count - localURLs.count
+        let report = FileService.clearFinderTags(for: localURLs, skippedExternalCount: skipped)
+        refreshLocalEntriesFromDisk()
+        refreshTagUI()
+        reportTagOperation(report)
+        onMetadataChanged?()
     }
 
     @objc private func copyPath() {

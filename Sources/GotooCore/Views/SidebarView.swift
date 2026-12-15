@@ -1629,6 +1629,13 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
             }
             return .copy
         }
+        if node.kind == .tag {
+            guard urls.contains(where: \.isFileURL) else { return [] }
+            if index != NSOutlineViewDropOnItemIndex {
+                outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            return .copy
+        }
         if node.kind == .trash {
             guard urls.contains(where: \.isFileURL) else { return [] }
             if index != NSOutlineViewDropOnItemIndex {
@@ -1664,6 +1671,11 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         let urls = FileDragDrop.fileURLs(from: info)
         guard !urls.isEmpty, let node = item as? SidebarNode else {
             return false
+        }
+        if node.kind == .tag {
+            guard urls.contains(where: \.isFileURL) else { return false }
+            onDropFiles?(urls, node, true)
+            return true
         }
         if node.id == "sec-fav" {
             for u in urls {

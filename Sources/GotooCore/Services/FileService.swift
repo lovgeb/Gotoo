@@ -1815,9 +1815,382 @@ public enum FileService {
         return crc
     }
 
+    public enum FinderTagSelectionState: Equatable, Sendable {
+        case off
+        case mixed
+        case on
+    }
+
+    public enum StandardFinderTagColor: String, CaseIterable, Sendable {
+        case red
+        case orange
+        case yellow
+        case green
+        case blue
+        case purple
+        case gray
+
+        public var englishName: String {
+            switch self {
+            case .red: return "Red"
+            case .orange: return "Orange"
+            case .yellow: return "Yellow"
+            case .green: return "Green"
+            case .blue: return "Blue"
+            case .purple: return "Purple"
+            case .gray: return "Gray"
+            }
+        }
+
+        public var chineseName: String {
+            switch self {
+            case .red: return "红色"
+            case .orange: return "橙色"
+            case .yellow: return "黄色"
+            case .green: return "绿色"
+            case .blue: return "蓝色"
+            case .purple: return "紫色"
+            case .gray: return "灰色"
+            }
+        }
+
+        public var aliases: [String] {
+            switch self {
+            case .red: return ["Red", "红色"]
+            case .orange: return ["Orange", "橙色"]
+            case .yellow: return ["Yellow", "黄色"]
+            case .green: return ["Green", "绿色"]
+            case .blue: return ["Blue", "蓝色"]
+            case .purple: return ["Purple", "紫色"]
+            case .gray: return ["Gray", "Grey", "灰色"]
+            }
+        }
+
+        public var color: NSColor {
+            switch self {
+            case .red: return .systemRed
+            case .orange: return .systemOrange
+            case .yellow: return .systemYellow
+            case .green: return .systemGreen
+            case .blue: return .systemBlue
+            case .purple: return .systemPurple
+            case .gray: return .systemGray
+            }
+        }
+
+        public var symbolName: String {
+            switch self {
+            case .red: return "circle.fill"
+            case .orange: return "triangle.fill"
+            case .yellow: return "star.fill"
+            case .green: return "square.fill"
+            case .blue: return "diamond.fill"
+            case .purple: return "hexagon.fill"
+            case .gray: return "capsule.fill"
+            }
+        }
+
+        public func localizedName(for locale: Locale = .autoupdatingCurrent) -> String {
+            let langCode = locale.language.languageCode?.identifier.lowercased()
+            let isChinese = langCode == "zh" || locale.identifier.lowercased().hasPrefix("zh")
+            return isChinese ? chineseName : englishName
+        }
+
+        public static func match(_ tagName: String) -> StandardFinderTagColor? {
+            let lower = tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !lower.isEmpty else { return nil }
+            for item in allCases {
+                if item.aliases.contains(where: { $0.lowercased() == lower }) {
+                    return item
+                }
+            }
+            return nil
+        }
+    }
+
+    public struct FinderTagCatalogEntry: Equatable, Sendable {
+        public let name: String
+        public let isStandardColor: Bool
+
+        public init(name: String, isStandardColor: Bool) {
+            self.name = name
+            self.isStandardColor = isStandardColor
+        }
+
+        public var color: NSColor { FileService.finderTagColor(for: name) }
+        public var symbolName: String { FileService.finderTagSymbolName(for: name) }
+    }
+
+    public struct FinderTagOperationReport: Equatable, Sendable {
+        public enum Action: Equatable, Sendable {
+            case added(String)
+            case removed(String)
+            case updated([String])
+            case cleared
+        }
+
+        public let action: Action
+        public let affectedCount: Int
+        public let skippedCount: Int
+        public let failures: [String]
+
+        public init(action: Action, affectedCount: Int, skippedCount: Int = 0, failures: [String] = []) {
+            self.action = action
+            self.affectedCount = affectedCount
+            self.skippedCount = skippedCount
+            self.failures = failures
+        }
+
+        public var hasFailures: Bool { !failures.isEmpty }
+        public var isSuccess: Bool { failures.isEmpty }
+        public var failureMessage: String { failures.joined(separator: "\n") }
+    }
+
+    public static func normalizedTagName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func standardTagAliases(for tagName: String) -> [String]? {
+        StandardFinderTagColor.match(tagName)?.aliases
+    }
+
+    public static func tagsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        guard let left = normalizedTagName(lhs), let right = normalizedTagName(rhs) else { return false }
+        if left.caseInsensitiveCompare(right) == .orderedSame {
+            return true
+        }
+        if let leftColor = StandardFinderTagColor.match(left), let rightColor = StandardFinderTagColor.match(right) {
+            return leftColor == rightColor
+        }
+        return false
+    }
+
+    public static func localFileURLs(from entries: [FileEntry]) -> [URL] {
+        entries.filter { !$0.isRemote && $0.url.isFileURL }.map(\.url)
+    }
+
+    public static func readFinderTags(for url: URL) -> [String] {
+        guard url.isFileURL else { return [] }
+        return (try? url.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+    }
+
+    public static func tagState(for tagName: String, across urls: [URL]) -> FinderTagSelectionState {
+        guard let normalized = normalizedTagName(tagName) else { return .off }
+        let localURLs = urls.filter(\.isFileURL)
+        guard !localURLs.isEmpty else { return .off }
+        var matched = 0
+        for url in localURLs {
+            let tags = readFinderTags(for: url)
+            if tags.contains(where: { tagsMatch($0, normalized) }) {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        if matched == localURLs.count { return .on }
+        return .mixed
+    }
+
+    public static func tagState(for tagName: String, in entries: [FileEntry]) -> FinderTagSelectionState {
+        guard let normalized = normalizedTagName(tagName) else { return .off }
+        let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+        guard !localEntries.isEmpty else { return .off }
+        var matched = 0
+        for entry in localEntries {
+            if entry.tagNames.contains(where: { tagsMatch($0, normalized) }) {
+                matched += 1
+            }
+        }
+        if matched == 0 { return .off }
+        if matched == localEntries.count { return .on }
+        return .mixed
+    }
+
+    public static func commonTagNames(in entries: [FileEntry]) -> [String] {
+        let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+        guard let first = localEntries.first else { return [] }
+        if localEntries.count == 1 {
+            return first.tagNames
+        }
+        var result: [String] = []
+        for tag in first.tagNames {
+            let inAll = localEntries.dropFirst().allSatisfy { entry in
+                entry.tagNames.contains { tagsMatch($0, tag) }
+            }
+            if inAll && !result.contains(where: { tagsMatch($0, tag) }) {
+                result.append(tag)
+            }
+        }
+        return result
+    }
+
+    public static func toggleFinderTag(_ tagName: String, for urls: [URL], skippedExternalCount: Int = 0) -> FinderTagOperationReport {
+        guard let normalized = normalizedTagName(tagName) else {
+            return FinderTagOperationReport(action: .updated([]), affectedCount: 0, skippedCount: skippedExternalCount)
+        }
+        let localURLs = urls.filter(\.isFileURL)
+        let skipped = skippedExternalCount + (urls.count - localURLs.count)
+        guard !localURLs.isEmpty else {
+            return FinderTagOperationReport(action: .added(normalized), affectedCount: 0, skippedCount: skipped)
+        }
+
+        let currentTagsByURL: [(URL, [String])] = localURLs.map { ($0, readFinderTags(for: $0)) }
+        let allHaveTag = currentTagsByURL.allSatisfy { _, tags in
+            tags.contains { tagsMatch($0, normalized) }
+        }
+
+        var affected = 0
+        var failures: [String] = []
+        for (url, currentTags) in currentTagsByURL {
+            var updated = currentTags
+            if allHaveTag {
+                updated.removeAll { tagsMatch($0, normalized) }
+            } else {
+                if updated.contains(where: { tagsMatch($0, normalized) }) {
+                    continue
+                }
+                updated.append(normalized)
+            }
+            do {
+                try (url as NSURL).setResourceValue(updated, forKey: .tagNamesKey)
+                affected += 1
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+
+        return FinderTagOperationReport(
+            action: allHaveTag ? .removed(normalized) : .added(normalized),
+            affectedCount: affected,
+            skippedCount: skipped,
+            failures: failures
+        )
+    }
+
+    public static func appendFinderTag(_ tagName: String, to urls: [URL], skippedExternalCount: Int = 0) -> FinderTagOperationReport {
+        guard let normalized = normalizedTagName(tagName) else {
+            return FinderTagOperationReport(action: .updated([]), affectedCount: 0, skippedCount: skippedExternalCount)
+        }
+        let localURLs = urls.filter(\.isFileURL)
+        let skipped = skippedExternalCount + (urls.count - localURLs.count)
+        guard !localURLs.isEmpty else {
+            return FinderTagOperationReport(action: .added(normalized), affectedCount: 0, skippedCount: skipped)
+        }
+
+        var affected = 0
+        var failures: [String] = []
+        for url in localURLs {
+            var tags = readFinderTags(for: url)
+            if tags.contains(where: { tagsMatch($0, normalized) }) {
+                affected += 1
+                continue
+            }
+            tags.append(normalized)
+            do {
+                try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
+                affected += 1
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+
+        return FinderTagOperationReport(
+            action: .added(normalized),
+            affectedCount: affected,
+            skippedCount: skipped,
+            failures: failures
+        )
+    }
+
+    public static func applyTokenFieldChanges(
+        previousCommonTags: [String],
+        newTags: [String],
+        to urls: [URL],
+        skippedExternalCount: Int = 0
+    ) -> FinderTagOperationReport {
+        var dedupedNew: [String] = []
+        for raw in newTags {
+            guard let normalized = normalizedTagName(raw) else { continue }
+            if !dedupedNew.contains(where: { tagsMatch($0, normalized) }) {
+                dedupedNew.append(normalized)
+            }
+        }
+
+        let localURLs = urls.filter(\.isFileURL)
+        let skipped = skippedExternalCount + (urls.count - localURLs.count)
+        guard !localURLs.isEmpty else {
+            return FinderTagOperationReport(action: .updated(dedupedNew), affectedCount: 0, skippedCount: skipped)
+        }
+
+        let removedTags = previousCommonTags.filter { prev in
+            !dedupedNew.contains(where: { tagsMatch($0, prev) })
+        }
+        let addedTags = dedupedNew.filter { next in
+            !previousCommonTags.contains(where: { tagsMatch($0, next) })
+        }
+
+        var affected = 0
+        var failures: [String] = []
+        for url in localURLs {
+            var updated: [String]
+            if localURLs.count == 1 {
+                updated = dedupedNew
+            } else {
+                updated = readFinderTags(for: url)
+                for removed in removedTags {
+                    updated.removeAll { tagsMatch($0, removed) }
+                }
+                for added in addedTags {
+                    if !updated.contains(where: { tagsMatch($0, added) }) {
+                        updated.append(added)
+                    }
+                }
+            }
+            do {
+                try (url as NSURL).setResourceValue(updated, forKey: .tagNamesKey)
+                affected += 1
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+
+        return FinderTagOperationReport(
+            action: .updated(dedupedNew),
+            affectedCount: affected,
+            skippedCount: skipped,
+            failures: failures
+        )
+    }
+
+    public static func clearFinderTags(for urls: [URL], skippedExternalCount: Int = 0) -> FinderTagOperationReport {
+        let localURLs = urls.filter(\.isFileURL)
+        let skipped = skippedExternalCount + (urls.count - localURLs.count)
+        guard !localURLs.isEmpty else {
+            return FinderTagOperationReport(action: .cleared, affectedCount: 0, skippedCount: skipped)
+        }
+
+        var affected = 0
+        var failures: [String] = []
+        for url in localURLs {
+            do {
+                try (url as NSURL).setResourceValue([], forKey: .tagNamesKey)
+                affected += 1
+            } catch {
+                failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+
+        return FinderTagOperationReport(
+            action: .cleared,
+            affectedCount: affected,
+            skippedCount: skipped,
+            failures: failures
+        )
+    }
+
     public static func setFinderTags(_ tags: [String], for urls: [URL]) -> OpResult {
         var failures: [String] = []
-        for url in urls {
+        for url in urls where url.isFileURL {
             do {
                 try (url as NSURL).setResourceValue(tags, forKey: .tagNamesKey)
             } catch {
@@ -1827,58 +2200,70 @@ public enum FileService {
         return failures.isEmpty ? .success(()) : .failure(FileOpError(message: failures.joined(separator: "\n")))
     }
 
-    public static let standardTagPalette: [(name: String, color: NSColor)] = [
-        ("红色", .systemRed),
-        ("橙色", .systemOrange),
-        ("黄色", .systemYellow),
-        ("绿色", .systemGreen),
-        ("蓝色", .systemBlue),
-        ("紫色", .systemPurple),
-        ("灰色", .systemGray),
-    ]
+    public static func standardTagPalette(for locale: Locale = .autoupdatingCurrent) -> [(name: String, color: NSColor)] {
+        StandardFinderTagColor.allCases.map { ($0.localizedName(for: locale), $0.color) }
+    }
+
+    public static var standardTagPalette: [(name: String, color: NSColor)] {
+        standardTagPalette(for: .autoupdatingCurrent)
+    }
+
+    public static func mergedTagCatalog(
+        standardPalette: [(name: String, color: NSColor)] = FileService.standardTagPalette,
+        discoveredTags: [String],
+        recentTags: [String]
+    ) -> [FinderTagCatalogEntry] {
+        var entries = standardPalette.map { FinderTagCatalogEntry(name: $0.name, isStandardColor: true) }
+        var seenLower: Set<String> = []
+        for item in StandardFinderTagColor.allCases {
+            for alias in item.aliases {
+                seenLower.insert(alias.lowercased())
+            }
+        }
+        for std in standardPalette {
+            seenLower.insert(std.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+
+        var customNames: [String] = []
+        for raw in recentTags + discoveredTags {
+            guard let normalized = normalizedTagName(raw) else { continue }
+            let key = normalized.lowercased()
+            guard !seenLower.contains(key) else { continue }
+            seenLower.insert(key)
+            customNames.append(normalized)
+        }
+        customNames.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        entries.append(contentsOf: customNames.map { FinderTagCatalogEntry(name: $0, isStandardColor: false) })
+        return entries
+    }
 
     public static func isStandardColorOnlyTag(_ tagName: String) -> Bool {
-        let lower = tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let colorNames: Set<String> = [
-            "红色", "橙色", "黄色", "绿色", "蓝色", "紫色", "灰色",
-            "red", "orange", "yellow", "green", "blue", "purple", "gray", "grey",
-        ]
-        return colorNames.contains(lower)
+        StandardFinderTagColor.match(tagName) != nil
     }
 
     /// 为标准 Finder 标签提供与色相独立的几何 SF Symbol 形状（满足 WCAG 2.2 SC 1.4.1）。
     public static func finderTagSymbolName(for tagName: String) -> String {
-        switch tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "红色", "red":
-            return "circle.fill"
-        case "橙色", "orange":
-            return "triangle.fill"
-        case "黄色", "yellow":
-            return "star.fill"
-        case "绿色", "green":
-            return "square.fill"
-        case "蓝色", "blue":
-            return "diamond.fill"
-        case "紫色", "purple":
-            return "hexagon.fill"
-        case "灰色", "gray", "grey":
-            return "capsule.fill"
-        default:
-            return "tag.fill"
-        }
+        StandardFinderTagColor.match(tagName)?.symbolName ?? "tag.fill"
     }
 
     /// 为紧凑控件（如检查器标签按钮）在「不单靠颜色区分」模式下提供简短文字提示。
     public static func finderTagShortLabel(for tagName: String) -> String {
         let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
         switch trimmed.lowercased() {
-        case "红色", "red": return "红"
-        case "橙色", "orange": return "橙"
-        case "黄色", "yellow": return "黄"
-        case "绿色", "green": return "绿"
-        case "蓝色", "blue": return "蓝"
-        case "紫色", "purple": return "紫"
-        case "灰色", "gray", "grey": return "灰"
+        case "红色": return "红"
+        case "橙色": return "橙"
+        case "黄色": return "黄"
+        case "绿色": return "绿"
+        case "蓝色": return "蓝"
+        case "紫色": return "紫"
+        case "灰色": return "灰"
+        case "red": return "Rd"
+        case "orange": return "Or"
+        case "yellow": return "Yl"
+        case "green": return "Gn"
+        case "blue": return "Bl"
+        case "purple": return "Pu"
+        case "gray", "grey": return "Gy"
         default:
             return String(trimmed.prefix(2))
         }
