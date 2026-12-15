@@ -8269,7 +8269,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
 // MARK: - Spacebar QuickLook Panel Support
 
-extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
 
     public override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
         true
