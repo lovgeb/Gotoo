@@ -303,7 +303,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
             try FileManager.default.createDirectory(at: stateRootURL, withIntermediateDirectories: true)
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateRootURL.path)
         } catch {
-            return "创建 Tailscale 状态目录失败：\(error.localizedDescription)"
+            return UserFacingErrorMapper.map(error, action: "创建 Tailscale 状态目录").message
         }
 
         let proc = Process()
@@ -320,7 +320,7 @@ public final class TailscaleEmbeddedManager: @unchecked Sendable {
         do {
             try proc.run()
         } catch {
-            return "启动 gotoo-tsnet 守护进程失败：\(error.localizedDescription)"
+            return UserFacingErrorMapper.map(error, action: "启动内置 Tailscale 服务").message
         }
 
         lock.withLock {

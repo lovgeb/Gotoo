@@ -425,7 +425,7 @@ public enum TailscaleService {
             try process.run()
         } catch {
             return TailscaleStatusSnapshot(
-                state: .error("无法启动 Tailscale CLI：\(error.localizedDescription)"),
+                state: .error(UserFacingErrorMapper.map(error, action: "启动 Tailscale").message),
                 source: .systemCLI,
                 cliPath: cliPath,
                 tailnetName: nil,

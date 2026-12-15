@@ -188,7 +188,7 @@ public enum CloudURLValidator: Sendable {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
 
         let sameAsSource = sourceURL.map { isSameOrigin($0, targetURL) } ?? false
@@ -374,7 +374,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
         let taskBox = LockedTaskBox()
         let allowLoopback = allowLoopbackForTesting
@@ -419,7 +419,7 @@ public final class URLSessionCloudTransport: CloudHTTPTransport, @unchecked Send
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error))
         }
         if let fileURL, !FileManager.default.fileExists(atPath: fileURL.path) {
             return .failure(FileOpError(message: "待上传文件不存在：\(fileURL.lastPathComponent)"))
@@ -693,7 +693,7 @@ internal final class CloudTransferGuard<Value>: @unchecked Sendable {
         guard let error else { return nil }
         return (error as NSError).code == NSURLErrorCancelled
             ? FileOpError(message: "任务已取消")
-            : FileOpError(message: error.localizedDescription)
+            : FileOpError.from(error)
     }
 }
 

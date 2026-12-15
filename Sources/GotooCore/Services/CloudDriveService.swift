@@ -83,7 +83,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "读取云盘目录"))
         }
     }
 
@@ -108,7 +108,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "搜索云盘文件"))
         }
     }
 
@@ -123,7 +123,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "读取云盘空间配额"))
         }
     }
 
@@ -144,7 +144,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "新建云端文件夹"))
         }
     }
 
@@ -165,7 +165,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "重命名云端项目"))
         }
     }
 
@@ -473,7 +473,7 @@ public final class CloudDriveService {
                     } catch let err as FileOpError {
                         return (idx, fileID, err)
                     } catch {
-                        return (idx, fileID, FileOpError(message: error.localizedDescription))
+                        return (idx, fileID, FileOpError.from(error, action: "批量处理云端项目"))
                     }
                 }
             }
@@ -494,7 +494,7 @@ public final class CloudDriveService {
                         } catch let err as FileOpError {
                             return (idx, fileID, err)
                         } catch {
-                            return (idx, fileID, FileOpError(message: error.localizedDescription))
+                            return (idx, fileID, FileOpError.from(error, action: "批量处理云端项目"))
                         }
                     }
                 }
@@ -535,7 +535,7 @@ public final class CloudDriveService {
             } catch let err as FileOpError {
                 lastError = err
             } catch {
-                lastError = FileOpError(message: error.localizedDescription)
+                lastError = FileOpError.from(error, action: "批量处理云端项目")
             }
         }
         return CloudBatchOpResult(succeededIDs: succeededIDs, lastError: lastError)
@@ -836,7 +836,7 @@ public final class CloudDriveService {
             try cacheManager.evict(accountID: accountID, remoteID: remoteID)
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "清理云盘本地缓存"))
         }
     }
 
@@ -846,7 +846,7 @@ public final class CloudDriveService {
             try cacheManager.evictAll(accountID: accountID)
             return .success(())
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "清空云盘本地缓存"))
         }
     }
 
@@ -1056,7 +1056,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "完成 Google 登录授权"))
         }
     }
 
@@ -1091,7 +1091,7 @@ public final class CloudDriveService {
             return .failure(err)
         } catch {
             listener.stop()
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "登录 Google Drive"))
         }
     }
 
@@ -1131,7 +1131,7 @@ public final class CloudDriveService {
         } catch let err as FileOpError {
             return .failure(err)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "登录 123云盘"))
         }
     }
 

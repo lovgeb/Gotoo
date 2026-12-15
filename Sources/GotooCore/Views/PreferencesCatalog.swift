@@ -87,7 +87,7 @@ public struct PreferencesPageDescriptor: Sendable {
         .ai: PreferencesPageDescriptor(
             id: .ai,
             title: "AI 与智能",
-            subtitle: "控制隐私路由边界、端侧/本地/BYOK 推理引擎、语义索引与 Gotoo MCP 服务",
+            subtitle: "控制隐私边界、本机或云端智能引擎、文件语义索引与外部助手接入",
             symbolName: "sparkles"
         ),
         .notifications: PreferencesPageDescriptor(
@@ -375,31 +375,31 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "本地模型服务 (Ollama / MLX)",
-            itemTitle: "Ollama / MLX 端点与模型名称",
-            subtitle: "配置 OpenAI 兼容本地推理服务端点与模型名",
-            keywords: ["ollama", "mlx", "lm studio", "local llm", "本地模型"]
+            sectionTitle: "本地模型服务",
+            itemTitle: "本地模型服务地址与模型名称",
+            subtitle: "配置本机运行的 Ollama / MLX 模型服务地址与模型名",
+            keywords: ["ollama", "mlx", "lm studio", "local llm", "openai", "本地模型"]
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "云端模型接口 (BYOK)",
-            itemTitle: "自带密钥云端模型配置（系统钥匙串）",
-            subtitle: "配置自定义云端 Base URL、模型名与 Keychain 托管密钥",
+            sectionTitle: "自定义云端模型",
+            itemTitle: "自带密钥的云端模型配置（系统钥匙串）",
+            subtitle: "配置自定义云端服务地址、模型名与安全托管的访问密钥",
             keywords: ["byok", "openai", "api key", "keychain", "云端模型", "密钥"]
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "目录智能摘要与语义索引",
-            itemTitle: "目录智能摘要条、后台语义索引与 AI 屏蔽规则",
-            subtitle: "管理 SQLite FTS5 + Vision 本地多模态索引库与敏感路径屏蔽",
-            keywords: ["semantic", "index", "ocr", "brief", "语义索引", "摘要", "屏蔽"]
+            sectionTitle: "目录智能摘要与本地索引",
+            itemTitle: "目录智能摘要条、后台本地索引与屏蔽规则",
+            subtitle: "管理本机全文与图片内容索引库，以及不参与分析的隐私路径",
+            keywords: ["semantic", "index", "fts5", "sqlite", "vision", "ocr", "brief", "语义索引", "摘要", "屏蔽"]
         ),
         PreferenceSearchEntry(
             pageID: .ai,
-            sectionTitle: "外部 Agent 接入 (Gotoo MCP)",
-            itemTitle: "复制外部 Agent MCP 客户端配置",
-            subtitle: "生成面向 Claude / Codex / Antigravity 的 stdio MCP JSON 配置",
-            keywords: ["mcp", "agent", "claude", "codex", "antigravity", "json"]
+            sectionTitle: "外部 AI 助手接入",
+            itemTitle: "复制外部 AI 助手连接配置",
+            subtitle: "生成适用于 Claude、Codex 等外部助手的安全连接配置",
+            keywords: ["mcp", "stdio", "agent", "claude", "codex", "antigravity", "json", "oauth"]
         ),
 
         // 分区 3：通知与提醒

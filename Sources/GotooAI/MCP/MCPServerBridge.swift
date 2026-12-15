@@ -435,7 +435,8 @@ public final class MCPServerBridge: @unchecked Sendable {
             ])
             return encodeToolText(id: id, text: resp, isError: false)
         } catch {
-            return encodeToolText(id: id, text: "写入 Ghost-Diff 待审队列失败：\(error.localizedDescription)", isError: true)
+            let mapped = UserFacingErrorCore.map(error, action: "写入待审队列")
+            return encodeToolText(id: id, text: mapped.message, isError: true)
         }
     }
 

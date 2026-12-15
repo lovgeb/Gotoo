@@ -243,7 +243,7 @@ public final class FileInfoWindowController: NSWindowController {
         content.addSubview(cmtTitle)
 
         commentField.stringValue = entry.isRemote ? "" : FileService.readFinderComment(for: entry.url)
-        commentField.placeholderString = "输入文件备注（将写入 Spotlight / Finder 扩展属性）"
+        commentField.placeholderString = "输入文件备注（将保存至系统文件简介，可用于搜索）"
         commentField.font = DesignTokens.fontSmall(12)
         commentField.isEnabled = !entry.isRemote
         commentField.onSubmit = { [weak self] _ in
@@ -265,9 +265,9 @@ public final class FileInfoWindowController: NSWindowController {
         div2.lineColor = theme.hairline.scalingAlpha(by: 0.7)
         content.addSubview(div2)
 
-        // POSIX 权限矩阵区
+        // 读写权限矩阵区
         y -= 124
-        let permTitle = NSTextField(labelWithString: "POSIX 权限")
+        let permTitle = NSTextField(labelWithString: "读写权限")
         permTitle.font = DesignTokens.fontSmall(11.5)
         permTitle.textColor = theme.inkSecondary
         permTitle.frame = NSRect(x: 28, y: y + 92, width: 70, height: 16)
@@ -578,7 +578,7 @@ public final class FileInfoWindowController: NSWindowController {
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
         case .failure(let err):
-            statusHintLabel.stringValue = err.message
+            statusHintLabel.stringValue = err.inlineSummary
             statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
         }
     }
@@ -589,7 +589,7 @@ public final class FileInfoWindowController: NSWindowController {
             statusHintLabel.stringValue = "已保存访达备注"
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
         case .failure(let err):
-            statusHintLabel.stringValue = err.message
+            statusHintLabel.stringValue = err.inlineSummary
             statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
         }
     }
@@ -606,7 +606,7 @@ public final class FileInfoWindowController: NSWindowController {
             statusHintLabel.textColor = AppState.shared.resolvedTheme.success
             onMetadataChanged?()
         case .failure(let err):
-            statusHintLabel.stringValue = err.message
+            statusHintLabel.stringValue = err.inlineSummary
             statusHintLabel.textColor = AppState.shared.resolvedTheme.danger
         }
     }
@@ -704,7 +704,7 @@ public final class FileInfoWindowController: NSWindowController {
     @objc private func copyPath() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(entry.url.path, forType: .string)
-        statusHintLabel.stringValue = "已复制 POSIX 路径"
+        statusHintLabel.stringValue = "已复制文件路径"
         statusHintLabel.textColor = AppState.shared.resolvedTheme.success
     }
 

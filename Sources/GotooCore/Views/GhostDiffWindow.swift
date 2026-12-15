@@ -129,7 +129,7 @@ public enum AIPlanExecutor {
                         succeededOperationIDs.insert(op.id)
                         seq += 1
                     } catch {
-                        let reason = error.localizedDescription
+                        let reason = UserFacingErrorMapper.map(error).message
                         recordFailure(
                             op: op,
                             fileName: dst.lastPathComponent,
@@ -236,7 +236,7 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
-                    let reason = error.localizedDescription
+                    let reason = UserFacingErrorMapper.map(error).message
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
@@ -267,7 +267,7 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
-                    let reason = error.localizedDescription
+                    let reason = UserFacingErrorMapper.map(error).message
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
@@ -299,7 +299,7 @@ public enum AIPlanExecutor {
                     succeededOperationIDs.insert(op.id)
                     seq += 1
                 } catch {
-                    let reason = error.localizedDescription
+                    let reason = UserFacingErrorMapper.map(error).message
                     recordFailure(
                         op: op,
                         fileName: src.lastPathComponent,
@@ -429,7 +429,7 @@ public final class GhostDiffWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "Ghost-Diff 预演审批 — \(plan.origin.displayTitle)"
+        window.title = "变更预览与审批 — \(plan.origin.displayTitle)"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true

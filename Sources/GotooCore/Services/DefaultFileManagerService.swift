@@ -161,7 +161,7 @@ public struct SystemDefaultFileManagerBackend: DefaultFileManagerBackend, Sendab
             try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: .folder)
             return nil
         } catch {
-            return error.localizedDescription
+            return UserFacingErrorMapper.map(error).message
         }
     }
 

@@ -862,8 +862,9 @@ public final class TaskQueue {
                         TaskQueue.shared.emitChange()
                     }
                 } catch {
-                    failures.append("\(fileName)：\(error.localizedDescription)")
-                    failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: error.localizedDescription))
+                    let friendly = UserFacingErrorMapper.map(error).message
+                    failures.append("\(fileName)：\(friendly)")
+                    failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: friendly))
                     failedURLs.append(src)
                 }
             } else {
@@ -910,7 +911,7 @@ public final class TaskQueue {
                         do {
                             try fm.removeItem(at: src)
                         } catch {
-                            let msg = "无法移除源文件：\(error.localizedDescription)"
+                            let msg = "无法移除源文件：\(UserFacingErrorMapper.map(error).message)"
                             failures.append("\(fileName) \(msg)")
                             failedEntries.append(TaskErrorEntry(itemName: fileName, sourcePath: src.path, message: msg))
                             failedURLs.append(src)

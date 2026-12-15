@@ -292,8 +292,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("新建文件夹", "在当前目录创建文件夹", "folder.badge.plus", sc(.newFolder), "newFolder"),
             ("新建文件", "在当前目录创建空白文件", "doc.badge.plus", sc(.newFile), "newFile"),
             ("批量重命名…", "按规则或 $n 模板重命名选中项目", "textformat.abc", sc(.batchRename), "batchRename"),
-            ("AI 整理当前目录…", "生成 Ghost-Diff 可审阅重构方案", "wand.and.stars", sc(.aiOrganize), "aiOrganize"),
-            ("视觉与字节去重工作室…", "SHA-256 精确去重 + Vision 视觉相似图片对比", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
+            ("AI 整理当前目录…", "生成可预览审阅的智能整理方案", "wand.and.stars", sc(.aiOrganize), "aiOrganize"),
+            ("视觉与重复文件去重…", "按文件内容精确去重，并对比相似图片", "square.on.square.dashed", sc(.aiDedupe), "aiDedupe"),
             ("AI 智能收件箱与自动规则…", "查看待审队列并管理自然语言监控规则", "tray.2.fill", sc(.aiAutoInbox), "aiInbox"),
             ("操作时间轴 (时间旅行撤销)…", "查看已持久化批次并一键整批回滚", "clock.arrow.2.circlepath", sc(.aiTimeline), "aiTimeline"),
             ("切换多窗格布局", "在单窗格/双栏/三分屏/四分屏间循环切换", PaneLayout.quartered.symbol, sc(.cycleLayout), "cycleLayout"),
@@ -767,7 +767,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         guard isExplicit || triggers.contains(where: { lower.contains($0) }) else { return nil }
         return Command(
             title: "AI 规划：\(stripped)",
-            subtitle: "生成 Ghost-Diff 差异预演并审批落盘（支持一键回滚）",
+            subtitle: "生成变更预览方案并由您审批后执行（支持一键撤回）",
             icon: "wand.and.stars",
             shortcut: "AI 意图",
             payload: .aiIntent(stripped)

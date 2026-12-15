@@ -47,7 +47,7 @@ internal enum TransferDelegateHelpers: Sendable {
             }
             return .success((try? fm.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0)
         } catch {
-            return .failure(FileOpError(message: error.localizedDescription))
+            return .failure(FileOpError.from(error, action: "传输文件"))
         }
     }
 }

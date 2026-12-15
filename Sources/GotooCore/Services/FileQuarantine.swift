@@ -170,7 +170,7 @@ public enum FileQuarantine {
                     options: []
                 )
             } catch {
-                return .failure(FileOpError(message: "遍历下载目录以写入隔离属性失败：\(error.localizedDescription)"))
+                return .failure(FileOpError.from(error, action: "标记已下载文件安全属性"))
             }
 
             for childURL in children {

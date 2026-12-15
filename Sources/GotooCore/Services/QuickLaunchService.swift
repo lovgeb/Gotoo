@@ -186,7 +186,7 @@ public enum QuickLaunchService {
                 try process.run()
                 return .success("已执行命令行：\(item.name)")
             } catch {
-                return .failure(FileOpError(message: error.localizedDescription))
+                return .failure(FileOpError.from(error, action: "启动快捷指令"))
             }
         }
     }

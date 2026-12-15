@@ -147,7 +147,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
         approveAllBtn.horizontalPadding = 7
         approveAllBtn.verticalPadding = 2
         approveAllBtn.symbolPointSize = 10
-        approveAllBtn.toolTip = "将所有待审建议汇总送入 Ghost-Diff 预览确认"
+        approveAllBtn.toolTip = "将所有待审建议汇总至变更预览窗口确认"
         approveAllBtn.isHidden = true
         approveAllBtn.target = self
         approveAllBtn.action = #selector(approveAllPending)
@@ -331,6 +331,7 @@ public final class AutoInboxRulesWindowController: NSWindowController, NSWindowD
             emptyRulesBox.trailingAnchor.constraint(lessThanOrEqualTo: rulesContainer.trailingAnchor, constant: -12),
         ])
     }
+
     private func configureTable(_ tableView: NSTableView, identifier: String, rowHeight: CGFloat) {
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier))
         col.width = 710

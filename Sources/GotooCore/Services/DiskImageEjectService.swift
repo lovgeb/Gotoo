@@ -113,7 +113,7 @@ public struct SystemDiskImageEjectBackend: DiskImageEjectBackend, Sendable {
                 try NSWorkspace.shared.unmountAndEjectDevice(at: mountPoint)
                 return nil
             } catch {
-                return error.localizedDescription
+                return UserFacingErrorMapper.map(error, action: "推出磁盘").message
             }
         }.value
 
@@ -362,7 +362,7 @@ public final class DiskImageEjectService {
                 ejected: [],
                 failed: [],
                 succeeded: false,
-                summaryMessage: "无法读取已挂载磁盘信息：\(error.localizedDescription)"
+                summaryMessage: UserFacingErrorMapper.map(error, action: "读取已挂载磁盘信息").message
             )
         }
 

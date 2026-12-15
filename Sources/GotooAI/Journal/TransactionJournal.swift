@@ -238,7 +238,7 @@ public final class TransactionJournal: @unchecked Sendable {
             ) { row in row.text(0) }
             existingStatus = rows.first.flatMap { $0 }.flatMap(TransactionStatus.init(rawValue:))
         } catch {
-            return .failure(JournalError(message: error.localizedDescription))
+            return .failure(JournalError(message: UserFacingErrorCore.map(error, action: "读取事务记录").message))
         }
 
         guard let existingStatus else {
@@ -291,7 +291,8 @@ public final class TransactionJournal: @unchecked Sendable {
                     markOpRolledBack(op.id)
                     undoneCount += 1
                 } catch {
-                    failures.append("\(dstURL.lastPathComponent)：\(error.localizedDescription)")
+                    let mapped = UserFacingErrorCore.map(error)
+                    failures.append("\(dstURL.lastPathComponent)：\(mapped.message)")
                 }
 
             case .moveToTrash:
@@ -317,7 +318,8 @@ public final class TransactionJournal: @unchecked Sendable {
                     markOpRolledBack(op.id)
                     undoneCount += 1
                 } catch {
-                    failures.append("\(srcURL.lastPathComponent)：\(error.localizedDescription)")
+                    let mapped = UserFacingErrorCore.map(error)
+                    failures.append("\(srcURL.lastPathComponent)：\(mapped.message)")
                 }
 
             case .createDirectory:
@@ -339,7 +341,8 @@ public final class TransactionJournal: @unchecked Sendable {
                             markOpRolledBack(op.id)
                         }
                     } catch {
-                        failures.append("无法检查或移除目录 \(dirURL.lastPathComponent)：\(error.localizedDescription)")
+                        let mapped = UserFacingErrorCore.map(error)
+                        failures.append("无法检查或移除目录 \(dirURL.lastPathComponent)：\(mapped.message)")
                     }
                 } else {
                     markOpRolledBack(op.id)
@@ -362,7 +365,8 @@ public final class TransactionJournal: @unchecked Sendable {
                         markOpRolledBack(op.id)
                         undoneCount += 1
                     } catch {
-                        failures.append("恢复标签失败 \(url.lastPathComponent)：\(error.localizedDescription)")
+                        let mapped = UserFacingErrorCore.map(error)
+                        failures.append("恢复标签失败 \(url.lastPathComponent)：\(mapped.message)")
                     }
                 }
 
@@ -381,7 +385,8 @@ public final class TransactionJournal: @unchecked Sendable {
                         markOpRolledBack(op.id)
                         undoneCount += 1
                     } else {
-                        failures.append("清除备注失败 \(url.lastPathComponent)：errno \(errno)")
+                        let mapped = UserFacingErrorCore.mapPOSIXCode(errno)
+                        failures.append("清除备注失败 \(url.lastPathComponent)：\(mapped.message)")
                     }
                 } else if let plist = try? PropertyListSerialization.data(fromPropertyList: prevComment, format: .binary, options: 0) {
                     let rc = plist.withUnsafeBytes { ptr in

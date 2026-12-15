@@ -34,6 +34,7 @@ public final class AIWorkspaceCoordinator {
     private var inboxEvalPending = false
     private var pendingInboxEvalDirectories: Set<String>?
     private var inboxWatchersByPath: [String: DirectoryWatcher] = [:]
+    private var indexActivityObservers: [UUID: @MainActor (Bool) -> Void] = [:]
 
     public struct AutoExecutionSummary: Sendable, Equatable {
         public let succeededCount: Int
@@ -62,6 +63,24 @@ public final class AIWorkspaceCoordinator {
 
     public var watchedAutoInboxDirectories: Set<String> {
         Set(inboxWatchersByPath.keys)
+    }
+
+    @discardableResult
+    public func addIndexActivityObserver(_ handler: @escaping @MainActor (Bool) -> Void) -> UUID {
+        let id = UUID()
+        indexActivityObservers[id] = handler
+        return id
+    }
+
+    public func removeIndexActivityObserver(_ id: UUID) {
+        indexActivityObservers.removeValue(forKey: id)
+    }
+
+    private func notifyIndexActivityChanged(_ active: Bool) {
+        onIndexActivityChanged?(active)
+        for observer in indexActivityObservers.values {
+            observer(active)
+        }
     }
 
     public init(databaseURL: URL = SQLiteDatabase.defaultDatabaseURL) {
@@ -120,7 +139,7 @@ public final class AIWorkspaceCoordinator {
         activeIndexTask?.cancel()
         indexGeneration &+= 1
         let gen = indexGeneration
-        onIndexActivityChanged?(true)
+        notifyIndexActivityChanged(true)
         activeIndexTask = Task.detached(priority: .utility) { [weak self] in
             _ = await indexStore.indexDirectory(
                 directory,
@@ -131,7 +150,7 @@ public final class AIWorkspaceCoordinator {
             )
             await MainActor.run {
                 guard let self, self.indexGeneration == gen else { return }
-                self.onIndexActivityChanged?(false)
+                self.notifyIndexActivityChanged(false)
             }
         }
     }
@@ -242,12 +261,12 @@ public final class AIWorkspaceCoordinator {
 
     public func probeEngineStatus(settings: AISettings, cloudAPIKey: String?) async -> String {
         let appleAvail = await AppleFoundationProvider().availability()
-        let appleStatus = appleAvail.isAvailable ? "Apple 端侧就绪" : "Apple 端侧未激活"
+        let appleStatus = appleAvail.isAvailable ? "Apple 智能就绪" : "Apple 智能未开启"
 
         let localStatus: String
         let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
         if !isLocalHost && settings.privacyMode == .strictLocal {
-            localStatus = "Ollama 已拦截（仅限本地模式禁止非回环地址）"
+            localStatus = "本地模型已拦截（仅限本地模式不允许连接外部地址）"
         } else {
             let localOpenAI = OpenAICompatibleProvider(
                 providerID: "local-openai",
@@ -275,7 +294,7 @@ public final class AIWorkspaceCoordinator {
         if settings.privacyMode == .hybridOptIn {
             let cloudOpenAI = OpenAICompatibleProvider(
                 providerID: "cloud-byok",
-                displayName: "云端模型 (BYOK)",
+                displayName: "云端模型",
                 isCloud: true,
                 baseURL: settings.cloudBaseURL,
                 modelName: settings.cloudModel,
@@ -283,9 +302,12 @@ public final class AIWorkspaceCoordinator {
             )
             let cloudAvail = await cloudOpenAI.probeRemoteAvailability()
             if cloudAvail.isAvailable {
-                parts.append(cloudAvail.reason)
+                parts.append("云端模型已连接 (\(settings.cloudModel))")
             } else {
-                parts.append("BYOK 不可用（\(cloudAvail.reason)）")
+                let cleanReason = cloudAvail.reason
+                    .replacingOccurrences(of: " (BYOK)", with: "")
+                    .replacingOccurrences(of: "BYOK", with: "自定义云端")
+                parts.append("云端模型不可用（\(cleanReason)）")
             }
         }
         parts.append("内置规则引擎就绪")

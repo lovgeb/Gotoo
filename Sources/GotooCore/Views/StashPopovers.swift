@@ -586,7 +586,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
     private let topLine = HairlineView(frame: .zero)
     private let bottomLine = HairlineView(frame: .zero)
     private let confirmBtn = GotooPillButton(title: "确认移动 ↵", symbol: "wand.and.stars", style: .accent)
-    private let ghostDiffBtn = GotooPillButton(title: "Ghost-Diff 审阅", style: .neutral)
+    private let ghostDiffBtn = GotooPillButton(title: "预览并审批", style: .neutral)
     private let hintLabel = NSTextField.gotooOpticallyCenteredLabel("↵ 确认移动 · Esc 关闭", font: DesignTokens.fontSmall(10.5))
     nonisolated(unsafe) private var keyMonitor: Any?
 
@@ -677,7 +677,7 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
         ghostDiffBtn.horizontalPadding = 10
         ghostDiffBtn.verticalPadding = 4
         ghostDiffBtn.tracksHoverWhenInactive = true
-        ghostDiffBtn.toolTip = "在 Ghost-Diff 窗口中逐项审阅移动计划"
+        ghostDiffBtn.toolTip = "在变更预览窗口中逐项审阅移动计划"
         ghostDiffBtn.target = self
         ghostDiffBtn.action = #selector(ghostDiffClicked)
         root.addSubview(ghostDiffBtn)

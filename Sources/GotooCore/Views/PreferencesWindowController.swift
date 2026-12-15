@@ -176,6 +176,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var customIgnoreField: GotooCapsuleTextField?
     private var aiIgnoreDebounce: DispatchWorkItem?
     private var engineStatusLabel: NSTextField?
+    private var probeEnginesBtn: GotooPillButton?
+    private var engineProbeGeneration: UInt64 = 0
     private var indexStatusLabel: NSTextField?
     private var serviceHubIndexStatusLabel: NSTextField?
     private var mcpStatusLabel: NSTextField?
@@ -187,6 +189,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var automationObserverID: UUID?
     private var tailscaleObserverID: UUID?
     private var sidebarObserverID: UUID?
+    private var aiIndexObserverID: UUID?
     private var isApplyingSidebarToggle = false
     private var fontPickerButtons: [GotooFontPickerButton] = []
     private var tsHostnameField: GotooCapsuleTextField?
@@ -274,6 +277,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self.selectedPage == .locations
             else { return }
             self.showPage(.locations, preserveScroll: true)
+        }
+        aiIndexObserverID = AppState.shared.aiCoordinator.addIndexActivityObserver { [weak self] active in
+            guard let self else { return }
+            if active {
+                let text = "正在更新本地文件索引，完成后自动刷新统计…"
+                let col = AppState.shared.resolvedTheme.accent
+                self.indexStatusLabel?.stringValue = text
+                self.indexStatusLabel?.textColor = col
+                self.serviceHubIndexStatusLabel?.stringValue = text
+                self.serviceHubIndexStatusLabel?.textColor = col
+            } else {
+                self.refreshIndexCountAsync()
+            }
         }
     }
 
@@ -806,8 +822,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         goTSBtn.target = self
         goTSBtn.action = #selector(openTailscaleCategoryClicked)
 
-        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
-        let mcpLbl = NSTextField(labelWithString: "stdio 桥接就绪 · \(mcpExe) --mcp-stdio")
+        let mcpLbl = NSTextField(labelWithString: "外部 AI 助手连接已就绪（仅限只读搜索与变更提案）")
         mcpLbl.font = DesignTokens.fontSmall(11)
         mcpLbl.textColor = theme.inkTertiary
         mcpLbl.lineBreakMode = .byTruncatingTail
@@ -844,6 +859,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openPendingDirBtn.target = self
         openPendingDirBtn.action = #selector(openSupportSubdirClicked(_:))
 
+        let mcpExe = Bundle.main.executablePath ?? "/Applications/Gotoo.app/Contents/MacOS/Gotoo"
         let copyMCPDiagBtn = GotooPillButton(title: "复制 MCP 配置", symbol: "doc.on.doc", style: .neutral)
         copyMCPDiagBtn.controlSize = .small
         copyMCPDiagBtn.target = self
@@ -2385,12 +2401,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             isHybrid
             ? "允许将用户授权目录的脱敏文件摘要发送至下方的自定义云端接口（敏感文件仍严格拦截）"
             : "严格本地：内容、OCR 与向量仅在本机处理，禁止出站请求"
-        let probeBtn = GotooPillButton(title: "检测引擎", symbol: "cpu", style: .neutral)
+        let probeBtn = GotooPillButton(title: "重新检测", symbol: "cpu", style: .neutral)
         probeBtn.controlSize = .small
         probeBtn.target = self
         probeBtn.action = #selector(probeEnginesClicked)
+        self.probeEnginesBtn = probeBtn
 
-        let engLbl = NSTextField(labelWithString: "点击右侧按钮实时检测 Apple 端侧智能与本地 Ollama 可用性")
+        let engLbl = NSTextField(labelWithString: "正在检测可用的智能引擎…")
         engLbl.font = DesignTokens.fontSmall(11)
         engLbl.textColor = theme.inkTertiary
         engLbl.lineBreakMode = .byTruncatingTail
@@ -2452,13 +2469,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
             y = addSettingGroup(
                 [
-                    .textField(title: "OpenAI 兼容端点", subtitle: nil, field: urlField),
+                    .textField(title: "本地服务地址", subtitle: nil, field: urlField),
                     .textField(title: "本地模型名称", subtitle: nil, field: modelField),
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
         if isHybrid {
-            y = addSectionHeading("云端模型接口 (BYOK)", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+            y = addSectionHeading("自定义云端模型", to: doc, x: cardX, y: y, width: cardW, theme: theme)
             let cURLField = GotooCapsuleTextField()
             cURLField.font = DesignTokens.fontMonoDigits(11.5)
             cURLField.stringValue = settings.ai.cloudBaseURL
@@ -2485,9 +2502,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
             y = addSettingGroup(
                 [
-                    .textField(title: "云端 API Base URL", subtitle: nil, field: cURLField),
+                    .textField(title: "云端服务地址", subtitle: nil, field: cURLField),
                     .textField(title: "云端模型名称", subtitle: nil, field: cModelField),
-                    .textField(title: "API Key（系统钥匙串）", subtitle: nil, field: cKeyField),
+                    .textField(title: "访问密钥（系统钥匙串）", subtitle: nil, field: cKeyField),
                 ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
         }
 
@@ -2531,7 +2548,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 },
                 .toggle(
                     title: "后台低功耗本地语义索引",
-                    subtitle: "空闲时在本机为桌面、文稿与下载建立 FTS5、向量与 Vision 特征索引",
+                    subtitle: "空闲时在本机为桌面、文稿与下载建立全文、语义与图片内容索引",
                     isOn: settings.ai.backgroundIndexingEnabled
                 ) { _ in
                     AppState.shared.updateSettings { $0.ai.backgroundIndexingEnabled.toggle() }
@@ -2544,24 +2561,25 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 ),
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
-        y = addSectionHeading("外部 Agent 接入 (Gotoo MCP)", to: doc, x: cardX, y: y, width: cardW, theme: theme)
-        let mcpLbl = NSTextField(labelWithString: "外部 Agent 通过 stdio MCP 仅可提交只读检索与 Ghost-Diff 提案，严禁静默删改")
+        y = addSectionHeading("外部 AI 助手接入", to: doc, x: cardX, y: y, width: cardW, theme: theme)
+        let mcpLbl = NSTextField(labelWithString: "外部 AI 助手仅可进行只读搜索并提交变更预览提案，严禁静默删改文件")
         mcpLbl.font = DesignTokens.fontSmall(11)
         mcpLbl.textColor = theme.inkTertiary
         mcpLbl.lineBreakMode = .byTruncatingTail
         self.mcpStatusLabel = mcpLbl
 
-        let copyMCPBtn = GotooPillButton(title: "复制配置 JSON", symbol: "doc.on.doc", style: .neutral)
+        let copyMCPBtn = GotooPillButton(title: "复制连接配置", symbol: "doc.on.doc", style: .neutral)
         copyMCPBtn.controlSize = .small
         copyMCPBtn.target = self
         copyMCPBtn.action = #selector(copyMCPConfig)
 
         y = addSettingGroup(
             [
-                .statusAction(title: "MCP 客户端配置", statusLabel: mcpLbl, buttons: [copyMCPBtn])
+                .statusAction(title: "外部助手配置", statusLabel: mcpLbl, buttons: [copyMCPBtn])
             ], to: doc, x: cardX, y: y, width: cardW, theme: theme)
 
         refreshIndexCountAsync()
+        probeEnginesAsync()
         return y
     }
 
@@ -2628,6 +2646,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         return y
     }
+
     // MARK: - 页签：快捷键编辑器
 
     private func buildShortcutsPage(in container: NSView, width: CGFloat, topY: CGFloat, theme: ResolvedTheme) {
@@ -3325,7 +3344,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .auto: return "自动路由（Apple → 本地 → 规则）"
         case .appleOnDevice: return "Apple 端侧模型 (macOS 26+)"
         case .localOpenAICompatible: return "本地 Ollama / MLX"
-        case .cloudBYOK: return "自带密钥云端 (BYOK)"
+        case .cloudBYOK: return "自定义云端模型"
         }
     }
 
@@ -3858,7 +3877,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshIndexCountAsync() {
         Task { @MainActor [weak self] in
             let count = await AppState.shared.aiCoordinator.indexedDocumentCount()
-            let text = "当前已索引 \(count) 个本地文件（SQLite FTS5 + 向量特征）"
+            let text = "当前已索引 \(count) 个本地文件（支持全文、语义与图片内容检索）"
             let col = AppState.shared.resolvedTheme.inkSecondary
             self?.indexStatusLabel?.stringValue = text
             self?.indexStatusLabel?.textColor = col
@@ -3867,8 +3886,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    @objc private func probeEnginesClicked(_ sender: NSButton) {
-        sender.isEnabled = false
+    private func probeEnginesAsync() {
+        engineProbeGeneration &+= 1
+        let gen = engineProbeGeneration
+        probeEnginesBtn?.isEnabled = false
         let theme = AppState.shared.resolvedTheme
         let aiSettings = AppState.shared.settings.ai
         engineStatusLabel?.stringValue =
@@ -3879,27 +3900,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let cloudKey = KeychainHelper.loadPassword(account: "gotoo-ai-cloud-key")
         Task { @MainActor [weak self] in
             let status = await AppState.shared.aiCoordinator.probeEngineStatus(settings: aiSettings, cloudAPIKey: cloudKey)
-            sender.isEnabled = true
-            self?.engineStatusLabel?.stringValue = status
-            self?.engineStatusLabel?.textColor = AppState.shared.resolvedTheme.inkPrimary
+            guard let self, self.engineProbeGeneration == gen else { return }
+            self.probeEnginesBtn?.isEnabled = true
+            self.engineStatusLabel?.stringValue = status
+            self.engineStatusLabel?.textColor = AppState.shared.resolvedTheme.inkPrimary
         }
     }
 
+    @objc private func probeEnginesClicked(_ sender: NSButton) {
+        probeEnginesAsync()
+    }
+
     @objc private func rebuildIndexClicked() {
-        if let onRebuildSemanticIndex {
-            onRebuildSemanticIndex()
-        } else {
-            let root = AppState.shared.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
-            AppState.shared.aiCoordinator.scheduleBackgroundIndex(for: root, settings: AppState.shared.settings.ai, force: true)
-        }
-        let text = "已派发当前目录深度索引任务，完成后自动更新统计…"
+        let text = "正在更新本地文件索引，完成后自动刷新统计…"
         let col = AppState.shared.resolvedTheme.accent
         indexStatusLabel?.stringValue = text
         indexStatusLabel?.textColor = col
         serviceHubIndexStatusLabel?.stringValue = text
         serviceHubIndexStatusLabel?.textColor = col
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.refreshIndexCountAsync()
+        if let onRebuildSemanticIndex {
+            onRebuildSemanticIndex()
+        } else {
+            let root = AppState.shared.activePane?.currentURL ?? FileManager.default.homeDirectoryForCurrentUser
+            AppState.shared.aiCoordinator.scheduleBackgroundIndex(for: root, settings: AppState.shared.settings.ai, force: true)
         }
     }
 

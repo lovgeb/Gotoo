@@ -649,8 +649,9 @@ public final class BatchRenameWindowController: NSWindowController {
                     self.window?.close()
                 case .failure(let err):
                     self.refreshPreview()
-                    self.summaryLabel.stringValue = "批量重命名失败：\(err.message)"
+                    self.summaryLabel.stringValue = "批量重命名失败：\(err.inlineSummary)"
                     self.summaryLabel.textColor = AppState.shared.resolvedTheme.danger
+                    UserFacingErrorMapper.presentAlert(title: "批量重命名失败", error: err, for: self.window)
                 }
             }
         }

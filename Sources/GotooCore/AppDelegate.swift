@@ -1071,8 +1071,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
             纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。
 
-            核心能力：多窗格工作区 / 5 种视图模式（含 ⌘5 空间语义星图）/ 暂存架 / 流式传输队列 / WebDAV & SFTP + Apple Vision/NL/FoundationModels 本地多模态语义索引、Ghost-Diff 可审批重构、自然语言智能收件箱、视觉去重、事务级时间旅行撤销与 Gotoo MCP Server。
-            界面工艺：克制分层设计令牌 + macOS 26+ 选择性 Liquid Glass 浮层。
+            核心能力：多窗格工作区、5 种视图模式（含 ⌘5 空间语义视图）、文件暂存架、后台传输队列、云盘与远程服务器直连、本地智能检索、可审批文件整理、自动收件箱、相似图片去重与一键撤销。
+            隐私保护：默认仅在本机处理文件与索引，所有整理与批量改动均需您确认后再执行。
             """
         let credits = NSAttributedString(
             string: creditsText,

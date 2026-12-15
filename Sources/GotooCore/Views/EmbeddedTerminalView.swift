@@ -2657,7 +2657,8 @@ public final class EmbeddedTerminalPanelView: NSView {
                 rows: session.buffer.rows
             )
         } catch {
-            let msg = Data("\r\n[Gotoo Terminal] 启动失败: \(error.localizedDescription)\r\n".utf8)
+            let mapped = UserFacingErrorMapper.map(error, action: "启动终端")
+            let msg = Data("\r\n[Gotoo 终端] \(mapped.message)\r\n".utf8)
             session.buffer.feed(msg)
             session.isExited = true
             if activeSession?.id == session.id {
@@ -2713,7 +2714,8 @@ public final class EmbeddedTerminalPanelView: NSView {
             )
         } catch {
             started = false
-            let msg = Data("\r\n[Gotoo SSH] 启动失败: \(error.localizedDescription)\r\n".utf8)
+            let mapped = UserFacingErrorMapper.map(error, action: "启动远程连接")
+            let msg = Data("\r\n[Gotoo 远程终端] \(mapped.message)\r\n".utf8)
             session.buffer.feed(msg)
             session.isExited = true
             if activeSession?.id == session.id {

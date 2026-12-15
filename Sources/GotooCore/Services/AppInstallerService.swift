@@ -146,7 +146,8 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         do {
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
         } catch {
-            throw AppInstallerError.fileSystemError("无法创建目标目录「\(parentDir.path)」：\(error.localizedDescription)")
+            let mapped = UserFacingErrorMapper.map(error, action: "创建目标目录「\(parentDir.lastPathComponent)」")
+            throw AppInstallerError.fileSystemError(mapped.message)
         }
 
         let output = await Self.runProcess(
@@ -163,7 +164,8 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         } catch {
-            throw AppInstallerError.fileSystemError("无法将旧版应用移入废纸篓：\(error.localizedDescription)")
+            let mapped = UserFacingErrorMapper.map(error, action: "将旧版应用移入废纸篓")
+            throw AppInstallerError.fileSystemError(mapped.message)
         }
     }
 
@@ -516,7 +518,7 @@ public final class AppInstallerService {
         } catch {
             return failureResult(
                 sourceURL: dmgURL,
-                errorMessage: "无法挂载磁盘镜像「\(dmgURL.lastPathComponent)」：\(error.localizedDescription)"
+                errorMessage: Self.formatInstallError(error, action: "挂载磁盘镜像「\(dmgURL.lastPathComponent)」")
             )
         }
 
@@ -610,7 +612,7 @@ public final class AppInstallerService {
         } catch {
             return failureResult(
                 sourceURL: zipURL,
-                errorMessage: "无法创建临时解压目录：\(error.localizedDescription)"
+                errorMessage: Self.formatInstallError(error, action: "创建临时解压目录")
             )
         }
         defer { try? fm.removeItem(at: tempDir) }
@@ -620,7 +622,7 @@ public final class AppInstallerService {
         } catch {
             return failureResult(
                 sourceURL: zipURL,
-                errorMessage: "解压「\(zipURL.lastPathComponent)」失败：\(error.localizedDescription)"
+                errorMessage: Self.formatInstallError(error, action: "解压「\(zipURL.lastPathComponent)」")
             )
         }
 
@@ -798,7 +800,7 @@ public final class AppInstallerService {
             try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
         } catch {
             return BatchCopyOutcome(
-                errorMessage: "无法访问目标目录「\(destinationDirectory.path)」：\(error.localizedDescription)"
+                errorMessage: Self.formatInstallError(error, action: "访问目标目录「\(destinationDirectory.lastPathComponent)」")
             )
         }
 
@@ -819,7 +821,7 @@ public final class AppInstallerService {
                 let resolvedName = Self.displayNameForApp(at: destinationAppURL)
                 outcome.installedNames.append(resolvedName)
             } catch {
-                outcome.errorMessage = "复制「\(sourceAppURL.lastPathComponent)」失败：\(error.localizedDescription)"
+                outcome.errorMessage = Self.formatInstallError(error, action: "复制「\(sourceAppURL.lastPathComponent)」")
                 return outcome
             }
         }
@@ -856,7 +858,7 @@ public final class AppInstallerService {
             } catch {
                 try? fm.removeItem(at: stagingBackupDir)
                 throw AppInstallerError.fileSystemError(
-                    "无法备份现有应用「\(destinationAppURL.lastPathComponent)」：\(error.localizedDescription)"
+                    Self.formatInstallError(error, action: "备份现有应用「\(destinationAppURL.lastPathComponent)」")
                 )
             }
         }
@@ -898,13 +900,24 @@ public final class AppInstallerService {
                 try await backend.detachDiskImage(at: mountPoint)
                 ejected.append(mountPoint)
             } catch {
-                failures.append("\(mountPoint.lastPathComponent): \(error.localizedDescription)")
+                failures.append(Self.formatInstallError(error, action: "推出「\(mountPoint.lastPathComponent)」"))
             }
         }
         return (ejected, failures)
     }
 
     // MARK: - Pure Helpers
+
+    private nonisolated static func formatInstallError(_ error: Error, action: String) -> String {
+        let mapped = UserFacingErrorMapper.map(error, action: action)
+        if case AppInstallerError.commandFailed(_, _, let detail) = error {
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return "\(mapped.message)（\(trimmed)）"
+            }
+        }
+        return mapped.message
+    }
 
     private nonisolated static func directAppBundles(in directory: URL, fileManager: FileManager) -> [URL] {
         guard
