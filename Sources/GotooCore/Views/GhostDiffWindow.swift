@@ -4,11 +4,58 @@ import GotooAI
 /// 安全事务执行器：将用户审批通过的 `AIActionPlan` 落地为真实 APFS 操作，并记录至 `TransactionJournal`。
 public enum AIPlanExecutor {
 
+    public struct FailedOperation: Sendable, Equatable {
+        public let operation: AIFileOperation
+        public let fileName: String
+        public let reason: String
+
+        public init(operation: AIFileOperation, fileName: String, reason: String) {
+            self.operation = operation
+            self.fileName = fileName
+            self.reason = reason
+        }
+    }
+
     public struct ExecutionReport: Sendable {
         public let transactionID: UUID?
         public let succeededCount: Int
         public let skippedCount: Int
         public let errors: [String]
+        public let failedOperations: [FailedOperation]
+
+        public init(
+            transactionID: UUID?,
+            succeededCount: Int,
+            skippedCount: Int,
+            errors: [String],
+            failedOperations: [FailedOperation] = []
+        ) {
+            self.transactionID = transactionID
+            self.succeededCount = succeededCount
+            self.skippedCount = skippedCount
+            self.errors = errors
+            self.failedOperations = failedOperations
+        }
+
+        public func makeRetryPlan(from originalPlan: AIActionPlan) -> AIActionPlan? {
+            guard !failedOperations.isEmpty else { return nil }
+            let retryOps = failedOperations.map { item -> AIFileOperation in
+                var op = item.operation
+                op.isApproved = true
+                return op
+            }
+            return AIActionPlan(
+                origin: originalPlan.origin,
+                title: "重试失败项 — \(originalPlan.title)",
+                summary: "仅包含上次失败的 \(retryOps.count) 项文件操作，可重新确认后执行",
+                providerName: originalPlan.providerName,
+                isCloudSuggestion: originalPlan.isCloudSuggestion,
+                operations: retryOps,
+                fallbackReason: originalPlan.fallbackReason,
+                attemptedProviders: originalPlan.attemptedProviders,
+                privacySkippedCount: originalPlan.privacySkippedCount
+            )
+        }
     }
 
     public static func execute(
@@ -21,14 +68,26 @@ public enum AIPlanExecutor {
         let safePlan = PrivacyGuard.validatePlan(plan, settings: settings, allowedRoots: effectiveRoots)
         let approvedOps = safePlan.operations.filter(\.isApproved)
         guard !approvedOps.isEmpty else {
-            return ExecutionReport(transactionID: nil, succeededCount: 0, skippedCount: safePlan.operations.count, errors: [])
+            return ExecutionReport(
+                transactionID: nil,
+                succeededCount: 0,
+                skippedCount: safePlan.operations.count,
+                errors: [],
+                failedOperations: []
+            )
         }
 
         let fm = FileManager.default
         let txID = UUID()
         var executedRecords: [TransactionOpRecord] = []
         var errors: [String] = []
+        var failedOperations: [FailedOperation] = []
         var seq = 0
+
+        func recordFailure(op: AIFileOperation, fileName: String, reason: String, legacyError: String) {
+            errors.append(legacyError)
+            failedOperations.append(FailedOperation(operation: op, fileName: fileName, reason: reason))
+        }
 
         for op in approvedOps {
             switch op.kind {
@@ -41,7 +100,12 @@ public enum AIPlanExecutor {
                         allowedRoots: effectiveRoots
                     )
                 else {
-                    errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                    recordFailure(
+                        op: op,
+                        fileName: dst.lastPathComponent,
+                        reason: "路径安全校验未通过",
+                        legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                    )
                     continue
                 }
                 if !fm.fileExists(atPath: canonicalDst.path) {
@@ -53,14 +117,25 @@ public enum AIPlanExecutor {
                             ))
                         seq += 1
                     } catch {
-                        errors.append("\(dst.lastPathComponent)：\(error.localizedDescription)")
+                        let reason = error.localizedDescription
+                        recordFailure(
+                            op: op,
+                            fileName: dst.lastPathComponent,
+                            reason: reason,
+                            legacyError: "\(dst.lastPathComponent)：\(reason)"
+                        )
                     }
                 }
 
             case .move, .rename:
                 guard let src = op.sourceURL, let dst = op.destinationURL else { continue }
                 if op.kind == .rename && !PrivacyGuard.hasSameParentDirectory(src, dst) {
-                    errors.append("重命名不允许跨目录：\(src.lastPathComponent)")
+                    recordFailure(
+                        op: op,
+                        fileName: src.lastPathComponent,
+                        reason: "重命名不允许跨目录",
+                        legacyError: "重命名不允许跨目录：\(src.lastPathComponent)"
+                    )
                     continue
                 }
                 guard
@@ -75,12 +150,22 @@ public enum AIPlanExecutor {
                         allowedRoots: effectiveRoots
                     )
                 else {
-                    errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                    recordFailure(
+                        op: op,
+                        fileName: dst.lastPathComponent,
+                        reason: "路径安全校验未通过",
+                        legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                    )
                     continue
                 }
                 guard fm.fileExists(atPath: canonicalSrc.path) else { continue }
                 if fm.fileExists(atPath: canonicalDst.path) && canonicalSrc.path.lowercased() != canonicalDst.path.lowercased() {
-                    errors.append("目标已存在：\(dst.lastPathComponent)")
+                    recordFailure(
+                        op: op,
+                        fileName: dst.lastPathComponent,
+                        reason: "目标文件已存在",
+                        legacyError: "目标已存在：\(dst.lastPathComponent)"
+                    )
                     continue
                 }
                 do {
@@ -92,7 +177,12 @@ public enum AIPlanExecutor {
                             allowedRoots: effectiveRoots
                         ) != nil
                     else {
-                        errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                        recordFailure(
+                            op: op,
+                            fileName: dst.lastPathComponent,
+                            reason: "目标目录安全校验未通过",
+                            legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                        )
                         continue
                     }
                     try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
@@ -108,7 +198,12 @@ public enum AIPlanExecutor {
                             allowedRoots: effectiveRoots
                         )
                     else {
-                        errors.append("路径安全校验失败：\(dst.lastPathComponent)")
+                        recordFailure(
+                            op: op,
+                            fileName: dst.lastPathComponent,
+                            reason: "路径安全校验未通过",
+                            legacyError: "路径安全校验失败：\(dst.lastPathComponent)"
+                        )
                         continue
                     }
                     try fm.moveItem(at: finalSrc, to: finalDst)
@@ -118,7 +213,13 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 } catch {
-                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                    let reason = error.localizedDescription
+                    recordFailure(
+                        op: op,
+                        fileName: src.lastPathComponent,
+                        reason: reason,
+                        legacyError: "\(src.lastPathComponent)：\(reason)"
+                    )
                 }
 
             case .moveToTrash:
@@ -133,7 +234,13 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 } catch {
-                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                    let reason = error.localizedDescription
+                    recordFailure(
+                        op: op,
+                        fileName: src.lastPathComponent,
+                        reason: reason,
+                        legacyError: "\(src.lastPathComponent)：\(reason)"
+                    )
                 }
 
             case .updateFinderTags:
@@ -149,7 +256,13 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 } catch {
-                    errors.append("\(src.lastPathComponent)：\(error.localizedDescription)")
+                    let reason = error.localizedDescription
+                    recordFailure(
+                        op: op,
+                        fileName: src.lastPathComponent,
+                        reason: reason,
+                        legacyError: "\(src.lastPathComponent)：\(reason)"
+                    )
                 }
 
             case .updateFinderComment:
@@ -164,7 +277,12 @@ public enum AIPlanExecutor {
                         ))
                     seq += 1
                 case .failure(let err):
-                    errors.append("\(src.lastPathComponent)：\(err.message)")
+                    recordFailure(
+                        op: op,
+                        fileName: src.lastPathComponent,
+                        reason: err.message,
+                        legacyError: "\(src.lastPathComponent)：\(err.message)"
+                    )
                 }
             }
         }
@@ -185,7 +303,8 @@ public enum AIPlanExecutor {
             transactionID: recordedID,
             succeededCount: executedRecords.count,
             skippedCount: max(0, skipped),
-            errors: errors
+            errors: errors,
+            failedOperations: failedOperations
         )
     }
 }
@@ -197,6 +316,7 @@ public final class GhostDiffWindowController: NSWindowController {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
+    public var onOpenAIPreferences: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public static let reviewAnnouncementDebounce: TimeInterval = 0.20
 
@@ -204,6 +324,15 @@ public final class GhostDiffWindowController: NSWindowController {
     private let originIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let provenancePill = BackgroundView(frame: .zero)
+    private let provenanceIcon = GotooCenteredSymbolView(symbol: "lock", pointSize: 10.5, weight: .medium, accessibilityLabel: "推理引擎")
+    private let provenanceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMicro(11))
+
+    private let fallbackBanner = BackgroundView(frame: .zero)
+    private let fallbackIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle", pointSize: 12, weight: .medium, accessibilityLabel: "回退提示")
+    private let fallbackLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
+    private let aiPrefsBtn = GotooPillButton(title: "AI 偏好设置", style: .neutral)
+
     private let statsLabel = NSTextField(labelWithString: "")
     private let conflictBadge = GotooStatusBadge(frame: .zero)
 
@@ -221,11 +350,19 @@ public final class GhostDiffWindowController: NSWindowController {
     private let applyBtn = GotooPillButton(title: "批准并执行", style: .accent)
 
     public var isSafeOnlyButtonHidden: Bool { safeOnlyBtn.isHidden }
+    public var provenanceTextForTesting: String { provenanceLabel.stringValue }
+    public var isFallbackBannerHidden: Bool { fallbackBanner.isHidden }
+    public var fallbackReasonTextForTesting: String { fallbackLabel.stringValue }
+
+    private var hasFallbackBanner: Bool {
+        !(plan.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     public init(plan: AIActionPlan) {
         self.plan = plan
         let listH = CGFloat(max(2, min(plan.operations.count, 8))) * 54 + 6
-        let initialH = min(620, max(400, 178 + listH))
+        let bannerExtra: CGFloat = !(plan.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? 46 : 0
+        let initialH = min(660, max(400, 178 + bannerExtra + listH))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 740, height: initialH),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -293,6 +430,74 @@ public final class GhostDiffWindowController: NSWindowController {
         summaryLabel.textColor = theme.inkTertiary
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.stringValue = plan.summary
+
+        let enginePrefix = plan.isCloudSuggestion ? "云端引擎" : "本地引擎"
+        provenancePill.cornerRadius = 11
+        provenancePill.borderWidth = 0.6
+        provenancePill.backgroundColor = theme.surfaceRaised
+        provenancePill.borderColor = theme.hairline
+        provenanceIcon.symbolName = plan.isCloudSuggestion ? "cloud" : "lock"
+        provenanceIcon.tintColor = plan.isCloudSuggestion ? theme.warning : theme.accent
+        provenanceIcon.accessibilityLabel = enginePrefix
+        provenanceLabel.stringValue = "\(enginePrefix) · \(plan.providerName)"
+        provenanceLabel.textColor = theme.inkSecondary
+        provenanceLabel.toolTip = provenanceLabel.stringValue
+        provenanceIcon.translatesAutoresizingMaskIntoConstraints = false
+        provenanceLabel.translatesAutoresizingMaskIntoConstraints = false
+        provenancePill.addSubview(provenanceIcon)
+        provenancePill.addSubview(provenanceLabel)
+        provenancePill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        provenanceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            provenancePill.heightAnchor.constraint(equalToConstant: 22),
+            provenanceIcon.leadingAnchor.constraint(equalTo: provenancePill.leadingAnchor, constant: 8),
+            provenanceIcon.topAnchor.constraint(equalTo: provenancePill.topAnchor),
+            provenanceIcon.bottomAnchor.constraint(equalTo: provenancePill.bottomAnchor),
+            provenanceIcon.widthAnchor.constraint(equalToConstant: 13),
+            provenanceLabel.leadingAnchor.constraint(equalTo: provenanceIcon.trailingAnchor, constant: 4),
+            provenanceLabel.trailingAnchor.constraint(equalTo: provenancePill.trailingAnchor, constant: -9),
+            provenanceLabel.topAnchor.constraint(equalTo: provenancePill.topAnchor),
+            provenanceLabel.bottomAnchor.constraint(equalTo: provenancePill.bottomAnchor),
+        ])
+
+        let bannerBg = theme.warning.scalingAlpha(by: theme.isDark ? 0.18 : 0.12)
+        let bannerInk = theme.warning.blendedToEnsureContrast(
+            over: bannerBg.composited(over: theme.windowBackground),
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
+        fallbackBanner.cornerRadius = 8
+        fallbackBanner.borderWidth = 0.6
+        fallbackBanner.backgroundColor = bannerBg
+        fallbackBanner.borderColor = theme.warning.scalingAlpha(by: theme.isDark ? 0.42 : 0.34)
+        fallbackBanner.isHidden = !hasFallbackBanner
+        fallbackIcon.tintColor = bannerInk
+        fallbackLabel.stringValue = plan.fallbackReason ?? ""
+        fallbackLabel.textColor = bannerInk
+        fallbackLabel.toolTip = plan.fallbackReason
+        aiPrefsBtn.controlSize = .small
+        aiPrefsBtn.font = DesignTokens.fontMicro(11)
+        aiPrefsBtn.horizontalPadding = 9
+        aiPrefsBtn.verticalPadding = 3
+        aiPrefsBtn.target = self
+        aiPrefsBtn.action = #selector(openAIPreferences)
+        for sub: NSView in [fallbackIcon, fallbackLabel, aiPrefsBtn] {
+            sub.translatesAutoresizingMaskIntoConstraints = false
+            fallbackBanner.addSubview(sub)
+        }
+        NSLayoutConstraint.activate([
+            fallbackBanner.heightAnchor.constraint(equalToConstant: 36),
+            fallbackIcon.leadingAnchor.constraint(equalTo: fallbackBanner.leadingAnchor, constant: 10),
+            fallbackIcon.topAnchor.constraint(equalTo: fallbackBanner.topAnchor),
+            fallbackIcon.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor),
+            fallbackIcon.widthAnchor.constraint(equalToConstant: 16),
+            aiPrefsBtn.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -8),
+            aiPrefsBtn.centerYAnchor.constraint(equalTo: fallbackBanner.centerYAnchor),
+            fallbackLabel.leadingAnchor.constraint(equalTo: fallbackIcon.trailingAnchor, constant: 6),
+            fallbackLabel.trailingAnchor.constraint(lessThanOrEqualTo: aiPrefsBtn.leadingAnchor, constant: -10),
+            fallbackLabel.topAnchor.constraint(equalTo: fallbackBanner.topAnchor),
+            fallbackLabel.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor),
+        ])
 
         statsLabel.font = DesignTokens.fontMonoDigits(12, weight: .medium)
         statsLabel.textColor = theme.inkPrimary
@@ -367,7 +572,7 @@ public final class GhostDiffWindowController: NSWindowController {
         applyBtn.action = #selector(approvePlan)
 
         for v: NSView in [
-            originIconBg, titleLabel, summaryLabel,
+            originIconBg, titleLabel, summaryLabel, provenancePill, fallbackBanner,
             statsLabel, conflictBadge, batchStack, tableContainer,
             footerDivider, footerHint, cancelBtn, applyBtn,
         ] {
@@ -375,21 +580,27 @@ public final class GhostDiffWindowController: NSWindowController {
             root.addSubview(v)
         }
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             originIconBg.topAnchor.constraint(equalTo: root.topAnchor, constant: 34),
             originIconBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             originIconBg.widthAnchor.constraint(equalToConstant: 36),
             originIconBg.heightAnchor.constraint(equalToConstant: 36),
 
+            provenancePill.centerYAnchor.constraint(equalTo: originIconBg.centerYAnchor),
+            provenancePill.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
             titleLabel.topAnchor.constraint(equalTo: originIconBg.topAnchor, constant: -1),
             titleLabel.leadingAnchor.constraint(equalTo: originIconBg.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
 
             summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            summaryLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: provenancePill.leadingAnchor, constant: -12),
 
-            statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14),
+            fallbackBanner.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 12),
+            fallbackBanner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            fallbackBanner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+
             statsLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
 
             conflictBadge.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
@@ -422,7 +633,13 @@ public final class GhostDiffWindowController: NSWindowController {
             applyBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             cancelBtn.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
             cancelBtn.trailingAnchor.constraint(equalTo: applyBtn.leadingAnchor, constant: -8),
-        ])
+        ]
+        if hasFallbackBanner {
+            constraints.append(statsLabel.topAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: 12))
+        } else {
+            constraints.append(statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14))
+        }
+        NSLayoutConstraint.activate(constraints)
     }
 
     private func refreshUI(reloadRows: Bool = true, announce: Bool = false) {
@@ -467,12 +684,26 @@ public final class GhostDiffWindowController: NSWindowController {
         originIconView.contentTintColor = theme.accent
         titleLabel.textColor = theme.inkPrimary
         summaryLabel.textColor = theme.inkSecondary
+        provenancePill.backgroundColor = theme.surfaceRaised
+        provenancePill.borderColor = theme.hairline
+        provenanceIcon.tintColor = plan.isCloudSuggestion ? theme.warning : theme.accent
+        provenanceLabel.textColor = theme.inkSecondary
+        let bannerBg = theme.warning.scalingAlpha(by: theme.isDark ? 0.18 : 0.12)
+        let bannerInk = theme.warning.blendedToEnsureContrast(
+            over: bannerBg.composited(over: theme.windowBackground),
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
+        fallbackBanner.backgroundColor = bannerBg
+        fallbackBanner.borderColor = theme.warning.scalingAlpha(by: theme.isDark ? 0.42 : 0.34)
+        fallbackIcon.tintColor = bannerInk
+        fallbackLabel.textColor = bannerInk
         statsLabel.textColor = theme.inkPrimary
         tableContainer.backgroundColor = theme.canvasBackground
         tableContainer.borderColor = theme.paneBorderOuter
         footerDivider.lineColor = theme.hairline
         footerHint.textColor = theme.inkTertiary
-        for btn in [selectAllBtn, safeOnlyBtn, clearAllBtn, cancelBtn, applyBtn] {
+        for btn in [aiPrefsBtn, selectAllBtn, safeOnlyBtn, clearAllBtn, cancelBtn, applyBtn] {
             btn.applyTheme()
         }
         refreshUI()
@@ -498,6 +729,14 @@ public final class GhostDiffWindowController: NSWindowController {
     @objc internal func clearAllOps() {
         for idx in plan.operations.indices { plan.operations[idx].isApproved = false }
         refreshUI(announce: true)
+    }
+
+    @objc private func openAIPreferences() {
+        onOpenAIPreferences?()
+    }
+
+    public func triggerOpenAIPreferencesForTesting() {
+        openAIPreferences()
     }
 
     @objc private func cancelPlan() {
@@ -775,5 +1014,307 @@ private final class GhostDiffRowCell: NSTableCellView {
         pathLabel.alphaValue = 1.0
         rationaleLabel.alphaValue = 1.0
         needsLayout = true
+    }
+}
+
+/// 精简执行错误恢复浮层：列出每项失败的文件名与原因，提供「复制错误」与「重试失败项」动作。
+@MainActor
+public final class AIExecutionErrorSheetController: NSWindowController {
+
+    private let report: AIPlanExecutor.ExecutionReport
+    private let originalPlan: AIActionPlan
+    public var onRetryFailed: ((AIActionPlan) -> Void)?
+    public var onClose: (() -> Void)?
+
+    private let headerBg = BackgroundView(frame: .zero)
+    private let headerIcon = GotooCenteredSymbolView(symbol: "exclamationmark.circle.fill", pointSize: 13.5, weight: .semibold, accessibilityLabel: "执行部分失败")
+    private let headerLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMedium(12.5))
+    private let closeBtn = IconToolButton(symbol: "xmark", tooltip: "关闭")
+    private let headerDivider = HairlineView(frame: .zero)
+
+    private let scrollView = GotooScrollView(frame: .zero)
+    private let rowsStack = NSStackView()
+    private let footerDivider = HairlineView(frame: .zero)
+    private let footerBg = BackgroundView(frame: .zero)
+    private let copyBtn = GotooPillButton(title: "复制错误", style: .neutral)
+    private let retryBtn = GotooPillButton(title: "重试失败项", style: .accent)
+
+    private var rowLabels: [NSTextField] = []
+    private var rowIcons: [GotooCenteredSymbolView] = []
+    private var rowDividers: [HairlineView] = []
+    private var copyResetWork: DispatchWorkItem?
+
+    public var failedRowTextsForTesting: [String] {
+        rowLabels.map(\.stringValue)
+    }
+
+    public init(report: AIPlanExecutor.ExecutionReport, originalPlan: AIActionPlan) {
+        self.report = report
+        self.originalPlan = originalPlan
+        let rowCount = max(1, min(report.failedOperations.count, 6))
+        let initialH = min(360, CGFloat(92 + rowCount * 36))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: initialH),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "执行结果报告"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        super.init(window: window)
+        buildUI()
+        applyTheme()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func buildUI() {
+        guard let window, let root = window.contentView else { return }
+        root.wantsLayer = true
+
+        let failedCount = report.failedOperations.count
+        headerLabel.stringValue = "执行完成：\(report.succeededCount) 项成功，\(failedCount) 项失败"
+        headerLabel.lineBreakMode = .byTruncatingTail
+        closeBtn.symbolPointSize = 11
+        closeBtn.onClick = { [weak self] in
+            self?.dismissSheet()
+        }
+
+        for v: NSView in [headerIcon, headerLabel, closeBtn] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            headerBg.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            headerBg.heightAnchor.constraint(equalToConstant: 38),
+            headerIcon.leadingAnchor.constraint(equalTo: headerBg.leadingAnchor, constant: 12),
+            headerIcon.topAnchor.constraint(equalTo: headerBg.topAnchor),
+            headerIcon.bottomAnchor.constraint(equalTo: headerBg.bottomAnchor),
+            headerIcon.widthAnchor.constraint(equalToConstant: 18),
+            closeBtn.trailingAnchor.constraint(equalTo: headerBg.trailingAnchor, constant: -8),
+            closeBtn.centerYAnchor.constraint(equalTo: headerBg.centerYAnchor),
+            closeBtn.widthAnchor.constraint(equalToConstant: 24),
+            closeBtn.heightAnchor.constraint(equalToConstant: 24),
+            headerLabel.leadingAnchor.constraint(equalTo: headerIcon.trailingAnchor, constant: 6),
+            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeBtn.leadingAnchor, constant: -8),
+            headerLabel.topAnchor.constraint(equalTo: headerBg.topAnchor),
+            headerLabel.bottomAnchor.constraint(equalTo: headerBg.bottomAnchor),
+        ])
+
+        rowsStack.orientation = .vertical
+        rowsStack.alignment = .leading
+        rowsStack.spacing = 0
+        rowsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let items = report.failedOperations
+        for (idx, item) in items.enumerated() {
+            let row = NSView(frame: .zero)
+            row.translatesAutoresizingMaskIntoConstraints = false
+            let text = "\(item.fileName) — \(item.reason)"
+            let label = NSTextField.gotooOpticallyCenteredLabel(text, font: DesignTokens.fontSmall(12))
+            label.toolTip = text
+            let isPerm = item.reason.contains("权限") || item.reason.lowercased().contains("permission")
+            let icon = GotooCenteredSymbolView(
+                symbol: isPerm ? "lock" : "exclamationmark.triangle",
+                pointSize: 12,
+                weight: .medium,
+                accessibilityLabel: isPerm ? "权限错误" : "操作冲突"
+            )
+            label.translatesAutoresizingMaskIntoConstraints = false
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            row.addSubview(label)
+            row.addSubview(icon)
+            rowLabels.append(label)
+            rowIcons.append(icon)
+
+            NSLayoutConstraint.activate([
+                row.heightAnchor.constraint(equalToConstant: 36),
+                icon.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -14),
+                icon.topAnchor.constraint(equalTo: row.topAnchor),
+                icon.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 16),
+                label.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: icon.leadingAnchor, constant: -10),
+                label.topAnchor.constraint(equalTo: row.topAnchor),
+                label.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            ])
+
+            if idx < items.count - 1 {
+                let div = HairlineView(frame: .zero)
+                div.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(div)
+                rowDividers.append(div)
+                NSLayoutConstraint.activate([
+                    div.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 14),
+                    div.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -14),
+                    div.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                    div.heightAnchor.constraint(equalToConstant: 0.5),
+                ])
+            }
+
+            rowsStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+        }
+
+        let docContainer = NSView(frame: .zero)
+        docContainer.translatesAutoresizingMaskIntoConstraints = false
+        docContainer.addSubview(rowsStack)
+        NSLayoutConstraint.activate([
+            rowsStack.topAnchor.constraint(equalTo: docContainer.topAnchor),
+            rowsStack.leadingAnchor.constraint(equalTo: docContainer.leadingAnchor),
+            rowsStack.trailingAnchor.constraint(equalTo: docContainer.trailingAnchor),
+            rowsStack.bottomAnchor.constraint(equalTo: docContainer.bottomAnchor),
+        ])
+
+        let clipView = VerticalOnlyClipView()
+        clipView.drawsBackground = false
+        scrollView.contentView = clipView
+        scrollView.documentView = docContainer
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+
+        copyBtn.controlSize = .small
+        copyBtn.font = DesignTokens.fontSmall(11.5)
+        copyBtn.horizontalPadding = 10
+        copyBtn.verticalPadding = 4
+        copyBtn.target = self
+        copyBtn.action = #selector(copyErrors)
+
+        retryBtn.title = "重试失败项 (\(failedCount))"
+        retryBtn.controlSize = .small
+        retryBtn.font = DesignTokens.fontSmall(11.5)
+        retryBtn.horizontalPadding = 12
+        retryBtn.verticalPadding = 4
+        retryBtn.isEnabled = failedCount > 0
+        retryBtn.target = self
+        retryBtn.action = #selector(retryFailed)
+
+        for btn: NSView in [copyBtn, retryBtn] {
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            footerBg.addSubview(btn)
+        }
+        NSLayoutConstraint.activate([
+            footerBg.heightAnchor.constraint(equalToConstant: 44),
+            retryBtn.trailingAnchor.constraint(equalTo: footerBg.trailingAnchor, constant: -12),
+            retryBtn.centerYAnchor.constraint(equalTo: footerBg.centerYAnchor),
+            copyBtn.trailingAnchor.constraint(equalTo: retryBtn.leadingAnchor, constant: -8),
+            copyBtn.centerYAnchor.constraint(equalTo: footerBg.centerYAnchor),
+        ])
+
+        for v: NSView in [headerBg, headerDivider, scrollView, footerDivider, footerBg] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            headerBg.topAnchor.constraint(equalTo: root.topAnchor),
+            headerBg.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            headerBg.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+
+            headerDivider.topAnchor.constraint(equalTo: headerBg.bottomAnchor),
+            headerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            headerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            headerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            scrollView.topAnchor.constraint(equalTo: headerDivider.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
+            docContainer.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+
+            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: footerBg.topAnchor),
+            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            footerBg.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            footerBg.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footerBg.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.surfaceRaised
+        window?.contentView?.layer?.backgroundColor = theme.surfaceRaised.cgColor
+
+        let headerTintBg = theme.danger.scalingAlpha(by: theme.isDark ? 0.22 : 0.12)
+        let headerInk = theme.danger.blendedToEnsureContrast(
+            over: headerTintBg.composited(over: theme.surfaceRaised),
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
+        headerBg.backgroundColor = headerTintBg
+        headerIcon.tintColor = theme.danger
+        headerLabel.textColor = headerInk
+        headerDivider.lineColor = theme.danger.scalingAlpha(by: 0.25)
+
+        for label in rowLabels {
+            label.textColor = theme.inkPrimary
+        }
+        for icon in rowIcons {
+            icon.tintColor = theme.danger
+        }
+        for div in rowDividers {
+            div.lineColor = theme.hairline
+        }
+
+        scrollView.applyThemeToScrollers()
+        footerDivider.lineColor = theme.hairline
+        footerBg.backgroundColor = theme.windowBackground
+        copyBtn.applyTheme()
+        retryBtn.applyTheme()
+    }
+
+    public func formattedErrorSummary() -> String {
+        report.failedOperations.map { "\($0.fileName) — \($0.reason)" }.joined(separator: "\n")
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        dismissSheet()
+    }
+
+    public func triggerCopyErrorsForTesting() {
+        copyErrors()
+    }
+
+    public func triggerRetryFailedForTesting() {
+        retryFailed()
+    }
+
+    @objc private func copyErrors() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(formattedErrorSummary(), forType: .string)
+        copyBtn.title = "已复制"
+        copyResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.copyBtn.title = "复制错误"
+        }
+        copyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    @objc private func retryFailed() {
+        guard let retryPlan = report.makeRetryPlan(from: originalPlan) else {
+            dismissSheet()
+            return
+        }
+        dismissSheet()
+        onRetryFailed?(retryPlan)
+    }
+
+    private func dismissSheet() {
+        copyResetWork?.cancel()
+        copyResetWork = nil
+        close()
+        onClose?()
     }
 }

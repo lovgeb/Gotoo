@@ -143,6 +143,9 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
     public let isCloudSuggestion: Bool
     public let createdAt: Date
     public var operations: [AIFileOperation]
+    public var fallbackReason: String?
+    public var attemptedProviders: [String]
+    public var privacySkippedCount: Int
 
     public init(
         id: UUID = UUID(),
@@ -152,7 +155,10 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
         providerName: String = "Gotoo 本地引擎",
         isCloudSuggestion: Bool = false,
         createdAt: Date = Date(),
-        operations: [AIFileOperation]
+        operations: [AIFileOperation],
+        fallbackReason: String? = nil,
+        attemptedProviders: [String] = [],
+        privacySkippedCount: Int = 0
     ) {
         self.id = id
         self.origin = origin
@@ -162,6 +168,38 @@ public struct AIActionPlan: Identifiable, Codable, Sendable, Equatable {
         self.isCloudSuggestion = isCloudSuggestion
         self.createdAt = createdAt
         self.operations = operations
+        self.fallbackReason = fallbackReason
+        self.attemptedProviders = attemptedProviders
+        self.privacySkippedCount = privacySkippedCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case origin
+        case title
+        case summary
+        case providerName
+        case isCloudSuggestion
+        case createdAt
+        case operations
+        case fallbackReason
+        case attemptedProviders
+        case privacySkippedCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        origin = try c.decode(PlanOrigin.self, forKey: .origin)
+        title = try c.decode(String.self, forKey: .title)
+        summary = try c.decode(String.self, forKey: .summary)
+        providerName = try c.decode(String.self, forKey: .providerName)
+        isCloudSuggestion = try c.decode(Bool.self, forKey: .isCloudSuggestion)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        operations = try c.decode([AIFileOperation].self, forKey: .operations)
+        fallbackReason = try c.decodeIfPresent(String.self, forKey: .fallbackReason)
+        attemptedProviders = try c.decodeIfPresent([String].self, forKey: .attemptedProviders) ?? []
+        privacySkippedCount = try c.decodeIfPresent(Int.self, forKey: .privacySkippedCount) ?? 0
     }
 
     public var approvedCount: Int { operations.filter(\.isApproved).count }

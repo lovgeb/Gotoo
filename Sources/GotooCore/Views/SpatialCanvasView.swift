@@ -19,6 +19,7 @@ public final class SpatialCanvasView: NSView {
     public var onRequestRelations: ((FileEntry, URL) -> Void)?
     public var onDropURLs: (([URL], URL, Bool) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var onRetryStorageInit: (() -> Void)?
 
     public override var acceptsFirstResponder: Bool { true }
 
@@ -61,6 +62,19 @@ public final class SpatialCanvasView: NSView {
     private let zoomResetBtn = IconToolButton(symbol: "", tooltip: "重置缩放与位置 (⌘0)")
     private let zoomInBtn = IconToolButton(symbol: "plus.magnifyingglass", tooltip: "放大关联星图")
     private let headerHairline = HairlineView(frame: .zero)
+    private let storageNoticeBar = BackgroundView(frame: .zero)
+    private let storageNoticeIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle",
+        pointSize: 12,
+        weight: .medium,
+        accessibilityLabel: "索引库警告"
+    )
+    private let storageNoticeLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(11.5))
+    private let storageRetryBtn = GotooPillButton(title: "重试连接", style: .neutral)
+    private var storageDegradedReason: String?
+
+    public var isStorageNoticeHiddenForTesting: Bool { storageNoticeBar.isHidden }
+    public var storageNoticeTextForTesting: String { storageNoticeLabel.stringValue }
 
     internal var zoomOutButtonForTesting: IconToolButton { zoomOutBtn }
     internal var zoomResetButtonForTesting: IconToolButton { zoomResetBtn }
@@ -178,13 +192,52 @@ public final class SpatialCanvasView: NSView {
             self?.onNavigateToSidebar?() ?? false
         }
 
+        storageNoticeBar.cornerRadius = 8
+        storageNoticeBar.borderWidth = 0.6
+        storageNoticeBar.isHidden = true
+        storageNoticeLabel.lineBreakMode = .byTruncatingTail
+        storageRetryBtn.controlSize = .small
+        storageRetryBtn.font = DesignTokens.fontMicro(11)
+        storageRetryBtn.horizontalPadding = 9
+        storageRetryBtn.verticalPadding = 2
+        storageRetryBtn.target = self
+        storageRetryBtn.action = #selector(retryStorageInit)
+        storageNoticeBar.addSubview(storageNoticeIcon)
+        storageNoticeBar.addSubview(storageNoticeLabel)
+        storageNoticeBar.addSubview(storageRetryBtn)
+
         addSubview(clusterScroll)
         addSubview(clusterBottomFade)
         addSubview(relationCanvas)
         addSubview(emptyView)
+        addSubview(storageNoticeBar)
         addSubview(headerBar)
         emptyView.isHidden = true
         applyTheme()
+    }
+
+    public func setStorageDegradedNotice(_ reason: String?) {
+        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        storageDegradedReason = (trimmed?.isEmpty == false) ? trimmed : nil
+        if let msg = storageDegradedReason {
+            storageNoticeLabel.stringValue = "本地语义索引库不可用：\(msg)"
+            storageNoticeLabel.toolTip = storageNoticeLabel.stringValue
+            storageNoticeBar.isHidden = false
+        } else {
+            storageNoticeLabel.stringValue = ""
+            storageNoticeLabel.toolTip = nil
+            storageNoticeBar.isHidden = true
+        }
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    public func triggerRetryStorageForTesting() {
+        retryStorageInit()
+    }
+
+    @objc private func retryStorageInit() {
+        onRetryStorageInit?()
     }
 
     public override func layout() {
@@ -214,7 +267,24 @@ public final class SpatialCanvasView: NSView {
         infoLabel.isHidden = infoW < 64
         infoLabel.frame = NSRect(x: infoX, y: 8, width: max(40, infoW), height: 16)
 
-        let bodyFrame = NSRect(x: 0, y: 0, width: w, height: max(0, h - hh))
+        let noticeMargin: CGFloat = 10
+        let noticeH: CGFloat = storageNoticeBar.isHidden ? 0 : 34
+        let noticeReserved: CGFloat = storageNoticeBar.isHidden ? 0 : (noticeH + 8)
+        if !storageNoticeBar.isHidden {
+            let barW = max(120, w - noticeMargin * 2)
+            storageNoticeBar.frame = NSRect(x: noticeMargin, y: h - hh - noticeH - 6, width: barW, height: noticeH)
+            let retryW = max(68, ceil(storageRetryBtn.intrinsicContentSize.width))
+            let retryH: CGFloat = 22
+            storageRetryBtn.frame = NSRect(x: barW - 10 - retryW, y: floor((noticeH - retryH) / 2), width: retryW, height: retryH)
+            storageNoticeIcon.frame = NSRect(x: 10, y: 0, width: 16, height: noticeH)
+            let lblX: CGFloat = 32
+            let lblW = max(40, storageRetryBtn.frame.minX - lblX - 10)
+            storageNoticeLabel.frame = NSRect(x: lblX, y: 0, width: lblW, height: noticeH)
+        } else {
+            storageNoticeBar.frame = .zero
+        }
+
+        let bodyFrame = NSRect(x: 0, y: 0, width: w, height: max(0, h - hh - noticeReserved))
         clusterScroll.frame = bodyFrame
         clusterBottomFade.frame = NSRect(x: 0, y: 0, width: w, height: min(12, bodyFrame.height))
         relationCanvas.frame = bodyFrame
@@ -439,6 +509,17 @@ public final class SpatialCanvasView: NSView {
         headerHairline.lineColor = theme.hairline
         modeSeg.applyTheme()
         infoLabel.textColor = theme.inkSecondary
+        let warningBg = theme.warning.scalingAlpha(by: theme.isDark ? 0.18 : 0.12)
+        storageNoticeBar.backgroundColor = warningBg
+        storageNoticeBar.borderColor = theme.warning.scalingAlpha(by: theme.isDark ? 0.42 : 0.34)
+        let warningInk = theme.warning.blendedToEnsureContrast(
+            over: warningBg.composited(over: theme.canvasBackground),
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
+        storageNoticeIcon.tintColor = warningInk
+        storageNoticeLabel.textColor = warningInk
+        storageRetryBtn.applyTheme()
         for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
             btn.needsDisplay = true
         }

@@ -64,6 +64,31 @@ public struct AIRenameSuggestion: Codable, Sendable, Equatable {
     }
 }
 
+public struct AIRenameResult: Codable, Sendable, Equatable {
+    public let suggestions: [AIRenameSuggestion]
+    public let providerName: String
+    public let isCloudSuggestion: Bool
+    public let fallbackReason: String?
+    public let attemptedProviders: [String]
+    public let privacySkippedCount: Int
+
+    public init(
+        suggestions: [AIRenameSuggestion],
+        providerName: String = "Gotoo 本地规则语义引擎",
+        isCloudSuggestion: Bool = false,
+        fallbackReason: String? = nil,
+        attemptedProviders: [String] = [],
+        privacySkippedCount: Int = 0
+    ) {
+        self.suggestions = suggestions
+        self.providerName = providerName
+        self.isCloudSuggestion = isCloudSuggestion
+        self.fallbackReason = fallbackReason
+        self.attemptedProviders = attemptedProviders
+        self.privacySkippedCount = privacySkippedCount
+    }
+}
+
 public struct AIProviderAvailability: Sendable, Equatable {
     public let isAvailable: Bool
     public let displayName: String

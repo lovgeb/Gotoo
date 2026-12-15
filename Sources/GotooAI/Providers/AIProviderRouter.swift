@@ -82,27 +82,104 @@ public final class AIProviderRouter: Sendable {
         let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey)
         let candidateURLs = request.files.map { URL(fileURLWithPath: $0.path) }
 
+        var attemptedProviders: [String] = []
+        var failureReasons: [String] = []
+        var privacySkippedCount = 0
+
+        recordPreChainSkips(
+            settings: settings,
+            attemptedProviders: &attemptedProviders,
+            failureReasons: &failureReasons,
+            privacySkippedCount: &privacySkippedCount
+        )
+
         for provider in chain {
+            if Task.isCancelled {
+                break
+            }
+            let isDeterministic = provider.providerID == deterministic.providerID
             if provider.isCloud && !PrivacyGuard.canSendToCloud(urls: candidateURLs, settings: settings) {
+                attemptedProviders.append(provider.displayName)
+                privacySkippedCount += max(1, Self.countSensitiveURLs(candidateURLs, settings: settings))
+                failureReasons.append(Self.privacyBlockedReason(for: provider, settings: settings))
                 continue
             }
             let avail = await provider.availability()
-            guard avail.isAvailable else { continue }
+            if Task.isCancelled {
+                break
+            }
+            guard avail.isAvailable else {
+                attemptedProviders.append(provider.displayName)
+                if Self.shouldSurfaceUnavailableReason(provider: provider, settings: settings) {
+                    failureReasons.append(Self.plainLanguageUnavailableReason(for: provider, availability: avail))
+                }
+                continue
+            }
+            if !isDeterministic {
+                attemptedProviders.append(provider.displayName)
+            }
             do {
                 let raw = try await provider.proposeOrganizationPlan(request)
-                let validated = PrivacyGuard.validatePlan(raw, settings: settings, allowedRoot: request.targetDirectory)
-                if !validated.operations.isEmpty || provider.providerID == deterministic.providerID {
+                var validated = PrivacyGuard.validatePlan(raw, settings: settings, allowedRoot: request.targetDirectory)
+                if !validated.operations.isEmpty || isDeterministic {
+                    validated.attemptedProviders = attemptedProviders
+                    validated.privacySkippedCount += privacySkippedCount
+                    if !failureReasons.isEmpty {
+                        validated.fallbackReason = Self.formatFallbackBanner(
+                            primaryReason: failureReasons[0],
+                            activeProviderName: validated.providerName,
+                            isDeterministic: isDeterministic
+                        )
+                    }
                     return validated
                 }
+                failureReasons.append("\(provider.displayName)未生成可执行的安全操作")
+            } catch is CancellationError {
+                break
             } catch {
+                if Task.isCancelled {
+                    break
+                }
+                failureReasons.append(Self.sanitizeProviderError(error, providerName: provider.displayName))
                 continue
             }
         }
 
+        if Task.isCancelled {
+            return AIActionPlan(
+                origin: request.origin,
+                title: request.intent,
+                summary: "规划已取消",
+                providerName: deterministic.displayName,
+                isCloudSuggestion: false,
+                operations: [],
+                fallbackReason: nil,
+                attemptedProviders: attemptedProviders,
+                privacySkippedCount: privacySkippedCount
+            )
+        }
+
         let fallback =
             (try? await deterministic.proposeOrganizationPlan(request))
-            ?? AIActionPlan(origin: request.origin, title: request.intent, summary: "无可规划条目", operations: [])
-        return PrivacyGuard.validatePlan(fallback, settings: settings, allowedRoot: request.targetDirectory)
+            ?? AIActionPlan(
+                origin: request.origin,
+                title: request.intent,
+                summary: "无可规划条目",
+                providerName: deterministic.displayName,
+                isCloudSuggestion: false,
+                operations: []
+            )
+        var validated = PrivacyGuard.validatePlan(fallback, settings: settings, allowedRoot: request.targetDirectory)
+        validated.attemptedProviders = attemptedProviders
+        validated.privacySkippedCount += privacySkippedCount
+        if !failureReasons.isEmpty {
+            validated.fallbackReason = Self.formatFallbackBanner(
+                primaryReason: failureReasons[0],
+                activeProviderName: validated.providerName,
+                isDeterministic: true
+            )
+        }
+        return validated
     }
 
     public func suggestRenames(
@@ -110,32 +187,256 @@ public final class AIProviderRouter: Sendable {
         pattern: String,
         settings: AISettings,
         cloudAPIKey: String? = nil
-    ) async -> [AIRenameSuggestion] {
+    ) async -> AIRenameResult {
         let chain = buildProviders(settings: settings, cloudAPIKey: cloudAPIKey)
         let candidateURLs = files.map { URL(fileURLWithPath: $0.path) }
         var triedDeterministic = false
+        var attemptedProviders: [String] = []
+        var failureReasons: [String] = []
+        var privacySkippedCount = 0
+
+        recordPreChainSkips(
+            settings: settings,
+            attemptedProviders: &attemptedProviders,
+            failureReasons: &failureReasons,
+            privacySkippedCount: &privacySkippedCount
+        )
 
         for provider in chain {
-            if provider.providerID == deterministic.providerID {
+            if Task.isCancelled {
+                break
+            }
+            let isDeterministic = provider.providerID == deterministic.providerID
+            if isDeterministic {
                 triedDeterministic = true
             }
             if provider.isCloud && !PrivacyGuard.canSendToCloud(urls: candidateURLs, settings: settings) {
+                attemptedProviders.append(provider.displayName)
+                privacySkippedCount += max(1, Self.countSensitiveURLs(candidateURLs, settings: settings))
+                failureReasons.append(Self.privacyBlockedReason(for: provider, settings: settings))
                 continue
             }
             let avail = await provider.availability()
-            guard avail.isAvailable else { continue }
+            if Task.isCancelled {
+                break
+            }
+            guard avail.isAvailable else {
+                attemptedProviders.append(provider.displayName)
+                if Self.shouldSurfaceUnavailableReason(provider: provider, settings: settings) {
+                    failureReasons.append(Self.plainLanguageUnavailableReason(for: provider, availability: avail))
+                }
+                continue
+            }
+            if !isDeterministic {
+                attemptedProviders.append(provider.displayName)
+            }
             do {
                 let items = try await provider.suggestSemanticRenames(files: files, pattern: pattern)
+                var skippedHere = 0
                 let safeItems = items.filter { sug in
                     let ignore = PrivacyGuard.loadGotooIgnore(around: sug.sourceURL.deletingLastPathComponent())
-                    return !PrivacyGuard.isSensitive(url: sug.sourceURL, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+                    let sensitive = PrivacyGuard.isSensitive(url: sug.sourceURL, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore)
+                    if sensitive {
+                        skippedHere += 1
+                    }
+                    return !sensitive
                 }
-                if !safeItems.isEmpty { return safeItems }
+                if !safeItems.isEmpty || isDeterministic {
+                    let activeName = Self.resolvedProviderDisplayName(provider: provider)
+                    let reason =
+                        failureReasons.isEmpty
+                        ? nil
+                        : Self.formatFallbackBanner(
+                            primaryReason: failureReasons[0],
+                            activeProviderName: activeName,
+                            isDeterministic: isDeterministic
+                        )
+                    return AIRenameResult(
+                        suggestions: safeItems,
+                        providerName: activeName,
+                        isCloudSuggestion: provider.isCloud,
+                        fallbackReason: reason,
+                        attemptedProviders: attemptedProviders,
+                        privacySkippedCount: privacySkippedCount + skippedHere
+                    )
+                }
+                failureReasons.append("\(provider.displayName)未生成可用的重命名建议")
+            } catch is CancellationError {
+                break
             } catch {
+                if Task.isCancelled {
+                    break
+                }
+                failureReasons.append(Self.sanitizeProviderError(error, providerName: provider.displayName))
                 continue
             }
         }
-        if triedDeterministic { return [] }
-        return (try? await deterministic.suggestSemanticRenames(files: files, pattern: pattern)) ?? []
+
+        if Task.isCancelled {
+            return AIRenameResult(
+                suggestions: [],
+                providerName: deterministic.displayName,
+                isCloudSuggestion: false,
+                fallbackReason: nil,
+                attemptedProviders: attemptedProviders,
+                privacySkippedCount: privacySkippedCount
+            )
+        }
+
+        let fallbackItems: [AIRenameSuggestion]
+        if triedDeterministic {
+            fallbackItems = []
+        } else {
+            fallbackItems = (try? await deterministic.suggestSemanticRenames(files: files, pattern: pattern)) ?? []
+        }
+        let reason =
+            failureReasons.isEmpty
+            ? nil
+            : Self.formatFallbackBanner(
+                primaryReason: failureReasons[0],
+                activeProviderName: deterministic.displayName,
+                isDeterministic: true
+            )
+        return AIRenameResult(
+            suggestions: fallbackItems,
+            providerName: deterministic.displayName,
+            isCloudSuggestion: false,
+            fallbackReason: reason,
+            attemptedProviders: attemptedProviders,
+            privacySkippedCount: privacySkippedCount
+        )
+    }
+
+    // MARK: - 诊断与错误脱敏辅助
+
+    private func recordPreChainSkips(
+        settings: AISettings,
+        attemptedProviders: inout [String],
+        failureReasons: inout [String],
+        privacySkippedCount: inout Int
+    ) {
+        let isLocalHost = PrivacyGuard.isLoopbackEndpoint(settings.ollamaBaseURL)
+        if !isLocalHost && settings.privacyMode == .strictLocal
+            && (settings.providerPreference == .localOpenAICompatible || settings.providerPreference == .auto)
+        {
+            attemptedProviders.append("本地模型")
+            privacySkippedCount += 1
+            failureReasons.append("本地模型端点非本机回环地址，严格隐私模式下已跳过")
+        }
+        if settings.providerPreference == .cloudBYOK && settings.privacyMode != .hybridOptIn {
+            attemptedProviders.append("云端模型 (BYOK)")
+            privacySkippedCount += 1
+            failureReasons.append("当前为仅限本地隐私模式，已跳过云端模型 (BYOK)")
+        }
+    }
+
+    private static func countSensitiveURLs(_ urls: [URL], settings: AISettings) -> Int {
+        var count = 0
+        for u in urls where u.isFileURL {
+            guard let resolved = PrivacyGuard.canonicalFileURL(u) else {
+                count += 1
+                continue
+            }
+            let ignore = PrivacyGuard.loadGotooIgnore(around: resolved.deletingLastPathComponent())
+            if PrivacyGuard.isSensitive(url: u, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private static func privacyBlockedReason(for provider: any AIPlanningProvider, settings: AISettings) -> String {
+        if settings.privacyMode != .hybridOptIn {
+            return "当前为仅限本地隐私模式，已跳过\(provider.displayName)"
+        }
+        return "检测到受隐私保护文件，隐私护栏已阻止发送至\(provider.displayName)"
+    }
+
+    private static func shouldSurfaceUnavailableReason(provider: any AIPlanningProvider, settings: AISettings) -> Bool {
+        switch settings.providerPreference {
+        case .appleOnDevice:
+            return provider.providerID == "apple-foundation"
+        case .localOpenAICompatible:
+            return provider.providerID == "local-openai"
+        case .cloudBYOK:
+            return provider.providerID == "cloud-byok"
+        case .auto:
+            return provider.providerID == "local-openai" || provider.providerID == "cloud-byok"
+        }
+    }
+
+    private static func plainLanguageUnavailableReason(
+        for provider: any AIPlanningProvider,
+        availability: AIProviderAvailability
+    ) -> String {
+        if provider.providerID == "local-openai" {
+            return "Ollama 本地模型未连接"
+        }
+        if provider.providerID == "cloud-byok" {
+            if availability.reason.contains("HTTPS") {
+                return "云端模型接口需使用 HTTPS 加密连接"
+            }
+            if availability.reason.contains("密钥") || availability.reason.contains("Key") {
+                return "云端模型未配置 API 密钥"
+            }
+            return "云端模型当前不可用"
+        }
+        if provider.providerID == "apple-foundation" {
+            return "Apple 端侧智能当前不可用"
+        }
+        return "\(provider.displayName)当前不可用"
+    }
+
+    private static func resolvedProviderDisplayName(provider: any AIPlanningProvider) -> String {
+        if let openAI = provider as? OpenAICompatibleProvider {
+            return "\(openAI.displayName) (\(openAI.modelName))"
+        }
+        return provider.displayName
+    }
+
+    private static func formatFallbackBanner(
+        primaryReason: String,
+        activeProviderName: String,
+        isDeterministic: Bool
+    ) -> String {
+        let target = isDeterministic ? "离线规则引擎" : activeProviderName
+        return "\(primaryReason)，已自动切换至\(target)"
+    }
+
+    /// 将底层网络/解码/HTTP 异常转为简短可读中文提示，严禁泄露原始 HTTP 响应体、堆栈或 API 密钥。
+    public static func sanitizeProviderError(_ error: Error, providerName: String) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut:
+                return "\(providerName)请求超时"
+            case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
+                return "\(providerName)未连接或网络不可用"
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate:
+                return "\(providerName)安全连接校验失败"
+            default:
+                return "\(providerName)网络连接失败"
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == "GotooAI" {
+            switch nsError.code {
+            case 401, 403:
+                return "\(providerName)鉴权失败，请检查密钥或访问权限"
+            case 400:
+                return "\(providerName)请求参数或接口地址无效"
+            case 429:
+                return "\(providerName)请求过于频繁，请稍后重试"
+            case 502:
+                return "\(providerName)响应内容格式异常"
+            case 500...599:
+                return "\(providerName)服务暂时不可用 (HTTP \(nsError.code))"
+            default:
+                return "\(providerName)返回错误 (HTTP \(nsError.code))"
+            }
+        }
+        if error is DecodingError {
+            return "\(providerName)返回的数据格式无法解析"
+        }
+        return "\(providerName)调用失败"
     }
 }

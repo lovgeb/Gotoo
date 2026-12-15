@@ -388,6 +388,7 @@ public enum PrivacyGuard {
         var reservedDestinations = Set<String>()
         var plannedCreatedDirs = Set<String>()
         var cleanOps: [AIFileOperation] = []
+        var skippedForPrivacy = 0
         func isWithinAllowedRoot(_ url: URL) -> Bool {
             guard let roots = allowedRoots else { return true }
             return isWithinAllowedRoots(url, allowedRoots: roots)
@@ -414,6 +415,7 @@ public enum PrivacyGuard {
                 let stdSrc = src.standardizedFileURL
                 let ignore = loadGotooIgnorePatterns(for: src, canonicalURL: resSrc)
                 if isSensitive(url: src, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+                    skippedForPrivacy += 1
                     continue
                 }
                 if !isWithinAllowedRoot(src) {
@@ -434,6 +436,7 @@ public enum PrivacyGuard {
                 guard let resDstURL = canonicalFileURL(dst) else { continue }
                 let ignore = loadGotooIgnorePatterns(for: dst, canonicalURL: resDstURL)
                 if isSensitive(url: dst, customPatterns: settings.customIgnorePatterns, ignorePatterns: ignore) {
+                    skippedForPrivacy += 1
                     continue
                 }
                 if !isWithinAllowedRoot(dst) {
@@ -459,6 +462,7 @@ public enum PrivacyGuard {
         }
 
         validated.operations = cleanOps
+        validated.privacySkippedCount += skippedForPrivacy
         return validated
     }
 

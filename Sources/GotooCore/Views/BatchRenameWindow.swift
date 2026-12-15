@@ -1,4 +1,5 @@
 import AppKit
+import GotooAI
 
 /// 批量重命名窗口（上下文动态表单：仅显示当前规则所需参数 + 实时双向预览 + 正则/$n 模板/AI 语义 + 预置 + 撤销 + 日志）。
 @MainActor
@@ -546,14 +547,18 @@ public final class BatchRenameWindowController: NSWindowController {
         refreshPreview()
     }
 
+    private var aiLastRenameResult: AIRenameResult?
+
     @objc private func runAISemanticAnalysis() {
         let state = AppState.shared
         let urls = entries.map(\.url)
         let pattern = rule.aiPattern
         aiAnalyzeButton.isEnabled = false
+        aiLastRenameResult = nil
+        summaryLabel.textColor = state.resolvedTheme.inkSecondary
         summaryLabel.stringValue = "正在通过 OCR 与模型分析文件内容…"
         Task { [weak self] in
-            let suggestions = await state.aiCoordinator.suggestSemanticRenames(
+            let result = await state.aiCoordinator.suggestSemanticRenames(
                 urls: urls,
                 pattern: pattern,
                 settings: state.settings.ai
@@ -561,7 +566,8 @@ public final class BatchRenameWindowController: NSWindowController {
             await MainActor.run {
                 guard let self else { return }
                 self.aiAnalyzeButton.isEnabled = true
-                for item in suggestions {
+                self.aiLastRenameResult = result
+                for item in result.suggestions {
                     self.aiSuggestedByPath[item.sourceURL.standardizedFileURL.path] = item.suggestedName
                 }
                 self.refreshPreview()
@@ -593,6 +599,20 @@ public final class BatchRenameWindowController: NSWindowController {
             summaryLabel.stringValue = "存在重复目标名称：\(dups.prefix(3).joined(separator: "、"))"
             summaryLabel.textColor = theme.danger
             applyButton.isEnabled = false
+        } else if rule.mode == .aiSemantic, let result = aiLastRenameResult {
+            let engineKind = result.isCloudSuggestion ? "云端引擎" : "本地引擎"
+            if let fallback = result.fallbackReason, !fallback.isEmpty {
+                summaryLabel.stringValue = "将重命名 \(changed) 项 · \(engineKind) \(result.providerName)（\(fallback)）"
+                summaryLabel.textColor = theme.warning.blendedToEnsureContrast(
+                    over: theme.windowBackground,
+                    minimumRatio: 4.5,
+                    target: theme.inkPrimary
+                )
+            } else {
+                summaryLabel.stringValue = "将重命名 \(changed) 项（共 \(entries.count) 项）· \(engineKind) \(result.providerName)"
+                summaryLabel.textColor = theme.inkSecondary
+            }
+            applyButton.isEnabled = changed > 0
         } else {
             summaryLabel.stringValue = "将重命名 \(changed) 项（共 \(entries.count) 项）"
             summaryLabel.textColor = theme.inkSecondary

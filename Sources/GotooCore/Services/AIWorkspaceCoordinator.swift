@@ -5,10 +5,27 @@ import GotooAI
 @MainActor
 public final class AIWorkspaceCoordinator {
 
-    public let database: SQLiteDatabase?
-    public let journal: TransactionJournal?
-    public let indexStore: SemanticIndexStore?
-    public let inboxEngine: AutoInboxEngine?
+    public enum StorageHealth: Sendable, Equatable {
+        case healthy
+        case degraded(reason: String)
+
+        public var isDegraded: Bool {
+            if case .degraded = self { return true }
+            return false
+        }
+
+        public var errorMessage: String? {
+            if case .degraded(let reason) = self { return reason }
+            return nil
+        }
+    }
+
+    private let databaseURL: URL
+    public private(set) var database: SQLiteDatabase?
+    public private(set) var journal: TransactionJournal?
+    public private(set) var indexStore: SemanticIndexStore?
+    public private(set) var inboxEngine: AutoInboxEngine?
+    public private(set) var storageHealth: StorageHealth = .healthy
     public let router = AIProviderRouter()
 
     private var activeIndexTask: Task<Void, Never>?
@@ -18,19 +35,49 @@ public final class AIWorkspaceCoordinator {
     private var inboxWatchers: [DirectoryWatcher] = []
     public var onIndexActivityChanged: ((Bool) -> Void)?
     public var onInboxUpdated: ((Int) -> Void)?
+    public var onStorageHealthChanged: ((StorageHealth) -> Void)?
+    public var onAutoInboxExecutionFailed: ((String, AIPlanExecutor.ExecutionReport) -> Void)?
 
     public init(databaseURL: URL = SQLiteDatabase.defaultDatabaseURL) {
-        if let db = try? SQLiteDatabase(url: databaseURL) {
+        self.databaseURL = databaseURL
+        _ = openStorage()
+    }
+
+    @discardableResult
+    public func retryStorageInitialization() -> Bool {
+        let ok = openStorage()
+        onStorageHealthChanged?(storageHealth)
+        return ok
+    }
+
+    private func openStorage() -> Bool {
+        do {
+            let db = try SQLiteDatabase(url: databaseURL)
             self.database = db
             self.journal = TransactionJournal(database: db)
             self.indexStore = SemanticIndexStore(database: db)
             self.inboxEngine = AutoInboxEngine(database: db)
-        } else {
+            self.storageHealth = .healthy
+            return true
+        } catch {
             self.database = nil
             self.journal = nil
             self.indexStore = nil
             self.inboxEngine = nil
+            self.storageHealth = .degraded(reason: Self.plainLanguageStorageError(error))
+            return false
         }
+    }
+
+    private static func plainLanguageStorageError(_ error: Error) -> String {
+        let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty {
+            return "本地语义索引数据库无法打开，请检查目录读写权限后重试"
+        }
+        if raw.count > 120 {
+            return String(raw.prefix(120)) + "…"
+        }
+        return raw
     }
 
     public var isSnapshotMode: Bool {
@@ -137,9 +184,11 @@ public final class AIWorkspaceCoordinator {
         urls: [URL],
         pattern: String,
         settings: AISettings
-    ) async -> [AIRenameSuggestion] {
+    ) async -> AIRenameResult {
         let fileURLs = urls.filter(\.isFileURL)
-        guard !fileURLs.isEmpty else { return [] }
+        guard !fileURLs.isEmpty else {
+            return AIRenameResult(suggestions: [])
+        }
         // 先补充 OCR 文本以确保图像/PDF 语义准确
         if let indexStore {
             _ = await indexStore.indexFiles(urls: Array(fileURLs.prefix(30)), settings: settings)
@@ -226,18 +275,27 @@ public final class AIWorkspaceCoordinator {
             inboxEvalPending = true
             return
         }
+        let currentJournal = self.journal
         activeInboxEvalTask = Task.detached(priority: .utility) { [weak self] in
             let rules = ((try? inboxEngine.listRules()) ?? []).filter(\.isEnabled)
+            var failures: [(ruleName: String, report: AIPlanExecutor.ExecutionReport)] = []
             for rule in rules {
                 let res = await inboxEngine.evaluateRule(rule, settings: settings)
                 for autoPlan in res.autoPlans {
-                    _ = AIPlanExecutor.execute(plan: autoPlan, journal: self?.journal, settings: settings)
+                    let report = AIPlanExecutor.execute(plan: autoPlan, journal: currentJournal, settings: settings)
+                    if !report.errors.isEmpty {
+                        failures.append((ruleName: rule.name, report: report))
+                    }
                 }
             }
             let count = inboxEngine.pendingCount()
+            let recordedFailures = failures
             await MainActor.run {
                 guard let self else { return }
                 self.onInboxUpdated?(count)
+                for failure in recordedFailures {
+                    self.onAutoInboxExecutionFailed?(failure.ruleName, failure.report)
+                }
                 self.activeInboxEvalTask = nil
                 if self.inboxEvalPending {
                     self.inboxEvalPending = false
