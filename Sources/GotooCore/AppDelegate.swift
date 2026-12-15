@@ -95,6 +95,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        ArchivePreviewCache.shared.clearAll()
         TailscaleEmbeddedManager.shared.shutdownSync()
     }
 

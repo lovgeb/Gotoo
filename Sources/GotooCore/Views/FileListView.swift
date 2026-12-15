@@ -137,7 +137,7 @@ public final class FileListView: NSView {
         table.doubleAction = #selector(handleDoubleClick)
         table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
         table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
-        table.registerForDraggedTypes([.fileURL])
+        table.registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
 
         table.onKeyAction = { [weak self] event in
             self?.handleKeyEvent(event) ?? false
@@ -876,15 +876,16 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     // MARK: - Drag & Drop
 
     public func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard let entry = entryAtRow(row), !entry.isRemote else { return nil }
-        return entry.url as NSURL
+        guard let entry = entryAtRow(row) else { return nil }
+        return FileDragDrop.pasteboardWriter(for: entry)
     }
 
     public func tableView(
         _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: info)
-        guard !urls.isEmpty else {
+        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: info) : []
+        guard !urls.isEmpty || !promises.isEmpty else {
             clearDropHighlights()
             return []
         }
@@ -892,7 +893,7 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         let targetDir: URL?
         let highlightRow: Int?
         let highlightAll: Bool
-        if dropOperation == .on, let target = entryAtRow(row), target.isDirectory && !target.isRemote {
+        if dropOperation == .on, let target = entryAtRow(row), target.isDirectory && !target.isRemote && !target.isArchiveMember {
             targetDir = target.url
             highlightRow = row
             highlightAll = false
@@ -908,8 +909,13 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
             return []
         }
 
-        let isCopy = FileDragDrop.isCopyForced(info: info)
-        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
+        let op: NSDragOperation
+        if !urls.isEmpty {
+            let isCopy = FileDragDrop.isCopyForced(info: info)
+            op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
+        } else {
+            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
+        }
         if op.isEmpty {
             clearDropHighlights()
             return []
@@ -924,21 +930,25 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
     public func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
         defer { clearDropHighlights() }
         let urls = FileDragDrop.fileURLs(from: info)
-        guard !urls.isEmpty else { return false }
+        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: info) : []
+        guard !urls.isEmpty || !promises.isEmpty else { return false }
 
         let targetDir: URL?
-        if dropOperation == .on, let entry = entryAtRow(row), entry.isDirectory && !entry.isRemote {
+        if dropOperation == .on, let entry = entryAtRow(row), entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
             targetDir = entry.url
         } else {
             targetDir = currentDirectory
         }
         guard let dest = targetDir else { return false }
-        let isCopy = FileDragDrop.isCopyForced(info: info)
-        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
-            return false
+        if !urls.isEmpty {
+            let isCopy = FileDragDrop.isCopyForced(info: info)
+            guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
+                return false
+            }
+            onDropURLs?(urls, dest, isCopy)
+            return true
         }
-        onDropURLs?(urls, dest, isCopy)
-        return true
+        return FileDragDrop.receiveFilePromises(promises, to: dest)
     }
 
     public func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

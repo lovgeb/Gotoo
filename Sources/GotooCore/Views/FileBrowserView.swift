@@ -282,7 +282,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     public func update(pane: PaneState) {
-        let newPath = pane.currentURL.path
+        let newPath = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
         if newPath != lastDirectoryPath {
             briefDismissedForDir = false
             currentBrief = nil
@@ -302,6 +302,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.currentDirectory = pane.currentURL
         galleryView.currentDirectory = pane.currentURL
         columnsView.currentDirectory = pane.currentURL
+        columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         showMode(pane.viewMode, pushEntries: false)
         pushEntriesToActiveView()
         needsLayout = true

@@ -1292,6 +1292,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 .toggle(title: "同磁盘拖拽移动，跨磁盘拖拽复制", subtitle: "拖拽期间按住 ⌥ 可临时强制执行复制", isOn: settings.sameVolumeMove) { _ in
                     AppState.shared.updateSettings { $0.sameVolumeMove.toggle() }
                 },
+                .toggle(
+                    title: "双击压缩包时在当前窗格内联浏览",
+                    subtitle: "默认以只读虚拟目录在当前窗格打开 .zip / .tar / .7z / .rar 等归档；关闭后双击将交由系统「归档实用工具」处理",
+                    isOn: settings.openArchivesInline
+                ) { _ in
+                    AppState.shared.updateSettings { $0.openArchivesInline.toggle() }
+                },
                 .segmented(
                     title: "同名文件冲突处理",
                     subtitle: "复制或移动遇到同名目标时的默认响应策略",

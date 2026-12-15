@@ -173,6 +173,13 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .general,
+            sectionTitle: "操作与冲突策略",
+            itemTitle: "双击压缩包时在当前窗格内联浏览",
+            subtitle: "控制双击 .zip / .tar / .7z / .rar 归档时是在窗格内以只读虚拟目录打开，还是交由系统归档工具",
+            keywords: ["archive", "zip", "tar", "7z", "rar", "inline", "压缩包", "归档", "内联", "解压"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .general,
             sectionTitle: "安装包自动安装（DMG / ZIP / App）",
             itemTitle: "自动打开安装包并复制到「应用程序」",
             subtitle: "自动挂载 .dmg 复制 .app 并在完成后自动推出磁盘镜像",

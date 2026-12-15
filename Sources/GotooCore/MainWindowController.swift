@@ -135,6 +135,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var folderBriefTasks: [UUID: Task<Void, Never>] = [:]
     private var lastFolderBriefKeyByPane: [UUID: PaneAIRequestKey] = [:]
     nonisolated(unsafe) private var windowCloseObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var filePromiseObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var archiveQuickLookTask: Task<Void, Never>?
 
     internal private(set) var syncWorkspaceCountForTesting: Int = 0
     internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
@@ -213,6 +215,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if let windowCloseObserver {
             NotificationCenter.default.removeObserver(windowCloseObserver)
         }
+        if let filePromiseObserver {
+            NotificationCenter.default.removeObserver(filePromiseObserver)
+        }
+        archiveQuickLookTask?.cancel()
         let obs = observerIDs
         let tid = taskListenerID
         Task { @MainActor in
@@ -1591,6 +1597,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.syncStatusBarOnly()
         }
 
+        filePromiseObserver = NotificationCenter.default.addObserver(
+            forName: FileDragDrop.filePromiseDidCompleteNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let dest = note.userInfo?["destination"] as? URL
+            let errorMessage = note.userInfo?["error"] as? String
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let errorMessage, !errorMessage.isEmpty {
+                    self.state.setStatus("从压缩包拖出解压失败：\(errorMessage)", severity: .error)
+                } else if let dest {
+                    self.reloadVisiblePanesMatching(url: dest)
+                    self.state.setStatus("已从压缩包解压到 \(dest.lastPathComponent)", severity: .success)
+                }
+            }
+        }
+
         windowCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: nil,
@@ -2028,6 +2052,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let name = URL(fileURLWithPath: remote).lastPathComponent
             return name.isEmpty || name == "/" ? "远程服务器" : name
         }
+        if let archiveURL = pane.activeArchiveURL {
+            if pane.archiveInternalPath.isEmpty {
+                return archiveURL.lastPathComponent
+            }
+            let name = URL(fileURLWithPath: pane.archiveInternalPath).lastPathComponent
+            return name.isEmpty ? archiveURL.lastPathComponent : name
+        }
         let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
         let stdPath = pane.currentURL.standardizedFileURL.path
         if stdPath == homePath {
@@ -2198,6 +2229,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return
         }
 
+        if let parsedArchive = ArchiveLocationURL.parse(url) {
+            loadArchiveDirectory(
+                paneID: paneID,
+                archiveURL: parsedArchive.archiveURL,
+                internalPath: parsedArchive.internalPath,
+                recordHistory: recordHistory,
+                fromSync: fromSync
+            )
+            return
+        }
+
         let std = url.isFileURL ? url.standardizedFileURL : url
         if std.isFileURL {
             var isDir: ObjCBool = false
@@ -2214,10 +2256,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var oldFolderName: String?
         var paneSortKey: SortKey = .name
         var paneSortAscending: Bool = true
+        var wasBrowsingArchive = false
         state.updatePane(id: paneID) { pane in
             let prevPath = pane.currentURL.isFileURL ? pane.currentURL.standardizedFileURL.path : pane.currentURL.absoluteString
             let nextPath = std.isFileURL ? std.standardizedFileURL.path : std.absoluteString
             oldFolderName = pane.currentURL.lastPathComponent
+            wasBrowsingArchive = pane.activeArchiveURL != nil
             if recordHistory && pane.currentURL.absoluteString != std.absoluteString {
                 pane.backStack.append(pane.currentURL)
                 pane.forwardStack.removeAll()
@@ -2233,6 +2277,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.cloudFolderID = nil
             pane.cloudBreadcrumbs = []
             pane.cloudErrorMessage = nil
+            pane.activeArchiveURL = nil
+            pane.archiveInternalPath = ""
+            pane.archiveAllEntries = []
+            pane.archiveErrorMessage = nil
             if state.settings.rememberFolderSort {
                 let pref = state.settings.resolvedSortPreference(for: std)
                 pane.sortKey = pref.sortKey
@@ -2244,6 +2292,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             paneSortKey = pane.sortKey
             paneSortAscending = pane.sortAscending
+        }
+        if wasBrowsingArchive {
+            ArchivePreviewCache.shared.evictSession(paneID)
         }
         if !fromSync {
             state.setActivePane(id: paneID)
@@ -2362,6 +2413,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cfg = resolveServerConfig(id: srvID)
         {
             loadRemoteDirectory(config: cfg, path: pane.remotePath ?? cfg.basePath, into: paneID)
+            return
+        }
+        if let archiveURL = pane.activeArchiveURL {
+            loadArchiveDirectory(
+                paneID: paneID,
+                archiveURL: archiveURL,
+                internalPath: pane.archiveInternalPath,
+                recordHistory: false,
+                fromSync: true,
+                forceReload: true
+            )
             return
         }
         if pane.isSearching {
@@ -2516,6 +2578,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             loadRemoteDirectory(config: cfg, path: parentRemote, into: pid)
             return
         }
+        if pane.isBrowsingArchive, let parentURL = ArchiveLocationURL.parentURL(of: pane.currentURL) {
+            navigatePane(pid, to: parentURL)
+            return
+        }
         guard pane.currentURL.isFileURL else { return }
         let parent = pane.currentURL.deletingLastPathComponent()
         guard parent.path != pane.currentURL.path else { return }
@@ -2549,8 +2615,21 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             return
         }
+        if let parsedArchive = ArchiveLocationURL.parse(entry.url) {
+            if entry.isDirectory {
+                navigatePane(paneID, to: entry.url)
+            } else {
+                openArchiveMemberEntry(entry, parsed: parsedArchive, inPane: paneID)
+            }
+            return
+        }
         if entry.isDirectory && !entry.isPackage {
             navigatePane(paneID, to: entry.url)
+        } else if !entry.isDirectory && !entry.isPackage && !entry.isRemote && entry.url.isFileURL
+            && state.settings.openArchivesInline
+            && ArchiveBrowseService.isSupportedArchive(entry.url)
+        {
+            navigatePane(paneID, to: ArchiveLocationURL.make(archiveURL: entry.url, internalPath: ""))
         } else {
             NSWorkspace.shared.open(entry.url)
         }
@@ -2568,7 +2647,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         var folderEntries: [FileEntry] = []
         var nonFolderLocalURLs: [URL] = []
         for item in entries {
-            if item.isRemote || CloudLocationURL.parse(item.url) != nil {
+            if item.isRemote || CloudLocationURL.parse(item.url) != nil || ArchiveLocationURL.isArchiveURL(item.url) {
                 openEntry(item, inPane: pid)
             } else if item.isEffectiveFolder {
                 folderEntries.append(item)
@@ -3549,7 +3628,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let panel = QLPreviewPanel.shared(),
                 panel.isVisible
             {
-                panel.reloadData()
+                if entries.contains(where: { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }) {
+                    materializeArchiveSelectionForQuickLook(openPanelWhenReady: false)
+                } else {
+                    panel.reloadData()
+                }
             }
         }
     }
@@ -3575,7 +3658,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
         } else {
-            panel.makeKeyAndOrderFront(nil)
+            let hasArchiveFiles = activeSelection.contains { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }
+            if hasArchiveFiles {
+                materializeArchiveSelectionForQuickLook(openPanelWhenReady: true)
+            } else {
+                panel.makeKeyAndOrderFront(nil)
+            }
         }
     }
 
@@ -3591,7 +3679,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let cur = active?.currentURL
             let tab = state.addTab(url: cur)
             if let active, let firstPaneID = tab.panes.first?.id {
-                if active.activeCloudAccountID != nil || active.activeServerID != nil {
+                if active.activeCloudAccountID != nil || active.activeServerID != nil || active.activeArchiveURL != nil {
                     state.updatePane(id: firstPaneID) { p in
                         p.activeCloudAccountID = active.activeCloudAccountID
                         p.cloudFolderID = active.cloudFolderID
@@ -3599,6 +3687,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.cloudErrorMessage = active.cloudErrorMessage
                         p.activeServerID = active.activeServerID
                         p.remotePath = active.remotePath
+                        p.activeArchiveURL = active.activeArchiveURL
+                        p.archiveInternalPath = active.archiveInternalPath
+                        p.archiveAllEntries = active.archiveAllEntries
+                        p.archiveErrorMessage = active.archiveErrorMessage
                         p.entries = active.entries
                     }
                 }
@@ -3650,6 +3742,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func newFolder() {
         guard let pane = state.activePane else { return }
+        if pane.isBrowsingArchive {
+            state.setStatus("压缩包为只读虚拟目录，无法新建文件夹", severity: .info)
+            return
+        }
         guard let name = promptInput(title: "新建文件夹", message: "输入文件夹名称", initial: "新建文件夹") else { return }
         if let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
@@ -3732,6 +3828,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func renameSelected() {
+        if let pane = state.activePane, pane.isBrowsingArchive {
+            state.setStatus("压缩包为只读虚拟目录，无法重命名条目", severity: .info)
+            return
+        }
         if let pane = state.activePane,
             pane.activeCloudAccountID == nil,
             pane.activeServerID == nil,
@@ -3762,6 +3862,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func commitInlineRename(entry: FileEntry, to newName: String, paneID: UUID?) {
+        if entry.isArchiveMember || (paneID.flatMap { pid in state.activeTab?.panes.first(where: { $0.id == pid })?.isBrowsingArchive } == true) {
+            state.setStatus("压缩包为只读虚拟目录，无法重命名条目", severity: .info)
+            return
+        }
         if let pid = paneID,
             let pane = state.activeTab?.panes.first(where: { $0.id == pid }),
             let cloudID = pane.activeCloudAccountID,
@@ -3789,6 +3893,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func commitInlineRenameInColumn(entry: FileEntry, to newName: String, paneID: UUID, depth: Int) {
+        if entry.isArchiveMember {
+            state.setStatus("压缩包为只读虚拟目录，无法重命名条目", severity: .info)
+            return
+        }
         if depth == 0 {
             commitInlineRename(entry: entry, to: newName, paneID: paneID)
             return
@@ -3818,6 +3926,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func cutSelected() {
+        if state.activePane?.isBrowsingArchive == true {
+            state.setStatus("压缩包为只读虚拟目录，无法剪切（请使用拷贝或解压）", severity: .info)
+            return
+        }
         let sel = activeSelection
         guard !sel.isEmpty else { return }
         state.clipboardService.cut(sel.map(\.url))
@@ -3826,6 +3938,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func pasteHere(forceMove: Bool = false) {
         guard let pane = state.activePane else { return }
+        if pane.isBrowsingArchive {
+            state.setStatus("压缩包为只读虚拟目录，无法粘贴到此位置", severity: .info)
+            return
+        }
         let urls = state.clipboardService.effectiveURLs()
         guard !urls.isEmpty else {
             state.setStatus("剪贴板中没有文件", severity: .info)
@@ -3860,8 +3976,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         let dir = activeTargetDirectory(for: pane)
+        let archiveURLs = urls.filter { ArchiveLocationURL.isArchiveURL($0) }
         let cloudURLs = urls.filter { CloudLocationURL.parse($0) != nil }
         let localURLs = urls.filter { $0.isFileURL }
+        if !archiveURLs.isEmpty {
+            extractArchiveVirtualURLs(archiveURLs, to: dir)
+        }
         if !cloudURLs.isEmpty {
             downloadCloudURLs(cloudURLs, toLocalDirectory: dir)
         }
@@ -3954,6 +4074,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func duplicateSelected() {
+        if let pane = state.activePane, pane.isBrowsingArchive {
+            state.setStatus("压缩包为只读虚拟目录，无法制作副本", severity: .info)
+            return
+        }
         if let pane = state.activePane, (pane.activeCloudAccountID != nil || pane.activeServerID != nil) {
             state.setStatus("云端/远程目录暂不支持制作副本", severity: .info)
             return
@@ -3976,6 +4100,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func moveToTrash(entries overrideEntries: [FileEntry]? = nil) {
+        if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
+            state.setStatus("压缩包为只读虚拟目录，无法移到废纸篓", severity: .info)
+            return
+        }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
@@ -4052,6 +4180,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func deleteDirectly(entries overrideEntries: [FileEntry]? = nil) {
+        if state.activePane?.isBrowsingArchive == true || (overrideEntries?.first?.isArchiveMember == true) {
+            state.setStatus("压缩包为只读虚拟目录，无法删除条目", severity: .info)
+            return
+        }
         if let pane = state.activePane,
             let cloudID = pane.activeCloudAccountID,
             let account = state.cloudAccount(id: cloudID)
@@ -4107,6 +4239,24 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let entries = src.selectedEntries
         guard !entries.isEmpty else {
             state.setStatus("请先选择要传输的项目", severity: .error)
+            return
+        }
+
+        if dst.isBrowsingArchive {
+            state.setStatus("目标窗格为只读压缩包，无法写入", severity: .info)
+            return
+        }
+
+        if let archiveURL = src.activeArchiveURL {
+            if isMove {
+                state.setStatus("压缩包为只读虚拟目录，无法移动（请使用解压到另一窗格）", severity: .info)
+                return
+            }
+            guard dst.activeServerID == nil && dst.activeCloudAccountID == nil && dst.currentURL.isFileURL else {
+                state.setStatus("目标窗格不是本地目录，无法解压", severity: .error)
+                return
+            }
+            extractArchiveEntries(entries, from: archiveURL, allEntries: src.archiveAllEntries, to: dst.currentURL)
             return
         }
 
@@ -4448,7 +4598,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             target = nil
         }
         guard let target else {
-            state.setStatus("请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ）", severity: .info)
+            state.setStatus("请先选择本地压缩包（ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR）", severity: .info)
             return
         }
         guard ArchiveBrowseService.isSupportedArchive(target) else {
@@ -4463,6 +4613,371 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         archiveInspectorWindow = ctrl
         ctrl.showWindow(nil)
         ctrl.window?.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - 压缩包内联只读浏览、快速查看与按需解压
+
+    private enum ArchiveExtractDestinationMode {
+        case alongsideArchive
+        case otherPane
+        case chooseFolder
+    }
+
+    private func loadArchiveDirectory(
+        paneID: UUID,
+        archiveURL: URL,
+        internalPath: String,
+        recordHistory: Bool,
+        fromSync: Bool = false,
+        forceReload: Bool = false
+    ) {
+        let stdArchive = archiveURL.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: stdArchive.path) else {
+            state.setStatus("压缩包不存在：\(stdArchive.lastPathComponent)", severity: .error)
+            return
+        }
+        guard ArchiveBrowseService.isSupportedArchive(stdArchive) else {
+            state.setStatus("暂不支持内联浏览该压缩格式：\(stdArchive.lastPathComponent)", severity: .error)
+            return
+        }
+
+        let normalizedInternal = ArchiveBrowseService.normalizeInternalPath(internalPath)
+        let targetURL = ArchiveLocationURL.make(archiveURL: stdArchive, internalPath: normalizedInternal)
+        let existingPane = state.activeTab?.panes.first(where: { $0.id == paneID })
+        let sameArchive =
+            existingPane?.activeArchiveURL?.standardizedFileURL.path == stdArchive.path
+            && !(existingPane?.archiveAllEntries.isEmpty ?? true)
+            && !forceReload
+
+        if sameArchive, let existing = existingPane {
+            let direct = ArchiveBrowseService.entries(in: existing.archiveAllEntries, at: normalizedInternal)
+            let mapped = direct.map { FileEntry.fromArchiveEntry($0, in: stdArchive) }
+            let sorted = FileService.sortEntries(
+                mapped,
+                by: existing.sortKey,
+                ascending: existing.sortAscending,
+                folderPlacement: state.settings.folderPlacement
+            )
+            state.updatePane(id: paneID) { pane in
+                if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
+                    pane.backStack.append(pane.currentURL)
+                    pane.forwardStack.removeAll()
+                }
+                pane.currentURL = targetURL
+                pane.activeArchiveURL = stdArchive
+                pane.archiveInternalPath = normalizedInternal
+                pane.archiveErrorMessage = nil
+                pane.entries = sorted
+                pane.selection = []
+                pane.resolvedSelectedEntries = []
+                pane.isSearching = false
+                pane.searchQuery = ""
+                pane.activeServerID = nil
+                pane.remotePath = nil
+                pane.activeCloudAccountID = nil
+                pane.cloudFolderID = nil
+                pane.cloudBreadcrumbs = []
+                pane.cloudErrorMessage = nil
+            }
+            if !fromSync {
+                state.setActivePane(id: paneID)
+            }
+            workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            let suffix = normalizedInternal.isEmpty ? stdArchive.lastPathComponent : "\(stdArchive.lastPathComponent)/\(normalizedInternal)"
+            state.setStatus("\(sorted.count) 个项目 · \(suffix)（只读归档）", severity: .info)
+            return
+        }
+
+        let token = beginPaneLoad(for: paneID)
+        let wasDifferentArchive =
+            existingPane?.activeArchiveURL != nil
+            && existingPane?.activeArchiveURL?.standardizedFileURL.path != stdArchive.path
+        if wasDifferentArchive {
+            ArchivePreviewCache.shared.evictSession(paneID)
+        }
+
+        state.updatePane(id: paneID) { pane in
+            if recordHistory && pane.currentURL.absoluteString != targetURL.absoluteString {
+                pane.backStack.append(pane.currentURL)
+                pane.forwardStack.removeAll()
+            }
+            pane.currentURL = targetURL
+            pane.activeArchiveURL = stdArchive
+            pane.archiveInternalPath = normalizedInternal
+            pane.archiveAllEntries = []
+            pane.archiveErrorMessage = nil
+            pane.entries = []
+            pane.selection = []
+            pane.resolvedSelectedEntries = []
+            pane.isSearching = false
+            pane.searchQuery = ""
+            pane.activeServerID = nil
+            pane.remotePath = nil
+            pane.activeCloudAccountID = nil
+            pane.cloudFolderID = nil
+            pane.cloudBreadcrumbs = []
+            pane.cloudErrorMessage = nil
+        }
+        if !fromSync {
+            state.setActivePane(id: paneID)
+        }
+        workspaceGrid.paneView(for: paneID)?.browserView.columnsView.resetNavigationState()
+        syncTabBar()
+        syncWorkspace()
+        syncToolbarAndStatus()
+        state.setStatus("正在读取压缩包：\(stdArchive.lastPathComponent)…", severity: .info)
+
+        directoryLoadTaskByPane[paneID] = Task { @MainActor [weak self] in
+            let result = await ArchiveBrowseService.listEntriesAsync(of: stdArchive)
+            guard let self else { return }
+            defer {
+                if self.remoteLoadTokenByPane[paneID] == token {
+                    self.directoryLoadTaskByPane.removeValue(forKey: paneID)
+                }
+            }
+            guard !Task.isCancelled, self.remoteLoadTokenByPane[paneID] == token else { return }
+            guard let currentPane = self.state.activeTab?.panes.first(where: { $0.id == paneID }),
+                currentPane.activeArchiveURL?.standardizedFileURL.path == stdArchive.path
+            else {
+                return
+            }
+
+            switch result {
+            case .success(let allEntries):
+                let direct = ArchiveBrowseService.entries(in: allEntries, at: currentPane.archiveInternalPath)
+                let mapped = direct.map { FileEntry.fromArchiveEntry($0, in: stdArchive) }
+                let sorted = FileService.sortEntries(
+                    mapped,
+                    by: currentPane.sortKey,
+                    ascending: currentPane.sortAscending,
+                    folderPlacement: self.state.settings.folderPlacement
+                )
+                self.state.updatePane(id: paneID) { p in
+                    p.archiveAllEntries = allEntries
+                    p.entries = sorted
+                    p.archiveErrorMessage = nil
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                if paneID == self.state.activePane?.id {
+                    self.state.setStatus("\(sorted.count) 个项目 · \(stdArchive.lastPathComponent)（只读归档）", severity: .info)
+                }
+            case .failure(let err):
+                self.state.updatePane(id: paneID) { p in
+                    p.archiveAllEntries = []
+                    p.entries = []
+                    p.archiveErrorMessage = err.message
+                }
+                self.syncWorkspace()
+                self.syncToolbarAndStatus()
+                self.state.setStatus(err.message, severity: .error)
+            }
+        }
+    }
+
+    private func openArchiveMemberEntry(
+        _ entry: FileEntry,
+        parsed: (archiveURL: URL, internalPath: String),
+        inPane paneID: UUID
+    ) {
+        state.setStatus("正在提取预览文件：\(entry.name)…", severity: .info)
+        Task { @MainActor [weak self] in
+            let result = await ArchivePreviewCache.shared.materializeAsync(
+                sessionID: paneID,
+                archiveURL: parsed.archiveURL,
+                internalPath: parsed.internalPath
+            )
+            guard let self else { return }
+            switch result {
+            case .success(let localURL):
+                NSWorkspace.shared.open(localURL)
+                self.state.setStatus("已打开归档文件：\(entry.name)", severity: .info)
+            case .failure(let err):
+                self.state.setStatus("无法打开归档文件：\(err.message)", severity: .error)
+            }
+        }
+    }
+
+    private func materializeArchiveSelectionForQuickLook(openPanelWhenReady: Bool) {
+        guard let pane = state.activePane else { return }
+        let paneID = pane.id
+        let targets: [(archiveURL: URL, internalPath: String)] = activeSelection.compactMap { entry in
+            guard !entry.isDirectory, let parsed = ArchiveLocationURL.parse(entry.url) else { return nil }
+            return parsed
+        }
+        guard !targets.isEmpty else {
+            if openPanelWhenReady {
+                QLPreviewPanel.shared()?.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
+
+        let uncached = targets.filter {
+            ArchivePreviewCache.shared.cachedFileURL(
+                sessionID: paneID,
+                archiveURL: $0.archiveURL,
+                internalPath: $0.internalPath
+            ) == nil
+        }
+
+        if uncached.isEmpty {
+            if let panel = QLPreviewPanel.shared() {
+                if openPanelWhenReady {
+                    panel.makeKeyAndOrderFront(nil)
+                }
+                panel.reloadData()
+            }
+            return
+        }
+
+        archiveQuickLookTask?.cancel()
+        state.setStatus("正在准备快速查看（提取 \(uncached.count) 个归档文件）…", severity: .info)
+        archiveQuickLookTask = Task { @MainActor [weak self] in
+            var firstError: String?
+            for item in uncached {
+                if Task.isCancelled { return }
+                let res = await ArchivePreviewCache.shared.materializeAsync(
+                    sessionID: paneID,
+                    archiveURL: item.archiveURL,
+                    internalPath: item.internalPath
+                )
+                if case .failure(let err) = res, firstError == nil {
+                    firstError = err.message
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            if let firstError, self.resolvedQuickLookURLs().isEmpty {
+                self.state.setStatus("快速查看失败：\(firstError)", severity: .error)
+                return
+            }
+            if let panel = QLPreviewPanel.shared() {
+                if openPanelWhenReady && !panel.isVisible {
+                    panel.makeKeyAndOrderFront(nil)
+                }
+                panel.reloadData()
+            }
+        }
+    }
+
+    private func extractActiveArchiveSelection(
+        entries: [FileEntry],
+        destinationMode: ArchiveExtractDestinationMode,
+        paneID: UUID
+    ) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }),
+            let archiveURL = pane.activeArchiveURL
+        else { return }
+
+        let destination: URL
+        switch destinationMode {
+        case .alongsideArchive:
+            destination = archiveURL.deletingLastPathComponent()
+        case .otherPane:
+            guard let tab = state.activeTab, tab.layout.paneCount > 1 else {
+                state.setStatus("当前为单窗格布局，无目标窗格", severity: .info)
+                return
+            }
+            let panes = Array(tab.panes.prefix(tab.layout.paneCount))
+            guard let srcIdx = panes.firstIndex(where: { $0.id == paneID }) else { return }
+            let dst = panes[(srcIdx + 1) % panes.count]
+            guard !dst.isBrowsingArchive, dst.activeServerID == nil, dst.activeCloudAccountID == nil, dst.currentURL.isFileURL else {
+                state.setStatus("另一窗格不是本地可写目录，无法解压", severity: .error)
+                return
+            }
+            destination = dst.currentURL
+        case .chooseFolder:
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.message = "选择解压目标文件夹"
+            panel.prompt = "解压到此处"
+            guard panel.runModal() == .OK, let picked = panel.url else { return }
+            destination = picked
+        }
+
+        extractArchiveEntries(entries, from: archiveURL, allEntries: pane.archiveAllEntries, to: destination)
+    }
+
+    private func extractArchiveEntries(
+        _ entries: [FileEntry],
+        from archiveURL: URL,
+        allEntries: [ArchiveEntry],
+        to destination: URL
+    ) {
+        let internalPaths: [String]
+        if entries.isEmpty {
+            internalPaths = []
+        } else {
+            let selectedPaths = entries.compactMap { ArchiveLocationURL.parse($0.url)?.internalPath }.filter { !$0.isEmpty }
+            if allEntries.isEmpty {
+                internalPaths = selectedPaths
+            } else {
+                var expanded: [String] = []
+                for path in selectedPaths {
+                    let prefix = path.hasSuffix("/") ? path : path + "/"
+                    let children = allEntries.filter { !$0.isDirectory && ($0.path == path || $0.path.hasPrefix(prefix)) }
+                    if children.isEmpty {
+                        expanded.append(path)
+                    } else {
+                        expanded.append(contentsOf: children.map(\.path))
+                    }
+                }
+                internalPaths = Array(Set(expanded)).sorted()
+            }
+        }
+
+        let label = internalPaths.isEmpty ? "全部内容" : "\(entries.count) 个项目"
+        state.setStatus("正在从 \(archiveURL.lastPathComponent) 解压 \(label) → \(destination.lastPathComponent)…", severity: .info)
+        Task { @MainActor [weak self] in
+            let result = await ArchiveBrowseService.extractSelectedAsync(
+                from: archiveURL,
+                paths: internalPaths,
+                to: destination
+            )
+            guard let self else { return }
+            switch result {
+            case .success(let count):
+                self.state.setStatus("已解压 \(count) 项到 \(destination.lastPathComponent)", severity: .success)
+                self.reloadVisiblePanesMatching(url: destination)
+            case .failure(let err):
+                self.state.setStatus("解压失败：\(err.message)", severity: .error)
+            }
+        }
+    }
+
+    private func extractArchiveVirtualURLs(_ virtualURLs: [URL], to destination: URL) {
+        var grouped: [URL: [String]] = [:]
+        for url in virtualURLs {
+            if let parsed = ArchiveLocationURL.parse(url), !parsed.internalPath.isEmpty {
+                grouped[parsed.archiveURL.standardizedFileURL, default: []].append(parsed.internalPath)
+            }
+        }
+        guard !grouped.isEmpty else { return }
+        state.setStatus("正在从压缩包提取 \(virtualURLs.count) 项 → \(destination.lastPathComponent)…", severity: .info)
+        Task { @MainActor [weak self] in
+            var totalExtracted = 0
+            var firstError: String?
+            for (archiveURL, paths) in grouped {
+                let res = await ArchiveBrowseService.extractSelectedAsync(from: archiveURL, paths: paths, to: destination)
+                switch res {
+                case .success(let count):
+                    totalExtracted += count
+                case .failure(let err):
+                    if firstError == nil { firstError = err.message }
+                }
+            }
+            guard let self else { return }
+            if let firstError, totalExtracted == 0 {
+                self.state.setStatus("粘贴提取失败：\(firstError)", severity: .error)
+            } else {
+                self.state.setStatus("已从压缩包提取 \(totalExtracted) 项到 \(destination.lastPathComponent)", severity: .success)
+                self.reloadVisiblePanesMatching(url: destination)
+            }
+        }
     }
 
     // MARK: - 侧栏点击 & 远程服务器
@@ -4640,6 +5155,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.cloudFolderID = nil
                         p.cloudBreadcrumbs = []
                         p.cloudErrorMessage = nil
+                        if p.activeArchiveURL != nil {
+                            ArchivePreviewCache.shared.evictSession(paneID)
+                        }
+                        p.activeArchiveURL = nil
+                        p.archiveInternalPath = ""
+                        p.archiveAllEntries = []
+                        p.archiveErrorMessage = nil
                         if self.state.settings.rememberFolderSort {
                             let pref = self.state.settings.resolvedSortPreference(for: url)
                             p.sortKey = pref.sortKey
@@ -4696,6 +5218,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.cloudFolderID = nil
                             p.cloudBreadcrumbs = []
                             p.cloudErrorMessage = nil
+                            if p.activeArchiveURL != nil {
+                                ArchivePreviewCache.shared.evictSession(paneID)
+                            }
+                            p.activeArchiveURL = nil
+                            p.archiveInternalPath = ""
+                            p.archiveAllEntries = []
+                            p.archiveErrorMessage = nil
                             if self.state.settings.rememberFolderSort {
                                 let pref = self.state.settings.resolvedSortPreference(for: url)
                                 p.sortKey = pref.sortKey
@@ -5094,6 +5623,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             hasOtherPane: hasOther,
             isRemoteDirectory: pane?.activeServerID != nil,
             isCloudDirectory: pane?.activeCloudAccountID != nil,
+            isArchiveDirectory: pane?.isBrowsingArchive == true,
             pane: pane
         )
     }
@@ -5209,9 +5739,38 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .compress: compressEntries(sel)
         case .compressWithOptions: compressWithOptions()
         case .browseArchive:
-            if let f = sel.first { showArchiveInspector(for: f.url) }
+            if let f = sel.first {
+                if ArchiveBrowseService.isSupportedArchive(f.url) {
+                    navigatePane(pid, to: ArchiveLocationURL.make(archiveURL: f.url, internalPath: ""))
+                } else {
+                    showArchiveInspector(for: f.url)
+                }
+            }
+        case .openArchiveWithSystem:
+            if let f = sel.first, f.url.isFileURL {
+                NSWorkspace.shared.open(f.url)
+            }
         case .extract: extractSelected()
         case .extractToFolder: extractToFolder()
+        case .archiveExtractSelectedHere:
+            extractActiveArchiveSelection(entries: sel, destinationMode: .alongsideArchive, paneID: pid)
+        case .archiveExtractToOtherPane:
+            extractActiveArchiveSelection(entries: sel, destinationMode: .otherPane, paneID: pid)
+        case .archiveExtractToFolder:
+            extractActiveArchiveSelection(entries: sel, destinationMode: .chooseFolder, paneID: pid)
+        case .archiveCopyInternalPath:
+            let paths = sel.map { entry -> String in
+                if let parsed = ArchiveLocationURL.parse(entry.url), !parsed.internalPath.isEmpty {
+                    return parsed.internalPath
+                }
+                return entry.name
+            }
+            let text = paths.joined(separator: "\n")
+            if !text.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                state.setStatus("已复制归档内路径", severity: .success)
+            }
         case .calculateHash:
             if let f = sel.first { showHashWindow(for: f) }
         case .copyPath(let style):
@@ -7053,6 +7612,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.cloudErrorMessage = nil
             p.activeServerID = nil
             p.remotePath = nil
+            if p.activeArchiveURL != nil {
+                ArchivePreviewCache.shared.evictSession(paneID)
+            }
+            p.activeArchiveURL = nil
+            p.archiveInternalPath = ""
+            p.archiveAllEntries = []
+            p.archiveErrorMessage = nil
             p.isSearching = false
             p.searchQuery = ""
             p.selection = []
@@ -8223,12 +8789,23 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, QLPrev
     }
 
     private func resolvedQuickLookURLs() -> [URL] {
-        activeSelection.compactMap { entry in
+        let activePaneID = state.activePane?.id
+        return activeSelection.compactMap { entry in
             if let parsed = CloudLocationURL.parse(entry.url),
                 let acc = state.cloudAccount(id: parsed.accountID),
                 state.cloudDriveService.isMaterialized(account: acc, entry: entry)
             {
                 return state.cloudDriveService.cachedFileURL(account: acc, entry: entry)
+            }
+            if let parsedArchive = ArchiveLocationURL.parse(entry.url),
+                !entry.isDirectory,
+                let activePaneID
+            {
+                return ArchivePreviewCache.shared.cachedFileURL(
+                    sessionID: activePaneID,
+                    archiveURL: parsedArchive.archiveURL,
+                    internalPath: parsedArchive.internalPath
+                )
             }
             return (!entry.isRemote && entry.url.isFileURL) ? entry.url : nil
         }
