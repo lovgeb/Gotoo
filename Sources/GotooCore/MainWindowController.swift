@@ -99,6 +99,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private var fileInfoWindow: FileInfoWindowController?
     private var convertImageWindow: ConvertImageWindowController?
     private var ghostDiffWindow: GhostDiffWindowController?
+    private var quickLookOverrideURLs: [URL]?
     private var pendingGhostDiffQueue: [PendingGhostDiffRequest] = []
     private var timelineWindow: TransactionTimelineWindowController?
     private var dedupeWindow: DedupeStudioWindowController?
@@ -1429,6 +1430,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         statusBar.onOpenTasks = { [weak self] in self?.showTaskList() }
 
         palette.onCommand = { [weak self] cmd in self?.executePaletteCommand(cmd) }
+        palette.onStashFile = { [weak self] url in
+            guard let self, url.isFileURL else { return }
+            self.state.addToStash([FileService.makeEntry(for: url)])
+        }
+        palette.onQuickLookFile = { [weak self] url in
+            self?.previewURLInQuickLook(url)
+        }
         palette.onConnectCloudDrive = { [weak self] in self?.openConnectCloudDrive() }
         palette.onSelectCloudAccount = { [weak self] accountID in self?.selectCloudAccount(id: accountID) }
         palette.onEjectActiveVolume = { [weak self] in self?.ejectActiveVolume() }
@@ -3545,6 +3553,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             previewPanel.setSuppressVisualPreviewForGallery(state.activePane?.viewMode == .gallery)
             previewPanel.setEntries(entries)
             syncStatusBarOnly()
+            quickLookOverrideURLs = nil
             if QLPreviewPanel.sharedPreviewPanelExists(),
                 let panel = QLPreviewPanel.shared(),
                 panel.isVisible
@@ -3571,11 +3580,27 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func toggleQuickLookPanel() {
+        quickLookOverrideURLs = nil
         guard let panel = QLPreviewPanel.shared() else { return }
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
         } else {
             panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    public func previewURLInQuickLook(_ url: URL) {
+        guard url.isFileURL else { return }
+        quickLookOverrideURLs = [url]
+        guard let panel = QLPreviewPanel.shared() else { return }
+        panel.dataSource = self
+        panel.delegate = self
+        if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
+            panel.reloadData()
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+            panel.reloadData()
         }
     }
 
@@ -5797,6 +5822,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             case "calcHash": if let f = activeSelection.first { showHashWindow(for: f) }
             case "saveWorkspace": promptSaveWorkspace()
             case "openPrefs": showPreferences()
+            case "openAIPrefs": showPreferences(page: .ai)
             case "openDefaultFileManagerPrefs": showPreferences(page: .general)
             case "openPluginPrefs": showPreferences(page: .plugins)
             case "openNotificationPrefs": showPreferences(page: .notifications)
@@ -6106,6 +6132,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     private func showGhostDiffWindow(for validated: AIActionPlan, onAfterApprove: (@MainActor @Sendable () -> Void)?) {
         let ctrl = GhostDiffWindowController(plan: validated)
+        ctrl.onOpenAIPreferences = { [weak self] in
+            self?.showPreferences(page: .ai)
+        }
         ctrl.onApprove = { [weak self] approvedPlan in
             guard let self else { return }
             let journal = self.state.aiCoordinator.journal
@@ -8217,13 +8246,17 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, QLPrev
 
     public override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         MainActor.assumeIsolated {
+            quickLookOverrideURLs = nil
             panel.dataSource = nil
             panel.delegate = nil
         }
     }
 
     private func resolvedQuickLookURLs() -> [URL] {
-        activeSelection.compactMap { entry in
+        if let override = quickLookOverrideURLs, !override.isEmpty {
+            return override
+        }
+        return activeSelection.compactMap { entry in
             if let parsed = CloudLocationURL.parse(entry.url),
                 let acc = state.cloudAccount(id: parsed.accountID),
                 state.cloudDriveService.isMaterialized(account: acc, entry: entry)

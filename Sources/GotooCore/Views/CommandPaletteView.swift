@@ -32,6 +32,8 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     }
 
     public var onCommand: ((Command) -> Void)?
+    public var onStashFile: ((URL) -> Void)?
+    public var onQuickLookFile: ((URL) -> Void)?
     public var onAsyncSemanticSearch: ((String) async -> [SearchHit])?
     public var onConnectCloudDrive: (() -> Void)?
     public var onSelectCloudAccount: ((UUID) -> Void)?
@@ -39,16 +41,22 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public var announcementService: AccessibilityAnnouncementService = .shared
     public static let filterAnnouncementDebounce: TimeInterval = 0.25
 
+    private static let defaultFooterHint = "↑↓ 选择  ·  ↵ 执行  ·  > AI 整理  ·  Esc 关闭"
+    private static let fileFooterHint = "↑↓ 选择  ·  ↵ 打开  ·  ⇧↵ 暂存架  ·  ⌘I 快速预览  ·  Esc 关闭"
+
     private var allCommands: [Command] = []
     private var semanticCommands: [Command] = []
     private var filtered: [Command] = []
     private var semanticTask: Task<Void, Never>?
+    private var searchGeneration: UInt64 = 0
+    private var isSemanticSearching: Bool = false
     private var isPaletteOpen: Bool = false
 
     private let container = FloatingSurfaceView(frame: .zero)
     let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
     let searchField = NSTextField(frame: .zero)
+    private let semanticSpinner = NSProgressIndicator(frame: .zero)
     private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
     private let scrollView = GotooScrollView(frame: .zero)
@@ -57,7 +65,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private let emptyLabel = NSTextField(labelWithString: "未找到匹配的结果")
     private let footerDivider = HairlineView(frame: .zero)
     private let footerHintLabel = NSTextField.gotooOpticallyCenteredLabel(
-        "↑↓ 选择  ·  ↵ 执行  ·  > AI 整理  ·  Esc 关闭",
+        CommandPaletteView.defaultFooterHint,
         font: DesignTokens.fontMicro(10.5),
         alignment: .center
     )
@@ -144,8 +152,13 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         footerHintLabel.alignment = .center
 
         searchContainer.cornerRadius = DesignTokens.radiusControl
+        semanticSpinner.style = .spinning
+        semanticSpinner.controlSize = .small
+        semanticSpinner.isDisplayedWhenStopped = false
+        semanticSpinner.isHidden = true
         searchContainer.addSubview(searchIcon)
         searchContainer.addSubview(searchField)
+        searchContainer.addSubview(semanticSpinner)
 
         for v: NSView in [searchContainer, divider, scrollView, bottomFade, emptyLabel, footerDivider, footerHintLabel] {
             container.innerContentView.addSubview(v)
@@ -163,8 +176,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let h = host.bounds.height > 0 ? host.bounds.height : 420
         searchContainer.frame = NSRect(x: 10, y: h - 42, width: max(120, w - 20), height: 32)
         let cw = searchContainer.frame.width
+        let spinnerReserved: CGFloat = isSemanticSearching ? 24 : 0
         searchIcon.frame = NSRect(x: 8, y: 3, width: 16, height: 26)
-        searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38), height: 26)
+        searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38 - spinnerReserved), height: 26)
+        semanticSpinner.frame = NSRect(x: cw - 24, y: 8, width: 16, height: 16)
         divider.frame = NSRect(x: 0, y: h - 50, width: w, height: 0.5)
         scrollView.frame = NSRect(x: 0, y: 30, width: w, height: max(40, h - 80))
         bottomFade.frame = NSRect(x: 1, y: 30, width: max(0, w - 2), height: 18)
@@ -231,8 +246,10 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
     public func dismiss(restoreFocus: Bool = true) {
         isPaletteOpen = false
+        searchGeneration &+= 1
         semanticTask?.cancel()
         semanticTask = nil
+        setSemanticLoading(false)
         announcementService.cancelPending(for: .commandPalette)
         isSearchFocused = false
         updateSearchContainerAppearance()
@@ -308,6 +325,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             ("计算文件哈希…", "MD5 / SHA-1 / SHA-256 / SHA-512 / CRC32", "number.square", sc(.calcHash), "calcHash"),
             ("保存当前工作区…", "将全部标签页与窗格布局保存为工作区", "square.stack.3d.up", "", "saveWorkspace"),
             ("打开偏好设置…", "主题、密度、动效与文件行为设置", "gearshape", sc(.openPreferences), "openPrefs"),
+            ("打开 AI 与本地模型设置…", "配置隐私边界、Ollama / BYOK 模型与语义索引", "brain.head.profile", "", "openAIPrefs"),
             ("打开插件与社区设置…", "管理插件运行策略、GitHub 开放社区源与扩展槽位", "puzzlepiece.extension", "", "openPluginPrefs"),
             ("打开通知与提醒设置…", "配置智能提醒呈现方式与免打扰时段", "bell.badge", "", "openNotificationPrefs"),
             ("打开开发者设置…", "插件热重载开发目录、WebView 审查器与 MCP 诊断", "hammer", "", "openDeveloperPrefs"),
@@ -590,12 +608,33 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         allCommands = list
     }
 
+    private func setSemanticLoading(_ loading: Bool) {
+        guard isSemanticSearching != loading else { return }
+        isSemanticSearching = loading
+        semanticSpinner.isHidden = !loading
+        if loading {
+            semanticSpinner.startAnimation(nil)
+        } else {
+            semanticSpinner.stopAnimation(nil)
+        }
+        let cw = searchContainer.frame.width
+        if cw > 0 {
+            let spinnerReserved: CGFloat = loading ? 24 : 0
+            searchField.frame = NSRect(x: 30, y: 3, width: max(80, cw - 38 - spinnerReserved), height: 26)
+            semanticSpinner.frame = NSRect(x: cw - 24, y: 8, width: 16, height: 16)
+        }
+    }
+
     public func applyFilter(query overrideQuery: String? = nil) {
         let q = (overrideQuery ?? searchField.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
         semanticTask?.cancel()
+        semanticTask = nil
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        semanticCommands = []
 
         if q.isEmpty {
-            semanticCommands = []
+            setSemanticLoading(false)
             filtered = allCommands
         } else {
             var base =
@@ -611,20 +650,18 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             if let intentCmd {
                 base.insert(intentCmd, at: 0)
             }
-            for sem in semanticCommands where !base.contains(where: { $0.subtitle == sem.subtitle && $0.title == sem.title }) {
-                base.append(sem)
-            }
             filtered = base
 
             if let onAsyncSemanticSearch, q.count >= 2 && !q.hasPrefix(">") {
+                setSemanticLoading(true)
                 semanticTask = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 85_000_000)
-                    if Task.isCancelled { return }
+                    guard !Task.isCancelled else { return }
                     let hits = await onAsyncSemanticSearch(q)
+                    guard !Task.isCancelled else { return }
                     await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        let currentQ = self.searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard currentQ == q else { return }
+                        guard let self, self.searchGeneration == generation else { return }
+                        self.setSemanticLoading(false)
                         self.semanticCommands = hits.prefix(8).map { hit in
                             Command(
                                 title: hit.fileName,
@@ -638,7 +675,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
                     }
                 }
             } else {
-                semanticCommands = []
+                setSemanticLoading(false)
             }
         }
         table.reloadData()
@@ -647,6 +684,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             table.scrollRowToVisible(0)
         }
+        updateFooterHint()
         bottomFade.refreshVisibility()
         announceFilterResults(isSemanticUpdate: false)
     }
@@ -679,6 +717,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         if !filtered.isEmpty && table.selectedRow < 0 {
             table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
+        updateFooterHint()
         bottomFade.refreshVisibility()
         if filtered.count != previousCount {
             announceFilterResults(isSemanticUpdate: true)
@@ -736,7 +775,51 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     public var filteredCount: Int { filtered.count }
     public var tableForTesting: NSTableView { table }
     public var searchFieldForTesting: NSTextField { searchField }
+    public var isSemanticSearchingForTesting: Bool { isSemanticSearching }
+    public var footerHintTextForTesting: String { footerHintLabel.stringValue }
     public func executeSelectedForTesting() { executeSelected() }
+    @discardableResult
+    public func stashSelectedForTesting() -> Bool { stashSelectedFile() }
+    @discardableResult
+    public func previewSelectedForTesting() -> Bool { previewSelectedFile() }
+
+    private func selectedFileURL() -> URL? {
+        let row = table.selectedRow
+        guard row >= 0, let cmd = filtered[safe: row] else { return nil }
+        if case .navigate(let url) = cmd.payload, url.isFileURL {
+            return url
+        }
+        return nil
+    }
+
+    private func updateFooterHint() {
+        footerHintLabel.stringValue = selectedFileURL() != nil ? Self.fileFooterHint : Self.defaultFooterHint
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "i" {
+            if previewSelectedFile() {
+                return true
+            }
+        }
+        if mods == .shift, (event.keyCode == 36 || event.keyCode == 76) {
+            if stashSelectedFile() {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods == .shift, (event.keyCode == 36 || event.keyCode == 76) {
+            if stashSelectedFile() {
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
 
     private func fuzzyScore(query: String, title: String, subtitle: String) -> Int {
         if title.localizedCaseInsensitiveContains(query) { return 100 }
@@ -778,9 +861,18 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
             moveSelection(delta: -1)
             return true
         }
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            executeSelected()
-            return true
+        if commandSelector == #selector(NSResponder.insertNewline(_:))
+            || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
+            || commandSelector == #selector(NSResponder.insertLineBreak(_:))
+        {
+            let mods = NSApp?.currentEvent?.modifierFlags.intersection([.command, .option, .control, .shift]) ?? []
+            if mods == .shift, stashSelectedFile() {
+                return true
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                executeSelected()
+                return true
+            }
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             dismiss()
@@ -795,7 +887,36 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         let next = max(0, min(filtered.count - 1, cur + delta))
         table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         table.scrollRowToVisible(next)
+        updateFooterHint()
         refreshRowHighlights()
+    }
+
+    @discardableResult
+    private func stashSelectedFile() -> Bool {
+        guard let url = selectedFileURL() else { return false }
+        let focusSnapshot = takeSavedHostFocusSnapshot()
+        dismiss(restoreFocus: false)
+        if let onStashFile {
+            onStashFile(url)
+        } else {
+            AppState.shared.addToStash([FileService.makeEntry(for: url)])
+        }
+        if !didCommandMoveFocus(from: focusSnapshot) {
+            restoreHostFocus(from: focusSnapshot)
+        }
+        return true
+    }
+
+    @discardableResult
+    private func previewSelectedFile() -> Bool {
+        guard let url = selectedFileURL() else { return false }
+        let focusSnapshot = takeSavedHostFocusSnapshot()
+        dismiss(restoreFocus: false)
+        if !didCommandMoveFocus(from: focusSnapshot) {
+            restoreHostFocus(from: focusSnapshot)
+        }
+        onQuickLookFile?(url)
+        return true
     }
 
     @objc private func rowClicked() {
@@ -856,6 +977,7 @@ extension CommandPaletteView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
+        updateFooterHint()
         refreshRowHighlights()
     }
 }

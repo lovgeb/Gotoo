@@ -4008,6 +4008,7 @@ public final class GotooPopUpButton: NSView {
     }
     public private(set) var items: [String] = []
     public private(set) var selectedIndex: Int = -1
+    public var disabledIndices: Set<Int> = []
 
     public var titleOfSelectedItem: String? {
         items[safe: selectedIndex]
@@ -4032,8 +4033,9 @@ public final class GotooPopUpButton: NSView {
         NSSize(width: 220, height: 26)
     }
 
-    public func setItems(_ titles: [String], selectedIndex: Int = 0) {
+    public func setItems(_ titles: [String], selectedIndex: Int = 0, disabledIndices: Set<Int> = []) {
         self.items = titles
+        self.disabledIndices = disabledIndices
         if titles.isEmpty {
             self.selectedIndex = -1
         } else {
@@ -4131,10 +4133,12 @@ public final class GotooPopUpButton: NSView {
         needsDisplay = true
 
         let menu = NSMenu()
+        menu.autoenablesItems = false
         for (idx, title) in items.enumerated() {
             let item = NSMenuItem(title: title, action: #selector(menuItemPicked(_:)), keyEquivalent: "")
             item.target = self
             item.tag = idx
+            item.isEnabled = !disabledIndices.contains(idx)
             item.state = (idx == selectedIndex) ? .on : .off
             menu.addItem(item)
         }
@@ -4146,7 +4150,7 @@ public final class GotooPopUpButton: NSView {
 
     @objc private func menuItemPicked(_ sender: NSMenuItem) {
         let idx = sender.tag
-        guard let title = items[safe: idx] else { return }
+        guard !disabledIndices.contains(idx), let title = items[safe: idx] else { return }
         selectedIndex = idx
         needsDisplay = true
         onSelect?(idx, title)

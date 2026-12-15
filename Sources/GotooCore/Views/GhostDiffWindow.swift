@@ -197,6 +197,7 @@ public final class GhostDiffWindowController: NSWindowController {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
+    public var onOpenAIPreferences: (() -> Void)?
     public var announcementService: AccessibilityAnnouncementService = .shared
     public static let reviewAnnouncementDebounce: TimeInterval = 0.20
 
@@ -204,6 +205,13 @@ public final class GhostDiffWindowController: NSWindowController {
     private let originIconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let summaryLabel = NSTextField(labelWithString: "")
+    private let providerBadge = GotooStatusBadge(frame: .zero)
+    private let cloudBadge = GotooStatusBadge(frame: .zero)
+    private let providerBadgeStack = NSStackView()
+    private let fallbackBanner = BackgroundView(frame: .zero)
+    private let fallbackIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle.fill", pointSize: 12.5, weight: .semibold, accessibilityLabel: "回退提示")
+    private let fallbackLabel = NSTextField(wrappingLabelWithString: "")
+    private let openAIPrefsBtn = GotooPillButton(title: "AI 设置…", style: .neutral)
     private let statsLabel = NSTextField(labelWithString: "")
     private let conflictBadge = GotooStatusBadge(frame: .zero)
 
@@ -221,11 +229,21 @@ public final class GhostDiffWindowController: NSWindowController {
     private let applyBtn = GotooPillButton(title: "批准并执行", style: .accent)
 
     public var isSafeOnlyButtonHidden: Bool { safeOnlyBtn.isHidden }
+    public var providerBadgeTextForTesting: String { providerBadge.text }
+    public var isCloudBadgeHiddenForTesting: Bool { cloudBadge.isHidden }
+    public var isFallbackBannerHiddenForTesting: Bool { fallbackBanner.isHidden }
+    public var fallbackBannerTextForTesting: String { fallbackLabel.stringValue }
+    public func triggerOpenAIPreferencesForTesting() { openAIPreferencesClicked() }
+
+    private var hasFallbackReason: Bool {
+        !(plan.fallbackReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public init(plan: AIActionPlan) {
         self.plan = plan
         let listH = CGFloat(max(2, min(plan.operations.count, 8))) * 54 + 6
-        let initialH = min(620, max(400, 178 + listH))
+        let bannerExtraH: CGFloat = !(plan.fallbackReason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 52 : 0
+        let initialH = min(660, max(400, 178 + bannerExtraH + listH))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 740, height: initialH),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -288,11 +306,64 @@ public final class GhostDiffWindowController: NSWindowController {
         titleLabel.textColor = theme.inkPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.stringValue = plan.title
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        providerBadge.setContentHuggingPriority(.required, for: .horizontal)
+        providerBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        cloudBadge.setContentHuggingPriority(.required, for: .horizontal)
+        cloudBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        providerBadgeStack.orientation = .horizontal
+        providerBadgeStack.spacing = 6
+        providerBadgeStack.detachesHiddenViews = true
+        providerBadgeStack.addArrangedSubview(providerBadge)
+        providerBadgeStack.addArrangedSubview(cloudBadge)
 
         summaryLabel.font = DesignTokens.fontSmall(12)
         summaryLabel.textColor = theme.inkTertiary
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.stringValue = plan.summary
+
+        fallbackBanner.cornerRadius = 8
+        fallbackBanner.borderWidth = 0.5
+        fallbackBanner.isHidden = !hasFallbackReason
+
+        fallbackLabel.font = DesignTokens.fontSmall(11.5)
+        fallbackLabel.lineBreakMode = .byWordWrapping
+        fallbackLabel.maximumNumberOfLines = 2
+        fallbackLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if let reason = plan.fallbackReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+            fallbackLabel.stringValue = "已回退至本地规则引擎：\(reason)"
+        }
+
+        openAIPrefsBtn.controlSize = .small
+        openAIPrefsBtn.font = DesignTokens.fontMicro(11)
+        openAIPrefsBtn.horizontalPadding = 10
+        openAIPrefsBtn.verticalPadding = 3
+        openAIPrefsBtn.target = self
+        openAIPrefsBtn.action = #selector(openAIPreferencesClicked)
+        openAIPrefsBtn.setContentHuggingPriority(.required, for: .horizontal)
+        openAIPrefsBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        for v: NSView in [fallbackIcon, fallbackLabel, openAIPrefsBtn] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            fallbackBanner.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            fallbackIcon.leadingAnchor.constraint(equalTo: fallbackBanner.leadingAnchor, constant: 10),
+            fallbackIcon.centerYAnchor.constraint(equalTo: fallbackBanner.centerYAnchor),
+            fallbackIcon.widthAnchor.constraint(equalToConstant: 16),
+            fallbackIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            fallbackLabel.leadingAnchor.constraint(equalTo: fallbackIcon.trailingAnchor, constant: 8),
+            fallbackLabel.topAnchor.constraint(equalTo: fallbackBanner.topAnchor, constant: 8),
+            fallbackLabel.bottomAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: -8),
+            fallbackLabel.trailingAnchor.constraint(lessThanOrEqualTo: openAIPrefsBtn.leadingAnchor, constant: -10),
+
+            openAIPrefsBtn.trailingAnchor.constraint(equalTo: fallbackBanner.trailingAnchor, constant: -10),
+            openAIPrefsBtn.centerYAnchor.constraint(equalTo: fallbackBanner.centerYAnchor),
+            openAIPrefsBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: DesignTokens.minPointerTarget),
+        ])
 
         statsLabel.font = DesignTokens.fontMonoDigits(12, weight: .medium)
         statsLabel.textColor = theme.inkPrimary
@@ -367,7 +438,7 @@ public final class GhostDiffWindowController: NSWindowController {
         applyBtn.action = #selector(approvePlan)
 
         for v: NSView in [
-            originIconBg, titleLabel, summaryLabel,
+            originIconBg, titleLabel, providerBadgeStack, summaryLabel, fallbackBanner,
             statsLabel, conflictBadge, batchStack, tableContainer,
             footerDivider, footerHint, cancelBtn, applyBtn,
         ] {
@@ -375,7 +446,7 @@ public final class GhostDiffWindowController: NSWindowController {
             root.addSubview(v)
         }
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             originIconBg.topAnchor.constraint(equalTo: root.topAnchor, constant: 34),
             originIconBg.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             originIconBg.widthAnchor.constraint(equalToConstant: 36),
@@ -383,13 +454,15 @@ public final class GhostDiffWindowController: NSWindowController {
 
             titleLabel.topAnchor.constraint(equalTo: originIconBg.topAnchor, constant: -1),
             titleLabel.leadingAnchor.constraint(equalTo: originIconBg.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: providerBadgeStack.leadingAnchor, constant: -10),
+
+            providerBadgeStack.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            providerBadgeStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
 
             summaryLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             summaryLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
 
-            statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14),
             statsLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
 
             conflictBadge.centerYAnchor.constraint(equalTo: statsLabel.centerYAnchor),
@@ -422,7 +495,22 @@ public final class GhostDiffWindowController: NSWindowController {
             applyBtn.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             cancelBtn.centerYAnchor.constraint(equalTo: applyBtn.centerYAnchor),
             cancelBtn.trailingAnchor.constraint(equalTo: applyBtn.leadingAnchor, constant: -8),
-        ])
+        ]
+
+        if hasFallbackReason {
+            constraints.append(contentsOf: [
+                fallbackBanner.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 10),
+                fallbackBanner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                fallbackBanner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                statsLabel.topAnchor.constraint(equalTo: fallbackBanner.bottomAnchor, constant: 12),
+            ])
+        } else {
+            constraints.append(
+                statsLabel.topAnchor.constraint(equalTo: originIconBg.bottomAnchor, constant: 14)
+            )
+        }
+        NSLayoutConstraint.activate(constraints)
+        updateAttributionAndBannerAppearance(theme: theme)
     }
 
     private func refreshUI(reloadRows: Bool = true, announce: Bool = false) {
@@ -457,6 +545,33 @@ public final class GhostDiffWindowController: NSWindowController {
         }
     }
 
+    private func updateAttributionAndBannerAppearance(theme: ResolvedTheme) {
+        let providerLabel = plan.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        providerBadge.configure(
+            text: providerLabel.isEmpty ? "Gotoo 本地引擎" : providerLabel,
+            tint: plan.isCloudSuggestion ? theme.accent : theme.inkSecondary
+        )
+        if plan.isCloudSuggestion {
+            cloudBadge.configure(text: "☁ 云端建议", tint: theme.warning)
+            cloudBadge.isHidden = false
+        } else {
+            cloudBadge.configure(text: "", tint: theme.warning)
+            cloudBadge.isHidden = true
+        }
+
+        let warnBg = theme.warning.scalingAlpha(by: theme.isDark ? 0.16 : 0.10)
+        fallbackBanner.backgroundColor = warnBg
+        fallbackBanner.borderColor = theme.warning.scalingAlpha(by: theme.isDark ? 0.42 : 0.30)
+        let warnInk = theme.warning.blendedToEnsureContrast(
+            over: warnBg.composited(over: theme.windowBackground),
+            minimumRatio: 4.5,
+            target: theme.inkPrimary
+        )
+        fallbackIcon.tintColor = warnInk
+        fallbackLabel.textColor = warnInk
+        openAIPrefsBtn.applyTheme()
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -472,6 +587,7 @@ public final class GhostDiffWindowController: NSWindowController {
         tableContainer.borderColor = theme.paneBorderOuter
         footerDivider.lineColor = theme.hairline
         footerHint.textColor = theme.inkTertiary
+        updateAttributionAndBannerAppearance(theme: theme)
         for btn in [selectAllBtn, safeOnlyBtn, clearAllBtn, cancelBtn, applyBtn] {
             btn.applyTheme()
         }
@@ -498,6 +614,10 @@ public final class GhostDiffWindowController: NSWindowController {
     @objc internal func clearAllOps() {
         for idx in plan.operations.indices { plan.operations[idx].isApproved = false }
         refreshUI(announce: true)
+    }
+
+    @objc private func openAIPreferencesClicked() {
+        onOpenAIPreferences?()
     }
 
     @objc private func cancelPlan() {

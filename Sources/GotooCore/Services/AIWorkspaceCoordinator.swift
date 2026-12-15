@@ -182,21 +182,36 @@ public final class AIWorkspaceCoordinator {
                 modelName: settings.ollamaModel,
                 apiKey: nil
             )
-            let localAvail = await localOpenAI.availability()
+            let localAvail = isLocalHost ? await localOpenAI.availability() : await localOpenAI.probeRemoteAvailability()
             if localAvail.isAvailable {
                 localStatus =
                     isLocalHost
                     ? "Ollama 已连接 (\(settings.ollamaModel))"
-                    : "远程兼容模型已配置 (\(settings.ollamaModel))"
+                    : "远程兼容模型已连接 (\(settings.ollamaModel))"
             } else {
-                localStatus = isLocalHost ? "Ollama 未连接" : "Ollama 未连接（\(localAvail.reason)）"
+                localStatus =
+                    isLocalHost
+                    ? "Ollama 不可用（\(localAvail.reason)）"
+                    : "远程兼容模型不可用（\(localAvail.reason)）"
             }
         }
 
         var parts = [appleStatus, localStatus]
         if settings.privacyMode == .hybridOptIn {
-            let hasKey = (cloudAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            parts.append(hasKey ? "BYOK 云端已配置 (\(settings.cloudModel))" : "BYOK 未填密钥")
+            let cloudOpenAI = OpenAICompatibleProvider(
+                providerID: "cloud-byok",
+                displayName: "云端模型 (BYOK)",
+                isCloud: true,
+                baseURL: settings.cloudBaseURL,
+                modelName: settings.cloudModel,
+                apiKey: cloudAPIKey
+            )
+            let cloudAvail = await cloudOpenAI.probeRemoteAvailability()
+            if cloudAvail.isAvailable {
+                parts.append(cloudAvail.reason)
+            } else {
+                parts.append("BYOK 不可用（\(cloudAvail.reason)）")
+            }
         }
         parts.append("内置规则引擎就绪")
         return parts.joined(separator: " · ")
