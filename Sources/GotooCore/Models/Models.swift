@@ -1503,6 +1503,77 @@ public final class SidebarNode: Identifiable {
 
 // MARK: - 窗格与标签页状态
 
+public enum PaneLoadSource: Equatable, Sendable {
+    case cloudDirectory(accountID: UUID, folderID: String)
+    case cloudSearch(accountID: UUID, query: String)
+    case webdav(serverID: UUID, path: String)
+    case sftp(serverID: UUID, path: String)
+}
+
+public enum PaneLoadAction: Equatable, Sendable {
+    case retry
+    case clearSearch
+    case reconnectCloud(accountID: UUID)
+    case editServer(serverID: UUID)
+    case goBack
+
+    public var defaultTitle: String {
+        switch self {
+        case .retry:
+            return "重试"
+        case .clearSearch:
+            return "清除搜索"
+        case .reconnectCloud:
+            return "重新连接云盘"
+        case .editServer:
+            return "编辑服务器连接"
+        case .goBack:
+            return "返回上一页"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .retry:
+            return "arrow.clockwise"
+        case .clearSearch:
+            return "xmark.circle"
+        case .reconnectCloud:
+            return "icloud.and.arrow.up"
+        case .editServer:
+            return "server.rack"
+        case .goBack:
+            return "chevron.left"
+        }
+    }
+}
+
+public enum PaneLoadState: Equatable, Sendable {
+    case idle
+    case loading(source: PaneLoadSource, message: String)
+    case failed(source: PaneLoadSource, title: String, message: String, actions: [PaneLoadAction])
+
+    public var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+
+    public var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    public var errorMessage: String? {
+        if case .failed(_, _, let message, _) = self { return message }
+        return nil
+    }
+
+    /// 复制、快照或同步窗格状态时避免把进行中的异步加载态带入新窗格造成永久加载。
+    public var sanitizedForCopy: PaneLoadState {
+        isLoading ? .idle : self
+    }
+}
+
 public struct PaneState: Identifiable, Sendable {
     public let id: UUID
     public var currentURL: URL
@@ -1529,16 +1600,69 @@ public struct PaneState: Identifiable, Sendable {
     public var activeCloudAccountID: UUID? = nil
     public var cloudFolderID: String? = nil
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var cloudErrorMessage: String? = nil
     public var localLoadError: DirectoryLoadError? = nil
-    public var remoteErrorMessage: String? = nil
     public var activeArchiveURL: URL? = nil
     public var archiveInternalPath: String = ""
     public var archiveAllEntries: [ArchiveEntry] = []
     public var archiveErrorMessage: String? = nil
+    public var loadState: PaneLoadState = .idle
 
     public var isBrowsingArchive: Bool {
         activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
+
+    public var cloudErrorMessage: String? {
+        get {
+            guard case .failed(let source, _, let message, _) = loadState else { return nil }
+            switch source {
+            case .cloudDirectory, .cloudSearch:
+                return message
+            case .webdav, .sftp:
+                return activeCloudAccountID != nil ? message : nil
+            }
+        }
+        set {
+            if let message = newValue {
+                let accountID = activeCloudAccountID ?? UUID()
+                let folderID = cloudFolderID ?? "root"
+                loadState = .failed(
+                    source: .cloudDirectory(accountID: accountID, folderID: folderID),
+                    title: "读取云端目录失败",
+                    message: message,
+                    actions: [.retry, .reconnectCloud(accountID: accountID)]
+                )
+            } else if case .failed(let source, _, _, _) = loadState {
+                if case .cloudDirectory = source { loadState = .idle }
+                else if case .cloudSearch = source { loadState = .idle }
+            }
+        }
+    }
+
+    public var remoteErrorMessage: String? {
+        get {
+            guard case .failed(let source, _, let message, _) = loadState else { return nil }
+            switch source {
+            case .webdav, .sftp:
+                return message
+            case .cloudDirectory, .cloudSearch:
+                return nil
+            }
+        }
+        set {
+            if let message = newValue {
+                let serverID = activeServerID ?? UUID()
+                let path = remotePath ?? "/"
+                loadState = .failed(
+                    source: .webdav(serverID: serverID, path: path),
+                    title: "远程连接失败",
+                    message: message,
+                    actions: [.retry, .editServer(serverID: serverID)]
+                )
+            } else if case .failed(let source, _, _, _) = loadState {
+                if case .webdav = source { loadState = .idle }
+                else if case .sftp = source { loadState = .idle }
+            }
+        }
     }
 
     public init(
@@ -1559,7 +1683,8 @@ public struct PaneState: Identifiable, Sendable {
         activeArchiveURL: URL? = nil,
         archiveInternalPath: String = "",
         archiveAllEntries: [ArchiveEntry] = [],
-        archiveErrorMessage: String? = nil
+        archiveErrorMessage: String? = nil,
+        loadState: PaneLoadState = .idle
     ) {
         self.id = id
         self.currentURL = currentURL
@@ -1572,13 +1697,32 @@ public struct PaneState: Identifiable, Sendable {
         self.activeCloudAccountID = activeCloudAccountID
         self.cloudFolderID = cloudFolderID
         self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.cloudErrorMessage = cloudErrorMessage
         self.localLoadError = localLoadError
-        self.remoteErrorMessage = remoteErrorMessage
         self.activeArchiveURL = activeArchiveURL
         self.archiveInternalPath = archiveInternalPath
         self.archiveAllEntries = archiveAllEntries
         self.archiveErrorMessage = archiveErrorMessage
+        if loadState != .idle {
+            self.loadState = loadState
+        } else if let cloudErrorMessage, !cloudErrorMessage.isEmpty {
+            let accID = activeCloudAccountID ?? UUID()
+            self.loadState = .failed(
+                source: .cloudDirectory(accountID: accID, folderID: cloudFolderID ?? "root"),
+                title: "读取云端目录失败",
+                message: cloudErrorMessage,
+                actions: [.retry, .reconnectCloud(accountID: accID)]
+            )
+        } else if let remoteErrorMessage, !remoteErrorMessage.isEmpty {
+            let srvID = activeServerID ?? UUID()
+            self.loadState = .failed(
+                source: .webdav(serverID: srvID, path: remotePath ?? "/"),
+                title: "远程连接失败",
+                message: remoteErrorMessage,
+                actions: [.retry, .editServer(serverID: srvID)]
+            )
+        } else {
+            self.loadState = .idle
+        }
     }
 
     public var selectedEntries: [FileEntry] {

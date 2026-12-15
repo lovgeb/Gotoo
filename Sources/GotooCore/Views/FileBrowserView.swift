@@ -34,6 +34,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onSaveSmartFolderRequested: (() -> Void)?
     public var onRetryRemoteLoad: (() -> Void)?
     public var onReconnectRemote: (() -> Void)?
+    public var onLoadStateAction: ((PaneLoadAction) -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -51,6 +52,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
     public let folderBriefBar = FolderBriefBarView(frame: .zero)
     public let searchFilterBar = SearchFilterBarView(frame: .zero)
+    public let loadStateOverlay = PaneLoadStateOverlayView(frame: .zero)
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
@@ -58,17 +60,21 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     private let quickFilterCount = NSTextField(labelWithString: "")
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
 
-    private let remoteErrorBanner = BackgroundView(frame: .zero)
-    private let remoteErrorIcon = GotooCenteredSymbolView(symbol: "exclamationmark.triangle.fill", pointSize: 13, weight: .medium, accessibilityLabel: "连接错误")
-    private let remoteErrorLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontSmall(12), alignment: .left)
-    private let remoteRetryBtn = GotooPillButton(title: "重试", symbol: "arrow.clockwise", style: .neutral)
-    private let remoteReconnectBtn = GotooPillButton(title: "重新授权", symbol: "person.badge.key", style: .accent)
-    private var isRemoteErrorCloud = false
-    private var activeErrorMessage: String?
-
-    public var isRemoteErrorBannerVisible: Bool { !remoteErrorBanner.isHidden }
-    public var displayedRemoteErrorMessage: String? { activeErrorMessage }
-    public var remoteReconnectButtonTitle: String { remoteReconnectBtn.title }
+    public var isRemoteErrorBannerVisible: Bool {
+        !loadStateOverlay.isHidden && loadStateOverlay.loadState.isFailed
+    }
+    public var displayedRemoteErrorMessage: String? {
+        loadStateOverlay.loadState.errorMessage
+    }
+    public var remoteReconnectButtonTitle: String {
+        guard case .failed(let source, _, _, _) = loadStateOverlay.loadState else { return "" }
+        switch source {
+        case .cloudDirectory, .cloudSearch:
+            return "重新授权"
+        case .webdav, .sftp:
+            return "重新连接"
+        }
+    }
 
     private var currentMode: ViewMode = .list
     private var lastPane: PaneState?
@@ -89,9 +95,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         let scale = DesignTokens.typography(for: tier)
         quickFilterField.font = scale.controlFont
         quickFilterCount.font = scale.listMetaFont
-        remoteErrorLabel.font = scale.controlFont
         applyQuickFilterTheme()
-        applyRemoteErrorBannerTheme()
         listView.setTypographyTier(tier)
         columnsView.setTypographyTier(tier)
         iconsView.setTypographyTier(tier)
@@ -99,6 +103,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         folderBriefBar.setTypographyTier(tier)
         errorOverlayView.setTypographyTier(tier)
         searchFilterBar.setTypographyTier(tier)
+        loadStateOverlay.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -194,26 +199,20 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         addSubview(searchFilterBar)
 
-        remoteErrorBanner.cornerRadius = 0
-        remoteErrorBanner.isHidden = true
-        remoteErrorBanner.setAccessibilityRole(.group)
-        remoteErrorBanner.setAccessibilityLabel("远程连接错误提示")
-        remoteErrorLabel.lineBreakMode = .byTruncatingTail
-        remoteRetryBtn.controlSize = .small
-        remoteRetryBtn.toolTip = "重试加载当前远程目录"
-        remoteRetryBtn.setAccessibilityLabel("重试加载")
-        remoteRetryBtn.target = self
-        remoteRetryBtn.action = #selector(handleRetryRemoteLoad)
-        remoteReconnectBtn.controlSize = .small
-        remoteReconnectBtn.toolTip = "重新授权或重新连接账号"
-        remoteReconnectBtn.setAccessibilityLabel("重新授权")
-        remoteReconnectBtn.target = self
-        remoteReconnectBtn.action = #selector(handleReconnectRemote)
-        for v: NSView in [remoteErrorIcon, remoteErrorLabel, remoteRetryBtn, remoteReconnectBtn] {
-            remoteErrorBanner.addSubview(v)
+        loadStateOverlay.onAction = { [weak self] action in
+            guard let self else { return }
+            self.onLoadStateAction?(action)
+            switch action {
+            case .retry:
+                self.onRetryRemoteLoad?()
+            case .reconnectCloud, .editServer:
+                self.onReconnectRemote?()
+            case .clearSearch, .goBack:
+                break
+            }
         }
-        addSubview(remoteErrorBanner)
-        applyRemoteErrorBannerTheme()
+        loadStateOverlay.onFocused = { [weak self] in self?.onFocused?() }
+        addSubview(loadStateOverlay)
 
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
         listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -325,8 +324,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             || (lastPane?.isSearching == true)
             || (lastPane?.activeSmartFolderID != nil)
         let searchBarH: CGFloat = showSearchBar ? SearchFilterBarView.barHeight : 0
-        let hasErrorBanner = (activeErrorMessage != nil)
-        let bannerH: CGFloat = hasErrorBanner ? 38 : 0
         folderBriefBar.isHidden = true
         folderBriefBar.frame = .zero
 
@@ -335,28 +332,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             searchFilterBar.frame = NSRect(x: 0, y: max(barH, bounds.height - searchBarH), width: bounds.width, height: searchBarH)
         } else {
             searchFilterBar.frame = .zero
-        }
-
-        remoteErrorBanner.isHidden = !hasErrorBanner
-        remoteErrorBanner.frame = NSRect(
-            x: 0,
-            y: max(barH, bounds.height - searchBarH - bannerH),
-            width: bounds.width,
-            height: bannerH
-        )
-        if hasErrorBanner {
-            let btnH: CGFloat = 24
-            let btnY = floor((bannerH - btnH) / 2)
-            let reconnectW = max(84, ceil(remoteReconnectBtn.intrinsicContentSize.width))
-            let retryW = max(64, ceil(remoteRetryBtn.intrinsicContentSize.width))
-            let reconnectX = max(12, bounds.width - reconnectW - 10)
-            let retryX = max(12, reconnectX - retryW - 6)
-            remoteReconnectBtn.frame = NSRect(x: reconnectX, y: btnY, width: reconnectW, height: btnH)
-            remoteRetryBtn.frame = NSRect(x: retryX, y: btnY, width: retryW, height: btnH)
-            remoteErrorIcon.frame = NSRect(x: 10, y: 0, width: 16, height: bannerH)
-            let labelX: CGFloat = 32
-            let labelW = max(40, retryX - labelX - 8)
-            remoteErrorLabel.frame = NSRect(x: labelX, y: 0, width: labelW, height: bannerH)
         }
 
         quickFilterBar.isHidden = !isQuickFilterOpen
@@ -374,10 +349,11 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
                 quickFilterField.frame = NSRect(x: 32, y: 0, width: max(40, quickFilterCloseBtn.frame.minX - 38), height: barH)
             }
         }
-        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH - bannerH))
+        let contentFrame = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - searchBarH))
         for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView, errorOverlayView] {
             v.frame = contentFrame
         }
+        loadStateOverlay.frame = contentFrame
     }
 
     public func updateFolderBrief(_ brief: FolderBrief?) {
@@ -416,7 +392,6 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
         lastPane = pane
         unfilteredEntries = pane.entries
-        updateRemoteErrorBanner(for: pane)
         listView.currentDirectory = pane.currentURL
         iconsView.currentDirectory = pane.currentURL
         galleryView.currentDirectory = pane.currentURL
@@ -435,6 +410,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         showMode(pane.viewMode, pushEntries: false)
         pushEntriesToActiveView()
         errorOverlayView.configure(error: pane.localLoadError)
+        loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
         needsLayout = true
     }
 
@@ -676,68 +652,22 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         folderBriefBar.applyTheme()
         errorOverlayView.applyTheme()
         searchFilterBar.applyTheme()
+        loadStateOverlay.applyTheme()
         applyQuickFilterTheme()
-        applyRemoteErrorBannerTheme()
-    }
-
-    private func updateRemoteErrorBanner(for pane: PaneState) {
-        let trimmedCloud = pane.cloudErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedRemote = pane.remoteErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let msg = trimmedCloud, !msg.isEmpty {
-            activeErrorMessage = msg
-            isRemoteErrorCloud = true
-            remoteErrorLabel.stringValue = msg
-            remoteErrorLabel.toolTip = msg
-            remoteReconnectBtn.title = "重新授权"
-            remoteReconnectBtn.symbolName = "person.badge.key"
-            remoteReconnectBtn.toolTip = "打开云盘授权窗口并重新登录"
-            remoteReconnectBtn.setAccessibilityLabel("重新授权云盘账号")
-            remoteErrorBanner.isHidden = false
-            applyRemoteErrorBannerTheme()
-        } else if let msg = trimmedRemote, !msg.isEmpty {
-            activeErrorMessage = msg
-            isRemoteErrorCloud = false
-            remoteErrorLabel.stringValue = msg
-            remoteErrorLabel.toolTip = msg
-            remoteReconnectBtn.title = "重新连接"
-            remoteReconnectBtn.symbolName = "arrow.triangle.2.circlepath"
-            remoteReconnectBtn.toolTip = "打开连接服务器窗口并重新连接"
-            remoteReconnectBtn.setAccessibilityLabel("重新连接服务器")
-            remoteErrorBanner.isHidden = false
-            applyRemoteErrorBannerTheme()
-        } else {
-            activeErrorMessage = nil
-            remoteErrorLabel.stringValue = ""
-            remoteErrorLabel.toolTip = nil
-            remoteErrorBanner.isHidden = true
-        }
-    }
-
-    private func applyRemoteErrorBannerTheme() {
-        let theme = AppState.shared.resolvedTheme
-        remoteErrorBanner.backgroundColor = theme.danger.withAlphaComponent(theme.isDark ? 0.16 : 0.10)
-        remoteErrorBanner.borderColor = theme.danger.withAlphaComponent(0.35)
-        remoteErrorBanner.borderWidth = DesignTokens.strokeHairline
-        remoteErrorIcon.tintColor = theme.danger
-        remoteErrorLabel.textColor = theme.inkPrimary
-        remoteRetryBtn.applyTheme()
-        remoteReconnectBtn.applyTheme()
-    }
-
-    @objc private func handleRetryRemoteLoad() {
-        onRetryRemoteLoad?()
-    }
-
-    @objc private func handleReconnectRemote() {
-        onReconnectRemote?()
     }
 
     public func triggerRemoteErrorRetryForTesting() {
-        handleRetryRemoteLoad()
+        loadStateOverlay.triggerActionForTesting(.retry)
     }
 
     public func triggerRemoteErrorReconnectForTesting() {
-        handleReconnectRemote()
+        if let action = loadStateOverlay.displayedActions.first(where: {
+            if case .reconnectCloud = $0 { return true }
+            if case .editServer = $0 { return true }
+            return false
+        }) {
+            loadStateOverlay.triggerActionForTesting(action)
+        }
     }
 
     private func applyQuickFilterTheme() {

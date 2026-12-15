@@ -46,6 +46,7 @@ public final class PaneView: GotooFocusableView {
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
+    public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -271,6 +272,10 @@ public final class PaneView: GotooFocusableView {
         browserView.onReconnectRemote = { [weak self] in
             guard let self else { return }
             self.onReconnectRemote?(self.paneID)
+        }
+        browserView.onLoadStateAction = { [weak self] action in
+            guard let self else { return }
+            self.onLoadStateAction?(self.paneID, action)
         }
 
         watcher.onChange = { [weak self] in
@@ -1810,6 +1815,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onSaveSmartFolderRequested = { [weak self] pid in self?.paneActionProxy?.onSaveSmartFolderRequested?(pid) }
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
+        pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
         pv.setTypographyTier(typographyTier)
         return pv
     }
@@ -1854,6 +1860,7 @@ public final class PaneViewActionProxy {
     public var onSaveSmartFolderRequested: ((UUID) -> Void)?
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
+    public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
 
     public init() {}
 }

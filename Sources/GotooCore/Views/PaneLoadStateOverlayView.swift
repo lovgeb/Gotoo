@@ -1,0 +1,546 @@
+import AppKit
+
+/// 统一窗格加载与错误恢复浮层：
+/// - 当目录为空（或切换新目录）时以全窗格态覆盖底层 5 种视图模式，避免回退显示“此文件夹为空/空目录”。
+/// - 当已有已加载条目且刷新/重试失败（或正在刷新）时，以非破坏性顶部横幅展示状态并保留下方内容可交互。
+@MainActor
+public final class PaneLoadStateOverlayView: NSView {
+
+    public enum PresentationStyle: Equatable, Sendable {
+        case hidden
+        case fullPaneLoading
+        case topLoadingBanner
+        case fullPaneError
+        case topErrorBanner
+    }
+
+    public var onAction: ((PaneLoadAction) -> Void)?
+    public var onFocused: (() -> Void)?
+
+    public private(set) var loadState: PaneLoadState = .idle
+    public private(set) var hasEntries: Bool = false
+    public private(set) var presentationStyle: PresentationStyle = .hidden
+    public private(set) var typographyTier: TypographyTier = .standard
+
+    private let backdropView = BackgroundView(frame: .zero)
+    private let cardView = BackgroundView(frame: .zero)
+    private let spinner = NSProgressIndicator(frame: .zero)
+    private let statusIcon = GotooCenteredSymbolView(
+        symbol: "exclamationmark.triangle.fill",
+        pointSize: 22,
+        weight: .medium,
+        accessibilityLabel: "加载失败"
+    )
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .center)
+    private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let bannerMessageLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .left)
+
+    private var actionItems: [PaneLoadAction] = []
+    private var actionButtons: [GotooPillButton] = []
+
+    public var displayedTitle: String {
+        switch loadState {
+        case .idle:
+            return ""
+        case .loading(_, let message):
+            return message
+        case .failed(_, let title, _, _):
+            return title
+        }
+    }
+
+    public var displayedMessage: String {
+        switch loadState {
+        case .idle:
+            return ""
+        case .loading(_, let message):
+            return message
+        case .failed(_, _, let message, _):
+            return message
+        }
+    }
+
+    public var displayedActions: [PaneLoadAction] {
+        actionItems
+    }
+
+    public override var isFlipped: Bool { true }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setup() {
+        clipsToBounds = true
+        isHidden = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+
+        backdropView.cornerRadius = 0
+        backdropView.isHidden = true
+        addSubview(backdropView)
+
+        cardView.cornerRadius = DesignTokens.radiusCard
+        cardView.isHidden = true
+        addSubview(cardView)
+
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.isHidden = true
+
+        statusIcon.isHidden = true
+
+        titleLabel.isHidden = true
+        messageLabel.alignment = .center
+        messageLabel.maximumNumberOfLines = 4
+        messageLabel.lineBreakMode = .byWordWrapping
+        messageLabel.isSelectable = false
+        messageLabel.isEditable = false
+        messageLabel.isBezeled = false
+        messageLabel.drawsBackground = false
+        messageLabel.isHidden = true
+
+        bannerMessageLabel.isHidden = true
+
+        for v: NSView in [spinner, statusIcon, titleLabel, messageLabel, bannerMessageLabel] {
+            cardView.addSubview(v)
+        }
+
+        applyTypography()
+        applyTheme()
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, presentationStyle != .hidden else { return nil }
+        let local = convert(point, from: superview)
+        switch presentationStyle {
+        case .hidden:
+            return nil
+        case .topLoadingBanner, .topErrorBanner:
+            guard cardView.frame.contains(local) else { return nil }
+            return super.hitTest(point)
+        case .fullPaneLoading, .fullPaneError:
+            guard bounds.contains(local) else { return nil }
+            return super.hitTest(point)
+        }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        onFocused?()
+        super.mouseDown(with: event)
+    }
+
+    public func update(state: PaneLoadState, hasEntries: Bool) {
+        let nextStyle = Self.resolvePresentationStyle(state: state, hasEntries: hasEntries)
+        let actionsChanged: Bool
+        let nextActions: [PaneLoadAction]
+        if case .failed(_, _, _, let actions) = state {
+            nextActions = actions
+            actionsChanged = (actions != actionItems)
+        } else {
+            nextActions = []
+            actionsChanged = !actionItems.isEmpty
+        }
+
+        loadState = state
+        self.hasEntries = hasEntries
+        presentationStyle = nextStyle
+
+        if actionsChanged {
+            rebuildActionButtons(nextActions)
+        }
+
+        switch nextStyle {
+        case .hidden:
+            isHidden = true
+            backdropView.isHidden = true
+            cardView.isHidden = true
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            statusIcon.isHidden = true
+            titleLabel.isHidden = true
+            messageLabel.isHidden = true
+            bannerMessageLabel.isHidden = true
+            setAccessibilityLabel("")
+
+        case .fullPaneLoading:
+            isHidden = false
+            backdropView.isHidden = false
+            cardView.isHidden = false
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            statusIcon.isHidden = true
+            titleLabel.stringValue = displayedMessage
+            titleLabel.isHidden = false
+            messageLabel.isHidden = true
+            bannerMessageLabel.isHidden = true
+            setAccessibilityLabel(displayedMessage)
+
+        case .topLoadingBanner:
+            isHidden = false
+            backdropView.isHidden = true
+            cardView.isHidden = false
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            statusIcon.isHidden = true
+            titleLabel.isHidden = true
+            messageLabel.isHidden = true
+            bannerMessageLabel.stringValue = displayedMessage
+            bannerMessageLabel.isHidden = false
+            setAccessibilityLabel(displayedMessage)
+
+        case .fullPaneError:
+            isHidden = false
+            backdropView.isHidden = false
+            cardView.isHidden = false
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            statusIcon.symbolName = symbolName(for: state)
+            statusIcon.pointSize = 22
+            statusIcon.isHidden = false
+            titleLabel.stringValue = displayedTitle
+            titleLabel.isHidden = false
+            messageLabel.stringValue = displayedMessage
+            messageLabel.isHidden = displayedMessage.isEmpty
+            bannerMessageLabel.isHidden = true
+            setAccessibilityLabel("\(displayedTitle)：\(displayedMessage)")
+
+        case .topErrorBanner:
+            isHidden = false
+            backdropView.isHidden = true
+            cardView.isHidden = false
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            statusIcon.symbolName = symbolName(for: state)
+            statusIcon.pointSize = 14
+            statusIcon.isHidden = false
+            titleLabel.isHidden = true
+            messageLabel.isHidden = true
+            let summary = displayedMessage.isEmpty ? displayedTitle : "\(displayedTitle)：\(displayedMessage)"
+            bannerMessageLabel.stringValue = summary
+            bannerMessageLabel.isHidden = false
+            setAccessibilityLabel(summary)
+        }
+
+        applyTheme()
+        needsLayout = true
+    }
+
+    public static func resolvePresentationStyle(state: PaneLoadState, hasEntries: Bool) -> PresentationStyle {
+        switch state {
+        case .idle:
+            return .hidden
+        case .loading:
+            return hasEntries ? .topLoadingBanner : .fullPaneLoading
+        case .failed:
+            return hasEntries ? .topErrorBanner : .fullPaneError
+        }
+    }
+
+    public func setTypographyTier(_ tier: TypographyTier) {
+        guard typographyTier != tier else { return }
+        typographyTier = tier
+        applyTypography()
+        needsLayout = true
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        backdropView.backgroundColor = theme.canvasBackground
+        cardView.backgroundColor = theme.surfaceRaised
+        switch presentationStyle {
+        case .fullPaneError, .topErrorBanner:
+            cardView.borderColor = theme.danger.withAlphaComponent(0.35)
+            cardView.borderWidth = DesignTokens.strokeRegular
+            statusIcon.tintColor = theme.danger
+        default:
+            cardView.borderColor = theme.hairline
+            cardView.borderWidth = DesignTokens.strokeHairline
+            statusIcon.tintColor = theme.accent
+        }
+        titleLabel.textColor = theme.inkPrimary
+        messageLabel.textColor = theme.inkSecondary
+        bannerMessageLabel.textColor = theme.inkPrimary
+        for btn in actionButtons {
+            btn.applyTheme()
+        }
+        needsDisplay = true
+    }
+
+    public func triggerActionForTesting(_ action: PaneLoadAction) {
+        guard actionItems.contains(action) else { return }
+        onFocused?()
+        onAction?(action)
+    }
+
+    private func symbolName(for state: PaneLoadState) -> String {
+        guard case .failed(let source, _, _, _) = state else {
+            return "exclamationmark.triangle.fill"
+        }
+        switch source {
+        case .cloudDirectory, .cloudSearch:
+            return "icloud.slash"
+        case .webdav, .sftp:
+            return "externaldrive.badge.exclamationmark"
+        }
+    }
+
+    private func applyTypography() {
+        let scale = DesignTokens.typography(for: typographyTier)
+        titleLabel.font = scale.panelTitleFont
+        messageLabel.font = scale.bodyFont
+        bannerMessageLabel.font = scale.controlFont
+        for btn in actionButtons {
+            btn.font = scale.controlMediumFont
+        }
+    }
+
+    private func rebuildActionButtons(_ actions: [PaneLoadAction]) {
+        for btn in actionButtons {
+            btn.removeFromSuperview()
+        }
+        actionButtons.removeAll()
+        actionItems = actions
+
+        let scale = DesignTokens.typography(for: typographyTier)
+        for (idx, action) in actions.enumerated() {
+            let btn = GotooPillButton(
+                title: action.defaultTitle,
+                symbol: action.symbolName,
+                style: idx == 0 ? .accent : .neutral,
+                tooltip: action.defaultTitle
+            )
+            btn.font = scale.controlMediumFont
+            btn.horizontalPadding = 10
+            btn.verticalPadding = 4
+            btn.tag = idx
+            btn.target = self
+            btn.action = #selector(handleActionButtonClicked(_:))
+            btn.setAccessibilityLabel(action.defaultTitle)
+            cardView.addSubview(btn)
+            actionButtons.append(btn)
+        }
+    }
+
+    @objc private func handleActionButtonClicked(_ sender: NSButton) {
+        let idx = sender.tag
+        guard actionItems.indices.contains(idx) else { return }
+        onFocused?()
+        onAction?(actionItems[idx])
+    }
+
+    public override func layout() {
+        super.layout()
+        guard !isHidden, presentationStyle != .hidden else { return }
+
+        backdropView.frame = bounds
+
+        switch presentationStyle {
+        case .hidden:
+            break
+        case .fullPaneLoading:
+            layoutFullPaneLoading()
+        case .topLoadingBanner:
+            layoutTopLoadingBanner()
+        case .fullPaneError:
+            layoutFullPaneError()
+        case .topErrorBanner:
+            layoutTopErrorBanner()
+        }
+    }
+
+    private func layoutFullPaneLoading() {
+        cardView.cornerRadius = DesignTokens.radiusCard
+        let cardW = min(340, max(180, bounds.width - 32))
+        let padX: CGFloat = 20
+        let padY: CGFloat = 18
+        let spinnerSide: CGFloat = 18
+        let titleH: CGFloat = 22
+        let gap: CGFloat = 10
+        let cardH = padY + spinnerSide + gap + titleH + padY
+
+        let cardX = floor((bounds.width - cardW) / 2)
+        let cardY = floor((bounds.height - cardH) / 2)
+        cardView.frame = NSRect(x: cardX, y: max(8, cardY), width: cardW, height: cardH)
+
+        spinner.frame = NSRect(
+            x: floor((cardW - spinnerSide) / 2),
+            y: padY,
+            width: spinnerSide,
+            height: spinnerSide
+        )
+        titleLabel.frame = NSRect(
+            x: padX,
+            y: padY + spinnerSide + gap,
+            width: max(40, cardW - padX * 2),
+            height: titleH
+        )
+    }
+
+    private func layoutTopLoadingBanner() {
+        cardView.cornerRadius = DesignTokens.radiusPanel
+        let insetX: CGFloat = 10
+        let insetY: CGFloat = 8
+        let bannerH: CGFloat = 34
+        let bannerW = max(120, bounds.width - insetX * 2)
+        cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
+
+        let spinnerSide: CGFloat = 14
+        spinner.frame = NSRect(
+            x: 12,
+            y: floor((bannerH - spinnerSide) / 2),
+            width: spinnerSide,
+            height: spinnerSide
+        )
+        bannerMessageLabel.frame = NSRect(
+            x: 34,
+            y: 0,
+            width: max(40, bannerW - 46),
+            height: bannerH
+        )
+    }
+
+    private func layoutFullPaneError() {
+        cardView.cornerRadius = DesignTokens.radiusCard
+        let cardW = min(420, max(220, bounds.width - 32))
+        let padX: CGFloat = 22
+        let padY: CGFloat = 20
+        let innerW = max(120, cardW - padX * 2)
+
+        let iconSide: CGFloat = 28
+        let titleH: CGFloat = 22
+        var messageH: CGFloat = 0
+        if !messageLabel.isHidden {
+            let measured = messageLabel.sizeThatFits(NSSize(width: innerW, height: 120))
+            messageH = min(96, max(18, ceil(measured.height)))
+        }
+
+        let buttonH: CGFloat = 28
+        let buttonGapX: CGFloat = 8
+        let buttonGapY: CGFloat = 8
+        let buttonRows = computeButtonRows(maxWidth: innerW, gapX: buttonGapX)
+        let buttonsBlockH: CGFloat =
+            buttonRows.isEmpty
+            ? 0
+            : CGFloat(buttonRows.count) * buttonH + CGFloat(max(0, buttonRows.count - 1)) * buttonGapY
+
+        var y = padY
+        let iconY = y
+        y += iconSide + 10
+        let titleY = y
+        y += titleH
+        let messageY = y + 6
+        if messageH > 0 {
+            y += 6 + messageH
+        }
+        let buttonsY = y + 14
+        if buttonsBlockH > 0 {
+            y += 14 + buttonsBlockH
+        }
+        let cardH = y + padY
+
+        let cardX = floor((bounds.width - cardW) / 2)
+        let cardY = floor((bounds.height - cardH) / 2)
+        cardView.frame = NSRect(x: cardX, y: max(8, cardY), width: cardW, height: cardH)
+
+        statusIcon.frame = NSRect(x: floor((cardW - iconSide) / 2), y: iconY, width: iconSide, height: iconSide)
+        titleLabel.frame = NSRect(x: padX, y: titleY, width: innerW, height: titleH)
+        if messageH > 0 {
+            messageLabel.frame = NSRect(x: padX, y: messageY, width: innerW, height: messageH)
+        } else {
+            messageLabel.frame = .zero
+        }
+
+        var rowY = buttonsY
+        for row in buttonRows {
+            let rowWidth = row.reduce(CGFloat(0)) { $0 + $1.width } + CGFloat(max(0, row.count - 1)) * buttonGapX
+            var x = floor((cardW - rowWidth) / 2)
+            for item in row {
+                item.button.frame = NSRect(x: x, y: rowY, width: item.width, height: buttonH)
+                x += item.width + buttonGapX
+            }
+            rowY += buttonH + buttonGapY
+        }
+    }
+
+    private func layoutTopErrorBanner() {
+        cardView.cornerRadius = DesignTokens.radiusPanel
+        let insetX: CGFloat = 10
+        let insetY: CGFloat = 8
+        let bannerW = max(160, bounds.width - insetX * 2)
+        let buttonH: CGFloat = 24
+        let buttonGapX: CGFloat = 6
+        let buttonSizes: [(button: GotooPillButton, width: CGFloat)] = actionButtons.map { btn in
+            let w = min(150, max(64, ceil(btn.intrinsicContentSize.width)))
+            return (btn, w)
+        }
+        let totalButtonsW =
+            buttonSizes.reduce(CGFloat(0)) { $0 + $1.width }
+            + CGFloat(max(0, buttonSizes.count - 1)) * buttonGapX
+
+        let singleLineMinTextW: CGFloat = 120
+        let fitsSingleLine = (bannerW - 44 - totalButtonsW - 12) >= singleLineMinTextW
+
+        if fitsSingleLine {
+            let bannerH: CGFloat = 38
+            cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
+            statusIcon.frame = NSRect(x: 10, y: 0, width: 18, height: bannerH)
+            var rightX = bannerW - 10
+            for item in buttonSizes.reversed() {
+                rightX -= item.width
+                item.button.frame = NSRect(
+                    x: rightX,
+                    y: floor((bannerH - buttonH) / 2),
+                    width: item.width,
+                    height: buttonH
+                )
+                rightX -= buttonGapX
+            }
+            let textW = max(40, rightX - 34)
+            bannerMessageLabel.frame = NSRect(x: 34, y: 0, width: textW, height: bannerH)
+        } else {
+            let topRowH: CGFloat = 28
+            let bottomRowH: CGFloat = buttonSizes.isEmpty ? 0 : (buttonH + 10)
+            let bannerH = topRowH + bottomRowH + 4
+            cardView.frame = NSRect(x: insetX, y: insetY, width: bannerW, height: bannerH)
+            statusIcon.frame = NSRect(x: 10, y: 4, width: 18, height: topRowH)
+            bannerMessageLabel.frame = NSRect(x: 34, y: 4, width: max(40, bannerW - 44), height: topRowH)
+            var x: CGFloat = 34
+            let btnY = topRowH + 6
+            for item in buttonSizes {
+                item.button.frame = NSRect(x: x, y: btnY, width: item.width, height: buttonH)
+                x += item.width + buttonGapX
+            }
+        }
+    }
+
+    private func computeButtonRows(
+        maxWidth: CGFloat,
+        gapX: CGFloat
+    ) -> [[(button: GotooPillButton, width: CGFloat)]] {
+        var rows: [[(button: GotooPillButton, width: CGFloat)]] = []
+        var currentRow: [(button: GotooPillButton, width: CGFloat)] = []
+        var currentWidth: CGFloat = 0
+
+        for btn in actionButtons {
+            let w = min(maxWidth, max(78, ceil(btn.intrinsicContentSize.width)))
+            let nextWidth = currentRow.isEmpty ? w : (currentWidth + gapX + w)
+            if !currentRow.isEmpty && nextWidth > maxWidth {
+                rows.append(currentRow)
+                currentRow = [(btn, w)]
+                currentWidth = w
+            } else {
+                currentRow.append((btn, w))
+                currentWidth = nextWidth
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+        return rows
+    }
+}
