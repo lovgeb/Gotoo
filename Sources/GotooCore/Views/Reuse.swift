@@ -4897,6 +4897,36 @@ private final class CapsuleInnerSecureTextField: NSSecureTextField {
 public final class GotooHoverButton: NSButton {
     private var customTooltipText: String?
 
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureDefaults()
+    }
+
+    public convenience init(title: String, target: Any?, action: Selector?) {
+        self.init(frame: .zero)
+        self.title = title
+        self.target = target as AnyObject?
+        self.action = action
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureDefaults()
+    }
+
+    private func configureDefaults() {
+        isBordered = false
+        bezelStyle = .flexiblePush
+    }
+
+    public override var isBordered: Bool {
+        didSet {
+            if !isBordered && (bezelStyle == .rounded || bezelStyle == .recessed) {
+                bezelStyle = .flexiblePush
+            }
+        }
+    }
+
     /// 可选最小点击目标尺寸；为 `nil` 时对纯图标按钮默认应用 24×24pt (`DesignTokens.minPointerTarget`)。
     public var minimumTargetSize: NSSize? = nil {
         didSet {

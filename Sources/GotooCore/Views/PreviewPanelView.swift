@@ -1380,7 +1380,7 @@ public final class PreviewPanelView: NSView {
         previousCommonTags = common
         tagTokenField.isEnabled = enabled
         tagTokenField.setTags(common)
-        clearTagBtn.isEnabled = enabled && hasAnyTags
+        clearTagBtn.isEnabled = enabled
         clearTagBtn.isHidden = !enabled
         clearTagBtn.alphaValue = (enabled && hasAnyTags) ? 1.0 : (isDark ? 0.45 : 0.56)
     }
@@ -1431,7 +1431,9 @@ public final class PreviewPanelView: NSView {
     }
 
     @objc private func clearTagsClicked() {
-        guard !currentEntries.isEmpty else { return }
+        guard currentEntries.contains(where: { !$0.isRemote && $0.url.isFileURL && !$0.tagNames.isEmpty }) else {
+            return
+        }
         onSetTag?(currentEntries, nil)
     }
 
