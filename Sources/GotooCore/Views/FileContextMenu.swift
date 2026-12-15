@@ -48,8 +48,13 @@ public final class FileContextMenu: NSObject {
         case compress
         case compressWithOptions
         case browseArchive
+        case openArchiveWithSystem
         case extract
         case extractToFolder
+        case archiveExtractSelectedHere
+        case archiveExtractToOtherPane
+        case archiveExtractToFolder
+        case archiveCopyInternalPath
         case calculateHash
         case copyPath(PathCopyStyle)
         case openEnclosingFolder
@@ -100,6 +105,7 @@ public final class FileContextMenu: NSObject {
         hasOtherPane: Bool,
         isRemoteDirectory: Bool = false,
         isCloudDirectory: Bool = false,
+        isArchiveDirectory: Bool = false,
         pane: PaneState? = nil
     ) -> NSMenu {
         let menu = NSMenu()
@@ -109,6 +115,12 @@ public final class FileContextMenu: NSObject {
         let single = entries.count == 1
         let effectiveCloudDir = isCloudDirectory || (directory?.scheme?.lowercased() == CloudLocationURL.scheme)
         let isRemoteContext = !effectiveCloudDir && (isRemoteDirectory || (entries.first?.isRemote == true))
+        let isArchiveContext =
+            !effectiveCloudDir
+            && !isRemoteContext
+            && (isArchiveDirectory
+                || (directory.map(ArchiveLocationURL.isArchiveURL) ?? false)
+                || (entries.first?.isArchiveMember == true))
 
         if effectiveCloudDir {
             if hasSel {
@@ -161,6 +173,43 @@ public final class FileContextMenu: NSObject {
             add(menu, "上传本地文件到此远程目录…", #selector(actRemoteUpload), enabled: true)
             add(menu, "新建远程文件夹…", #selector(actRemoteNewFolder), enabled: true)
             add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            return menu
+        }
+
+        if isArchiveContext {
+            if hasSel {
+                let openTitle = entries.count > 1 ? "打开 \(entries.count) 个项目" : "打开"
+                add(menu, openTitle, #selector(actOpen), enabled: true, actionID: .openSelected)
+                add(menu, "快速查看", #selector(actQuickLook), enabled: true, actionID: .quickLook)
+                menu.addItem(.separator())
+                add(menu, "解压所选到此处", #selector(actArchiveExtractSelectedHere), enabled: true)
+                if hasOtherPane {
+                    add(menu, "解压到另一窗格", #selector(actArchiveExtractToOtherPane), enabled: true)
+                }
+                add(menu, "解压到指定文件夹…", #selector(actArchiveExtractToFolder), enabled: true)
+                menu.addItem(.separator())
+                let copyPathItem = NSMenuItem(title: "复制路径", action: nil, keyEquivalent: "")
+                let copyPathSub = NSMenu()
+                add(copyPathSub, "复制归档内路径", #selector(actArchiveCopyInternalPath), enabled: true)
+                add(copyPathSub, "复制文件名", #selector(actCopyFilename), enabled: true)
+                copyPathItem.submenu = copyPathSub
+                menu.addItem(copyPathItem)
+                menu.addItem(.separator())
+                add(menu, "重命名", #selector(actRename), enabled: false)
+                add(menu, "移到废纸篓", #selector(actTrash), enabled: false, actionID: .moveToTrash)
+                add(menu, "立即删除…", #selector(actDeleteDirect), enabled: false, actionID: .deleteDirectly)
+            } else {
+                add(menu, "新建文件夹", #selector(actNewFolder), enabled: false, actionID: .newFolder)
+                add(menu, "粘贴", #selector(actPaste), enabled: false, actionID: .paste)
+                menu.addItem(.separator())
+                add(menu, "解压全部到此处", #selector(actArchiveExtractSelectedHere), enabled: true)
+                if hasOtherPane {
+                    add(menu, "解压全部到另一窗格", #selector(actArchiveExtractToOtherPane), enabled: true)
+                }
+                add(menu, "解压全部到指定文件夹…", #selector(actArchiveExtractToFolder), enabled: true)
+                menu.addItem(.separator())
+                add(menu, "刷新", #selector(actRefresh), enabled: true, actionID: .refresh)
+            }
             return menu
         }
 
@@ -346,6 +395,7 @@ public final class FileContextMenu: NSObject {
             add(menu, "压缩选项…", #selector(actCompressOpts), enabled: true)
             if single && entries[0].isArchive {
                 add(menu, "浏览压缩包内容…", #selector(actBrowseArchive), enabled: !entries[0].isRemote && ArchiveBrowseService.isSupportedArchive(entries[0].url))
+                add(menu, "用系统归档工具打开", #selector(actOpenArchiveWithSystem), enabled: !entries[0].isRemote)
                 add(menu, "解压到此处", #selector(actExtract), enabled: true)
                 add(menu, "解压到指定文件夹…", #selector(actExtractToFolder), enabled: true)
             }
@@ -662,8 +712,13 @@ public final class FileContextMenu: NSObject {
     @objc private func actCompress() { onAction?(.compress) }
     @objc private func actCompressOpts() { onAction?(.compressWithOptions) }
     @objc private func actBrowseArchive() { onAction?(.browseArchive) }
+    @objc private func actOpenArchiveWithSystem() { onAction?(.openArchiveWithSystem) }
     @objc private func actExtract() { onAction?(.extract) }
     @objc private func actExtractToFolder() { onAction?(.extractToFolder) }
+    @objc private func actArchiveExtractSelectedHere() { onAction?(.archiveExtractSelectedHere) }
+    @objc private func actArchiveExtractToOtherPane() { onAction?(.archiveExtractToOtherPane) }
+    @objc private func actArchiveExtractToFolder() { onAction?(.archiveExtractToFolder) }
+    @objc private func actArchiveCopyInternalPath() { onAction?(.archiveCopyInternalPath) }
     @objc private func actInvertSelection() { onAction?(.invertSelection) }
     @objc private func actSelectSameType() { onAction?(.selectSameType) }
     @objc private func actConvertImages() { onAction?(.convertImages) }

@@ -1,0 +1,242 @@
+import AppKit
+import Foundation
+import Testing
+@testable import GotooCore
+
+@Suite("Inline Archive Browsing Tests")
+@MainActor
+struct InlineArchiveBrowsingTests {
+
+    @Test("ArchiveLocationURL round-trips archive path, internal path, and parentURL")
+    func archiveLocationURLRoundTrip() {
+        let archiveFile = URL(fileURLWithPath: "/Users/demo/Downloads/release assets 2026.zip")
+
+        let rootURL = ArchiveLocationURL.make(archiveURL: archiveFile, internalPath: "")
+        #expect(ArchiveLocationURL.isArchiveURL(rootURL))
+        let parsedRoot = ArchiveLocationURL.parse(rootURL)
+        #expect(parsedRoot?.archiveURL.standardizedFileURL.path == archiveFile.standardizedFileURL.path)
+        #expect(parsedRoot?.internalPath == "")
+        #expect(ArchiveLocationURL.parentURL(of: rootURL)?.standardizedFileURL.path == "/Users/demo/Downloads")
+
+        let nestedURL = ArchiveLocationURL.make(archiveURL: archiveFile, internalPath: "/docs/中文目录/notes/")
+        let parsedNested = ArchiveLocationURL.parse(nestedURL)
+        #expect(parsedNested?.archiveURL.standardizedFileURL.path == archiveFile.standardizedFileURL.path)
+        #expect(parsedNested?.internalPath == "docs/中文目录/notes")
+
+        let parentOfNotes = ArchiveLocationURL.parentURL(of: nestedURL)
+        #expect(parentOfNotes != nil)
+        #expect(ArchiveLocationURL.parse(parentOfNotes!)?.internalPath == "docs/中文目录")
+
+        let singleLevel = ArchiveLocationURL.make(archiveURL: archiveFile, internalPath: "docs")
+        let parentOfDocs = ArchiveLocationURL.parentURL(of: singleLevel)
+        #expect(parentOfDocs != nil)
+        #expect(ArchiveLocationURL.parse(parentOfDocs!)?.internalPath == "")
+    }
+
+    @Test("FileEntry.fromArchiveEntry produces unique virtual IDs and read-only availability")
+    func fileEntryFromArchiveEntry() {
+        let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
+        let pdfEntry = ArchiveEntry(
+            path: "docs/release-notes.pdf",
+            name: "release-notes.pdf",
+            isDirectory: false,
+            size: 14_336,
+            modifiedText: "2026-10-12 09:30"
+        )
+        let dirEntry = ArchiveEntry(
+            path: "docs",
+            name: "docs",
+            isDirectory: true,
+            size: 0,
+            modifiedText: ""
+        )
+
+        let mappedPDF = FileEntry.fromArchiveEntry(pdfEntry, in: archiveURL)
+        let mappedDir = FileEntry.fromArchiveEntry(dirEntry, in: archiveURL)
+
+        #expect(mappedPDF.isArchiveMember)
+        #expect(mappedDir.isArchiveMember)
+        #expect(mappedPDF.id != mappedDir.id)
+        #expect(mappedPDF.fileExtension == "pdf")
+        #expect(mappedPDF.size == 14_336)
+        #expect(mappedPDF.availabilityText == "只读归档")
+        #expect(mappedDir.isDirectory)
+        #expect(!mappedPDF.isDirectory)
+    }
+
+    @Test("ArchiveBrowseService supports zip, tar variants, 7z, and rar")
+    func supportedArchiveFormats() {
+        let supported = [
+            "a.zip", "a.tar", "a.tar.gz", "a.tgz", "a.tar.bz2", "a.tbz2", "a.tar.xz", "a.txz", "a.7z", "a.rar", "A.ZIP", "B.7Z", "C.RAR",
+        ]
+        for name in supported {
+            #expect(ArchiveBrowseService.isSupportedArchive(URL(fileURLWithPath: "/tmp/\(name)")))
+        }
+        let unsupported = ["readme.txt", "installer.dmg", "photo.png", "plain"]
+        for name in unsupported {
+            #expect(!ArchiveBrowseService.isSupportedArchive(URL(fileURLWithPath: "/tmp/\(name)")))
+        }
+        #expect(ArchiveBrowseService.is7zArchive(URL(fileURLWithPath: "/tmp/test.7z")))
+        #expect(ArchiveBrowseService.isRarArchive(URL(fileURLWithPath: "/tmp/test.rar")))
+    }
+
+    @Test("Missing RAR tool returns nil and clear guidance message")
+    func missingRarToolGuidance() {
+        let tool = ArchiveBrowseService.availableRarTool(searchPaths: [])
+        #expect(tool == nil)
+        #expect(ArchiveBrowseService.missingRarToolMessage.contains("unar"))
+        #expect(ArchiveBrowseService.missingRarToolMessage.contains("7zz"))
+    }
+
+    @Test("ArchiveBrowseService rejects Zip-Slip traversal paths")
+    func zipSlipSanitization() {
+        #expect(ArchiveBrowseService.sanitizeRelativePath("../escape.txt") == nil)
+        #expect(ArchiveBrowseService.sanitizeRelativePath("/etc/passwd") == nil)
+        #expect(ArchiveBrowseService.sanitizeRelativePath("docs/../../escape.txt") == nil)
+        #expect(ArchiveBrowseService.sanitizeRelativePath("docs/release-notes.pdf") == "docs/release-notes.pdf")
+    }
+
+    @Test("ArchivePreviewCache materializes member, caches it, enforces LRU cap, and evicts on session exit")
+    func archivePreviewCacheLifecycle() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("gotoo-archive-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcDir = tempRoot.appendingPathComponent("src", isDirectory: true)
+        let docsDir = srcDir.appendingPathComponent("docs", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+        let fileA = docsDir.appendingPathComponent("alpha.txt")
+        let fileB = docsDir.appendingPathComponent("beta.txt")
+        try Data(repeating: 0x41, count: 2048).write(to: fileA)
+        try Data(repeating: 0x42, count: 2048).write(to: fileB)
+
+        let zipURL = tempRoot.appendingPathComponent("sample.zip")
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = srcDir
+        zipProc.arguments = ["-q", "-r", zipURL.path, "docs"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+
+        let cacheDir = tempRoot.appendingPathComponent("cache", isDirectory: true)
+        let cache = ArchivePreviewCache(rootDirectory: cacheDir, maxCacheBytes: 3000)
+        let sessionID = UUID()
+
+        let firstResult = cache.materialize(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/alpha.txt")
+        guard case .success(let alphaCached) = firstResult else {
+            Issue.record("Expected alpha.txt materialization to succeed")
+            return
+        }
+        #expect(fm.fileExists(atPath: alphaCached.path))
+        #expect(cache.cachedFileURL(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/alpha.txt") == alphaCached)
+
+        // Materializing beta.txt (2048 bytes) exceeds the 3000-byte budget and should evict alpha.txt via LRU.
+        let secondResult = cache.materialize(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/beta.txt")
+        guard case .success(let betaCached) = secondResult else {
+            Issue.record("Expected beta.txt materialization to succeed")
+            return
+        }
+        #expect(fm.fileExists(atPath: betaCached.path))
+        #expect(cache.cachedFileURL(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/alpha.txt") == nil)
+        #expect(!fm.fileExists(atPath: alphaCached.path))
+
+        cache.evictSession(sessionID)
+        #expect(cache.cachedFileURL(sessionID: sessionID, archiveURL: zipURL, internalPath: "docs/beta.txt") == nil)
+        #expect(!fm.fileExists(atPath: betaCached.path))
+    }
+
+    @Test("PathBarView renders archive breadcrumb segments and read-only badge")
+    func pathBarArchiveBreadcrumbs() {
+        let bar = PathBarView(frame: NSRect(x: 0, y: 0, width: 520, height: 28))
+        let archiveURL = URL(fileURLWithPath: "/Users/demo/Downloads/release-assets.zip")
+        let virtualURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "docs")
+
+        bar.setURL(virtualURL)
+        bar.layoutSubtreeIfNeeded()
+
+        #expect(bar.isShowingReadOnlyArchiveBadge)
+        #expect(bar.visibleSegmentTitles.contains("release-assets.zip"))
+        #expect(bar.visibleSegmentTitles.contains("docs"))
+
+        bar.setURL(URL(fileURLWithPath: "/Users/demo/Downloads"))
+        bar.layoutSubtreeIfNeeded()
+        #expect(!bar.isShowingReadOnlyArchiveBadge)
+    }
+
+    @Test("FileContextMenu exposes archive-safe actions and disables destructive mutations inside archives")
+    func archiveContextMenuSafety() {
+        let helper = FileContextMenu()
+        let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
+        let member = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "docs/release-notes.pdf", name: "release-notes.pdf", isDirectory: false, size: 1024, modifiedText: ""),
+            in: archiveURL
+        )
+        let dirURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "docs")
+
+        let selMenu = helper.buildMenu(
+            for: [member],
+            directory: dirURL,
+            hasClipboard: true,
+            hasOtherPane: true,
+            isArchiveDirectory: true
+        )
+        let titles = selMenu.items.map(\.title)
+        #expect(titles.contains("打开"))
+        #expect(titles.contains("快速查看"))
+        #expect(titles.contains("解压所选到此处"))
+        #expect(titles.contains("解压到另一窗格"))
+        #expect(titles.contains("解压到指定文件夹…"))
+        #expect(selMenu.items.first(where: { $0.title == "重命名" })?.isEnabled == false)
+        #expect(selMenu.items.first(where: { $0.title == "移到废纸篓" })?.isEnabled == false)
+        #expect(selMenu.items.first(where: { $0.title == "立即删除…" })?.isEnabled == false)
+
+        let bgMenu = helper.buildMenu(
+            for: [],
+            directory: dirURL,
+            hasClipboard: true,
+            hasOtherPane: true,
+            isArchiveDirectory: true
+        )
+        #expect(bgMenu.items.first(where: { $0.title == "新建文件夹" })?.isEnabled == false)
+        #expect(bgMenu.items.first(where: { $0.title == "粘贴" })?.isEnabled == false)
+        #expect(bgMenu.items.first(where: { $0.title == "解压全部到此处" })?.isEnabled == true)
+
+        let localArchive = FileEntry(url: archiveURL, name: "release-assets.zip", isDirectory: false, size: 4096)
+        let localMenu = helper.buildMenu(
+            for: [localArchive],
+            directory: archiveURL.deletingLastPathComponent(),
+            hasClipboard: false,
+            hasOtherPane: false
+        )
+        #expect(localMenu.items.contains(where: { $0.title == "用系统归档工具打开" && $0.isEnabled }))
+    }
+
+    @Test("FileDragDrop rejects drops into archives and vends NSFilePromiseProvider for archive files")
+    func archiveDragAndDropContracts() {
+        let archiveURL = URL(fileURLWithPath: "/tmp/release-assets.zip")
+        let archiveDir = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: "docs")
+        let localFile = URL(fileURLWithPath: "/tmp/other.txt")
+
+        let op = FileDragDrop.resolveDropOperation(urls: [localFile], destination: archiveDir, forceCopy: true)
+        #expect(op.isEmpty)
+
+        let member = FileEntry.fromArchiveEntry(
+            ArchiveEntry(path: "docs/release-notes.pdf", name: "release-notes.pdf", isDirectory: false, size: 2048, modifiedText: ""),
+            in: archiveURL
+        )
+        let writer = FileDragDrop.pasteboardWriter(for: member)
+        #expect(writer is NSFilePromiseProvider)
+    }
+
+    @Test("UserSettings.openArchivesInline defaults to true and decodes missing key as true")
+    func userSettingsOpenArchivesInlineDefault() throws {
+        let defaultSettings = UserSettings()
+        #expect(defaultSettings.openArchivesInline == true)
+
+        let minimalJSON = Data("{}".utf8)
+        let decoded = try JSONDecoder().decode(UserSettings.self, from: minimalJSON)
+        #expect(decoded.openArchivesInline == true)
+    }
+}

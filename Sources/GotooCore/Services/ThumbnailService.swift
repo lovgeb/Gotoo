@@ -20,7 +20,7 @@ public final class ThumbnailService {
     }
 
     public func immediateIcon(for entry: FileEntry, size: CGFloat) -> NSImage {
-        if entry.isRemote {
+        if entry.isRemote || !entry.url.isFileURL {
             if !entry.isDirectory && !entry.isPackage && !entry.fileExtension.isEmpty {
                 let iconKey = "ext:\(entry.fileExtension)#\(Int(size))" as NSString
                 if let cached = iconCache.object(forKey: iconKey) {
@@ -72,7 +72,7 @@ public final class ThumbnailService {
         scale: CGFloat = 2.0,
         completion: @escaping @MainActor (NSImage) -> Void
     ) {
-        guard !entry.isRemote, !entry.isDirectory else {
+        guard !entry.isRemote, !entry.isDirectory, entry.url.isFileURL else {
             completion(immediateIcon(for: entry, size: size))
             return
         }

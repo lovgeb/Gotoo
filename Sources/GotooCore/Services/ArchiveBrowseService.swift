@@ -44,17 +44,71 @@ public struct ArchiveEntry: Identifiable, Hashable, Sendable {
     }
 }
 
-/// 免全盘解压直接浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 内容与流式预览引擎。
+/// 免全盘解压直接浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ / 7Z / RAR 内容与流式预览引擎。
+public enum ArchiveRarTool: Equatable, Sendable {
+    case unar(lsarPath: String, unarPath: String)
+    case sevenZZ(path: String)
+}
+
 public enum ArchiveBrowseService {
+
+    public static let missingRarToolMessage =
+        "浏览或解压 .rar 归档需要安装 unar 或 7zz（例如运行 brew install unar 或 brew install 7zip），也可使用系统归档工具或第三方解压软件解包。"
+
+    public static func isRarArchive(_ url: URL) -> Bool {
+        url.lastPathComponent.lowercased().hasSuffix(".rar")
+    }
+
+    public static func is7zArchive(_ url: URL) -> Bool {
+        url.lastPathComponent.lowercased().hasSuffix(".7z")
+    }
 
     public static func isSupportedArchive(_ url: URL) -> Bool {
         let lower = url.lastPathComponent.lowercased()
         if lower.hasSuffix(".zip") || lower.hasSuffix(".tar") || lower.hasSuffix(".tgz") || lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tbz2")
             || lower.hasSuffix(".tar.bz2") || lower.hasSuffix(".txz") || lower.hasSuffix(".tar.xz")
+            || lower.hasSuffix(".7z") || lower.hasSuffix(".rar")
         {
             return true
         }
         return false
+    }
+
+    /// 查找本机可用的 `.rar` 工具链（优先 `lsar` + `unar`，其次 `7zz`）。
+    public static func availableRarTool(
+        searchPaths: [String]? = nil,
+        fileManager: FileManager = .default
+    ) -> ArchiveRarTool? {
+        let dirs: [String]
+        if let searchPaths {
+            dirs = searchPaths
+        } else {
+            let envPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+                .split(separator: ":")
+                .map(String.init)
+            dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin"] + envPaths
+        }
+
+        func findExecutable(_ name: String) -> String? {
+            var seen = Set<String>()
+            for dir in dirs {
+                let cleanDir = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanDir.isEmpty, seen.insert(cleanDir).inserted else { continue }
+                let candidate = (cleanDir as NSString).appendingPathComponent(name)
+                if fileManager.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
+            }
+            return nil
+        }
+
+        if let lsar = findExecutable("lsar"), let unar = findExecutable("unar") {
+            return .unar(lsarPath: lsar, unarPath: unar)
+        }
+        if let sevenZZ = findExecutable("7zz") {
+            return .sevenZZ(path: sevenZZ)
+        }
+        return nil
     }
 
     /// 规范化归档相对路径并防 Zip-Slip (`../` 逃逸与绝对路径)。
@@ -154,6 +208,9 @@ public enum ArchiveBrowseService {
     public static func validateSafeExtraction(of archiveURL: URL, to destination: URL) -> Result<Void, FileOpError> {
         guard FileManager.default.fileExists(atPath: archiveURL.path) else {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
+        }
+        if isRarArchive(archiveURL) {
+            return validateSafeRarExtraction(of: archiveURL, to: destination)
         }
         guard let regex = tarListRegex else {
             return .failure(FileOpError(message: "拒绝解压：内部归档解析器初始化失败"))
@@ -434,6 +491,9 @@ public enum ArchiveBrowseService {
             return .failure(FileOpError(message: "找不到归档文件：\(archiveURL.lastPathComponent)"))
         }
         let lower = archiveURL.lastPathComponent.lowercased()
+        if lower.hasSuffix(".rar") {
+            return listRarEntries(in: archiveURL, processBox: processBox)
+        }
         if lower.hasSuffix(".zip") {
             return listZipEntries(in: archiveURL, processBox: processBox)
         }
@@ -523,7 +583,19 @@ public enum ArchiveBrowseService {
         process.environment = env
 
         let escapedPaths = safePaths.map(escapeArchiveMemberPattern)
-        if lower.hasSuffix(".zip") {
+        if lower.hasSuffix(".rar") {
+            guard let rarTool = availableRarTool() else {
+                return .failure(FileOpError(message: missingRarToolMessage))
+            }
+            switch rarTool {
+            case .sevenZZ(let path):
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = ["x", "-y", "-o\(stagingDir.path)", archiveURL.path, "--"] + safePaths
+            case .unar(_, let unarPath):
+                process.executableURL = URL(fileURLWithPath: unarPath)
+                process.arguments = ["-f", "-D", "-o", stagingDir.path, archiveURL.path] + safePaths
+            }
+        } else if lower.hasSuffix(".zip") {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
             process.arguments = ["-o", "-q", "-d", stagingDir.path, archiveURL.path] + escapedPaths
         } else {
@@ -550,6 +622,75 @@ public enum ArchiveBrowseService {
         }
 
         return .success(safePaths.count)
+    }
+
+    /// 安全提取单个归档成员并精确落盘至 `destinationURL`（用于 `NSFilePromiseProvider` 拖拽解压）。
+    public static func extractMember(
+        _ entryPath: String,
+        from archiveURL: URL,
+        toExactURL destinationURL: URL
+    ) -> Result<URL, FileOpError> {
+        guard let safePath = sanitizeRelativePath(entryPath) else {
+            return .failure(FileOpError(message: "拒绝提取：无效的归档条目路径"))
+        }
+        let fm = FileManager.default
+        let parentDir = destinationURL.deletingLastPathComponent()
+        let tempRoot: URL
+        do {
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            tempRoot = try makeStagingDirectory(appropriateFor: parentDir)
+        } catch {
+            return .failure(FileOpError(message: "无法创建临时解压目录：\(error.localizedDescription)"))
+        }
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        if case .failure(let err) = extractSelected([safePath], from: archiveURL, to: tempRoot) {
+            return .failure(err)
+        }
+
+        let extractedItem = tempRoot.appendingPathComponent(safePath)
+        guard fm.fileExists(atPath: extractedItem.path) else {
+            return .failure(FileOpError(message: "归档中未找到提取产物：\(safePath)"))
+        }
+        do {
+            if fm.fileExists(atPath: destinationURL.path) {
+                try fm.removeItem(at: destinationURL)
+            }
+            try fm.moveItem(at: extractedItem, to: destinationURL)
+            return .success(destinationURL)
+        } catch {
+            return .failure(FileOpError(message: "写入拖拽解压目标失败：\(error.localizedDescription)"))
+        }
+    }
+
+    /// 将归档条目的修改时间文本解析为 `Date`（支持 `yyyy-MM-dd HH:mm`、`yyyy-MM-dd HH:mm:ss` 及 `bsdtar` 月日格式）。
+    public static func parseModifiedDate(_ text: String) -> Date? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "—" else { return nil }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .current
+        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "MMM d yyyy", "MMM d HH:mm"] {
+            df.dateFormat = fmt
+            if let date = df.date(from: trimmed) {
+                if fmt == "MMM d HH:mm" {
+                    let cal = Calendar(identifier: .gregorian)
+                    let now = Date()
+                    var comps = cal.dateComponents([.month, .day, .hour, .minute], from: date)
+                    comps.year = cal.component(.year, from: now)
+                    if let adjusted = cal.date(from: comps) {
+                        if adjusted > now.addingTimeInterval(86400 * 30),
+                            let prevYear = cal.date(byAdding: .year, value: -1, to: adjusted)
+                        {
+                            return prevYear
+                        }
+                        return adjusted
+                    }
+                }
+                return date
+            }
+        }
+        return nil
     }
 
     public static func previewData(for entryPath: String, in archiveURL: URL, maxBytes: Int = 256 * 1024) -> Data? {
@@ -819,6 +960,306 @@ public enum ArchiveBrowseService {
         return .success(synthesizeAncestors(rawEntries))
     }
 
+    // MARK: - RAR 解析与安全校验（unar/lsar 或 7zz）
+
+    private struct RawRarEntry {
+        let rawPath: String
+        let isDirectory: Bool
+        let size: Int64
+        let modifiedText: String
+        let isSymlink: Bool
+        let isHardlink: Bool
+        let linkTarget: String?
+    }
+
+    private static func listRawRarEntries(
+        in url: URL,
+        processBox: ArchiveLockedProcessBox? = nil
+    ) -> Result<[RawRarEntry], FileOpError> {
+        guard let rarTool = availableRarTool() else {
+            return .failure(FileOpError(message: missingRarToolMessage))
+        }
+        let process = Process()
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        process.environment = env
+
+        switch rarTool {
+        case .unar(let lsarPath, _):
+            process.executableURL = URL(fileURLWithPath: lsarPath)
+            process.arguments = ["-j", url.path]
+            let res = runAndCapture(process, processBox: processBox)
+            if processBox?.isCancelled == true {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+            guard res.status == 0 else {
+                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                return .failure(FileOpError(message: msg.isEmpty ? "读取 RAR 归档失败" : msg))
+            }
+            return parseLsarJSON(res.stdout)
+
+        case .sevenZZ(let path):
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = ["l", "-slt", "-ba", url.path]
+            let res = runAndCapture(process, processBox: processBox)
+            if processBox?.isCancelled == true {
+                return .failure(FileOpError(message: "任务已取消"))
+            }
+            guard res.status == 0 else {
+                let msg = String(decoding: res.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                return .failure(FileOpError(message: msg.isEmpty ? "读取 RAR 归档失败" : msg))
+            }
+            let text = String(decoding: res.stdout, as: UTF8.self)
+            return .success(parseSevenZZListing(text))
+        }
+    }
+
+    private static func parseLsarJSON(_ data: Data) -> Result<[RawRarEntry], FileOpError> {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let contents = obj["lsarContents"] as? [[String: Any]]
+        else {
+            return .failure(FileOpError(message: "无法解析 lsar 输出的 RAR 目录结构"))
+        }
+        var result: [RawRarEntry] = []
+        for item in contents {
+            guard let rawPath = item["XADFileName"] as? String, !rawPath.isEmpty else { continue }
+            let isDir = (item["XADIsDirectory"] as? Bool) ?? rawPath.hasSuffix("/")
+            let size = (item["XADFileSize"] as? NSNumber)?.int64Value ?? 0
+            let modRaw = (item["XADLastModificationDate"] as? String) ?? "—"
+            let modText = modRaw.count >= 16 ? String(modRaw.prefix(16)) : modRaw
+            let isLink = (item["XADIsLink"] as? Bool) ?? false
+            let isHardlink = (item["XADIsHardLink"] as? Bool) ?? false
+            let linkTarget = item["XADLinkDestination"] as? String
+            result.append(
+                RawRarEntry(
+                    rawPath: rawPath,
+                    isDirectory: isDir,
+                    size: size,
+                    modifiedText: modText,
+                    isSymlink: isLink && !isHardlink,
+                    isHardlink: isHardlink,
+                    linkTarget: linkTarget
+                ))
+        }
+        return .success(result)
+    }
+
+    private static func parseSevenZZListing(_ text: String) -> [RawRarEntry] {
+        var result: [RawRarEntry] = []
+        var curPath: String?
+        var curSize: Int64 = 0
+        var curMod: String = "—"
+        var curFolder = false
+        var curSymlink = false
+        var curHardlink = false
+        var curLinkTarget: String?
+
+        func flush() {
+            if let path = curPath, !path.isEmpty {
+                result.append(
+                    RawRarEntry(
+                        rawPath: path,
+                        isDirectory: curFolder || path.hasSuffix("/"),
+                        size: curSize,
+                        modifiedText: curMod,
+                        isSymlink: curSymlink,
+                        isHardlink: curHardlink,
+                        linkTarget: curLinkTarget
+                    ))
+            }
+            curPath = nil
+            curSize = 0
+            curMod = "—"
+            curFolder = false
+            curSymlink = false
+            curHardlink = false
+            curLinkTarget = nil
+        }
+
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            if line.isEmpty {
+                flush()
+                continue
+            }
+            guard let eq = line.range(of: " = ") else { continue }
+            let key = String(line[..<eq.lowerBound])
+            let val = String(line[eq.upperBound...])
+            switch key {
+            case "Path":
+                if curPath != nil { flush() }
+                curPath = val
+            case "Size":
+                curSize = Int64(val) ?? 0
+            case "Modified":
+                curMod = val.count >= 16 ? String(val.prefix(16)) : val
+            case "Folder":
+                curFolder = (val == "+")
+            case "Symbolic Link":
+                if !val.isEmpty {
+                    curSymlink = true
+                    curLinkTarget = val
+                }
+            case "Hard Link":
+                if !val.isEmpty {
+                    curHardlink = true
+                    curLinkTarget = val
+                }
+            case "Attributes":
+                if val.contains("l") && curLinkTarget != nil {
+                    curSymlink = true
+                }
+            default:
+                break
+            }
+        }
+        flush()
+        return result
+    }
+
+    private static func validateSafeRarExtraction(of archiveURL: URL, to destination: URL) -> Result<Void, FileOpError> {
+        let rawResult = listRawRarEntries(in: archiveURL)
+        guard case .success(let rawEntries) = rawResult else {
+            if case .failure(let err) = rawResult {
+                return .failure(err)
+            }
+            return .failure(FileOpError(message: "拒绝解压：无法校验 RAR 归档内容"))
+        }
+
+        let destStd = destination.resolvingSymlinksInPath().standardizedFileURL
+        let destPath = destStd.path
+        let destPrefix = destPath.hasSuffix("/") ? destPath : destPath + "/"
+
+        func isContainedLexically(_ components: [String]) -> Bool {
+            if components.isEmpty { return true }
+            let candidate = destStd.appendingPathComponent(components.joined(separator: "/")).standardizedFileURL.path
+            return candidate == destPath || candidate.hasPrefix(destPrefix)
+        }
+
+        var parsedEntries: [ParsedTarEntry] = []
+        var symlinkMap: [String: String] = [:]
+
+        for item in rawEntries {
+            if item.isHardlink {
+                return .failure(FileOpError(message: "拒绝解压：RAR 归档包含不安全的硬链接「\(item.rawPath)」"))
+            }
+            guard let memberComps = normalizedRelativeComponents(from: item.rawPath),
+                isContainedLexically(memberComps)
+            else {
+                return .failure(FileOpError(message: "拒绝解压：RAR 归档包含越界路径「\(item.rawPath)」"))
+            }
+            if item.isSymlink {
+                guard let target = item.linkTarget,
+                    !target.isEmpty,
+                    !target.hasPrefix("/"),
+                    !target.hasPrefix("~"),
+                    !memberComps.isEmpty
+                else {
+                    return .failure(FileOpError(message: "拒绝解压：RAR 归档包含越界符号链接「\(item.rawPath)」"))
+                }
+                symlinkMap[memberComps.joined(separator: "/")] = target
+                parsedEntries.append(
+                    ParsedTarEntry(mode: "l", rawEntry: item.rawPath, memberComponents: memberComps, symlinkTarget: target))
+            } else {
+                parsedEntries.append(
+                    ParsedTarEntry(mode: item.isDirectory ? "d" : "-", rawEntry: item.rawPath, memberComponents: memberComps, symlinkTarget: nil))
+            }
+        }
+
+        for entry in parsedEntries {
+            guard let leafName = entry.memberComponents.last else { continue }
+            let parentComps = Array(entry.memberComponents.dropLast())
+            guard
+                let resolvedParent = resolveVirtualComponents(
+                    base: [],
+                    relative: parentComps,
+                    symlinkMap: symlinkMap,
+                    followFinalSymlink: true
+                ), isContainedLexically(resolvedParent)
+            else {
+                return .failure(FileOpError(message: "拒绝解压：RAR 归档条目父路径通过符号链接逃逸「\(entry.rawEntry)」"))
+            }
+            if let linkTarget = entry.symlinkTarget {
+                let canonicalKey = (resolvedParent + [leafName]).joined(separator: "/")
+                if symlinkMap[canonicalKey] == nil {
+                    symlinkMap[canonicalKey] = linkTarget
+                }
+                let targetComps = linkTarget.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard
+                    let resolvedTarget = resolveVirtualComponents(
+                        base: resolvedParent,
+                        relative: targetComps,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedTarget)
+                else {
+                    return .failure(FileOpError(message: "拒绝解压：RAR 符号链接目标逃逸出解压目录「\(entry.rawEntry)」"))
+                }
+            } else {
+                guard
+                    let resolvedFull = resolveVirtualComponents(
+                        base: [],
+                        relative: entry.memberComponents,
+                        symlinkMap: symlinkMap,
+                        followFinalSymlink: true
+                    ), isContainedLexically(resolvedFull)
+                else {
+                    return .failure(FileOpError(message: "拒绝解压：RAR 归档条目通过符号链接逃逸出解压目录「\(entry.rawEntry)」"))
+                }
+            }
+        }
+        return .success(())
+    }
+
+    private static func listRarEntries(
+        in url: URL,
+        processBox: ArchiveLockedProcessBox? = nil
+    ) -> Result<[ArchiveEntry], FileOpError> {
+        switch listRawRarEntries(in: url, processBox: processBox) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let rawItems):
+            var entries: [ArchiveEntry] = []
+            for item in rawItems {
+                if item.isHardlink { continue }
+                guard let safe = sanitizeRelativePath(item.rawPath) else { continue }
+                if safe.hasPrefix("__MACOSX") || safe.hasSuffix("/.DS_Store") || safe == ".DS_Store" { continue }
+                var linkKind: ArchiveEntryLinkKind = .none
+                var linkTarget: String? = nil
+                if item.isSymlink {
+                    guard let target = item.linkTarget,
+                        !target.isEmpty,
+                        !target.hasPrefix("/"),
+                        !target.hasPrefix("~"),
+                        let memberComps = normalizedRelativeComponents(from: safe),
+                        !memberComps.isEmpty
+                    else { continue }
+                    let targetComps = target.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                    guard
+                        resolveVirtualComponents(
+                            base: Array(memberComps.dropLast()),
+                            relative: targetComps,
+                            symlinkMap: [:],
+                            followFinalSymlink: false
+                        ) != nil
+                    else { continue }
+                    linkKind = .symlink
+                    linkTarget = target
+                }
+                entries.append(
+                    ArchiveEntry(
+                        path: safe,
+                        isDirectory: item.isDirectory,
+                        uncompressedSize: item.size,
+                        modifiedText: item.modifiedText,
+                        linkKind: linkKind,
+                        linkTarget: linkTarget
+                    ))
+            }
+            return .success(synthesizeAncestors(entries))
+        }
+    }
+
     private static func synthesizeAncestors(_ entries: [ArchiveEntry]) -> [ArchiveEntry] {
         var byPath: [String: ArchiveEntry] = [:]
         for entry in entries {
@@ -960,5 +1401,146 @@ private final class ArchiveLockedProcessBox: @unchecked Sendable {
         if let current, current.isRunning {
             current.terminate()
         }
+    }
+}
+
+/// 会话级临时归档解压缓存：供 Quick Look 与双击打开归档成员按需解压，带容量上限、LRU 淘汰及会话/退出清理。
+public final class ArchivePreviewCache: @unchecked Sendable {
+    public static let shared = ArchivePreviewCache()
+
+    private struct CacheKey: Hashable {
+        let archivePath: String
+        let archiveMTime: Int64
+        let archiveSize: Int64
+        let internalPath: String
+    }
+
+    private struct CacheRecord {
+        let fileURL: URL
+        let sessionID: UUID
+        let byteSize: Int64
+        var lastAccess: Date
+    }
+
+    private let lock = NSLock()
+    public let rootDirectory: URL
+    public let maxCacheBytes: Int64
+    private var records: [CacheKey: CacheRecord] = [:]
+
+    public init(
+        rootDirectory: URL? = nil,
+        maxCacheBytes: Int64 = 256 * 1024 * 1024
+    ) {
+        self.rootDirectory =
+            rootDirectory
+            ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-archive-cache-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        self.maxCacheBytes = max(1024 * 1024, maxCacheBytes)
+    }
+
+    public var currentTotalBytes: Int64 {
+        lock.withLock {
+            records.values.reduce(0) { $0 + $1.byteSize }
+        }
+    }
+
+    private static func archiveFingerprint(for archiveURL: URL) -> (path: String, mtime: Int64, size: Int64) {
+        let std = archiveURL.standardizedFileURL
+        let vals = try? std.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let mtime = Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        let size = Int64(vals?.fileSize ?? 0)
+        return (std.path, mtime, size)
+    }
+
+    public func cachedFileURL(entryPath: String, in archiveURL: URL) -> URL? {
+        guard let safe = ArchiveBrowseService.sanitizeRelativePath(entryPath) else { return nil }
+        let fp = Self.archiveFingerprint(for: archiveURL)
+        let key = CacheKey(archivePath: fp.path, archiveMTime: fp.mtime, archiveSize: fp.size, internalPath: safe)
+        return lock.withLock {
+            guard var rec = records[key] else { return nil }
+            if FileManager.default.fileExists(atPath: rec.fileURL.path) {
+                rec.lastAccess = Date()
+                records[key] = rec
+                return rec.fileURL
+            }
+            records.removeValue(forKey: key)
+            return nil
+        }
+    }
+
+    public func materializeAsync(
+        entryPath: String,
+        in archiveURL: URL,
+        sessionID: UUID
+    ) async -> Result<URL, FileOpError> {
+        guard let safe = ArchiveBrowseService.sanitizeRelativePath(entryPath) else {
+            return .failure(FileOpError(message: "拒绝提取：无效的归档条目路径"))
+        }
+        if let existing = cachedFileURL(entryPath: safe, in: archiveURL) {
+            return .success(existing)
+        }
+        let fp = Self.archiveFingerprint(for: archiveURL)
+        let key = CacheKey(archivePath: fp.path, archiveMTime: fp.mtime, archiveSize: fp.size, internalPath: safe)
+        let sessionDir = rootDirectory
+            .appendingPathComponent(sessionID.uuidString, isDirectory: true)
+            .appendingPathComponent("\(abs(fp.path.hashValue))-\(fp.mtime)", isDirectory: true)
+
+        let extractRes = await ArchiveBrowseService.extractSelectedAsync([safe], from: archiveURL, to: sessionDir)
+        switch extractRes {
+        case .failure(let err):
+            return .failure(err)
+        case .success:
+            let fileURL = sessionDir.appendingPathComponent(safe)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                return .failure(FileOpError(message: "解压后未找到目标文件：\(safe)"))
+            }
+            let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            let evictedURLs: [URL] = lock.withLock {
+                records[key] = CacheRecord(
+                    fileURL: fileURL,
+                    sessionID: sessionID,
+                    byteSize: max(0, size),
+                    lastAccess: Date()
+                )
+                return enforceCapLocked(preserving: key)
+            }
+            for oldURL in evictedURLs {
+                try? FileManager.default.removeItem(at: oldURL)
+            }
+            return .success(fileURL)
+        }
+    }
+
+    public func evictSession(_ sessionID: UUID) {
+        let sessionDir = rootDirectory.appendingPathComponent(sessionID.uuidString, isDirectory: true)
+        lock.withLock {
+            records = records.filter { $0.value.sessionID != sessionID }
+        }
+        try? FileManager.default.removeItem(at: sessionDir)
+    }
+
+    public func clearAll() {
+        lock.withLock {
+            records.removeAll()
+        }
+        try? FileManager.default.removeItem(at: rootDirectory)
+    }
+
+    private func enforceCapLocked(preserving keepKey: CacheKey) -> [URL] {
+        var total = records.values.reduce(Int64(0)) { $0 + $1.byteSize }
+        guard total > maxCacheBytes else { return [] }
+        let sortedKeys = records
+            .filter { $0.key != keepKey }
+            .sorted { $0.value.lastAccess < $1.value.lastAccess }
+            .map(\.key)
+        var evicted: [URL] = []
+        for k in sortedKeys {
+            guard total > maxCacheBytes else { break }
+            if let removed = records.removeValue(forKey: k) {
+                total -= removed.byteSize
+                evicted.append(removed.fileURL)
+            }
+        }
+        return evicted
     }
 }

@@ -35,9 +35,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
     private let scrollContainer = NSView()
     private let textField = NSTextField(frame: .zero)
     private let ellipsisButton = EllipsisSegmentButton()
+    private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
     private var segmentViews: [NSView] = []
     private var truncatedAncestors: [AncestorItem] = []
     private var overflowAncestors: [AncestorItem] = []
+    public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
     private var siblingMenuToken: UInt64 = 0
     private var siblingMenuTask: Task<Void, Never>?
     public var onPresentSiblingMenuForTesting: ((NSMenu, NSView) -> Void)?
@@ -59,6 +61,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         ellipsisButton.typographyTier = tier
         ellipsisButton.invalidateIntrinsicContentSize()
         ellipsisButton.needsDisplay = true
+        readOnlyArchiveBadge.font = DesignTokens.typography(for: tier).microFont
         for v in segmentViews {
             if let btn = v as? SegmentButton {
                 btn.typographyTier = tier
@@ -139,6 +142,14 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         textField.setAccessibilityLabel("路径输入框")
         toolTip = GotooTooltipController.tooltipText("编辑路径", action: .focusPath)
         addSubview(textField)
+
+        readOnlyArchiveBadge.wantsLayer = true
+        readOnlyArchiveBadge.layer?.cornerRadius = 5
+        readOnlyArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
+        readOnlyArchiveBadge.isHidden = true
+        readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
+        readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
+        addSubview(readOnlyArchiveBadge)
     }
 
     public override func layout() {
@@ -165,6 +176,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         }
         if !isEditing {
             drawKeyboardFocusRingIfNeeded()
+        }
+        if !readOnlyArchiveBadge.isHidden {
+            readOnlyArchiveBadge.textColor = theme.inkSecondary
+            readOnlyArchiveBadge.layer?.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
+            readOnlyArchiveBadge.layer?.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.38 : 0.28).cgColor
         }
     }
 
@@ -202,6 +218,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         defer { isStartingEdit = false }
         isEditing = true
         scrollContainer.isHidden = true
+        readOnlyArchiveBadge.isHidden = true
         textField.isHidden = false
         if let url = currentURL, !url.isFileURL {
             textField.stringValue = url.absoluteString
@@ -276,6 +293,8 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
                     onNavigate?(cloudURL)
                 } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
                     onNavigate?(remoteURL)
+                } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
+                    onNavigate?(archiveURL)
                 } else {
                     let expanded = (raw as NSString).expandingTildeInPath
                     if !expanded.isEmpty {
@@ -398,6 +417,7 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         overflowAncestors.removeAll()
         ellipsisButton.cancelPendingDragHover()
         ellipsisButton.removeFromSuperview()
+        readOnlyArchiveBadge.isHidden = true
 
         guard let url = currentURL else { return }
 
@@ -519,6 +539,89 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
             return
         }
 
+        if let parsedArchive = ArchiveLocationURL.parse(url) {
+            let parentDir = parsedArchive.archiveURL.deletingLastPathComponent().standardizedFileURL
+            let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+            var hostChain: [(title: String, url: URL)] = []
+            if parentDir.path == home.path || parentDir.path.hasPrefix(home.path + "/") {
+                hostChain.append(("主目录", home))
+                let rel = String(parentDir.path.dropFirst(home.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if !rel.isEmpty {
+                    var running = home
+                    for comp in rel.split(separator: "/") {
+                        running = running.appendingPathComponent(String(comp))
+                        hostChain.append((String(comp), running))
+                    }
+                }
+            } else {
+                var running = URL(fileURLWithPath: "/")
+                for (i, comp) in parentDir.pathComponents.enumerated() {
+                    if i == 0 {
+                        hostChain.append(("Macintosh HD", running))
+                    } else {
+                        running = running.appendingPathComponent(comp)
+                        hostChain.append((comp, running))
+                    }
+                }
+            }
+            if hostChain.count > 2 {
+                hostChain = Array(hostChain.suffix(2))
+            }
+
+            let internalComps = parsedArchive.internalPath
+                .split(separator: "/")
+                .map(String.init)
+                .filter { !$0.isEmpty }
+            var internalChain: [(title: String, url: URL)] = []
+            var runningInternal = ""
+            for comp in internalComps {
+                runningInternal = runningInternal.isEmpty ? comp : "\(runningInternal)/\(comp)"
+                internalChain.append((comp, ArchiveLocationURL.make(archiveURL: parsedArchive.archiveURL, internalPath: runningInternal)))
+            }
+            if internalChain.count > 3 {
+                internalChain = Array(internalChain.suffix(3))
+            }
+
+            let archiveRootURL = ArchiveLocationURL.make(archiveURL: parsedArchive.archiveURL, internalPath: "")
+            let archiveTitle = parsedArchive.archiveURL.lastPathComponent
+            let archiveTint = AppState.shared.resolvedTheme.warning
+
+            for item in hostChain {
+                let btn = SegmentButton(title: item.title, url: item.url, isLast: false, hasSiblingMenu: false)
+                btn.typographyTier = typographyTier
+                btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+                scrollContainer.addSubview(btn)
+                segmentViews.append(btn)
+            }
+
+            let archiveBtn = SegmentButton(
+                title: archiveTitle,
+                url: archiveRootURL,
+                isLast: internalChain.isEmpty,
+                hasSiblingMenu: false,
+                leadingSymbol: "doc.zipper",
+                leadingSymbolTint: archiveTint
+            )
+            archiveBtn.typographyTier = typographyTier
+            archiveBtn.onClick = { [weak self] target in self?.onNavigate?(target) }
+            scrollContainer.addSubview(archiveBtn)
+            segmentViews.append(archiveBtn)
+
+            for (i, item) in internalChain.enumerated() {
+                let isLast = (i == internalChain.count - 1)
+                let btn = SegmentButton(title: item.title, url: item.url, isLast: isLast, hasSiblingMenu: false)
+                btn.typographyTier = typographyTier
+                btn.onClick = { [weak self] target in self?.onNavigate?(target) }
+                scrollContainer.addSubview(btn)
+                segmentViews.append(btn)
+            }
+
+            readOnlyArchiveBadge.isHidden = isEditing
+            layoutSegments()
+            needsDisplay = true
+            return
+        }
+
         if !url.isFileURL {
             let btn = SegmentButton(title: url.absoluteString, url: url, isLast: true, hasSiblingMenu: false)
             btn.typographyTier = typographyTier
@@ -582,7 +685,22 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
 
     private func layoutSegments() {
         let rightMargin: CGFloat = 8
-        let maxX = max(56, bounds.width - rightMargin)
+        var maxX = max(56, bounds.width - rightMargin)
+        if !readOnlyArchiveBadge.isHidden {
+            if bounds.width >= 200 {
+                let badgeFont = readOnlyArchiveBadge.font ?? DesignTokens.fontMicro(10)
+                let textW = ceil((readOnlyArchiveBadge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
+                let badgeW = max(52, textW + 14)
+                let badgeH = min(20, max(16, bounds.height - 6))
+                let badgeX = max(56, bounds.width - rightMargin - badgeW)
+                readOnlyArchiveBadge.frame = NSRect(x: badgeX, y: floor((bounds.height - badgeH) / 2), width: badgeW, height: badgeH)
+                maxX = max(56, badgeX - 6)
+            } else {
+                readOnlyArchiveBadge.frame = .zero
+            }
+        } else {
+            readOnlyArchiveBadge.frame = .zero
+        }
         let leftPad: CGFloat = 4
         overflowAncestors.removeAll()
         guard !segmentViews.isEmpty else {
@@ -1137,6 +1255,8 @@ internal final class SegmentButton: GotooFocusableView {
     internal let cloudFolderID: String?
     private let isLast: Bool
     private let hasSiblingMenu: Bool
+    private let leadingSymbol: String?
+    private let leadingSymbolTint: NSColor?
     private var hovered = false
     private var isDropHighlighted = false
 
@@ -1153,7 +1273,9 @@ internal final class SegmentButton: GotooFocusableView {
         isLast: Bool,
         hasSiblingMenu: Bool = true,
         cloudAccountID: UUID? = nil,
-        cloudFolderID: String? = nil
+        cloudFolderID: String? = nil,
+        leadingSymbol: String? = nil,
+        leadingSymbolTint: NSColor? = nil
     ) {
         self.title = title
         self.url = url
@@ -1161,6 +1283,8 @@ internal final class SegmentButton: GotooFocusableView {
         self.cloudFolderID = cloudFolderID
         self.isLast = isLast
         self.hasSiblingMenu = hasSiblingMenu
+        self.leadingSymbol = leadingSymbol
+        self.leadingSymbolTint = leadingSymbolTint
         super.init(frame: .zero)
         if url.isFileURL {
             registerForDraggedTypes([.fileURL])
@@ -1219,9 +1343,10 @@ internal final class SegmentButton: GotooFocusableView {
         let font = isLast ? scale.chromeTabMediumFont : scale.chromeTabRegularFont
         let w = (title as NSString).size(withAttributes: [.font: font]).width
         let minTarget = DesignTokens.minPointerTarget
-        let labelW = max(minTarget, ceil(w) + 12)
+        let leadingW: CGFloat = leadingSymbol != nil ? 17 : 0
+        let labelW = max(minTarget, ceil(w) + 12 + leadingW)
         let trailingW: CGFloat = isLast ? 0 : (hasSiblingMenu ? minTarget : 14)
-        return NSSize(width: min(156, labelW + trailingW), height: minTarget)
+        return NSSize(width: min(192, labelW + trailingW), height: minTarget)
     }
 
     override func updateTrackingAreas() {
@@ -1266,13 +1391,26 @@ internal final class SegmentButton: GotooFocusableView {
         let font = isLast ? typeScale.chromeTabMediumFont : typeScale.chromeTabRegularFont
         let color = isLast ? theme.inkPrimary : theme.inkSecondary
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let leadingReserve: CGFloat = leadingSymbol != nil ? 17 : 0
         let textMidY = GotooTextMetrics.drawOpticallyCenteredText(
             title,
             attributes: attrs,
-            in: NSRect(x: 6, y: 0, width: textW, height: bounds.height),
+            in: NSRect(x: 6 + leadingReserve, y: 0, width: max(10, textW - leadingReserve), height: bounds.height),
             isFlipped: false,
             backingScale: scale
         )
+        if let leadingSymbol {
+            let iconBox = NSRect(x: 6, y: textMidY - bounds.height / 2, width: 13, height: bounds.height)
+            GotooSymbolMetrics.drawCenteredSymbol(
+                leadingSymbol,
+                pointSize: 11,
+                weight: .medium,
+                tint: leadingSymbolTint ?? color,
+                in: iconBox,
+                backingScale: scale,
+                isFlipped: false
+            )
+        }
 
         if !isLast {
             let chevronBox =

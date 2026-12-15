@@ -845,6 +845,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 upBtn.isEnabled = pane.cloudBreadcrumbs.count > 1
             } else if pane.activeServerID != nil {
                 upBtn.isEnabled = (pane.remotePath ?? "/") != "/"
+            } else if pane.isBrowsingArchive {
+                upBtn.isEnabled = true
             } else {
                 upBtn.isEnabled = pane.currentURL.path != "/"
             }

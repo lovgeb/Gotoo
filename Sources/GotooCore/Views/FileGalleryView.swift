@@ -101,7 +101,7 @@ public final class FileGalleryView: NSView {
 
     private func setup() {
         wantsLayer = true
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
 
         heroContainer.cornerRadius = DesignTokens.radiusPanel
         heroContainer.borderWidth = 0
@@ -142,7 +142,7 @@ public final class FileGalleryView: NSView {
         stripCollection.allowsMultipleSelection = true
         stripCollection.backgroundColors = [.clear]
         stripCollection.register(GalleryStripItem.self, forItemWithIdentifier: NSUserInterfaceItemIdentifier("GalleryStripItem"))
-        stripCollection.registerForDraggedTypes([.fileURL])
+        stripCollection.registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
         stripCollection.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
         stripCollection.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
 
@@ -657,8 +657,8 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
     }
 
     public func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> (any NSPasteboardWriting)? {
-        guard let entry = entries[safe: indexPath.item], !entry.isRemote else { return nil }
-        return entry.url as NSURL
+        guard let entry = entries[safe: indexPath.item] else { return nil }
+        return FileDragDrop.pasteboardWriter(for: entry)
     }
 
     public func collectionView(
@@ -666,7 +666,8 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
     ) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: draggingInfo)
-        guard !urls.isEmpty else {
+        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
+        guard !urls.isEmpty || !promises.isEmpty else {
             clearDropHighlights()
             return []
         }
@@ -675,7 +676,7 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
         let targetDir: URL?
         let highlightIP: IndexPath?
         let highlightHero: Bool
-        if dropOperation.pointee == .on, let entry = entries[safe: ip.item], entry.isDirectory && !entry.isRemote {
+        if dropOperation.pointee == .on, let entry = entries[safe: ip.item], entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
             targetDir = entry.url
             highlightIP = ip
             highlightHero = false
@@ -690,8 +691,13 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
             return []
         }
 
-        let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-        let op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
+        let op: NSDragOperation
+        if !urls.isEmpty {
+            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
+            op = FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy)
+        } else {
+            op = (dest.isFileURL && !ArchiveLocationURL.isArchiveURL(dest)) ? .copy : []
+        }
         if op.isEmpty {
             clearDropHighlights()
             return []
@@ -708,21 +714,25 @@ extension FileGalleryView: NSCollectionViewDataSource, NSCollectionViewDelegate 
     ) -> Bool {
         defer { clearDropHighlights() }
         let urls = FileDragDrop.fileURLs(from: draggingInfo)
-        guard !urls.isEmpty else { return false }
+        let promises = urls.isEmpty ? FileDragDrop.filePromiseReceivers(from: draggingInfo) : []
+        guard !urls.isEmpty || !promises.isEmpty else { return false }
 
         let target: URL?
-        if dropOperation == .on, let entry = entries[safe: indexPath.item], entry.isDirectory && !entry.isRemote {
+        if dropOperation == .on, let entry = entries[safe: indexPath.item], entry.isDirectory && !entry.isRemote && !entry.isArchiveMember {
             target = entry.url
         } else {
             target = currentDirectory
         }
         guard let dest = target else { return false }
-        let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
-        guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
-            return false
+        if !urls.isEmpty {
+            let isCopy = FileDragDrop.isCopyForced(info: draggingInfo)
+            guard !FileDragDrop.resolveDropOperation(urls: urls, destination: dest, forceCopy: isCopy).isEmpty else {
+                return false
+            }
+            onDropURLs?(urls, dest, isCopy)
+            return true
         }
-        onDropURLs?(urls, dest, isCopy)
-        return true
+        return FileDragDrop.receiveFilePromises(promises, to: dest)
     }
 
     public func collectionView(

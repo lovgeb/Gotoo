@@ -400,7 +400,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     }
 
     public func update(pane: PaneState) {
-        let newPath = pane.currentURL.path
+        let newPath = pane.currentURL.isFileURL ? pane.currentURL.path : pane.currentURL.absoluteString
         if newPath != lastDirectoryPath {
             briefDismissedForDir = false
             currentBrief = nil
@@ -431,6 +431,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             isRemotePane: pane.activeServerID != nil,
             isReadOnlySmartFolder: isReadOnlySF
         )
+        columnsView.currentArchiveAllEntries = pane.archiveAllEntries
         showMode(pane.viewMode, pushEntries: false)
         pushEntriesToActiveView()
         errorOverlayView.configure(error: pane.localLoadError)

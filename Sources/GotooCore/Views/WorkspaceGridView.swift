@@ -357,6 +357,11 @@ public final class PaneView: GotooFocusableView {
             let remotePath = pane.remotePath ?? "/"
             displayPath = serverTitle.map { "\($0):\(remotePath)" } ?? remotePath
             editablePath = remotePath
+        } else if let archiveURL = pane.activeArchiveURL {
+            locationSymbol = "doc.zipper"
+            let archiveName = archiveURL.lastPathComponent
+            displayPath = pane.archiveInternalPath.isEmpty ? archiveName : "\(archiveName) / \(pane.archiveInternalPath)"
+            editablePath = pane.currentURL.absoluteString
         } else {
             locationSymbol = "folder"
             displayPath = nil
@@ -371,6 +376,8 @@ public final class PaneView: GotooFocusableView {
             canUp = pane.cloudBreadcrumbs.count > 1
         } else if pane.activeServerID != nil {
             canUp = (pane.remotePath ?? "/") != "/"
+        } else if pane.isBrowsingArchive {
+            canUp = true
         } else {
             canUp = pane.currentURL.path != "/"
         }
@@ -388,14 +395,15 @@ public final class PaneView: GotooFocusableView {
             canUp: canUp,
             editablePath: editablePath,
             locationSymbol: locationSymbol,
-            activeServerID: pane.activeServerID
+            activeServerID: pane.activeServerID,
+            isReadOnlyArchive: pane.isBrowsingArchive
         )
         isMultiPaneLayout = isMultiPane
         browserView.setActivePane(isActive)
         browserView.setMultiPane(isMultiPane)
         browserView.update(pane: pane)
 
-        if !pane.isSearching && pane.currentURL.isFileURL && !pane.currentURL.path.isEmpty && pane.activeServerID == nil && pane.activeCloudAccountID == nil {
+        if !pane.isSearching && !pane.isBrowsingArchive && pane.currentURL.isFileURL && !pane.currentURL.path.isEmpty && pane.activeServerID == nil && pane.activeCloudAccountID == nil {
             watcher.watch(url: pane.currentURL)
         } else {
             watcher.stop()
@@ -565,6 +573,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         "", font: DesignTokens.typography(for: .standard).controlFont, lineBreakMode: .byTruncatingMiddle)
     private let pathEditor = NSTextField(frame: .zero)
     private let shortcutHintLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.typography(for: .standard).microFont, alignment: .right)
+    private let readOnlyArchiveBadge = NSTextField.gotooOpticallyCenteredLabel("只读归档", font: DesignTokens.fontMicro(10), alignment: .center)
     private let syncBadge = NSTextField.gotooOpticallyCenteredLabel("同步", alignment: .center)
     private let copyOtherBtn = IconToolButton(symbol: "doc.on.doc", tooltip: "复制到另一窗格")
     private let moveOtherBtn = IconToolButton(symbol: "arrow.right.doc.on.clipboard", tooltip: "移动到另一窗格")
@@ -582,8 +591,10 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
     private var isActive = true
     private var isMultiPane = false
     private var syncOn = false
+    private var isReadOnlyArchive = false
     private var isStartingPathEdit = false
     public private(set) var isEditingPath = false
+    public var isShowingReadOnlyArchiveBadge: Bool { !readOnlyArchiveBadge.isHidden }
     public var locationColorHex: String?
     public var isExternalOrRemoteLocation: Bool = false
 
@@ -632,11 +643,17 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         pathEditor.setAccessibilityLabel("工作路径输入框")
 
         shortcutHintLabel.font = DesignTokens.typography(for: .standard).microFont
+        readOnlyArchiveBadge.wantsLayer = true
+        readOnlyArchiveBadge.layer?.cornerRadius = 5
+        readOnlyArchiveBadge.layer?.borderWidth = DesignTokens.strokeHairline
+        readOnlyArchiveBadge.isHidden = true
+        readOnlyArchiveBadge.setAccessibilityLabel("只读归档")
+        readOnlyArchiveBadge.toolTip = "当前正在只读浏览压缩包内容"
         syncBadge.font = DesignTokens.fontMicro(10)
         syncBadge.isHidden = true
 
         for v: NSView in [
-            backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, syncBadge, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn,
+            backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn,
         ] {
             addSubview(v)
         }
@@ -684,6 +701,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         pathLabel.font = scale.controlFont
         pathEditor.font = scale.controlFont
         shortcutHintLabel.font = scale.microFont
+        readOnlyArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
         for btn in [backBtn, fwdBtn, upBtn, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn] {
             btn.needsDisplay = true
@@ -703,6 +721,7 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         pathLabel.font = scale.controlFont
         pathEditor.font = scale.controlFont
         shortcutHintLabel.font = scale.microFont
+        readOnlyArchiveBadge.font = scale.microFont
         syncBadge.font = scale.microFont
         needsLayout = true
     }
@@ -726,13 +745,15 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         canUp: Bool = true,
         editablePath: String? = nil,
         locationSymbol: String = "folder",
-        activeServerID: UUID? = nil
+        activeServerID: UUID? = nil,
+        isReadOnlyArchive: Bool = false
     ) {
         self.currentURL = url
         self.activeServerID = activeServerID
         self.isActive = isActive
         self.isMultiPane = isMultiPane
         self.syncOn = syncOn
+        self.isReadOnlyArchive = isReadOnlyArchive
 
         let resolvedDisplay: String
         if let displayPath, !displayPath.isEmpty {
@@ -768,7 +789,10 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         copyOtherBtn.isHidden = !showTransferBtns
         moveOtherBtn.isHidden = !showTransferBtns
         copyOtherBtn.isEnabled = hasSelection
-        moveOtherBtn.isEnabled = hasSelection
+        copyOtherBtn.toolTip = isReadOnlyArchive ? "解压到另一窗格" : "复制到另一窗格"
+        moveOtherBtn.isEnabled = hasSelection && !isReadOnlyArchive
+        moveOtherBtn.toolTip = isReadOnlyArchive ? "压缩包只读，无法移动" : "移动到另一窗格"
+        readOnlyArchiveBadge.isHidden = !isReadOnlyArchive || isEditingPath
         splitLayoutBtn.isHidden = !isMultiPane || isMaximized
         maxBtn.isHidden = !isMultiPane
         syncBadge.isHidden = !(isMultiPane && syncOn)
@@ -874,6 +898,8 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
             onNavigate?(cloudURL)
         } else if raw.hasPrefix("\(RemoteLocationURL.scheme)://"), let remoteURL = URL(string: raw) {
             onNavigate?(remoteURL)
+        } else if raw.hasPrefix("\(ArchiveLocationURL.scheme)://"), let archiveURL = URL(string: raw) {
+            onNavigate?(archiveURL)
         } else if let serverID = activeServerID, raw.hasPrefix("/") {
             onNavigate?(RemoteLocationURL.make(serverID: serverID, remotePath: raw))
         } else {
@@ -1099,6 +1125,19 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
             splitLayoutBtn.frame = .zero
         }
 
+        if isReadOnlyArchive && !isEditingPath {
+            let badgeFont = readOnlyArchiveBadge.font ?? DesignTokens.typography(for: typographyTier).microFont
+            let textW = ceil((readOnlyArchiveBadge.stringValue as NSString).size(withAttributes: [.font: badgeFont]).width)
+            let badgeW = max(52, textW + 14)
+            let badgeH = min(20, max(16, h - 8))
+            rx -= (badgeW + 4)
+            readOnlyArchiveBadge.isHidden = false
+            readOnlyArchiveBadge.frame = NSRect(x: rx, y: floor((h - badgeH) / 2), width: badgeW, height: badgeH)
+        } else {
+            readOnlyArchiveBadge.isHidden = true
+            readOnlyArchiveBadge.frame = .zero
+        }
+
         let leftPad = DesignTokens.listPillInset + DesignTokens.listInnerPadding
         let pillX = max(6, leftPad - 6)
         let rightBoundary = max(pillX + 40, rx - (isMultiPane ? 6 : 0))
@@ -1161,12 +1200,23 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         pathLabel.textColor = isActive ? theme.inkPrimary : theme.inkSecondary
         shortcutHintLabel.textColor = theme.inkTertiary
         syncBadge.textColor = theme.accent
+        if !readOnlyArchiveBadge.isHidden {
+            readOnlyArchiveBadge.textColor = theme.inkSecondary
+            readOnlyArchiveBadge.layer?.backgroundColor = theme.warning.withAlphaComponent(theme.isDark ? 0.18 : 0.12).cgColor
+            readOnlyArchiveBadge.layer?.borderColor = theme.warning.withAlphaComponent(theme.isDark ? 0.38 : 0.28).cgColor
+        }
 
         let baseAccent =
             locationColorHex.flatMap { LocationColorPalette.nsColor(fromHex: $0) }
             ?? theme.accent.withAlphaComponent(isActive ? 0.85 : 0.45)
 
-        if isExternalOrRemoteLocation {
+        if isReadOnlyArchive {
+            locationIconView.tintColor = theme.warning.withAlphaComponent(isActive ? 0.95 : 0.65)
+            if isMultiPane && isActive {
+                theme.accent.withAlphaComponent(theme.isDark ? 0.65 : 0.68).setFill()
+                NSRect(x: 0, y: 0, width: bounds.width, height: 2.0).fill()
+            }
+        } else if isExternalOrRemoteLocation {
             locationIconView.tintColor = baseAccent.withAlphaComponent(isActive ? 0.95 : 0.55)
             baseAccent.withAlphaComponent(isActive ? 0.60 : 0.25).setFill()
             let accentH: CGFloat = (isMultiPane && isActive) ? 2.0 : 1.5

@@ -201,6 +201,7 @@ public struct UserSettings: Codable, Sendable {
     }
     public var confirmDelete: Bool = true
     public var sameVolumeMove: Bool = true
+    public var openArchivesInline: Bool = true
 
     public var defaultConflictPolicy: ConflictPolicyOption = .ask
     public var maxConcurrentTasks: Int = 2
@@ -284,7 +285,7 @@ public struct UserSettings: Codable, Sendable {
         case themePreset, appearanceMode, density, textScale, motionSpeed, uiFontFamily, terminalFontFamily
         case showHiddenFiles
         case defaultSortKey, defaultSortAscending, defaultGroupBy, folderPlacement, sortDefaultsVersion, rememberFolderSort, folderSortPreferences
-        case showFileExtensions, confirmDelete, sameVolumeMove
+        case showFileExtensions, confirmDelete, sameVolumeMove, openArchivesInline
         case defaultConflictPolicy, maxConcurrentTasks, customHiddenPatterns, customTerminalApp
         case terminalLaunchMode, customTerminalCommand, embeddedTerminalShell, embeddedTerminalFollowFolder, embeddedTerminalFontSize
         case embeddedTerminalAutocompleteEnabled, embeddedTerminalShowSuggestionPopup, embeddedTerminalImportShellHistory, embeddedTerminalCursorBlink
@@ -365,6 +366,7 @@ public struct UserSettings: Codable, Sendable {
         showFileExtensions = try c.decodeIfPresent(Bool.self, forKey: .showFileExtensions) ?? true
         confirmDelete = try c.decodeIfPresent(Bool.self, forKey: .confirmDelete) ?? true
         sameVolumeMove = try c.decodeIfPresent(Bool.self, forKey: .sameVolumeMove) ?? true
+        openArchivesInline = try c.decodeIfPresent(Bool.self, forKey: .openArchivesInline) ?? true
 
         defaultConflictPolicy = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .defaultConflictPolicy) ?? .ask
         maxConcurrentTasks = max(1, min(6, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTasks) ?? 2))

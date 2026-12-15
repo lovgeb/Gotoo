@@ -485,6 +485,52 @@ public enum CloudLocationURL {
     }
 }
 
+public enum ArchiveLocationURL {
+    public static let scheme = "gotoo-archive"
+
+    public static func make(archiveURL: URL, internalPath: String = "") -> URL {
+        let stdArchive = archiveURL.standardizedFileURL
+        let cleanInternal = ArchiveBrowseService.sanitizeRelativePath(internalPath) ?? ""
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = "local"
+        comps.path = "/"
+        var items = [URLQueryItem(name: "archive", value: stdArchive.path)]
+        if !cleanInternal.isEmpty {
+            items.append(URLQueryItem(name: "entry", value: cleanInternal))
+        }
+        comps.queryItems = items
+        return comps.url ?? stdArchive
+    }
+
+    public static func parse(_ url: URL) -> (archiveURL: URL, internalPath: String)? {
+        guard url.scheme?.lowercased() == scheme,
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            let archivePath = comps.queryItems?.first(where: { $0.name == "archive" })?.value,
+            !archivePath.isEmpty
+        else {
+            return nil
+        }
+        let rawEntry = comps.queryItems?.first(where: { $0.name == "entry" })?.value ?? ""
+        let cleanEntry = rawEntry.isEmpty ? "" : (ArchiveBrowseService.sanitizeRelativePath(rawEntry) ?? "")
+        return (URL(fileURLWithPath: archivePath).standardizedFileURL, cleanEntry)
+    }
+
+    public static func isArchiveURL(_ url: URL) -> Bool {
+        parse(url) != nil
+    }
+
+    public static func parentURL(for url: URL) -> URL? {
+        guard let parsed = parse(url) else { return nil }
+        if parsed.internalPath.isEmpty {
+            return parsed.archiveURL.deletingLastPathComponent()
+        }
+        let parent = (parsed.internalPath as NSString).deletingLastPathComponent
+        let cleanParent = (parent == "." || parent == "/") ? "" : parent
+        return make(archiveURL: parsed.archiveURL, internalPath: cleanParent)
+    }
+}
+
 public enum VolumeSpaceDisplayMode: String, CaseIterable, Codable, Sendable {
     case inline = "并排文本"
     case usageBar = "双行用量条"
@@ -635,11 +681,12 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         sizeOnDisk: Int64? = nil
     ) {
         let resolvedName = name ?? url.lastPathComponent
+        let isVirtual = isRemote || !url.isFileURL
         let resolvedExt =
-            (isRemote || url.pathExtension.isEmpty)
+            (isVirtual || url.pathExtension.isEmpty)
             ? (resolvedName as NSString).pathExtension.lowercased()
             : url.pathExtension.lowercased()
-        self.id = isRemote ? url.absoluteString : url.standardizedFileURL.path
+        self.id = isVirtual ? url.absoluteString : url.standardizedFileURL.path
         self.url = url
         self.name = resolvedName
         self.isDirectory = isDirectory
@@ -662,6 +709,43 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     }
 
     public var isEffectiveFolder: Bool { isDirectory && !isPackage }
+    public var isArchiveMember: Bool { ArchiveLocationURL.isArchiveURL(url) }
+
+    public static func fromArchiveEntry(_ entry: ArchiveEntry, in archiveURL: URL) -> FileEntry {
+        let memberURL = ArchiveLocationURL.make(archiveURL: archiveURL, internalPath: entry.path)
+        let ext = (entry.name as NSString).pathExtension.lowercased()
+        let kind: String
+        if entry.isDirectory {
+            kind = "文件夹"
+        } else if entry.linkKind == .symlink {
+            kind = "替身"
+        } else if ext.isEmpty {
+            kind = "归档文稿"
+        } else {
+            kind = "\(ext.uppercased()) 文件"
+        }
+        let modDate = ArchiveBrowseService.parseModifiedDate(entry.modifiedText)
+        return FileEntry(
+            url: memberURL,
+            name: entry.name,
+            isDirectory: entry.isDirectory,
+            isPackage: false,
+            isSymlink: entry.linkKind == .symlink,
+            isHidden: entry.name.hasPrefix("."),
+            fileSize: entry.isDirectory ? nil : entry.uncompressedSize,
+            modificationDate: modDate,
+            creationDate: nil,
+            addedDate: modDate,
+            localizedKind: kind,
+            tagNames: [],
+            isExecutable: false,
+            isRemote: false,
+            remoteID: nil,
+            mimeType: nil,
+            cloudSyncState: nil,
+            sizeOnDisk: entry.isDirectory ? nil : entry.uncompressedSize
+        )
+    }
 
     public var isGoogleWorkspaceDoc: Bool {
         guard let mimeType else { return false }
@@ -680,7 +764,8 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     }
 
     public var availabilityText: String {
-        cloudSyncState?.displayLabel ?? (isRemote ? "仅云端" : "本地")
+        if isArchiveMember { return "只读归档" }
+        return cloudSyncState?.displayLabel ?? (isRemote ? "仅云端" : "本地")
     }
 
     public var parent: URL? { url.deletingLastPathComponent() }
@@ -1445,6 +1530,14 @@ public struct PaneState: Identifiable, Sendable {
     public var cloudErrorMessage: String? = nil
     public var localLoadError: DirectoryLoadError? = nil
     public var remoteErrorMessage: String? = nil
+    public var activeArchiveURL: URL? = nil
+    public var archiveInternalPath: String = ""
+    public var archiveAllEntries: [ArchiveEntry] = []
+    public var archiveErrorMessage: String? = nil
+
+    public var isBrowsingArchive: Bool {
+        activeArchiveURL != nil || ArchiveLocationURL.isArchiveURL(currentURL)
+    }
 
     public init(
         id: UUID = UUID(),
@@ -1460,7 +1553,11 @@ public struct PaneState: Identifiable, Sendable {
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
         cloudErrorMessage: String? = nil,
         localLoadError: DirectoryLoadError? = nil,
-        remoteErrorMessage: String? = nil
+        remoteErrorMessage: String? = nil,
+        activeArchiveURL: URL? = nil,
+        archiveInternalPath: String = "",
+        archiveAllEntries: [ArchiveEntry] = [],
+        archiveErrorMessage: String? = nil
     ) {
         self.id = id
         self.currentURL = currentURL
@@ -1476,6 +1573,10 @@ public struct PaneState: Identifiable, Sendable {
         self.cloudErrorMessage = cloudErrorMessage
         self.localLoadError = localLoadError
         self.remoteErrorMessage = remoteErrorMessage
+        self.activeArchiveURL = activeArchiveURL
+        self.archiveInternalPath = archiveInternalPath
+        self.archiveAllEntries = archiveAllEntries
+        self.archiveErrorMessage = archiveErrorMessage
     }
 
     public var selectedEntries: [FileEntry] {
@@ -1533,6 +1634,16 @@ public struct WindowTab: Identifiable, Sendable {
         }
         if active.activeCloudAccountID != nil {
             return active.cloudBreadcrumbs.last?.name ?? active.currentURL.lastPathComponent
+        }
+        if let archiveURL = active.activeArchiveURL ?? ArchiveLocationURL.parse(active.currentURL)?.archiveURL {
+            let internalPath =
+                active.archiveInternalPath.isEmpty
+                ? (ArchiveLocationURL.parse(active.currentURL)?.internalPath ?? "")
+                : active.archiveInternalPath
+            if !internalPath.isEmpty {
+                return (internalPath as NSString).lastPathComponent
+            }
+            return archiveURL.lastPathComponent
         }
         let name = active.currentURL.lastPathComponent
         return name.isEmpty ? active.currentURL.path : name
