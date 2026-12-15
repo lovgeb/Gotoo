@@ -28,6 +28,13 @@ struct TransferQueueTests {
         return dir
     }
 
+    private nonisolated static func syncWait(
+        _ semaphore: DispatchSemaphore,
+        timeoutSeconds: Double = 2.0
+    ) -> Bool {
+        semaphore.wait(timeout: .now() + timeoutSeconds) == .success
+    }
+
     private func waitUntil(
         timeoutSeconds: Double = 4.0,
         condition: @MainActor () -> Bool
@@ -67,7 +74,7 @@ struct TransferQueueTests {
 
         // Wait until task1 is actively running
         let entered = await Task.detached {
-            enteredFirstStep.wait(timeout: .now() + 2.0) == .success
+            Self.syncWait(enteredFirstStep)
         }.value
         #expect(entered)
 
@@ -122,7 +129,7 @@ struct TransferQueueTests {
             return .success(())
         }
 
-        _ = await Task.detached { started.wait(timeout: .now() + 2.0) }.value
+        _ = await Task.detached { Self.syncWait(started) }.value
         queue.pauseAll()
         #expect(queue.pausedCount == 1)
 
@@ -168,7 +175,7 @@ struct TransferQueueTests {
         }
 
         let pausedAfterFirst = await Task.detached {
-            firstChunkDone.wait(timeout: .now() + 2.0) == .success
+            Self.syncWait(firstChunkDone)
         }.value
         #expect(pausedAfterFirst)
         try await Task.sleep(nanoseconds: 60_000_000)
