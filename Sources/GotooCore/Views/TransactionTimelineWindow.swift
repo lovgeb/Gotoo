@@ -29,16 +29,13 @@ public final class TransactionTimelineWindowController: NSWindowController {
         return records[safe: row]
     }
 
-    public var isEdgeToEdgeEmbedded: Bool { isEmbedded && txCard.superview == nil }
+    public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
     internal var splitViewForTesting: GotooCanvasSplitView { splitView }
 
     private let splitView: GotooCanvasSplitView
     private let txPane = NSView(frame: .zero)
     private let opsPane = NSView(frame: .zero)
     private let splitHairline = HairlineView(frame: .zero)
-    private let txCard = GotooCardView(frame: .zero)
-    private let opsCard = GotooCardView(frame: .zero)
-    private let footerDivider = HairlineView(frame: .zero)
     private let txTable = NSTableView(frame: .zero)
     private let opsTable = NSTableView(frame: .zero)
     private let emptyTxBox: PanelEmptyOverlayView
@@ -47,10 +44,8 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private let opsHeaderDivider = HairlineView(frame: .zero)
     private let summaryCountLabel = GotooCenteredLabel(string: "")
     private let inlineStatusLabel = GotooCenteredLabel(string: "", alignment: .right)
-    private let statusLabel = NSTextField(labelWithString: "")
-    private let refreshBtn = GotooPillButton(title: "刷新", symbol: "arrow.clockwise", style: .neutral)
     private let refreshIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新加载持久化事务日志")
-    private let rollbackBtn = GotooPillButton(title: "回滚此批次", symbol: "arrow.uturn.backward", style: .destructive)
+    private let rollbackBtn = GotooPillButton(title: "回滚", symbol: "arrow.uturn.backward", style: .destructive)
 
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -58,29 +53,20 @@ public final class TransactionTimelineWindowController: NSWindowController {
         return f
     }()
 
-    public init(journal: TransactionJournal, embedded: Bool = false) {
+    public init(journal: TransactionJournal, embedded: Bool = true) {
+        _ = embedded
         self.journal = journal
-        self.isEmbedded = embedded
-        self.splitView = GotooCanvasSplitView(frame: .zero, dividerThickness: embedded ? 1 : 8)
+        self.isEmbedded = true
+        self.splitView = GotooCanvasSplitView(frame: .zero, dividerThickness: 1)
         self.emptyTxBox = PanelEmptyOverlayView(
             symbolName: "clock.arrow.2.circlepath",
             title: "暂无事务记录",
             subtitle: "AI 整理或批量文件操作将自动记录于此",
-            symbolPointSize: embedded ? 18 : 20,
-            iconBoxSize: embedded ? 20 : 24,
-            titleFontSize: embedded ? 11.5 : 12
+            symbolPointSize: 18,
+            iconBoxSize: 20,
+            titleFontSize: 11.5
         )
-        if embedded {
-            super.init(window: nil)
-        } else {
-            let window = DualHostWindowChrome.makeStandaloneWindow(
-                title: "操作时间轴（时间旅行撤销）",
-                contentRect: NSRect(x: 0, y: 0, width: 780, height: 500),
-                minSize: NSSize(width: 640, height: 380),
-                contentView: timelineRoot
-            )
-            super.init(window: window)
-        }
+        super.init(window: nil)
         timelineRoot.onLayout = { [weak self] in
             self?.ensureInitialSplitPosition()
         }
@@ -94,10 +80,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         let w = splitView.bounds.width
         guard !hasInitializedSplitPosition, w > 340 else { return }
         hasInitializedSplitPosition = true
-        let target =
-            isEmbedded
-            ? min(260, max(156, round(w * 0.35)))
-            : 280
+        let target = min(260, max(156, round(w * 0.35)))
         splitView.setPosition(target, ofDividerAt: 0)
     }
 
@@ -122,7 +105,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         txTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         txTable.headerView = nil
         txTable.backgroundColor = .clear
-        txTable.rowHeight = isEmbedded ? 38 : 50
+        txTable.rowHeight = 38
         txTable.dataSource = self
         txTable.delegate = self
 
@@ -138,21 +121,21 @@ public final class TransactionTimelineWindowController: NSWindowController {
         opsTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         opsTable.headerView = nil
         opsTable.backgroundColor = .clear
-        opsTable.rowHeight = isEmbedded ? 38 : 50
+        opsTable.rowHeight = 38
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
 
         let rightScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: opsTable)
 
-        opsHeaderTitle.font = DesignTokens.fontTitle(isEmbedded ? 11.5 : 13.5)
+        opsHeaderTitle.font = DesignTokens.fontTitle(11.5)
         opsHeaderTitle.textColor = theme.inkPrimary
         opsHeaderTitle.lineBreakMode = .byTruncatingTail
         opsHeaderTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         opsHeaderTitle.translatesAutoresizingMaskIntoConstraints = false
 
         opsHeaderMeta.font = DesignTokens.fontSmall(10.5)
-        opsHeaderMeta.textColor = isEmbedded ? theme.inkTertiary : theme.inkSecondary
+        opsHeaderMeta.textColor = theme.inkTertiary
         opsHeaderMeta.lineBreakMode = .byTruncatingTail
         opsHeaderMeta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         opsHeaderMeta.translatesAutoresizingMaskIntoConstraints = false
@@ -164,11 +147,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
         rollbackBtn.target = self
         rollbackBtn.action = #selector(performRollback)
 
-        if isEmbedded {
-            buildEmbeddedUI(leftScroll: leftScroll, rightScroll: rightScroll, theme: theme)
-        } else {
-            buildStandaloneUI(leftScroll: leftScroll, rightScroll: rightScroll, theme: theme)
-        }
+        buildEmbeddedUI(leftScroll: leftScroll, rightScroll: rightScroll, theme: theme)
 
         timelineRoot.layoutSubtreeIfNeeded()
         ensureInitialSplitPosition()
@@ -287,95 +266,6 @@ public final class TransactionTimelineWindowController: NSWindowController {
         ])
     }
 
-    private func buildStandaloneUI(leftScroll: GotooScrollView, rightScroll: GotooScrollView, theme: ResolvedTheme) {
-        txCard.showsShadow = false
-        txCard.translatesAutoresizingMaskIntoConstraints = false
-        txCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
-        txCard.contentContainer.addSubview(leftScroll)
-        txCard.contentContainer.addSubview(emptyTxBox)
-        NSLayoutConstraint.activate([
-            leftScroll.topAnchor.constraint(equalTo: txCard.contentContainer.topAnchor, constant: 4),
-            leftScroll.leadingAnchor.constraint(equalTo: txCard.contentContainer.leadingAnchor, constant: 2),
-            leftScroll.trailingAnchor.constraint(equalTo: txCard.contentContainer.trailingAnchor, constant: -2),
-            leftScroll.bottomAnchor.constraint(equalTo: txCard.contentContainer.bottomAnchor, constant: -4),
-
-            emptyTxBox.centerXAnchor.constraint(equalTo: txCard.contentContainer.centerXAnchor),
-            emptyTxBox.centerYAnchor.constraint(equalTo: txCard.contentContainer.centerYAnchor),
-            emptyTxBox.leadingAnchor.constraint(greaterThanOrEqualTo: txCard.contentContainer.leadingAnchor, constant: 10),
-            emptyTxBox.trailingAnchor.constraint(lessThanOrEqualTo: txCard.contentContainer.trailingAnchor, constant: -10),
-        ])
-
-        opsCard.showsShadow = false
-        opsCard.translatesAutoresizingMaskIntoConstraints = false
-        opsCard.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
-        let oc = opsCard.contentContainer
-        for v: NSView in [opsHeaderTitle, opsHeaderMeta, opsHeaderDivider, rightScroll] {
-            oc.addSubview(v)
-        }
-        NSLayoutConstraint.activate([
-            opsHeaderTitle.topAnchor.constraint(equalTo: oc.topAnchor, constant: 12),
-            opsHeaderTitle.leadingAnchor.constraint(equalTo: oc.leadingAnchor, constant: 14),
-            opsHeaderTitle.trailingAnchor.constraint(equalTo: oc.trailingAnchor, constant: -14),
-
-            opsHeaderMeta.topAnchor.constraint(equalTo: opsHeaderTitle.bottomAnchor, constant: 2),
-            opsHeaderMeta.leadingAnchor.constraint(equalTo: oc.leadingAnchor, constant: 14),
-            opsHeaderMeta.trailingAnchor.constraint(equalTo: oc.trailingAnchor, constant: -14),
-
-            opsHeaderDivider.topAnchor.constraint(equalTo: opsHeaderMeta.bottomAnchor, constant: 10),
-            opsHeaderDivider.leadingAnchor.constraint(equalTo: oc.leadingAnchor),
-            opsHeaderDivider.trailingAnchor.constraint(equalTo: oc.trailingAnchor),
-            opsHeaderDivider.heightAnchor.constraint(equalToConstant: 0.5),
-
-            rightScroll.topAnchor.constraint(equalTo: opsHeaderDivider.bottomAnchor, constant: 4),
-            rightScroll.leadingAnchor.constraint(equalTo: oc.leadingAnchor, constant: 2),
-            rightScroll.trailingAnchor.constraint(equalTo: oc.trailingAnchor, constant: -2),
-            rightScroll.bottomAnchor.constraint(equalTo: oc.bottomAnchor, constant: -4),
-        ])
-
-        splitView.addArrangedSubview(txCard)
-        splitView.addArrangedSubview(opsCard)
-
-        statusLabel.font = DesignTokens.fontSmall(11.5)
-        statusLabel.textColor = theme.inkTertiary
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        footerDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        refreshBtn.toolTip = "重新加载持久化事务日志"
-        refreshBtn.target = self
-        refreshBtn.action = #selector(reload)
-        refreshBtn.translatesAutoresizingMaskIntoConstraints = false
-        rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
-
-        for v: NSView in [splitView, footerDivider, statusLabel, refreshBtn, rollbackBtn] {
-            timelineRoot.addSubview(v)
-        }
-
-        NSLayoutConstraint.activate([
-            splitView.topAnchor.constraint(equalTo: timelineRoot.topAnchor, constant: 14),
-            splitView.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor, constant: 14),
-            splitView.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor, constant: -14),
-            splitView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
-
-            footerDivider.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: rollbackBtn.topAnchor, constant: -12),
-            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
-
-            statusLabel.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(equalTo: timelineRoot.leadingAnchor, constant: 14),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: refreshBtn.leadingAnchor, constant: -8),
-
-            rollbackBtn.bottomAnchor.constraint(equalTo: timelineRoot.bottomAnchor, constant: -14),
-            rollbackBtn.trailingAnchor.constraint(equalTo: timelineRoot.trailingAnchor, constant: -14),
-            refreshBtn.centerYAnchor.constraint(equalTo: rollbackBtn.centerYAnchor),
-            refreshBtn.trailingAnchor.constraint(equalTo: rollbackBtn.leadingAnchor, constant: -8),
-        ])
-        rebuildKeyViewLoop()
-    }
-
     public func rebuildKeyViewLoop() {
         DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: timelineRoot, isEmbedded: isEmbedded)
     }
@@ -385,25 +275,18 @@ public final class TransactionTimelineWindowController: NSWindowController {
         DualHostWindowChrome.applyTheme(
             window: window,
             rootView: timelineRoot,
-            footerDivider: footerDivider,
+            footerDivider: nil,
             isEmbedded: isEmbedded,
             theme: theme
         )
         opsHeaderTitle.textColor = theme.inkPrimary
         opsHeaderMeta.textColor = theme.inkTertiary
         opsHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.75)
-        statusLabel.textColor = theme.inkTertiary
         summaryCountLabel.textColor = theme.inkSecondary
         inlineStatusLabel.textColor = theme.inkSecondary
         emptyTxBox.applyTheme(theme)
-        if isEmbedded {
-            splitHairline.lineColor = theme.hairline
-            refreshIconBtn.needsDisplay = true
-        } else {
-            txCard.applyTheme()
-            opsCard.applyTheme()
-            refreshBtn.needsDisplay = true
-        }
+        splitHairline.lineColor = theme.hairline
+        refreshIconBtn.needsDisplay = true
         rollbackBtn.needsDisplay = true
         txTable.reloadData()
         opsTable.reloadData()
@@ -428,10 +311,8 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private func reloadSelecting(id: UUID?) {
         records = (try? journal.listTransactions(limit: 80)) ?? []
         emptyTxBox.isHidden = !records.isEmpty
-        if isEmbedded {
-            summaryCountLabel.stringValue = records.isEmpty ? "暂无记录" : "\(records.count) 批次"
-            rollbackBtn.isHidden = records.isEmpty
-        }
+        summaryCountLabel.stringValue = records.isEmpty ? "暂无记录" : "\(records.count) 批次"
+        rollbackBtn.isHidden = records.isEmpty
         txTable.reloadData()
         if !records.isEmpty {
             let targetIdx = id.flatMap { tid in records.firstIndex(where: { $0.id == tid }) } ?? 0
@@ -444,19 +325,12 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private func updateDetail() {
         if let sel = selectedRecord {
             opsHeaderTitle.stringValue = sel.title
-            if isEmbedded {
-                opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.operations.count) 项"
-            } else {
-                opsHeaderMeta.stringValue =
-                    "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.status.displayName) · \(sel.operations.count) 项变更"
-                statusLabel.stringValue = "该批次包含 \(sel.operations.count) 条文件级记录"
-            }
+            opsHeaderMeta.stringValue = "\(sel.origin) · \(dateFormatter.string(from: sel.createdAt)) · \(sel.operations.count) 项"
             rollbackBtn.isEnabled = (sel.status == .committed || sel.status == .partial) && !sel.operations.isEmpty
         } else {
             opsHeaderTitle.stringValue = records.isEmpty ? "暂无已持久化事务记录" : "选择一个事务批次"
             opsHeaderMeta.stringValue = records.isEmpty ? "操作后自动记录" : "点击左侧查看明细"
             rollbackBtn.isEnabled = false
-            statusLabel.stringValue = records.isEmpty ? "尚无事务日志" : ""
         }
         opsTable.reloadData()
     }
@@ -466,37 +340,23 @@ public final class TransactionTimelineWindowController: NSWindowController {
         let targetID = sel.id
         let journalRef = self.journal
         rollbackBtn.isEnabled = false
-        refreshBtn.isEnabled = false
         refreshIconBtn.isEnabled = false
-        if isEmbedded {
-            inlineStatusLabel.stringValue = "正在回滚…"
-            inlineStatusLabel.isHidden = false
-        } else {
-            statusLabel.stringValue = "正在按事务日志回滚文件…"
-        }
+        inlineStatusLabel.stringValue = "正在回滚…"
+        inlineStatusLabel.isHidden = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = journalRef.rollback(transactionID: targetID)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.refreshBtn.isEnabled = true
                 self.refreshIconBtn.isEnabled = true
                 self.reloadSelecting(id: targetID)
                 switch result {
                 case .success(let msg):
-                    if self.isEmbedded {
-                        self.inlineStatusLabel.stringValue = msg
-                        self.inlineStatusLabel.isHidden = false
-                    } else {
-                        self.statusLabel.stringValue = msg
-                    }
+                    self.inlineStatusLabel.stringValue = msg
+                    self.inlineStatusLabel.isHidden = false
                     self.onRolledBack?(msg)
                 case .failure(let err):
-                    if self.isEmbedded {
-                        self.inlineStatusLabel.stringValue = "回滚异常：\(err.message)"
-                        self.inlineStatusLabel.isHidden = false
-                    } else {
-                        self.statusLabel.stringValue = "回滚遇到异常：\(err.message)"
-                    }
+                    self.inlineStatusLabel.stringValue = "回滚异常：\(err.message)"
+                    self.inlineStatusLabel.isHidden = false
                 }
             }
         }
@@ -682,8 +542,8 @@ private final class TimelineRowView: NSTableRowView {
 }
 
 extension TransactionTimelineWindowController: NSSplitViewDelegate {
-    private var minLeftPaneWidth: CGFloat { isEmbedded ? 144 : 240 }
-    private var minRightPaneWidth: CGFloat { isEmbedded ? 172 : 360 }
+    private var minLeftPaneWidth: CGFloat { 144 }
+    private var minRightPaneWidth: CGFloat { 172 }
 
     public func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
         minLeftPaneWidth

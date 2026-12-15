@@ -44,6 +44,7 @@ public final class StatusBarView: NSView {
     private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
     private let aiClusterSep = HairlineView(frame: .zero)
     private var currentBrief: FolderBrief?
+    private var canShowAIOrganize: Bool = false
     private var lastPendingInboxCount = 0
     private var lastCapacityPath: String = ""
     private var capacityGeneration: UInt64 = 0
@@ -96,6 +97,7 @@ public final class StatusBarView: NSView {
     public var visibleSummaryFrame: NSRect { .zero }
     public var visibleMessageIconFrame: NSRect { messageIconView.isHidden ? .zero : messageIconView.frame }
     public var visibleMessageFrame: NSRect { messageLabel.isHidden ? .zero : messageLabel.frame }
+    public var statusActionButtonForTesting: GotooPillButton { messageActionButton }
     public var visibleMessageActionButtonFrame: NSRect { messageActionButton.isHidden ? .zero : messageActionButton.frame }
     public var visibleMessageActionTitleForTesting: String { messageActionButton.isHidden ? "" : messageActionButton.title }
     public var visibleMessageIconSymbolNameForTesting: String { messageIconView.isHidden ? "" : currentMessageSymbolName }
@@ -381,7 +383,8 @@ public final class StatusBarView: NSView {
 
         func layoutAIBriefCluster(minX: CGFloat, rightEdge: CGFloat, btnY: CGFloat) -> CGFloat {
             let avail = rightEdge - minX
-            guard currentBrief != nil, avail >= iconBtnW else {
+            let shouldShowOrganize = canShowAIOrganize || currentBrief != nil
+            guard shouldShowOrganize, avail >= iconBtnW else {
                 aiOrganizeBtn.isHidden = true
                 aiOrganizeBtn.frame = .zero
                 aiBriefLabel.isHidden = true
@@ -553,6 +556,10 @@ public final class StatusBarView: NSView {
         statusAction: StatusAction? = nil
     ) {
         if let pane {
+            canShowAIOrganize = !pane.isSearching
+                && pane.activeServerID == nil
+                && pane.activeCloudAccountID == nil
+                && pane.currentURL.isFileURL
             if let readError = pane.localLoadError {
                 lastPaneSummaryText = readError.shortReason
             } else {
@@ -609,6 +616,8 @@ public final class StatusBarView: NSView {
                     }
                 }
             }
+        } else {
+            canShowAIOrganize = false
         }
         let isRedundantSummary = AccessibilityAnnouncementService.isRedundantItemCountSummary(
             statusText,

@@ -117,7 +117,7 @@ struct SinglePointerControlsTests {
     }
 
     @MainActor
-    @Test("TransactionTimelineWindowController clamps split divider to 240pt/360pt standalone bounds")
+    @Test("TransactionTimelineWindowController clamps split divider to 144pt/172pt embedded bounds")
     func timelineSplitDelegateClamping() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-timeline-split-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -125,9 +125,9 @@ struct SinglePointerControlsTests {
 
         let db = try SQLiteDatabase(url: dir.appendingPathComponent("tx.sqlite"))
         let journal = TransactionJournal(database: db)
-        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: false)
-        ctrl.window?.setContentSize(NSSize(width: 780, height: 500))
-        ctrl.window?.layoutIfNeeded()
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 780, height: 240)
+        ctrl.rootView.layoutSubtreeIfNeeded()
 
         let split = ctrl.splitViewForTesting
         #expect(split.delegate === ctrl)
@@ -135,10 +135,10 @@ struct SinglePointerControlsTests {
         #expect(total >= 700)
 
         let minClamped = split.clampedDividerPosition(10, at: 0)
-        #expect(minClamped == 240)
+        #expect(minClamped == 144)
 
         let maxClamped = split.clampedDividerPosition(total, at: 0)
-        let expectedMax = total - split.dividerThickness - 360
+        let expectedMax = total - split.dividerThickness - 172
         #expect(maxClamped == expectedMax)
     }
 

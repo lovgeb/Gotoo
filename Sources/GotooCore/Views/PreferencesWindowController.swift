@@ -2522,8 +2522,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         y = addSettingGroup(
             [
                 .toggle(
-                    title: "显示目录顶部智能摘要条",
-                    subtitle: "在活动窗格顶部单行展示当前目录文件构成、近期更新与相似图提醒",
+                    title: "在底部状态栏显示目录智能摘要",
+                    subtitle: "在底部状态栏单行展示当前目录文件构成、近期更新与相似图提醒（关闭后仍保留「AI 整理」入口）",
                     isOn: settings.ai.showFolderBrief
                 ) { _ in
                     AppState.shared.updateSettings { $0.ai.showFolderBrief.toggle() }

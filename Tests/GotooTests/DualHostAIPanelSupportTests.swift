@@ -155,53 +155,5 @@ struct DualHostAIPanelSupportTests {
         #expect(timelineCloseCount == 1)
         let embeddedTimelineOverlay = try #require(findFirst(ofType: PanelEmptyOverlayView.self, in: embeddedTimeline.rootView))
         #expect(embeddedTimelineOverlay.hitTest(NSPoint(x: 10, y: 10)) == nil)
-
-        // 2. Standalone mode: window geometry/delegate match and cancelOperation closes without calling onRequestClose
-        let standaloneInbox = AutoInboxRulesWindowController(engine: engine, embedded: false)
-        let inboxWin = try #require(standaloneInbox.window)
-        #expect(inboxWin.title == "AI 智能收件箱与自动规则 (Auto-Inbox)")
-        #expect(inboxWin.minSize == NSSize(width: 640, height: 400))
-        #expect(inboxWin.isReleasedWhenClosed == false)
-        #expect(inboxWin.titlebarAppearsTransparent == true)
-        #expect(inboxWin.delegate === standaloneInbox)
-        var standaloneInboxCloseCalled = false
-        standaloneInbox.onRequestClose = { standaloneInboxCloseCalled = true }
-        var movedCalled = false
-        standaloneInbox.onUserDidMove = { movedCalled = true }
-        standaloneInbox.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: inboxWin))
-        #expect(movedCalled == true)
-        standaloneInbox.cancelOperation(nil)
-        #expect(standaloneInboxCloseCalled == false)
-        #expect(inboxWin.isVisible == false)
-        let standaloneInboxOverlay = try #require(findFirst(ofType: PanelEmptyOverlayView.self, in: standaloneInbox.rootView))
-        #expect(standaloneInboxOverlay.hitTest(NSPoint(x: 10, y: 10)) == nil)
-
-        let standaloneDedupe = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: false)
-        let dedupeWin = try #require(standaloneDedupe.window)
-        #expect(dedupeWin.title == "视觉与字节去重工作室 — \(dir.lastPathComponent)")
-        #expect(dedupeWin.minSize == NSSize(width: 620, height: 400))
-        #expect(dedupeWin.isReleasedWhenClosed == false)
-        #expect(dedupeWin.titlebarAppearsTransparent == true)
-        var standaloneDedupeCloseCalled = false
-        standaloneDedupe.onRequestClose = { standaloneDedupeCloseCalled = true }
-        standaloneDedupe.cancelOperation(nil)
-        #expect(standaloneDedupeCloseCalled == false)
-        #expect(dedupeWin.isVisible == false)
-        let standaloneDedupeOverlay = try #require(findFirst(ofType: PanelEmptyOverlayView.self, in: standaloneDedupe.rootView))
-        #expect(standaloneDedupeOverlay.hitTest(NSPoint(x: 10, y: 10)) == nil)
-
-        let standaloneTimeline = TransactionTimelineWindowController(journal: journal, embedded: false)
-        let timelineWin = try #require(standaloneTimeline.window)
-        #expect(timelineWin.title == "操作时间轴（时间旅行撤销）")
-        #expect(timelineWin.minSize == NSSize(width: 640, height: 380))
-        #expect(timelineWin.isReleasedWhenClosed == false)
-        #expect(timelineWin.titlebarAppearsTransparent == true)
-        var standaloneTimelineCloseCalled = false
-        standaloneTimeline.onRequestClose = { standaloneTimelineCloseCalled = true }
-        standaloneTimeline.cancelOperation(nil)
-        #expect(standaloneTimelineCloseCalled == false)
-        #expect(timelineWin.isVisible == false)
-        let standaloneTimelineOverlay = try #require(findFirst(ofType: PanelEmptyOverlayView.self, in: standaloneTimeline.rootView))
-        #expect(standaloneTimelineOverlay.hitTest(NSPoint(x: 10, y: 10)) == nil)
     }
 }

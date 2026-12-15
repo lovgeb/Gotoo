@@ -330,9 +330,12 @@ public enum DebugCapture {
                                     trashedPath: "/tmp/.Trash/shot_dup.png"),
                             ]
                         )
-                        let tlCtrl = TransactionTimelineWindowController(journal: j)
-                        tlCtrl.showWindow(nil)
-                        tlCtrl.window?.makeKeyAndOrderFront(nil)
+                        let tlCtrl = TransactionTimelineWindowController(journal: j, embedded: true)
+                        controller.showTransactionTimeline()
+                        controller.bottomAIPanel.mountContentView(tlCtrl.rootView, for: .timeline)
+                        controller.bottomAIPanel.mountHeaderAccessory(tlCtrl.embeddedHeaderAccessoryView, for: .timeline)
+                        controller.bottomAIPanel.setMode(.timeline, notify: false)
+                        controller.window?.contentView?.layoutSubtreeIfNeeded()
                         ctx.transientWindow = tlCtrl
                     }
                 }
@@ -340,8 +343,8 @@ public enum DebugCapture {
             (
                 0.25,
                 {
-                    captureWindow(ctx.transientWindow?.window, to: "\(prefix)-16-transaction-timeline.png")
-                    ctx.transientWindow?.close()
+                    captureWindow(controller.window, to: "\(prefix)-16-transaction-timeline.png")
+                    controller.hideBottomAIPanel()
                     ctx.transientWindow = nil
                     ctx.report.append("16-transaction-timeline: ok")
 
@@ -369,7 +372,7 @@ public enum DebugCapture {
             (
                 0.25,
                 {
-                    captureWindow(controller.currentDedupeWindow?.window ?? controller.window, to: "\(prefix)-17-dedupe-studio.png")
+                    captureWindow(controller.window, to: "\(prefix)-17-dedupe-studio.png")
                     controller.hideBottomAIPanel()
                     ctx.report.append("17-dedupe-studio: ok")
 
@@ -383,10 +386,13 @@ public enum DebugCapture {
                         var rule2 = WatchRuleCompiler.compile(prompt: "监控 ~/Downloads 中的屏幕截图并归档到 ~/Pictures/Screenshots")
                         rule2.isEnabled = false
                         _ = try? eng.saveRule(rule2)
-                        let inboxCtrl = AutoInboxRulesWindowController(engine: eng)
+                        let inboxCtrl = AutoInboxRulesWindowController(engine: eng, embedded: true)
                         inboxCtrl.switchTab(1)
-                        inboxCtrl.showWindow(nil)
-                        inboxCtrl.window?.makeKeyAndOrderFront(nil)
+                        controller.showAutoInbox(tabIndex: 1)
+                        controller.bottomAIPanel.mountContentView(inboxCtrl.rootView, for: .inbox)
+                        controller.bottomAIPanel.mountHeaderAccessory(inboxCtrl.embeddedHeaderAccessoryView, for: .inbox)
+                        controller.bottomAIPanel.setMode(.inbox, notify: false)
+                        controller.window?.contentView?.layoutSubtreeIfNeeded()
                         ctx.transientWindow = inboxCtrl
                     }
                 }
@@ -394,8 +400,8 @@ public enum DebugCapture {
             (
                 0.25,
                 {
-                    captureWindow(ctx.transientWindow?.window, to: "\(prefix)-18-auto-inbox.png")
-                    ctx.transientWindow?.close()
+                    captureWindow(controller.window, to: "\(prefix)-18-auto-inbox.png")
+                    controller.hideBottomAIPanel()
                     ctx.transientWindow = nil
                     ctx.report.append("18-auto-inbox: ok")
 

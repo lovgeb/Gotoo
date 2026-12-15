@@ -8485,7 +8485,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         pendingBottomAICollapse = false
         bottomAIPanel.setCollapsePreviewActive(false)
         bottomAIPanel.updatePendingInboxCount(state.cachedPendingInboxCount)
-        bottomAIPanel.setContextText(contextText)
+        let resolvedContext = contextText.isEmpty ? (state.activePane.map(resolvedWindowTitle(for:)) ?? "") : contextText
+        bottomAIPanel.setContextText(resolvedContext)
         bottomAIPanel.setMode(mode, notify: false)
         if state.settings.bottomAIPanelMode != mode {
             state.updateSettings { $0.bottomAIPanelMode = mode }
@@ -8635,6 +8636,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func syncBottomAIPanelDirectoryContext() {
+        if bottomAIPanelVisible, let pane = state.activePane {
+            bottomAIPanel.setContextText(resolvedWindowTitle(for: pane))
+        }
         guard bottomAIPanelVisible,
             bottomAIPanel.mode == .dedupe,
             let activeDir = state.activePane?.currentURL,
@@ -8672,19 +8676,13 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func promptAIOrganizeActiveFolder() {
-        guard let dir = state.activePane?.currentURL else { return }
-        let defaultPrompt = "按文件类型与 OCR 主题智能分类整理当前目录"
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard
-                let intent = await self.promptTextSheet(
-                    title: "AI 整理规划（先看 Ghost-Diff 再执行）",
-                    message: "描述「\(dir.lastPathComponent)」的整理目标（如：按发票年份归档 / 把超过90天草稿移入 _Archive）",
-                    initial: defaultPrompt
-                )
-            else { return }
-            self.runAIIntent(intent)
-        }
+        guard let pane = state.activePane,
+            !pane.isSearching,
+            pane.activeServerID == nil,
+            pane.activeCloudAccountID == nil,
+            pane.currentURL.isFileURL
+        else { return }
+        palette.open(relativeTo: window, activeEntries: pane.entries, initialQuery: "> ")
     }
 
     public func runAIIntent(_ intent: String) {
@@ -8807,13 +8805,43 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     public func findSimilarForSelection() {
-        guard let target = activeSelection.first, let pid = state.activePane?.id else {
+        guard let target = activeSelection.first, let pane = state.activePane else {
             state.setStatus("请先选择一个图片或文件", severity: .info)
             return
         }
+        let pid = pane.id
+        let isLocalDirectory =
+            !pane.isSearching
+            && pane.activeServerID == nil
+            && pane.activeCloudAccountID == nil
+            && pane.currentURL.isFileURL
+
+        if !target.isImage && isLocalDirectory {
+            let directory = pane.currentURL
+            if pane.viewMode != .spatial {
+                state.updatePane(id: pid) { p in
+                    p.viewMode = .spatial
+                }
+                syncWorkspace()
+                syncToolbarAndStatus()
+            }
+            if let spatialView = workspaceGrid.paneView(for: pid)?.browserView.spatialView {
+                if spatialView.submode == .relationMap {
+                    spatialView.selectURLs([target.url])
+                } else {
+                    spatialView.selectURLs([target.url])
+                    spatialView.setSubmode(.relationMap)
+                }
+            } else {
+                refreshSpatialRelations(paneID: pid, focus: target, directory: directory)
+            }
+            state.setStatus("已在空间关联星图中聚焦「\(target.name)」", severity: .info)
+            return
+        }
+
         let reqToken = UUID()
         similarSearchToken = reqToken
-        let scopeDir = state.activePane?.currentURL
+        let scopeDir = pane.currentURL
         toolbarView.setAIActivity(true)
         Task { [weak self] in
             guard let self else { return }
@@ -9194,6 +9222,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public var currentTimelineWindow: TransactionTimelineWindowController? { timelineWindow }
     public var currentDedupeWindow: DedupeStudioWindowController? { dedupeWindow }
     public var currentAutoInboxWindow: AutoInboxRulesWindowController? { autoInboxWindow }
+    public var paletteForTesting: CommandPaletteView { palette }
     public var currentCloudDriveWindow: CloudDriveWindowController? { cloudDriveController }
     public var currentServerWindow: ConnectServerWindowController? { serverWindow }
 

@@ -39,6 +39,7 @@ public final class SpatialCanvasView: NSView {
     internal private(set) var refreshFallbackRelationsCountForTesting: Int = 0
     internal var displayedRelationCountForTesting: Int { relationCanvas.displayedCount }
     internal var clustersForTesting: [SemanticCluster] { clusters }
+    internal var focusEntryForTesting: FileEntry? { focusEntry }
 
     internal func resetPerformanceCountersForTesting() {
         buildInstantClustersCountForTesting = 0
@@ -52,7 +53,7 @@ public final class SpatialCanvasView: NSView {
     private var selectedEntriesList: [FileEntry] = []
     private var focusEntry: FileEntry?
     private var relations: [RelationEdge] = []
-    private var submode: Submode = .smartClusters
+    public private(set) var submode: Submode = .smartClusters
 
     private let headerBar = BackgroundView(frame: .zero)
     private let modeSeg = GotooSegmentedPill(titles: ["智能聚类", "关联星图"])

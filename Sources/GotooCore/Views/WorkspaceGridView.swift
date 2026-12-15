@@ -331,7 +331,6 @@ public final class PaneView: GotooFocusableView {
 
     public func refreshShortcutTooltips() {
         header.refreshShortcutTooltips()
-        browserView.folderBriefBar.refreshShortcutTooltips()
     }
 
     public func configure(

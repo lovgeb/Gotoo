@@ -35,7 +35,7 @@ public final class DedupeStudioWindowController: NSWindowController {
     private var isParamsDirty = false
     private var pendingDirectoryHint: URL?
 
-    public var isEdgeToEdgeEmbedded: Bool { isEmbedded && listCard.superview == nil }
+    public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
     public var hasPendingDirectoryHint: Bool { pendingDirectoryHint != nil }
 
     private enum DisplayRow {
@@ -43,52 +43,35 @@ public final class DedupeStudioWindowController: NSWindowController {
         case item(groupIndex: Int, itemIndex: Int, DuplicateGroup.Item)
     }
 
-    private let headerLabel = NSTextField(labelWithString: "")
     private let dirPillBtn = GotooPillButton(title: "", symbol: "folder", style: .ghost)
     private let thresholdLabel = GotooCenteredLabel(string: "")
     private let thresholdSlider = NSSlider(value: 86, minValue: 75, maxValue: 99, target: nil, action: nil)
-    private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
     private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
-    private let recursiveSwitch = GotooToggleSwitch(isOn: false)
-    private let recursiveLabel = NSTextField(labelWithString: "包含子目录")
     private let recursiveToggleBtn = GotooPillButton(
         title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
 
-    private let listCard = GotooCardView(frame: .zero)
     private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
     private let table = NSTableView(frame: .zero)
     private let emptyStateBox: PanelEmptyOverlayView
-    private let footerDivider = HairlineView(frame: .zero)
     private let scanSpinner = NSProgressIndicator(frame: .zero)
     private let statusLabel = GotooCenteredLabel(string: "")
-    private let statusStack = NSStackView()
-    private let cancelBtn = GotooPillButton(title: "关闭", style: .neutral)
-    private let sendToDiffBtn = GotooPillButton(title: "预览并移入废纸篓", symbol: "trash", style: .destructivePrimary)
+    private let sendToDiffBtn = GotooPillButton(title: "清理", symbol: "trash", style: .destructivePrimary)
 
     private var dirMaxWidthConstraint: NSLayoutConstraint?
 
-    public init(directory: URL, precomputedGroups: [DuplicateGroup]? = nil, embedded: Bool = false) {
+    public init(directory: URL, precomputedGroups: [DuplicateGroup]? = nil, embedded: Bool = true) {
+        _ = embedded
         self.targetDirectory = directory
-        self.isEmbedded = embedded
+        self.isEmbedded = true
         self.emptyStateBox = PanelEmptyOverlayView(
             symbolName: "checkmark.seal",
             title: "未发现重复文件",
             subtitle: "可调低相似度阈值或开启「子目录」后重新扫描",
-            symbolPointSize: embedded ? 18 : 22,
-            iconBoxSize: embedded ? 22 : 26,
-            titleFontSize: embedded ? 11.5 : 12
+            symbolPointSize: 18,
+            iconBoxSize: 22,
+            titleFontSize: 11.5
         )
-        if embedded {
-            super.init(window: nil)
-        } else {
-            let window = DualHostWindowChrome.makeStandaloneWindow(
-                title: "视觉与字节去重工作室 — \(directory.lastPathComponent)",
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
-                minSize: NSSize(width: 620, height: 400),
-                contentView: rootView
-            )
-            super.init(window: window)
-        }
+        super.init(window: nil)
         buildUI()
         if let precomputedGroups {
             loadPrecomputedGroups(precomputedGroups)
@@ -100,7 +83,7 @@ public final class DedupeStudioWindowController: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func formatThresholdTitle(_ val: Int) -> String {
-        isEmbedded ? "相似度 \(val)%" : "相似度阈值：\(val)%"
+        "相似度 \(val)%"
     }
 
     private func buildUI() {
@@ -112,7 +95,7 @@ public final class DedupeStudioWindowController: NSWindowController {
             theme: theme
         )
 
-        thresholdLabel.font = DesignTokens.fontMonoDigits(isEmbedded ? 10.5 : 11.5)
+        thresholdLabel.font = DesignTokens.fontMonoDigits(10.5)
         thresholdLabel.textColor = theme.inkSecondary
         thresholdLabel.stringValue = formatThresholdTitle(86)
         thresholdLabel.toolTip = "视觉相似度阈值：86%（越高越严格）"
@@ -148,16 +131,12 @@ public final class DedupeStudioWindowController: NSWindowController {
         scanSpinner.isDisplayedWhenStopped = false
         scanSpinner.setContentHuggingPriority(.required, for: .horizontal)
 
-        statusLabel.font = isEmbedded ? DesignTokens.fontMonoDigits(10.5) : DesignTokens.fontSmall(11)
+        statusLabel.font = DesignTokens.fontMonoDigits(10.5)
         statusLabel.textColor = theme.inkTertiary
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        if isEmbedded {
-            buildEmbeddedUI()
-        } else {
-            buildStandaloneUI(theme: theme)
-        }
+        buildEmbeddedUI()
         refreshDirPillAppearance()
         applyTheme()
     }
@@ -276,101 +255,6 @@ public final class DedupeStudioWindowController: NSWindowController {
         ])
     }
 
-    private func buildStandaloneUI(theme: ResolvedTheme) {
-        headerLabel.font = DesignTokens.fontMedium(13)
-        headerLabel.textColor = theme.inkPrimary
-        headerLabel.stringValue = "扫描目录：\(targetDirectory.path)"
-
-        recursiveSwitch.toolTip = "是否递归扫描当前目录下的子文件夹"
-        recursiveSwitch.target = self
-        recursiveSwitch.action = #selector(filterParamsChanged)
-        recursiveLabel.font = DesignTokens.fontSmall(11.5)
-        recursiveLabel.textColor = theme.inkPrimary
-        rescanBtn.controlSize = .small
-        rescanBtn.toolTip = "按当前阈值与范围重新计算 SHA-256 与视觉指纹"
-        rescanBtn.target = self
-        rescanBtn.action = #selector(rescanClicked)
-
-        listCard.showsShadow = false
-        listCard.contentContainer.addSubview(scrollView)
-        listCard.contentContainer.addSubview(emptyStateBox)
-        NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: listCard.contentContainer.topAnchor, constant: 4),
-            scrollView.leadingAnchor.constraint(equalTo: listCard.contentContainer.leadingAnchor, constant: 2),
-            scrollView.trailingAnchor.constraint(equalTo: listCard.contentContainer.trailingAnchor, constant: -2),
-            scrollView.bottomAnchor.constraint(equalTo: listCard.contentContainer.bottomAnchor, constant: -4),
-
-            emptyStateBox.centerXAnchor.constraint(equalTo: listCard.contentContainer.centerXAnchor),
-            emptyStateBox.centerYAnchor.constraint(equalTo: listCard.contentContainer.centerYAnchor),
-            emptyStateBox.leadingAnchor.constraint(greaterThanOrEqualTo: listCard.contentContainer.leadingAnchor, constant: 16),
-            emptyStateBox.trailingAnchor.constraint(lessThanOrEqualTo: listCard.contentContainer.trailingAnchor, constant: -16),
-        ])
-
-        statusStack.orientation = .horizontal
-        statusStack.alignment = .centerY
-        statusStack.spacing = 6
-        statusStack.addArrangedSubview(scanSpinner)
-        statusStack.addArrangedSubview(statusLabel)
-        statusStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        cancelBtn.target = self
-        cancelBtn.action = #selector(closeWindow)
-        sendToDiffBtn.keyEquivalent = "\r"
-        sendToDiffBtn.toolTip = "将已勾选项送入 Ghost-Diff 安全预览后再移入废纸篓"
-        sendToDiffBtn.target = self
-        sendToDiffBtn.action = #selector(sendToGhostDiff)
-
-        for v: NSView in [
-            headerLabel, thresholdLabel, thresholdSlider, recursiveSwitch, recursiveLabel, rescanBtn,
-            listCard, footerDivider, statusStack, cancelBtn, sendToDiffBtn,
-        ] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            rootView.addSubview(v)
-        }
-
-        NSLayoutConstraint.activate([
-            headerLabel.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 12),
-            headerLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            headerLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-
-            thresholdLabel.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 10),
-            thresholdLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            thresholdSlider.centerYAnchor.constraint(equalTo: thresholdLabel.centerYAnchor),
-            thresholdSlider.leadingAnchor.constraint(equalTo: thresholdLabel.trailingAnchor, constant: 8),
-            thresholdSlider.widthAnchor.constraint(equalToConstant: 140),
-
-            recursiveSwitch.centerYAnchor.constraint(equalTo: thresholdLabel.centerYAnchor),
-            recursiveSwitch.leadingAnchor.constraint(equalTo: thresholdSlider.trailingAnchor, constant: 16),
-            recursiveSwitch.widthAnchor.constraint(equalToConstant: 34),
-            recursiveSwitch.heightAnchor.constraint(equalToConstant: 19),
-            recursiveLabel.centerYAnchor.constraint(equalTo: recursiveSwitch.centerYAnchor),
-            recursiveLabel.leadingAnchor.constraint(equalTo: recursiveSwitch.trailingAnchor, constant: 6),
-
-            rescanBtn.centerYAnchor.constraint(equalTo: thresholdLabel.centerYAnchor),
-            rescanBtn.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-
-            listCard.topAnchor.constraint(equalTo: thresholdLabel.bottomAnchor, constant: 10),
-            listCard.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            listCard.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            listCard.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -12),
-
-            footerDivider.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: sendToDiffBtn.topAnchor, constant: -12),
-            footerDivider.heightAnchor.constraint(equalToConstant: 0.5),
-
-            statusStack.centerYAnchor.constraint(equalTo: sendToDiffBtn.centerYAnchor),
-            statusStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 16),
-            statusStack.trailingAnchor.constraint(lessThanOrEqualTo: cancelBtn.leadingAnchor, constant: -10),
-
-            sendToDiffBtn.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -14),
-            sendToDiffBtn.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -16),
-            cancelBtn.centerYAnchor.constraint(equalTo: sendToDiffBtn.centerYAnchor),
-            cancelBtn.trailingAnchor.constraint(equalTo: sendToDiffBtn.leadingAnchor, constant: -8),
-        ])
-        rebuildKeyViewLoop()
-    }
-
     public func rebuildKeyViewLoop() {
         DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: rootView, isEmbedded: isEmbedded)
     }
@@ -385,7 +269,6 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     private func refreshDirPillAppearance() {
-        guard isEmbedded else { return }
         if let hint = pendingDirectoryHint {
             dirPillBtn.style = .accent
             dirPillBtn.symbolName = "arrow.triangle.2.circlepath"
@@ -403,8 +286,6 @@ public final class DedupeStudioWindowController: NSWindowController {
         let changed = targetDirectory.standardizedFileURL.path != directory.standardizedFileURL.path
         targetDirectory = directory
         pendingDirectoryHint = nil
-        headerLabel.stringValue = "扫描目录：\(directory.path)"
-        window?.title = "视觉与字节去重工作室 — \(directory.lastPathComponent)"
         refreshDirPillAppearance()
         if let precomputedGroups {
             loadPrecomputedGroups(precomputedGroups)
@@ -418,26 +299,18 @@ public final class DedupeStudioWindowController: NSWindowController {
         DualHostWindowChrome.applyTheme(
             window: window,
             rootView: rootView,
-            footerDivider: footerDivider,
+            footerDivider: nil,
             isEmbedded: isEmbedded,
             theme: theme
         )
-        headerLabel.textColor = theme.inkPrimary
         thresholdLabel.textColor = theme.inkSecondary
         thresholdSlider.trackFillColor = theme.accent
         thresholdSlider.needsDisplay = true
-        recursiveLabel.textColor = theme.inkPrimary
         statusLabel.textColor = theme.inkTertiary
         emptyStateBox.applyTheme(theme)
-        if isEmbedded {
-            dirPillBtn.needsDisplay = true
-            recursiveToggleBtn.needsDisplay = true
-            rescanIconBtn.needsDisplay = true
-        } else {
-            listCard.applyTheme()
-            rescanBtn.needsDisplay = true
-            cancelBtn.needsDisplay = true
-        }
+        dirPillBtn.needsDisplay = true
+        recursiveToggleBtn.needsDisplay = true
+        rescanIconBtn.needsDisplay = true
         sendToDiffBtn.needsDisplay = true
         table.reloadData()
     }
@@ -447,7 +320,6 @@ public final class DedupeStudioWindowController: NSWindowController {
         hasCompletedScan = true
         isParamsDirty = false
         scanSpinner.stopAnimation(nil)
-        rescanBtn.style = .neutral
         rescanIconBtn.isToggledOn = false
         groups = precomputed
         rebuildDisplayRows()
@@ -456,14 +328,9 @@ public final class DedupeStudioWindowController: NSWindowController {
     private func markParamsDirty() {
         guard hasCompletedScan && !isScanning else { return }
         isParamsDirty = true
-        rescanBtn.style = .accent
         rescanIconBtn.isToggledOn = true
-        if isEmbedded {
-            statusLabel.stringValue = "参数已变"
-            statusLabel.isHidden = false
-        } else {
-            statusLabel.stringValue = "筛选参数已调整，点击「重新扫描」更新结果"
-        }
+        statusLabel.stringValue = "参数已变"
+        statusLabel.isHidden = false
     }
 
     @objc private func dirPillClicked() {
@@ -507,22 +374,16 @@ public final class DedupeStudioWindowController: NSWindowController {
 
     private func runScan() {
         let dir = targetDirectory
-        let recursive = isEmbedded ? recursiveToggleBtn.isToggledOn : recursiveSwitch.isOn
+        let recursive = recursiveToggleBtn.isToggledOn
         let threshold = thresholdSlider.doubleValue / 100.0
         isScanning = true
         isParamsDirty = false
         emptyStateBox.isHidden = true
-        rescanBtn.style = .neutral
         rescanIconBtn.isToggledOn = false
-        rescanBtn.isEnabled = false
         rescanIconBtn.isEnabled = false
         sendToDiffBtn.isEnabled = false
-        if isEmbedded {
-            statusLabel.stringValue = "扫描中…"
-            statusLabel.isHidden = false
-        } else {
-            statusLabel.stringValue = "正在计算 SHA-256 与 Vision 视觉指纹…"
-        }
+        statusLabel.stringValue = "扫描中…"
+        statusLabel.isHidden = false
         scanSpinner.startAnimation(nil)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -536,7 +397,6 @@ public final class DedupeStudioWindowController: NSWindowController {
                 self.isScanning = false
                 self.hasCompletedScan = true
                 self.scanSpinner.stopAnimation(nil)
-                self.rescanBtn.isEnabled = true
                 self.rescanIconBtn.isEnabled = true
                 self.groups = found
                 self.rebuildDisplayRows()
@@ -561,24 +421,15 @@ public final class DedupeStudioWindowController: NSWindowController {
         let trashBytes = groups.flatMap(\.items).filter(\.selectedForTrash).reduce(0) { $0 + $1.sizeBytes }
         let sizeStr = ByteCountFormatter.string(fromByteCount: trashBytes, countStyle: .file)
 
-        if isEmbedded {
-            sendToDiffBtn.isHidden = groups.isEmpty
-            sendToDiffBtn.title = trashCount > 0 ? "清理 \(trashCount)" : "清理"
-            sendToDiffBtn.isEnabled = trashCount > 0
-            if groups.isEmpty {
-                statusLabel.stringValue = ""
-                statusLabel.isHidden = true
-            } else {
-                statusLabel.stringValue = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
-                statusLabel.isHidden = false
-            }
+        sendToDiffBtn.isHidden = groups.isEmpty
+        sendToDiffBtn.title = trashCount > 0 ? "清理 \(trashCount)" : "清理"
+        sendToDiffBtn.isEnabled = trashCount > 0
+        if groups.isEmpty {
+            statusLabel.stringValue = ""
+            statusLabel.isHidden = true
         } else {
-            if groups.isEmpty {
-                statusLabel.stringValue = "未检测到完全重复或视觉高度相似文件"
-            } else {
-                statusLabel.stringValue = "共发现 \(groups.count) 组冗余 · 已选 \(trashCount) 项（释放 \(sizeStr)）"
-            }
-            sendToDiffBtn.isEnabled = trashCount > 0
+            statusLabel.stringValue = trashCount > 0 ? "\(groups.count) 组 · \(sizeStr)" : "\(groups.count) 组"
+            statusLabel.isHidden = false
         }
     }
 
@@ -604,7 +455,6 @@ public final class DedupeStudioWindowController: NSWindowController {
     @objc private func sendToGhostDiff() {
         let plan = DedupeAnalyzer.buildTrashPlan(from: groups)
         guard !plan.operations.isEmpty else { return }
-        if !isEmbedded { close() }
         onProposePlan?(plan)
     }
 }
@@ -614,8 +464,8 @@ extension DedupeStudioWindowController: NSTableViewDataSource, NSTableViewDelega
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[safe: row] {
-        case .header: return isEmbedded ? 24 : 26
-        case .item, .none: return isEmbedded ? 44 : 54
+        case .header: return 24
+        case .item, .none: return 44
         }
     }
 

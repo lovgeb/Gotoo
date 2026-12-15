@@ -1674,17 +1674,20 @@ struct GotooTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let dedupeWin = DedupeStudioWindowController(directory: dir, precomputedGroups: [])
-        #expect(!containsLegacyControl(in: dedupeWin.window?.contentView))
+        let dedupeWin = DedupeStudioWindowController(directory: dir, precomputedGroups: [], embedded: true)
+        #expect(!containsLegacyControl(in: dedupeWin.rootView))
+        #expect(!containsLegacyControl(in: dedupeWin.embeddedHeaderAccessoryView))
 
         let db = try SQLiteDatabase(url: dir.appendingPathComponent("ai.sqlite"))
         let inboxEngine = AutoInboxEngine(database: db)
-        let inboxWin = AutoInboxRulesWindowController(engine: inboxEngine)
-        #expect(!containsLegacyControl(in: inboxWin.window?.contentView))
+        let inboxWin = AutoInboxRulesWindowController(engine: inboxEngine, embedded: true)
+        #expect(!containsLegacyControl(in: inboxWin.rootView))
+        #expect(!containsLegacyControl(in: inboxWin.embeddedHeaderAccessoryView))
 
         let journal = TransactionJournal(database: db)
-        let timelineWin = TransactionTimelineWindowController(journal: journal)
-        #expect(!containsLegacyControl(in: timelineWin.window?.contentView))
+        let timelineWin = TransactionTimelineWindowController(journal: journal, embedded: true)
+        #expect(!containsLegacyControl(in: timelineWin.rootView))
+        #expect(!containsLegacyControl(in: timelineWin.embeddedHeaderAccessoryView))
 
         let syncLeft = dir.appendingPathComponent("SyncL", isDirectory: true)
         let syncRight = dir.appendingPathComponent("SyncR", isDirectory: true)
@@ -5447,20 +5450,10 @@ struct GotooTests {
         defer { AppState.shared.updateSettings { $0.ai.showFolderBrief = prevShowBrief } }
 
         let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-        let brief = FolderBrief(
-            directoryURL: URL(fileURLWithPath: "/tmp/work"),
-            summaryText: "含 3 个文件夹",
-            totalCount: 5,
-            recentCount: 2,
-            visualDuplicateHintCount: 0,
-            topCategories: []
-        )
-        browser.updateFolderBrief(brief)
         browser.showMode(.list, pushEntries: false)
         browser.setMultiPane(false)
         browser.setActivePane(true)
         browser.layoutSubtreeIfNeeded()
-        #expect(browser.folderBriefBar.isHidden == true)
         #expect(browser.listView.frame.height == 400)
 
         browser.setMultiPane(true)
@@ -5577,10 +5570,12 @@ struct GotooTests {
         let dedupeItemB = DuplicateGroup.Item(
             url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 0.94, isRecommendedKeeper: false, selectedForTrash: true)
         let dedupeGroup = DuplicateGroup(kind: .visualSimilar, title: "截图对比", items: [dedupeItemA, dedupeItemB])
-        let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [dedupeGroup])
-        let dedupeButtons: [GotooPillButton] = findViews(in: dedupeWC.window?.contentView)
-        #expect(dedupeButtons.contains { $0.title == "预览并移入废纸篓" })
-        let dedupeTables: [NSTableView] = findViews(in: dedupeWC.window?.contentView)
+        let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [dedupeGroup], embedded: true)
+        dedupeWC.rootView.frame = NSRect(x: 0, y: 0, width: 720, height: 260)
+        dedupeWC.rootView.layoutSubtreeIfNeeded()
+        let dedupeButtons: [GotooPillButton] = findViews(in: dedupeWC.embeddedHeaderAccessoryView)
+        #expect(dedupeButtons.contains { $0.title == "清理" })
+        let dedupeTables: [NSTableView] = findViews(in: dedupeWC.rootView)
         if let tbl = dedupeTables.first, let rowView = tbl.view(atColumn: 0, row: 1, makeIfNecessary: true) {
             let imgs: [NSImageView] = findViews(in: rowView)
             #expect(!imgs.isEmpty)
@@ -5589,8 +5584,8 @@ struct GotooTests {
         }
 
         let timelineDB = try SQLiteDatabase(url: dir.appendingPathComponent("timeline.sqlite"))
-        let timelineWC = TransactionTimelineWindowController(journal: TransactionJournal(database: timelineDB))
-        let timelineTables: [NSTableView] = findViews(in: timelineWC.window?.contentView)
+        let timelineWC = TransactionTimelineWindowController(journal: TransactionJournal(database: timelineDB), embedded: true)
+        let timelineTables: [NSTableView] = findViews(in: timelineWC.rootView)
         #expect(timelineTables.count == 2)
         for tbl in timelineTables {
             #expect(tbl.style == .plain)
