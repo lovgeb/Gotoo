@@ -1071,7 +1071,7 @@ public final class AppState {
                         tab.panes[pIdx].activeCloudAccountID = nil
                         tab.panes[pIdx].cloudFolderID = nil
                         tab.panes[pIdx].cloudBreadcrumbs = []
-                        tab.panes[pIdx].cloudErrorMessage = nil
+                        tab.panes[pIdx].loadState = .idle
                         tab.panes[pIdx].sortKey = pref.sortKey
                         tab.panes[pIdx].sortAscending = pref.sortAscending
                         tab.panes[pIdx].groupBy = pref.groupBy
@@ -1099,7 +1099,7 @@ public final class AppState {
                 activeCloudAccountID: p.activeCloudAccountID,
                 cloudFolderID: p.cloudFolderID,
                 cloudBreadcrumbs: p.cloudBreadcrumbs,
-                cloudErrorMessage: p.cloudErrorMessage
+                loadState: p.loadState.sanitizedForCopy
             )
             copy.backStack = p.backStack
             copy.forwardStack = p.forwardStack
@@ -1170,7 +1170,7 @@ public final class AppState {
                     activeCloudAccountID: p.activeCloudAccountID,
                     cloudFolderID: p.cloudFolderID,
                     cloudBreadcrumbs: p.cloudBreadcrumbs,
-                    cloudErrorMessage: p.cloudErrorMessage
+                    loadState: p.loadState.sanitizedForCopy
                 )
                 copy.sortKey = p.sortKey
                 copy.sortAscending = p.sortAscending
@@ -1327,7 +1327,7 @@ public final class AppState {
         swap(&a.activeCloudAccountID, &b.activeCloudAccountID)
         swap(&a.cloudFolderID, &b.cloudFolderID)
         swap(&a.cloudBreadcrumbs, &b.cloudBreadcrumbs)
-        swap(&a.cloudErrorMessage, &b.cloudErrorMessage)
+        swap(&a.loadState, &b.loadState)
         tabs[tIdx].panes[0] = a
         tabs[tIdx].panes[1] = b
         if a.currentURL.isFileURL && a.activeServerID == nil && a.activeCloudAccountID == nil {
@@ -1355,7 +1355,7 @@ public final class AppState {
         tabs[tIdx].panes[targetIdx].activeCloudAccountID = sourcePane.activeCloudAccountID
         tabs[tIdx].panes[targetIdx].cloudFolderID = sourcePane.cloudFolderID
         tabs[tIdx].panes[targetIdx].cloudBreadcrumbs = sourcePane.cloudBreadcrumbs
-        tabs[tIdx].panes[targetIdx].cloudErrorMessage = sourcePane.cloudErrorMessage
+        tabs[tIdx].panes[targetIdx].loadState = sourcePane.loadState.sanitizedForCopy
         tabs[tIdx].panes[targetIdx].selection = []
         if sourcePane.currentURL.isFileURL && sourcePane.activeServerID == nil && sourcePane.activeCloudAccountID == nil {
             settings.setPanePath(sourcePane.currentURL.path, at: targetIdx)

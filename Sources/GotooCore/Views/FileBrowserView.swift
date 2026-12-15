@@ -26,6 +26,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
     public var onMaterializeCluster: ((SemanticCluster, URL) -> Void)?
     public var onRequestSpatialRelations: ((FileEntry, URL) -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
+    public var onLoadStateAction: ((PaneLoadAction) -> Void)?
 
     public let listView = FileListView(frame: .zero)
     public let iconsView = FileIconsView(frame: .zero)
@@ -41,6 +42,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
     }
     public let folderBriefBar = FolderBriefBarView(frame: .zero)
+    public let loadStateOverlay = PaneLoadStateOverlayView(frame: .zero)
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
@@ -73,6 +75,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         iconsView.setTypographyTier(tier)
         galleryView.setTypographyTier(tier)
         folderBriefBar.setTypographyTier(tier)
+        loadStateOverlay.setTypographyTier(tier)
         needsLayout = true
     }
 
@@ -140,6 +143,10 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             self?.needsLayout = true
         }
         addSubview(folderBriefBar)
+
+        loadStateOverlay.onAction = { [weak self] action in self?.onLoadStateAction?(action) }
+        loadStateOverlay.onFocused = { [weak self] in self?.onFocused?() }
+        addSubview(loadStateOverlay)
 
         listView.onOpen = { [weak self] e in self?.onOpen?(e) }
         listView.onOpenSelectedEntries = { [weak self] ents in self?.onOpenSelectedEntries?(ents) }
@@ -260,6 +267,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         for v: NSView in [listView, iconsView, galleryView, columnsView, spatialView] {
             v.frame = contentFrame
         }
+        loadStateOverlay.frame = contentFrame
     }
 
     public func updateFolderBrief(_ brief: FolderBrief?) {
@@ -304,6 +312,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.currentDirectory = pane.currentURL
         showMode(pane.viewMode, pushEntries: false)
         pushEntriesToActiveView()
+        loadStateOverlay.update(state: pane.loadState, hasEntries: !pane.entries.isEmpty)
         needsLayout = true
     }
 
@@ -521,6 +530,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         columnsView.applyTheme()
         spatialView.applyTheme()
         folderBriefBar.applyTheme()
+        loadStateOverlay.applyTheme()
         applyQuickFilterTheme()
     }
 

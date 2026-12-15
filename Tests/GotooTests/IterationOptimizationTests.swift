@@ -772,7 +772,12 @@ struct IterationOptimizationTests {
                 p.activeCloudAccountID = cloudAccountID
                 p.cloudFolderID = "folder-\(idx)"
                 p.cloudBreadcrumbs = [CloudBreadcrumb(id: "root", name: "Drive")]
-                p.cloudErrorMessage = "stale-error-\(idx)"
+                p.loadState = .failed(
+                    source: .cloudDirectory(accountID: cloudAccountID, folderID: "folder-\(idx)"),
+                    title: "读取云端目录失败",
+                    message: "stale-error-\(idx)",
+                    actions: [.retry]
+                )
             }
         }
 
@@ -797,7 +802,7 @@ struct IterationOptimizationTests {
             #expect(pane.activeCloudAccountID == nil)
             #expect(pane.cloudFolderID == nil)
             #expect(pane.cloudBreadcrumbs.isEmpty)
-            #expect(pane.cloudErrorMessage == nil)
+            #expect(pane.loadState == .idle)
         }
     }
 

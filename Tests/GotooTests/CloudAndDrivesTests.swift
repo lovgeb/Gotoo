@@ -1830,12 +1830,19 @@ struct CloudAndDrivesTests {
             CloudBreadcrumb(id: "folder-42", name: "DesignAssets"),
         ]
 
+        let expectedFailure = PaneLoadState.failed(
+            source: .cloudDirectory(accountID: cloudID, folderID: "folder-42"),
+            title: "读取云端目录失败",
+            message: "rate limit",
+            actions: [.retry, .reconnectCloud(accountID: cloudID)]
+        )
+
         appState.updatePane(id: pane0ID) { pane in
             pane.currentURL = cloudURL
             pane.activeCloudAccountID = cloudID
             pane.cloudFolderID = "folder-42"
             pane.cloudBreadcrumbs = crumbs
-            pane.cloudErrorMessage = "rate limit"
+            pane.loadState = expectedFailure
         }
         appState.updatePane(id: pane1ID) { pane in
             pane.currentURL = localB
@@ -1854,13 +1861,13 @@ struct CloudAndDrivesTests {
         #expect(swappedPane0?.activeCloudAccountID == nil)
         #expect(swappedPane0?.cloudFolderID == nil)
         #expect(swappedPane0?.cloudBreadcrumbs.isEmpty == true)
-        #expect(swappedPane0?.cloudErrorMessage == nil)
+        #expect(swappedPane0?.loadState == .idle)
 
         #expect(swappedPane1?.currentURL == cloudURL)
         #expect(swappedPane1?.activeCloudAccountID == cloudID)
         #expect(swappedPane1?.cloudFolderID == "folder-42")
         #expect(swappedPane1?.cloudBreadcrumbs == crumbs)
-        #expect(swappedPane1?.cloudErrorMessage == "rate limit")
+        #expect(swappedPane1?.loadState == expectedFailure)
         #expect(appState.settings.lastPanePaths.allSatisfy { !$0.hasPrefix("gotoo-cloud:") })
 
         // Duplicate tab preserves cloud fields across panes
@@ -1872,7 +1879,7 @@ struct CloudAndDrivesTests {
         #expect(dupPane1?.activeCloudAccountID == cloudID)
         #expect(dupPane1?.cloudFolderID == "folder-42")
         #expect(dupPane1?.cloudBreadcrumbs == crumbs)
-        #expect(dupPane1?.cloudErrorMessage == "rate limit")
+        #expect(dupPane1?.loadState == expectedFailure)
 
         // syncActiveFolderToOtherPane when active pane is cloud also avoids lastPanePaths pollution
         appState.setActivePane(id: dupTab!.panes[1].id)

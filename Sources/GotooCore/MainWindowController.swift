@@ -1316,6 +1316,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onMaterializeCluster = { [weak self] _, cl, dir in self?.materializeCluster(cl, in: dir) }
         paneProxy.onRequestSpatialRelations = { [weak self] pid, entry, dir in self?.refreshSpatialRelations(paneID: pid, focus: entry, directory: dir) }
         paneProxy.onNavigateToSidebar = { [weak self] _ in self?.focusSidebarFromActivePane() ?? false }
+        paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
@@ -2232,7 +2233,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pane.activeCloudAccountID = nil
             pane.cloudFolderID = nil
             pane.cloudBreadcrumbs = []
-            pane.cloudErrorMessage = nil
+            pane.loadState = .idle
             if state.settings.rememberFolderSort {
                 let pref = state.settings.resolvedSortPreference(for: std)
                 pane.sortKey = pref.sortKey
@@ -2338,6 +2339,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func reloadPane(_ paneID: UUID) {
         reloadPane(paneID, selecting: nil)
+    }
+
+    public func handlePaneLoadAction(_ action: PaneLoadAction, inPane paneID: UUID) {
+        guard let pane = state.activeTab?.panes.first(where: { $0.id == paneID }) else { return }
+        state.setActivePane(id: paneID)
+        switch action {
+        case .retry:
+            if case .failed(let source, _, _, _) = pane.loadState,
+                case .cloudSearch(_, let query) = source
+            {
+                performSearch(query: query, scope: pane.searchScope)
+            } else if pane.isSearching, !pane.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                performSearch(query: pane.searchQuery, scope: pane.searchScope)
+            } else {
+                reloadPane(paneID)
+            }
+        case .clearSearch:
+            performSearch(query: "", scope: pane.searchScope)
+        case .reconnectCloud(let accountID):
+            openConnectCloudDrive(editing: state.cloudAccount(id: accountID))
+        case .editServer:
+            showConnectServer()
+        case .goBack:
+            goBack(paneID: paneID)
+        }
     }
 
     private func reloadPane(_ paneID: UUID, selecting pendingSelection: Set<URL>?) {
@@ -3409,6 +3435,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 p.isSearching = false
                 p.searchQuery = ""
                 p.searchScope = scope
+                p.loadState = .idle
             }
             reloadPane(pid)
             return
@@ -3420,13 +3447,41 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.searchScope = scope
         }
 
-        if let cloudID = pane.activeCloudAccountID,
-            let account = state.cloudAccount(id: cloudID)
-        {
+        if let cloudID = pane.activeCloudAccountID {
             let token = UUID()
             directorySearchToken = token
             directorySearchCancellation?.cancel()
             spotlightSession.stop()
+
+            guard let account = state.cloudAccount(id: cloudID) else {
+                state.updatePane(id: pid) { p in
+                    p.entries = []
+                    p.selection = []
+                    p.resolvedSelectedEntries = []
+                    p.loadState = .failed(
+                        source: .cloudSearch(accountID: cloudID, query: trimmed),
+                        title: "云端搜索失败",
+                        message: "云盘账号不存在或已断开，请重新连接",
+                        actions: [.reconnectCloud(accountID: cloudID), .clearSearch]
+                    )
+                }
+                syncWorkspace()
+                syncToolbarAndStatus()
+                state.setStatus("云端搜索失败：云盘账号不存在或已断开", severity: .error)
+                return
+            }
+
+            state.updatePane(id: pid) { p in
+                p.entries = []
+                p.selection = []
+                p.resolvedSelectedEntries = []
+                p.loadState = .loading(
+                    source: .cloudSearch(accountID: account.id, query: trimmed),
+                    message: "正在云端搜索「\(trimmed)」…"
+                )
+            }
+            syncWorkspace()
+            syncToolbarAndStatus()
             state.setStatus("正在云端搜索「\(trimmed)」…", severity: .info)
             Task { [weak self] in
                 guard let self else { return }
@@ -3444,13 +3499,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         )
                         self.state.updatePane(id: pid) { p in
                             p.entries = sorted
-                            p.cloudErrorMessage = nil
+                            p.loadState = .idle
                         }
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
                         self.state.setStatus("云端搜索「\(trimmed)」命中 \(sorted.count) 项", severity: .info)
                     case .failure(let err):
-                        self.state.updatePane(id: pid) { $0.cloudErrorMessage = err.message }
+                        self.state.updatePane(id: pid) { p in
+                            p.loadState = .failed(
+                                source: .cloudSearch(accountID: account.id, query: trimmed),
+                                title: "云端搜索失败",
+                                message: err.message,
+                                actions: [.retry, .clearSearch]
+                            )
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
                         self.state.setStatus("云端搜索失败：\(err.message)", severity: .error)
                     }
                 }
@@ -3596,7 +3660,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.activeCloudAccountID = active.activeCloudAccountID
                         p.cloudFolderID = active.cloudFolderID
                         p.cloudBreadcrumbs = active.cloudBreadcrumbs
-                        p.cloudErrorMessage = active.cloudErrorMessage
+                        p.loadState = active.loadState.sanitizedForCopy
                         p.activeServerID = active.activeServerID
                         p.remotePath = active.remotePath
                         p.entries = active.entries
@@ -4611,6 +4675,36 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case .webdav:
             let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
             let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
+            let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
+            let source = PaneLoadSource.webdav(serverID: config.id, path: effectivePath)
+            state.updatePane(id: paneID) { p in
+                let isChangingFolder =
+                    p.currentURL.absoluteString != targetURL.absoluteString
+                    || p.activeServerID != config.id
+                    || p.remotePath != effectivePath
+                    || p.isSearching
+                if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
+                    p.backStack.append(p.currentURL)
+                    p.forwardStack.removeAll()
+                }
+                p.currentURL = targetURL
+                p.isSearching = false
+                p.searchQuery = ""
+                p.selection = []
+                p.resolvedSelectedEntries = []
+                p.activeServerID = config.id
+                p.remotePath = effectivePath
+                p.activeCloudAccountID = nil
+                p.cloudFolderID = nil
+                p.cloudBreadcrumbs = []
+                if isChangingFolder {
+                    p.entries = []
+                }
+                p.loadState = .loading(source: source, message: "正在连接 WebDAV：\(config.name)…")
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
             state.setStatus("正在连接 WebDAV：\(config.name)…", severity: .info)
             Task { [weak self] in
                 let res = await NetworkService.listWebDAV(
@@ -4622,26 +4716,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
                 switch res {
                 case .success(let items):
-                    let url = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
                     var resultCount = 0
                     self.state.updatePane(id: paneID) { p in
-                        if recordHistory && p.currentURL.absoluteString != url.absoluteString {
-                            p.backStack.append(p.currentURL)
-                            p.forwardStack.removeAll()
-                        }
-                        p.currentURL = url
-                        p.isSearching = false
-                        p.searchQuery = ""
-                        p.selection = []
-                        p.resolvedSelectedEntries = []
+                        p.currentURL = targetURL
                         p.activeServerID = config.id
                         p.remotePath = effectivePath
-                        p.activeCloudAccountID = nil
-                        p.cloudFolderID = nil
-                        p.cloudBreadcrumbs = []
-                        p.cloudErrorMessage = nil
+                        p.loadState = .idle
                         if self.state.settings.rememberFolderSort {
-                            let pref = self.state.settings.resolvedSortPreference(for: url)
+                            let pref = self.state.settings.resolvedSortPreference(for: targetURL)
                             p.sortKey = pref.sortKey
                             p.sortAscending = pref.sortAscending
                             p.groupBy = pref.groupBy
@@ -4655,16 +4737,61 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.entries = sorted
                         resultCount = sorted.count
                     }
+                    self.syncTabBar()
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()
                     self.state.setStatus("WebDAV 已连接 · \(resultCount) 项", severity: .success)
                 case .failure(let err):
+                    self.state.updatePane(id: paneID) { p in
+                        var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
+                        if p.canGoBack {
+                            actions.append(.goBack)
+                        }
+                        p.loadState = .failed(
+                            source: source,
+                            title: "WebDAV 连接失败",
+                            message: err.message,
+                            actions: actions
+                        )
+                    }
+                    self.syncWorkspace()
+                    self.syncToolbarAndStatus()
                     self.state.setStatus(err.message, severity: .error)
                 }
             }
 
         case .sftp:
             let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let requestedPath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
+            let provisionalURL = RemoteLocationURL.make(serverID: config.id, remotePath: requestedPath)
+            let source = PaneLoadSource.sftp(serverID: config.id, path: requestedPath)
+            state.updatePane(id: paneID) { p in
+                let isChangingFolder =
+                    p.activeServerID != config.id
+                    || p.remotePath != requestedPath
+                    || p.isSearching
+                if recordHistory && p.currentURL.absoluteString != provisionalURL.absoluteString {
+                    p.backStack.append(p.currentURL)
+                    p.forwardStack.removeAll()
+                }
+                p.currentURL = provisionalURL
+                p.isSearching = false
+                p.searchQuery = ""
+                p.selection = []
+                p.resolvedSelectedEntries = []
+                p.activeServerID = config.id
+                p.remotePath = requestedPath
+                p.activeCloudAccountID = nil
+                p.cloudFolderID = nil
+                p.cloudBreadcrumbs = []
+                if isChangingFolder {
+                    p.entries = []
+                }
+                p.loadState = .loading(source: source, message: "正在读取 SFTP 目录：\(config.name)…")
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
             state.setStatus("正在读取 SFTP 目录…", severity: .info)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let res = NetworkService.listSFTPWithResolvedPath(
@@ -4681,21 +4808,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         let url = RemoteLocationURL.make(serverID: config.id, remotePath: resolvedPath)
                         var resultCount = 0
                         self.state.updatePane(id: paneID) { p in
-                            if recordHistory && p.currentURL.absoluteString != url.absoluteString {
-                                p.backStack.append(p.currentURL)
-                                p.forwardStack.removeAll()
-                            }
                             p.currentURL = url
-                            p.isSearching = false
-                            p.searchQuery = ""
-                            p.selection = []
-                            p.resolvedSelectedEntries = []
                             p.activeServerID = config.id
                             p.remotePath = resolvedPath
-                            p.activeCloudAccountID = nil
-                            p.cloudFolderID = nil
-                            p.cloudBreadcrumbs = []
-                            p.cloudErrorMessage = nil
+                            p.loadState = .idle
                             if self.state.settings.rememberFolderSort {
                                 let pref = self.state.settings.resolvedSortPreference(for: url)
                                 p.sortKey = pref.sortKey
@@ -4711,10 +4827,25 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.entries = sorted
                             resultCount = sorted.count
                         }
+                        self.syncTabBar()
                         self.syncWorkspace()
                         self.syncToolbarAndStatus()
                         self.state.setStatus("SFTP 已连接 · \(resultCount) 项", severity: .success)
                     case .failure(let err):
+                        self.state.updatePane(id: paneID) { p in
+                            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
+                            if p.canGoBack {
+                                actions.append(.goBack)
+                            }
+                            p.loadState = .failed(
+                                source: source,
+                                title: "SFTP 读取失败",
+                                message: err.message,
+                                actions: actions
+                            )
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
                         self.state.setStatus(err.message, severity: .error)
                     }
                 }
@@ -6975,10 +7106,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let account = state.cloudAccount(id: accountID) else {
             let fallbackURL = CloudLocationURL.make(provider: .googleDrive, accountID: accountID, remoteID: folderID)
             state.updatePane(id: paneID) { p in
+                if recordHistory && p.currentURL.absoluteString != fallbackURL.absoluteString {
+                    p.backStack.append(p.currentURL)
+                    p.forwardStack.removeAll()
+                }
+                var actions: [PaneLoadAction] = [.reconnectCloud(accountID: accountID)]
+                if p.canGoBack {
+                    actions.append(.goBack)
+                }
                 p.currentURL = fallbackURL
                 p.activeCloudAccountID = accountID
                 p.cloudFolderID = folderID
-                p.cloudErrorMessage = "云盘账号不存在或已断开，请重新连接"
+                p.loadState = .failed(
+                    source: .cloudDirectory(accountID: accountID, folderID: folderID),
+                    title: "无法访问云盘账号",
+                    message: "云盘账号不存在或已断开，请重新连接",
+                    actions: actions
+                )
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.isSearching = false
@@ -6996,14 +7140,28 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         let resolvedFolderID = folderID.isEmpty ? account.rootFolderID : folderID
         let targetURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: resolvedFolderID)
+        let source = PaneLoadSource.cloudDirectory(accountID: account.id, folderID: resolvedFolderID)
 
         guard account.isEnabled else {
             state.updatePane(id: paneID) { p in
+                if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
+                    p.backStack.append(p.currentURL)
+                    p.forwardStack.removeAll()
+                }
+                var actions: [PaneLoadAction] = [.reconnectCloud(accountID: account.id)]
+                if p.canGoBack {
+                    actions.append(.goBack)
+                }
                 p.currentURL = targetURL
                 p.activeCloudAccountID = account.id
                 p.cloudFolderID = resolvedFolderID
                 p.cloudBreadcrumbs = [CloudBreadcrumb(id: account.rootFolderID, name: account.displayName)]
-                p.cloudErrorMessage = "云盘账号已断开或停用，请重新连接"
+                p.loadState = .failed(
+                    source: source,
+                    title: "云盘账号已停用",
+                    message: "云盘账号「\(account.displayName)」已断开或停用，请重新连接",
+                    actions: actions
+                )
                 p.activeServerID = nil
                 p.remotePath = nil
                 p.isSearching = false
@@ -7021,6 +7179,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         var nextBreadcrumbs: [CloudBreadcrumb] = []
         state.updatePane(id: paneID) { p in
+            let isChangingFolder =
+                p.currentURL.absoluteString != targetURL.absoluteString
+                || p.activeCloudAccountID != account.id
+                || p.cloudFolderID != resolvedFolderID
+                || p.isSearching
             if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
                 p.backStack.append(p.currentURL)
                 p.forwardStack.removeAll()
@@ -7040,6 +7203,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 nextBreadcrumbs = [rootCrumb, CloudBreadcrumb(id: resolvedFolderID, name: resolvedFolderID)]
             }
 
+            let folderTitle = nextBreadcrumbs.last?.name ?? account.displayName
             p.currentURL = targetURL
             if state.settings.rememberFolderSort {
                 let pref = state.settings.resolvedSortPreference(for: targetURL)
@@ -7050,13 +7214,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeCloudAccountID = account.id
             p.cloudFolderID = resolvedFolderID
             p.cloudBreadcrumbs = nextBreadcrumbs
-            p.cloudErrorMessage = nil
             p.activeServerID = nil
             p.remotePath = nil
             p.isSearching = false
             p.searchQuery = ""
             p.selection = []
             p.resolvedSelectedEntries = []
+            if isChangingFolder {
+                p.entries = []
+            }
+            p.loadState = .loading(source: source, message: "正在读取 \(folderTitle)…")
         }
 
         if !fromSync {
@@ -7087,7 +7254,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     )
                     self.state.updatePane(id: paneID) { p in
                         p.entries = sorted
-                        p.cloudErrorMessage = nil
+                        p.loadState = .idle
                     }
                     self.syncTabBar()
                     self.syncWorkspace()
@@ -7096,7 +7263,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     self.state.setStatus("\(sorted.count) 个项目 · \(folderTitle)", severity: .info)
                 case .failure(let err):
                     self.state.updatePane(id: paneID) { p in
-                        p.cloudErrorMessage = err.message
+                        var actions: [PaneLoadAction] = [.retry, .reconnectCloud(accountID: account.id)]
+                        if p.canGoBack {
+                            actions.append(.goBack)
+                        }
+                        p.loadState = .failed(
+                            source: source,
+                            title: "读取云端目录失败",
+                            message: err.message,
+                            actions: actions
+                        )
                     }
                     self.syncWorkspace()
                     self.syncToolbarAndStatus()

@@ -1303,6 +1303,77 @@ public final class SidebarNode: Identifiable {
 
 // MARK: - 窗格与标签页状态
 
+public enum PaneLoadSource: Equatable, Sendable {
+    case cloudDirectory(accountID: UUID, folderID: String)
+    case cloudSearch(accountID: UUID, query: String)
+    case webdav(serverID: UUID, path: String)
+    case sftp(serverID: UUID, path: String)
+}
+
+public enum PaneLoadAction: Equatable, Sendable {
+    case retry
+    case clearSearch
+    case reconnectCloud(accountID: UUID)
+    case editServer(serverID: UUID)
+    case goBack
+
+    public var defaultTitle: String {
+        switch self {
+        case .retry:
+            return "重试"
+        case .clearSearch:
+            return "清除搜索"
+        case .reconnectCloud:
+            return "重新连接云盘"
+        case .editServer:
+            return "编辑服务器连接"
+        case .goBack:
+            return "返回上一页"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .retry:
+            return "arrow.clockwise"
+        case .clearSearch:
+            return "xmark.circle"
+        case .reconnectCloud:
+            return "icloud.and.arrow.up"
+        case .editServer:
+            return "server.rack"
+        case .goBack:
+            return "chevron.left"
+        }
+    }
+}
+
+public enum PaneLoadState: Equatable, Sendable {
+    case idle
+    case loading(source: PaneLoadSource, message: String)
+    case failed(source: PaneLoadSource, title: String, message: String, actions: [PaneLoadAction])
+
+    public var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+
+    public var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
+    public var errorMessage: String? {
+        if case .failed(_, _, let message, _) = self { return message }
+        return nil
+    }
+
+    /// 复制、快照或同步窗格状态时避免把进行中的异步加载态带入新窗格造成永久加载。
+    public var sanitizedForCopy: PaneLoadState {
+        isLoading ? .idle : self
+    }
+}
+
 public struct PaneState: Identifiable, Sendable {
     public let id: UUID
     public var currentURL: URL
@@ -1323,7 +1394,7 @@ public struct PaneState: Identifiable, Sendable {
     public var activeCloudAccountID: UUID? = nil
     public var cloudFolderID: String? = nil
     public var cloudBreadcrumbs: [CloudBreadcrumb] = []
-    public var cloudErrorMessage: String? = nil
+    public var loadState: PaneLoadState = .idle
 
     public init(
         id: UUID = UUID(),
@@ -1337,7 +1408,7 @@ public struct PaneState: Identifiable, Sendable {
         activeCloudAccountID: UUID? = nil,
         cloudFolderID: String? = nil,
         cloudBreadcrumbs: [CloudBreadcrumb] = [],
-        cloudErrorMessage: String? = nil
+        loadState: PaneLoadState = .idle
     ) {
         self.id = id
         self.currentURL = currentURL
@@ -1350,7 +1421,7 @@ public struct PaneState: Identifiable, Sendable {
         self.activeCloudAccountID = activeCloudAccountID
         self.cloudFolderID = cloudFolderID
         self.cloudBreadcrumbs = cloudBreadcrumbs
-        self.cloudErrorMessage = cloudErrorMessage
+        self.loadState = loadState
     }
 
     public var selectedEntries: [FileEntry] {
