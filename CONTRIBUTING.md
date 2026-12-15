@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **Gotoo**!
 ### Prerequisites
 - macOS 15+ (Apple Silicon or Intel)
 - Xcode / Swift 6 toolchain (`swift --version`)
-- Go 1.24+ (only if modifying `Tools/gotoo-tsnet`)
+- Go 1.27.4+ (only if modifying `Tools/gotoo-tsnet`)
 
 ### Build & Test
 

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tailscale.com/ipn"
 )
 
 func TestValidateDNSLabel(t *testing.T) {
@@ -69,5 +71,14 @@ func TestRunDialValidation(t *testing.T) {
 	}
 	if code := runDial([]string{"--socket", "/tmp/none.sock", "example.com", "99999"}); code != 2 {
 		t.Fatalf("expected exit code 2 for out-of-range port, got %d", code)
+	}
+}
+
+func TestDaemonWatchOptValid(t *testing.T) {
+	if err := ipn.ValidateNotifyWatchOpt(daemonWatchOpt); err != nil {
+		t.Fatalf("expected daemonWatchOpt to be valid, got %v", err)
+	}
+	if daemonWatchOpt&ipn.NotifyInitialState == 0 {
+		t.Fatalf("expected daemonWatchOpt to include NotifyInitialState")
 	}
 }
