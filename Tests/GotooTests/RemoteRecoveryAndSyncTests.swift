@@ -286,7 +286,7 @@ struct RemoteRecoveryAndSyncTests {
                     url: url,
                     object: [
                         "files": [
-                            ["id": "f-2", "name": "deep.txt", "mimeType": "text/plain", "size": "34"],
+                            ["id": "f-2", "name": "deep.txt", "mimeType": "text/plain", "size": "34"]
                         ]
                     ]
                 )
@@ -487,7 +487,7 @@ struct RemoteRecoveryAndSyncTests {
                     name: "deep.bin",
                     isDirectory: false,
                     isRemote: true
-                ),
+                )
             ],
         ]
 
@@ -499,13 +499,14 @@ struct RemoteRecoveryAndSyncTests {
             Issue.record("Expected post-order SFTP command generation to succeed")
             return
         }
-        #expect(cmds == [
-            "rm \"/srv/root/a.txt\"",
-            "rm \"/srv/root/sub/deep.bin\"",
-            "rmdir \"/srv/root/sub\"",
-            "rm \"/srv/root/link\"",
-            "rmdir \"/srv/root\"",
-        ])
+        #expect(
+            cmds == [
+                "rm \"/srv/root/a.txt\"",
+                "rm \"/srv/root/sub/deep.bin\"",
+                "rmdir \"/srv/root/sub\"",
+                "rm \"/srv/root/link\"",
+                "rmdir \"/srv/root\"",
+            ])
 
         let cancelled = NetworkService.buildSFTPPostOrderDeleteCommands(
             rootPath: "/srv/root",
@@ -534,7 +535,7 @@ struct RemoteRecoveryAndSyncTests {
             name: "RightCloud",
             path: "cloud://right",
             initialFiles: [
-                "beta.txt": (Data("world".utf8), now),
+                "beta.txt": (Data("world".utf8), now)
             ]
         )
         right.failingWritePaths = ["broken.txt"]

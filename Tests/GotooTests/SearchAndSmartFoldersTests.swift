@@ -61,23 +61,23 @@ struct SearchAndSmartFoldersTests {
     @Test("FinderFavoritesService parses .savedSearch and .cannedsearch XML plists")
     func parseSavedSearchXMLPlist() {
         let xml = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>RawQuery</key>
-            <string>(kMDItemContentTypeTree == 'com.adobe.pdf') &amp;&amp; (kMDItemFSContentChangeDate &gt;= $time.today(-7))</string>
-            <key>SearchCriteria</key>
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
             <dict>
-                <key>FXScopeArrayOfPaths</key>
-                <array>
-                    <string>kMDQueryScopeHome</string>
-                    <string>/Users/Shared/Docs</string>
-                </array>
+                <key>RawQuery</key>
+                <string>(kMDItemContentTypeTree == 'com.adobe.pdf') &amp;&amp; (kMDItemFSContentChangeDate &gt;= $time.today(-7))</string>
+                <key>SearchCriteria</key>
+                <dict>
+                    <key>FXScopeArrayOfPaths</key>
+                    <array>
+                        <string>kMDQueryScopeHome</string>
+                        <string>/Users/Shared/Docs</string>
+                    </array>
+                </dict>
             </dict>
-        </dict>
-        </plist>
-        """
+            </plist>
+            """
         let data = Data(xml.utf8)
         let parsed = FinderFavoritesService.parseSavedSearchPlistData(
             data,

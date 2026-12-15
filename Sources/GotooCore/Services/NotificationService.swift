@@ -221,7 +221,8 @@ public final class NotificationService: NSObject, UNUserNotificationCenterDelega
         if results.count == 1, let only = results.first {
             notificationTitle = only.succeeded ? "应用自动安装完成" : "应用自动安装失败"
             notificationBody = only.summaryMessage
-            revealURL = only.succeeded
+            revealURL =
+                only.succeeded
                 ? (only.installedAppURLs.first ?? AppInstallerService.defaultApplicationsDirectory)
                 : only.sourceURL
         } else if failCount == 0 {

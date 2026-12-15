@@ -6372,10 +6372,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         return FileOpError(message: "远程目录下载已取消")
                     }
                     let nextSegments = relativeSegments + [item.name]
-                    guard let localTarget = CloudDriveService.sanitizedRelativeURL(
-                        under: destinationDir,
-                        relativeSegments: nextSegments
-                    ) else {
+                    guard
+                        let localTarget = CloudDriveService.sanitizedRelativeURL(
+                            under: destinationDir,
+                            relativeSegments: nextSegments
+                        )
+                    else {
                         return FileOpError(message: "检测到不安全的远程路径：\(item.name)")
                     }
                     let childRemotePath = item.url.path.isEmpty ? "\(normalized)/\(item.name)" : item.url.path
@@ -6711,14 +6713,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         alert.alertStyle = .warning
         if targets.count == 1, let first = targets.first {
             alert.messageText = "删除远程项目「\(first.name)」？"
-            alert.informativeText = hasDirectories
+            alert.informativeText =
+                hasDirectories
                 ? "该文件夹及其全部内容将直接从远程服务器永久移除。"
                 : "将直接从远程服务器移除。"
         } else {
             alert.messageText = "删除 \(targets.count) 个远程项目？"
             let previewNames = targets.prefix(5).map(\.name).joined(separator: "、")
             let suffix = targets.count > 5 ? " 等 \(targets.count) 项" : ""
-            alert.informativeText = hasDirectories
+            alert.informativeText =
+                hasDirectories
                 ? "将从远程服务器永久移除 \(previewNames)\(suffix)（包含文件夹及其全部子项）。"
                 : "将从远程服务器永久移除 \(previewNames)\(suffix)。"
         }

@@ -1481,7 +1481,8 @@ public final class ArchivePreviewCache: @unchecked Sendable {
         }
         let fp = Self.archiveFingerprint(for: archiveURL)
         let key = CacheKey(archivePath: fp.path, archiveMTime: fp.mtime, archiveSize: fp.size, internalPath: safe)
-        let sessionDir = rootDirectory
+        let sessionDir =
+            rootDirectory
             .appendingPathComponent(sessionID.uuidString, isDirectory: true)
             .appendingPathComponent("\(abs(fp.path.hashValue))-\(fp.mtime)", isDirectory: true)
 
@@ -1529,7 +1530,8 @@ public final class ArchivePreviewCache: @unchecked Sendable {
     private func enforceCapLocked(preserving keepKey: CacheKey) -> [URL] {
         var total = records.values.reduce(Int64(0)) { $0 + $1.byteSize }
         guard total > maxCacheBytes else { return [] }
-        let sortedKeys = records
+        let sortedKeys =
+            records
             .filter { $0.key != keepKey }
             .sorted { $0.value.lastAccess < $1.value.lastAccess }
             .map(\.key)

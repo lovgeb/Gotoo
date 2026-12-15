@@ -236,11 +236,13 @@ struct RecoveryParityTests {
         let fileA = dir.appendingPathComponent("a.txt")
         try Data("A".utf8).write(to: fileA)
 
-        guard case .success(let res) = FileService.newFolderWithSelectionMoving(
-            [FileService.makeEntry(for: fileA)],
-            in: dir,
-            folderName: "Wrapper"
-        ) else {
+        guard
+            case .success(let res) = FileService.newFolderWithSelectionMoving(
+                [FileService.makeEntry(for: fileA)],
+                in: dir,
+                folderName: "Wrapper"
+            )
+        else {
             Issue.record("newFolderWithSelectionMoving failed")
             return
         }

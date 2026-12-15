@@ -496,7 +496,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             layoutFormRows(
                 in: googleFormBox,
                 rows: [
-                    ("显示名称", googleNameField),
+                    ("显示名称", googleNameField)
                 ],
                 labelX: labelX,
                 labelW: labelW,

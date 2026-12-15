@@ -403,7 +403,9 @@ public final class PaneView: GotooFocusableView {
         browserView.setMultiPane(isMultiPane)
         browserView.update(pane: pane)
 
-        if !pane.isSearching && !pane.isBrowsingArchive && pane.currentURL.isFileURL && !pane.currentURL.path.isEmpty && pane.activeServerID == nil && pane.activeCloudAccountID == nil {
+        if !pane.isSearching && !pane.isBrowsingArchive && pane.currentURL.isFileURL && !pane.currentURL.path.isEmpty && pane.activeServerID == nil
+            && pane.activeCloudAccountID == nil
+        {
             watcher.watch(url: pane.currentURL)
         } else {
             watcher.stop()
@@ -653,7 +655,8 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         syncBadge.isHidden = true
 
         for v: NSView in [
-            backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn, splitLayoutBtn, maxBtn,
+            backBtn, fwdBtn, upBtn, locationIconView, pathLabel, pathEditor, shortcutHintLabel, readOnlyArchiveBadge, syncBadge, copyOtherBtn, moveOtherBtn,
+            splitLayoutBtn, maxBtn,
         ] {
             addSubview(v)
         }

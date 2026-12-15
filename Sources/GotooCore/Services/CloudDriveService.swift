@@ -232,7 +232,8 @@ public final class CloudDriveService {
         if Task.isCancelled || isCancelled() {
             return .failure(FileOpError(message: "复制操作已取消"))
         }
-        let targetName = (newName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        let targetName =
+            (newName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? newName!.trimmingCharacters(in: .whitespacesAndNewlines)
             : entry.name
 

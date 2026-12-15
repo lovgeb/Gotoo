@@ -143,7 +143,8 @@ struct NavigationAndQuickLookTests {
         let tempRoot = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let deepDir = tempRoot
+        let deepDir =
+            tempRoot
             .appendingPathComponent("L1", isDirectory: true)
             .appendingPathComponent("L2", isDirectory: true)
             .appendingPathComponent("L3", isDirectory: true)

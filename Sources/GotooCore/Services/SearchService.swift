@@ -870,9 +870,10 @@ public enum SearchService {
         return (results, diagnostics)
     }
 
-    public typealias RemoteDirectoryLister = @Sendable (
-        ServerConnectionConfig, String, String?, TailscaleDialRoute?
-    ) async -> Result<[FileEntry], FileOpError>
+    public typealias RemoteDirectoryLister =
+        @Sendable (
+            ServerConnectionConfig, String, String?, TailscaleDialRoute?
+        ) async -> Result<[FileEntry], FileOpError>
 
     public static func defaultRemoteDirectoryLister(
         config: ServerConnectionConfig,

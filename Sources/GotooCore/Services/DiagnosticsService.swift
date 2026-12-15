@@ -247,7 +247,8 @@ public enum DiagnosticsService {
     ) -> DiagnosticsBundle {
         let version = appVersionInfo(infoDictionary: infoDictionary)
         let iso = ISO8601DateFormatter()
-        let logResult = includeOSLogs
+        let logResult =
+            includeOSLogs
             ? collectRecentLogEntries()
             : LogCollectionResult(entries: [], note: "OSLog collection skipped")
         return DiagnosticsBundle(
