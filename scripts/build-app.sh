@@ -6,21 +6,89 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/Gotoo.app"
 CONFIG="release"
 INSTALL=0
+ALLOW_MISSING_TSNET=0
+APP_VERSION="${GOTOO_VERSION:-}"
+BUILD_NUMBER="${GOTOO_BUILD_NUMBER:-}"
+TMP_ICONGEN=""
+TMP_ACTOOL=""
 
-for arg in "$@"; do
-  case "$arg" in
+cleanup() {
+  if [ -n "${TMP_ICONGEN:-}" ]; then
+    rm -f "$TMP_ICONGEN"
+  fi
+  if [ -n "${TMP_ACTOOL:-}" ]; then
+    rm -rf "$TMP_ACTOOL"
+  fi
+}
+trap cleanup EXIT
+
+usage() {
+  echo "用法: $0 [release|debug] [--install] [--allow-missing-tsnet] [--version <ver>] [--build-number <num>]"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
     --install)
       INSTALL=1
       ;;
+    --allow-missing-tsnet)
+      ALLOW_MISSING_TSNET=1
+      ;;
+    --version)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "错误: --version 需要提供版本号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      APP_VERSION="$2"
+      shift
+      ;;
+    --version=*)
+      APP_VERSION="${1#*=}"
+      if [ -z "$APP_VERSION" ]; then
+        echo "错误: --version 需要提供版本号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
+    --build-number)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "错误: --build-number 需要提供构建号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      BUILD_NUMBER="$2"
+      shift
+      ;;
+    --build-number=*)
+      BUILD_NUMBER="${1#*=}"
+      if [ -z "$BUILD_NUMBER" ]; then
+        echo "错误: --build-number 需要提供构建号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     debug|release)
-      CONFIG="$arg"
+      CONFIG="$1"
       ;;
     *)
-      echo "未知参数: $arg (支持: release | debug | --install)"
+      echo "未知参数: $1 (支持: release | debug | --install | --allow-missing-tsnet | --version <ver> | --build-number <num>)" >&2
       exit 1
       ;;
   esac
+  shift
 done
+
+if [ -z "$APP_VERSION" ]; then
+  GIT_TAG="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || true)"
+  APP_VERSION="${GIT_TAG#v}"
+  APP_VERSION="${APP_VERSION:-1.1.0}"
+fi
+BUILD_NUMBER="${BUILD_NUMBER:-$APP_VERSION}"
 
 echo "==> 构建 ($CONFIG)"
 cd "$ROOT"
@@ -45,7 +113,7 @@ if [ -n "$GO_BIN" ] && [ -f "$TSNET_DIR/go.mod" ]; then
   echo "==> 编译内置 Tailscale 服务 (gotoo-tsnet)"
   (
     cd "$TSNET_DIR"
-    GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+    GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
   )
   chmod +x "$TSNET_BIN"
   cp "$TSNET_BIN" "$ROOT/.build/gotoo-tsnet" 2>/dev/null || true
@@ -53,8 +121,11 @@ elif [ -x "$ROOT/.build/gotoo-tsnet" ]; then
   echo "==> 复制预编译 gotoo-tsnet"
   cp "$ROOT/.build/gotoo-tsnet" "$TSNET_BIN"
   chmod +x "$TSNET_BIN"
+elif [ "$CONFIG" = "debug" ] && [ "$ALLOW_MISSING_TSNET" -eq 1 ]; then
+  echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，因 --allow-missing-tsnet 跳过内置 Tailscale 助手打包" >&2
 else
-  echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，将跳过内置 Tailscale 助手打包"
+  echo "错误: 未找到 Go 工具链或预编译 gotoo-tsnet，无法打包内置 Tailscale 助手（可在 debug 模式下使用 --allow-missing-tsnet 跳过）" >&2
+  exit 1
 fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -96,6 +167,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # 生成应用图标：macOS 27 Liquid Glass 风格（AppIcon.icns + AppIcon.icon）
@@ -105,6 +179,7 @@ if [ ! -f "$ROOT/Resources/AppIcon.icns" ]; then
   swiftc -O "$ROOT/scripts/generate-icon.swift" -o "$TMP_ICONGEN"
   "$TMP_ICONGEN" "$ROOT/Resources"
   rm -f "$TMP_ICONGEN"
+  TMP_ICONGEN=""
 fi
 
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
@@ -131,6 +206,7 @@ if [ -d "$ROOT/Resources/AppIcon.icon" ] && xcrun actool --version >/dev/null 2>
     /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$APP/Contents/Info.plist" 2>/dev/null || true
   fi
   rm -rf "$TMP_ACTOOL"
+  TMP_ACTOOL=""
 fi
 
 SIGN_IDENTITY="${GOTOO_SIGN_IDENTITY:-}"
@@ -151,10 +227,15 @@ else
 fi
 
 echo "==> 代码签名（${SIGN_LABEL}）"
-if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
-  codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+CODESIGN_FLAGS=(--force --sign "$SIGN_IDENTITY")
+if [ "$SIGN_IDENTITY" != "-" ]; then
+  CODESIGN_FLAGS+=(--options runtime --timestamp)
 fi
-codesign --force --sign "$SIGN_IDENTITY" "$APP" 2>&1 | tail -2
+if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
+  codesign "${CODESIGN_FLAGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+fi
+codesign "${CODESIGN_FLAGS[@]}" "$APP" 2>&1 | tail -2
+codesign --verify --deep --strict -vvv "$APP"
 
 echo "==> 完成: $APP"
 du -sh "$APP"
