@@ -116,6 +116,8 @@ struct RemoteAndTailscaleTests {
               "outboundEnabled": true,
               "socksAddr": "127.0.0.1:51234",
               "httpProxyAddr": "127.0.0.1:51235",
+              "proxyUsername": "session-user-01",
+              "proxyPassword": "session-token-secret",
               "tailnetName": "my-tailnet",
               "magicDNSSuffix": "tail000000.ts.net",
               "self": {
@@ -158,6 +160,8 @@ struct RemoteAndTailscaleTests {
         #expect(route?.httpProxyHost == "127.0.0.1")
         #expect(route?.httpProxyPort == 51235)
         #expect(route?.socksProxyPort == 51234)
+        #expect(route?.proxyUsername == "session-user-01")
+        #expect(route?.proxyPassword == "session-token-secret")
         #expect(route?.openSSHProxyCommand.contains("dial --socket") == true)
 
         #expect(TailscaleService.resolveDialRoute(forHost: "prod-box.tail000000.ts.net", snapshot: snap) != nil)
@@ -1021,5 +1025,81 @@ struct RemoteAndTailscaleTests {
             return ok
         }
         #expect(concurrentOK)
+    }
+
+    @Test("NetworkService configures WebDAV proxy credentials and scopes 407 challenges to the local proxy")
+    func webDAVProxyAuthenticationConfigAndPolicy() throws {
+        let route = TailscaleDialRoute(
+            helperPath: "/tmp/gotoo-tsnet",
+            socketPath: "/tmp/gotoo-ts.sock",
+            httpProxyHost: "127.0.0.1",
+            httpProxyPort: 51235,
+            socksProxyHost: "127.0.0.1",
+            socksProxyPort: 51234,
+            proxyUsername: "session-user-01",
+            proxyPassword: "session-token-secret"
+        )
+        let cfg = NetworkService.makeWebDAVConfiguration(tailscaleRoute: route, timeoutInterval: 30)
+        let proxyDict = try #require(cfg.connectionProxyDictionary)
+        #expect(proxyDict[kCFNetworkProxiesHTTPProxy as String] as? String == "127.0.0.1")
+        #expect(proxyDict[kCFNetworkProxiesHTTPPort as String] as? Int == 51235)
+        #expect(proxyDict[kCFProxyUsernameKey as String] as? String == "session-user-01")
+        #expect(proxyDict[kCFProxyPasswordKey as String] as? String == "session-token-secret")
+
+        let noCredRoute = TailscaleDialRoute(
+            helperPath: "/tmp/gotoo-tsnet",
+            socketPath: "/tmp/gotoo-ts.sock",
+            httpProxyHost: "127.0.0.1",
+            httpProxyPort: 51235
+        )
+        let noCredCfg = NetworkService.makeWebDAVConfiguration(tailscaleRoute: noCredRoute, timeoutInterval: 30)
+        let noCredDict = try #require(noCredCfg.connectionProxyDictionary)
+        #expect(noCredDict[kCFProxyUsernameKey as String] == nil)
+        #expect(noCredDict[kCFProxyPasswordKey as String] == nil)
+
+        let policy = WebDAVSessionPolicy(host: "100.64.0.12", allowInsecureTLS: false, tailscaleRoute: route)
+
+        let proxyMatch = policy.proxyAuthenticationResponse(
+            isProxy: true,
+            host: "127.0.0.1",
+            port: 51235,
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            previousFailureCount: 0
+        )
+        #expect(proxyMatch?.0 == .useCredential)
+        #expect(proxyMatch?.1?.user == "session-user-01")
+        #expect(proxyMatch?.1?.password == "session-token-secret")
+        #expect(proxyMatch?.1?.persistence == .none)
+
+        // Never send proxy credentials to a target WebDAV origin server.
+        let originChallenge = policy.proxyAuthenticationResponse(
+            isProxy: false,
+            host: "127.0.0.1",
+            port: 51235,
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            previousFailureCount: 0
+        )
+        #expect(originChallenge == nil)
+
+        // Never send proxy credentials to a different proxy host or port.
+        let wrongProxyPort = policy.proxyAuthenticationResponse(
+            isProxy: true,
+            host: "127.0.0.1",
+            port: 59999,
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            previousFailureCount: 0
+        )
+        #expect(wrongProxyPort == nil)
+
+        // Cancel after a rejected attempt to avoid infinite 407 retry loops.
+        let retryChallenge = policy.proxyAuthenticationResponse(
+            isProxy: true,
+            host: "127.0.0.1",
+            port: 51235,
+            authenticationMethod: NSURLAuthenticationMethodHTTPBasic,
+            previousFailureCount: 1
+        )
+        #expect(retryChallenge?.0 == .cancelAuthenticationChallenge)
+        #expect(retryChallenge?.1 == nil)
     }
 }
