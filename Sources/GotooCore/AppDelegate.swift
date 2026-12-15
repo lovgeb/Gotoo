@@ -179,11 +179,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @discardableResult
     public func buildMainMenuForTesting() -> NSMenu {
+        let app = NSApplication.shared
         buildMainMenu()
-        return NSApp.mainMenu ?? NSMenu()
+        return app.mainMenu ?? NSMenu()
     }
 
     private func buildMainMenu() {
+        let app = NSApplication.shared
         shortcutMenuItems.removeAll()
         let mainMenu = NSMenu()
 
@@ -196,11 +198,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         appMenu.addItem(.separator())
         appMenu.addItem(makeItem("清倒废纸篓…", #selector(emptyTrash), key: "\u{8}", mods: [.command, .shift], actionID: .emptyTrash))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem("隐藏 Gotoo", #selector(NSApplication.hide(_:)), key: "h", mods: [.command], target: NSApp))
-        appMenu.addItem(makeItem("隐藏其他", #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: NSApp))
-        appMenu.addItem(makeItem("显示全部", #selector(NSApplication.unhideAllApplications(_:)), target: NSApp))
+        appMenu.addItem(makeItem("隐藏 Gotoo", #selector(NSApplication.hide(_:)), key: "h", mods: [.command], target: app))
+        appMenu.addItem(makeItem("隐藏其他", #selector(NSApplication.hideOtherApplications(_:)), key: "h", mods: [.command, .option], target: app))
+        appMenu.addItem(makeItem("显示全部", #selector(NSApplication.unhideAllApplications(_:)), target: app))
         appMenu.addItem(.separator())
-        appMenu.addItem(makeItem("退出 Gotoo", #selector(NSApplication.terminate(_:)), key: "q", mods: [.command], target: NSApp))
+        appMenu.addItem(makeItem("退出 Gotoo", #selector(NSApplication.terminate(_:)), key: "q", mods: [.command], target: app))
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
@@ -499,10 +501,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         winMenu.addItem(makeItem("下一个标签页", #selector(nextTab), key: "]", mods: [.command, .shift], actionID: .nextTab))
         winMenu.addItem(makeItem("上一个标签页", #selector(previousTab), key: "[", mods: [.command, .shift], actionID: .previousTab))
         winMenu.addItem(.separator())
-        winMenu.addItem(makeItem("前置全部窗口", #selector(NSApplication.arrangeInFront(_:)), target: NSApp))
+        winMenu.addItem(makeItem("前置全部窗口", #selector(NSApplication.arrangeInFront(_:)), target: app))
         winMenuItem.submenu = winMenu
         mainMenu.addItem(winMenuItem)
-        NSApp.windowsMenu = winMenu
+        app.windowsMenu = winMenu
 
         // 7. 帮助菜单
         let helpMenuItem = NSMenuItem()
@@ -514,9 +516,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         helpMenu.addItem(makeItem("打开数据目录", #selector(openDataDirectory)))
         helpMenuItem.submenu = helpMenu
         mainMenu.addItem(helpMenuItem)
-        NSApp.helpMenu = helpMenu
+        app.helpMenu = helpMenu
 
-        NSApp.mainMenu = mainMenu
+        app.mainMenu = mainMenu
         applyShortcuts(from: state.settings)
     }
 

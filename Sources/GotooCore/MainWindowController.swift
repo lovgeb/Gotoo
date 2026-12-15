@@ -6521,7 +6521,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             ctrl.onProposePendingPlan = { [weak self, weak engine] plan, itemOperationIDs in
                 self?.presentGhostDiff(for: plan) { report in
                     guard let self, let engine else { return }
-                    try? engine.dismissSucceededPendingItems(
+                    _ = try? engine.dismissSucceededPendingItems(
                         itemOperationIDs: itemOperationIDs,
                         succeededOperationIDs: report.succeededOperationIDs
                     )
