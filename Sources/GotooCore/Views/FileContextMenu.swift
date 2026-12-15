@@ -44,6 +44,7 @@ public final class FileContextMenu: NSObject {
         case imageTransform(ImageTransform)
         case convertImages
         case setTag(String?)
+        case editTags
         case compress
         case compressWithOptions
         case browseArchive
@@ -274,21 +275,63 @@ public final class FileContextMenu: NSObject {
             linkMenuItem.submenu = linkMenu
             menu.addItem(linkMenuItem)
 
-            // Finder 标签子菜单
+            // Finder 标签子菜单（支持三态勾选与自定义标签）
             let tagItem = NSMenuItem(title: "标签", action: nil, keyEquivalent: "")
             let tagSub = NSMenu()
-            for pair in FileService.standardTagPalette {
+            tagSub.autoenablesItems = false
+            let localEntries = entries.filter { !$0.isRemote && $0.url.isFileURL }
+            let hasLocalEntries = !localEntries.isEmpty
+            let standardPalette = FileService.standardTagPalette
+            for pair in standardPalette {
                 let ti = NSMenuItem(title: pair.name, action: #selector(actSetTag(_:)), keyEquivalent: "")
                 ti.target = self
                 ti.representedObject = pair.name
-                let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: pair.name)
-                img?.isTemplate = false
+                ti.isEnabled = hasLocalEntries
                 ti.image = tintedCircle(color: pair.color)
+                switch FileService.tagState(for: pair.name, in: localEntries) {
+                case .on: ti.state = .on
+                case .mixed: ti.state = .mixed
+                case .off: ti.state = .off
+                }
                 tagSub.addItem(ti)
             }
+
+            // 合并标签目录中的自定义标签与当前选中项已有的自定义标签
+            let selectedCustomTags = localEntries.flatMap(\.tagNames).filter { !FileService.isStandardColorOnlyTag($0) }
+            let catalogCustomTags = AppState.shared.tagCatalog.filter { !$0.isStandardColor }.map(\.name)
+            var mergedCustomTags: [String] = []
+            for name in selectedCustomTags + catalogCustomTags {
+                guard let normalized = FileService.normalizedTagName(name) else { continue }
+                if !mergedCustomTags.contains(where: { FileService.tagsMatch($0, normalized) }) {
+                    mergedCustomTags.append(normalized)
+                }
+            }
+            if !mergedCustomTags.isEmpty {
+                tagSub.addItem(.separator())
+                for customName in mergedCustomTags.prefix(12) {
+                    let ti = NSMenuItem(title: customName, action: #selector(actSetTag(_:)), keyEquivalent: "")
+                    ti.target = self
+                    ti.representedObject = customName
+                    ti.isEnabled = hasLocalEntries
+                    ti.image = tintedCircle(color: FileService.finderTagColor(for: customName))
+                    switch FileService.tagState(for: customName, in: localEntries) {
+                    case .on: ti.state = .on
+                    case .mixed: ti.state = .mixed
+                    case .off: ti.state = .off
+                    }
+                    tagSub.addItem(ti)
+                }
+            }
+
             tagSub.addItem(.separator())
+            let editTagsItem = NSMenuItem(title: "标签…", action: #selector(actEditTags), keyEquivalent: "")
+            editTagsItem.target = self
+            editTagsItem.isEnabled = hasLocalEntries
+            tagSub.addItem(editTagsItem)
+
             let clearTag = NSMenuItem(title: "清除标签", action: #selector(actClearTag), keyEquivalent: "")
             clearTag.target = self
+            clearTag.isEnabled = hasLocalEntries && localEntries.contains { !$0.tagNames.isEmpty }
             tagSub.addItem(clearTag)
             tagItem.submenu = tagSub
             menu.addItem(tagItem)
@@ -608,6 +651,7 @@ public final class FileContextMenu: NSObject {
     @objc private func actSetTag(_ sender: NSMenuItem) {
         if let name = sender.representedObject as? String { onAction?(.setTag(name)) }
     }
+    @objc private func actEditTags() { onAction?(.editTags) }
     @objc private func actClearTag() { onAction?(.setTag(nil)) }
     @objc private func actCompress() { onAction?(.compress) }
     @objc private func actCompressOpts() { onAction?(.compressWithOptions) }

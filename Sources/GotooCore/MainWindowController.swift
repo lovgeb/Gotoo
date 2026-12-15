@@ -33,6 +33,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private let rightColumnView = RightColumnContainerView(frame: .zero)
     private let workspaceContainer = NSView(frame: .zero)
     private let contextMenuHelper = FileContextMenu()
+    private var tagEditorPopover: NSPopover?
     private let spotlightSession = SpotlightSearchSession()
     private var directorySearchToken = UUID()
     private var directorySearchCancellation: CancellationToken?
@@ -1330,6 +1331,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
         previewPanel.onSetTag = { [weak self] entries, tag in self?.applyTag(tag, to: entries) }
+        previewPanel.onCommitTags = { [weak self] entries, previousCommon, newTags in
+            self?.commitTokenFieldTags(previousCommon: previousCommon, newTags: newTags, to: entries)
+        }
         previewPanel.onBatchRename = { [weak self] entries in self?.showBatchRename(entries: entries) }
         previewPanel.onCompress = { [weak self] entries in self?.compressEntries(entries) }
         previewPanel.onFindSimilar = { [weak self] _ in self?.findSimilarForSelection() }
@@ -4425,6 +4429,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             handleDropToCloudAccount(accountID: accountID, urls: urls)
             return
         }
+        if node.kind == .tag {
+            let localURLs = urls.filter(\.isFileURL)
+            guard !localURLs.isEmpty else {
+                state.setStatus("远程或云端项目暂不支持 Finder 标签", severity: .info)
+                return
+            }
+            let report = FileService.appendFinderTag(node.title, to: urls)
+            state.recordUsedTags([node.title])
+            reportTagOperation(report)
+            refresh()
+            return
+        }
         if node.kind == .trash {
             let fileURLs = urls.filter(\.isFileURL)
             guard !fileURLs.isEmpty else {
@@ -4507,16 +4523,129 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    private func applyTag(_ tag: String?, to entries: [FileEntry]) {
-        let urls = entries.map(\.url)
-        let tags = tag.map { [$0] } ?? []
-        switch FileService.setFinderTags(tags, for: urls) {
-        case .success:
-            state.setStatus(tag.map { "已添加标签「\($0)」" } ?? "已清除标签", severity: .success)
-            refresh()
-        case .failure(let err):
-            state.setStatus(err.message, severity: .error)
+    private func reportTagOperation(_ report: FileService.FinderTagOperationReport) {
+        let skippedSuffix = report.skippedCount > 0 ? "（已跳过 \(report.skippedCount) 个远程项）" : ""
+        if report.hasFailures {
+            let firstErr = report.failures.first ?? "写入失败"
+            if report.affectedCount > 0 {
+                state.setStatus("部分标签写入失败（成功 \(report.affectedCount) 项，失败 \(report.failures.count) 项）：\(firstErr)", severity: .error)
+            } else {
+                state.setStatus("标签写入失败：\(firstErr)", severity: .error)
+            }
+            return
         }
+        guard report.affectedCount > 0 else {
+            if report.skippedCount > 0 {
+                state.setStatus("远程或云端项目暂不支持 Finder 标签", severity: .info)
+            }
+            return
+        }
+        switch report.action {
+        case .added(let name):
+            let base = report.affectedCount > 1 ? "已为 \(report.affectedCount) 项添加标签「\(name)」" : "已添加标签「\(name)」"
+            state.setStatus(base + skippedSuffix, severity: .success)
+        case .removed(let name):
+            let base = report.affectedCount > 1 ? "已从 \(report.affectedCount) 项移除标签「\(name)」" : "已移除标签「\(name)」"
+            state.setStatus(base + skippedSuffix, severity: .success)
+        case .updated:
+            let base = report.affectedCount > 1 ? "已更新 \(report.affectedCount) 项标签" : "已更新标签"
+            state.setStatus(base + skippedSuffix, severity: .success)
+        case .cleared:
+            let base = report.affectedCount > 1 ? "已清除 \(report.affectedCount) 项标签" : "已清除标签"
+            state.setStatus(base + skippedSuffix, severity: .success)
+        }
+    }
+
+    private func refreshedEntriesFromDisk(_ entries: [FileEntry]) -> [FileEntry] {
+        entries.map { item in
+            guard !item.isRemote && item.url.isFileURL else { return item }
+            return FileService.makeEntry(for: item.url)
+        }
+    }
+
+    private func applyTag(_ tag: String?, to entries: [FileEntry]) {
+        let localURLs = FileService.localFileURLs(from: entries)
+        let skipped = entries.count - localURLs.count
+        let report: FileService.FinderTagOperationReport
+        if let tag {
+            report = FileService.toggleFinderTag(tag, for: localURLs, skippedExternalCount: skipped)
+            if case .added(let addedName) = report.action {
+                state.recordUsedTags([addedName])
+            }
+        } else {
+            report = FileService.clearFinderTags(for: localURLs, skippedExternalCount: skipped)
+        }
+        reportTagOperation(report)
+        if report.affectedCount > 0 || report.hasFailures {
+            refresh()
+        }
+    }
+
+    private func commitTokenFieldTags(previousCommon: [String], newTags: [String], to entries: [FileEntry]) {
+        let localURLs = FileService.localFileURLs(from: entries)
+        let skipped = entries.count - localURLs.count
+        let report = FileService.applyTokenFieldChanges(
+            previousCommonTags: previousCommon,
+            newTags: newTags,
+            to: localURLs,
+            skippedExternalCount: skipped
+        )
+        state.recordUsedTags(newTags)
+        reportTagOperation(report)
+        if report.affectedCount > 0 || report.hasFailures {
+            refresh()
+        }
+    }
+
+    private func showTagEditorPopover(for entries: [FileEntry]) {
+        let localURLs = FileService.localFileURLs(from: entries)
+        guard !localURLs.isEmpty else {
+            state.setStatus("远程或云端项目暂不支持 Finder 标签", severity: .info)
+            return
+        }
+        tagEditorPopover?.close()
+
+        let currentEntries = refreshedEntriesFromDisk(entries)
+        let controller = FinderTagPopoverController(entries: currentEntries)
+        controller.onToggleTag = { [weak self] tagName in
+            guard let self else { return currentEntries }
+            self.applyTag(tagName, to: currentEntries)
+            return self.refreshedEntriesFromDisk(currentEntries)
+        }
+        controller.onCommitTags = { [weak self] previousCommon, newTags in
+            guard let self else { return currentEntries }
+            self.commitTokenFieldTags(previousCommon: previousCommon, newTags: newTags, to: currentEntries)
+            return self.refreshedEntriesFromDisk(currentEntries)
+        }
+        controller.onClearTags = { [weak self] in
+            guard let self else { return currentEntries }
+            self.applyTag(nil, to: currentEntries)
+            return self.refreshedEntriesFromDisk(currentEntries)
+        }
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = controller
+        controller.onRequestClose = { [weak popover] in
+            popover?.performClose(nil)
+        }
+        tagEditorPopover = popover
+
+        let anchorView: NSView = workspaceContainer
+        let anchorRect: NSRect
+        if let win = window {
+            let ptInWin = win.mouseLocationOutsideOfEventStream
+            let ptInView = anchorView.convert(ptInWin, from: nil)
+            if anchorView.bounds.contains(ptInView) {
+                anchorRect = NSRect(x: ptInView.x - 4, y: ptInView.y - 4, width: 8, height: 8)
+            } else {
+                anchorRect = NSRect(x: anchorView.bounds.midX - 4, y: anchorView.bounds.midY - 4, width: 8, height: 8)
+            }
+        } else {
+            anchorRect = NSRect(x: anchorView.bounds.midX - 4, y: anchorView.bounds.midY - 4, width: 8, height: 8)
+        }
+        popover.show(relativeTo: anchorRect, of: anchorView, preferredEdge: .maxY)
     }
 
     public func compressEntries(_ entries: [FileEntry]) {
@@ -5330,6 +5459,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 refresh()
             }
         case .setTag(let tag): applyTag(tag, to: sel)
+        case .editTags: showTagEditorPopover(for: sel)
         case .invertSelection: invertSelection()
         case .selectSameType: selectSameType()
         case .imageTransform(let tr): transformSelectedImages(tr)
