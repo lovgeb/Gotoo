@@ -362,7 +362,7 @@ internal final class TerminalTabChipView: GotooFocusableView {
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
 
         if isActive {
             theme.surfaceRaised.setFill()

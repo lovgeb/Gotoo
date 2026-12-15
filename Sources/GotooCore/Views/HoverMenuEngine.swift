@@ -321,7 +321,7 @@ public final class HoverActionRowView: GotooFocusableView {
         let activeHover = item.isEnabled && (isHovered || isKeyboardSelected)
         if item.isEnabled && (isPressed || activeHover) {
             let pillRect = bounds.insetBy(dx: 6, dy: 1.5)
-            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
             if item.isDestructive {
                 theme.danger.withAlphaComponent(isPressed ? (theme.isDark ? 0.24 : 0.16) : (theme.isDark ? 0.16 : 0.10)).setFill()
             } else if isPressed {

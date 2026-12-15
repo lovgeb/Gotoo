@@ -37,12 +37,12 @@ public final class StashShelfView: NSView {
     public let hoverCoordinator = StashHoverCoordinator()
 
     private let cardContainer = BackgroundView(frame: .zero)
-    private let titleLabel = GotooCenteredLabel(string: "暂存架", font: DesignTokens.fontSection(11))
+    private let titleLabel = NSTextField.gotooOpticallyCenteredLabel("暂存架", font: DesignTokens.fontSection(11))
     private let autoStashIndicator = StashAutoIndicatorView(frame: .zero)
     private let countdownBadge = StashCountdownBadgeView(frame: .zero)
     private let stackSummaryView = StashStackSummaryView(frame: .zero)
-    private let emptyHint = GotooCenteredLabel(
-        string: "拖拽文件到此处，或右键「添加到暂存架」，跨目录统一处理",
+    private let emptyHint = NSTextField.gotooOpticallyCenteredLabel(
+        "拖拽文件到此处，或右键「添加到暂存架」，跨目录统一处理",
         font: DesignTokens.fontSmall(11)
     )
 
@@ -152,7 +152,7 @@ public final class StashShelfView: NSView {
 
         for btn in [smartClassifyBtn, putHereBtn, moreBtn] {
             btn.font = DesignTokens.fontMedium(11)
-            btn.cornerRadius = 6
+            btn.cornerRadius = DesignTokens.radiusControl
             btn.horizontalPadding = 7
             btn.verticalPadding = 3
             btn.symbolPointSize = 10.5
@@ -1268,7 +1268,7 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
         let theme = AppState.shared.resolvedTheme
         let scale = max(1.0, window?.backingScaleFactor ?? 2.0)
         let cardRect = bounds.insetBy(dx: 0.5, dy: 2.5)
-        let bgPath = NSBezierPath(roundedRect: cardRect, xRadius: 7, yRadius: 7)
+        let bgPath = NSBezierPath(roundedRect: cardRect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
         let activeHighlight = isHovered || isHoverMenuOpen
         (isHoverMenuOpen ? theme.accentSoft.withAlphaComponent(theme.isDark ? 0.45 : 0.35) : (activeHighlight ? theme.controlHover : theme.surfaceRaised))
             .setFill()
@@ -1325,7 +1325,7 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
                 width: countPillW,
                 height: 18
             )
-            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 9, yRadius: 9)
+            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: pillRect.height / 2, yRadius: pillRect.height / 2)
             theme.controlBg.setFill()
             pillPath.fill()
             _ = GotooTextMetrics.drawOpticallyCenteredText(
@@ -1358,7 +1358,7 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
             let thumbRect = NSRect(x: stackStartX + xOffset, y: thumbY, width: thumbSize, height: thumbSize)
 
             NSGraphicsContext.saveGraphicsState()
-            let clipPath = NSBezierPath(roundedRect: thumbRect, xRadius: 4.5, yRadius: 4.5)
+            let clipPath = NSBezierPath(roundedRect: thumbRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
             theme.surfaceRaised.setFill()
             clipPath.fill()
             clipPath.addClip()
@@ -1367,7 +1367,7 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
             }
             NSGraphicsContext.restoreGraphicsState()
 
-            let borderPath = NSBezierPath(roundedRect: thumbRect, xRadius: 4.5, yRadius: 4.5)
+            let borderPath = NSBezierPath(roundedRect: thumbRect, xRadius: DesignTokens.radiusMicro, yRadius: DesignTokens.radiusMicro)
             theme.surfaceBackground.setStroke()
             borderPath.lineWidth = 1.2
             borderPath.stroke()

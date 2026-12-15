@@ -193,7 +193,7 @@ public enum AIPlanExecutor {
 /// Ghost-Diff Staging Canvas（Human-in-the-Loop 幽灵差异审阅画布）。
 /// 任何 AI 规划、视觉去重或外部 MCP Agent 提案，一律经由此界面逐条确认后再落盘。
 @MainActor
-public final class GhostDiffWindowController: NSWindowController {
+public final class GhostDiffWindowController: NSWindowController, GotooThemeable {
 
     private var plan: AIActionPlan
     public var onApprove: ((AIActionPlan) -> Void)?
@@ -240,6 +240,7 @@ public final class GhostDiffWindowController: NSWindowController {
         window.minSize = NSSize(width: 620, height: 380)
         super.init(window: window)
         buildUI()
+        registerForThemeUpdates()
         refreshUI()
     }
 
@@ -265,7 +266,7 @@ public final class GhostDiffWindowController: NSWindowController {
         root.wantsLayer = true
         root.layer?.backgroundColor = theme.windowBackground.cgColor
 
-        originIconBg.cornerRadius = 9
+        originIconBg.cornerRadius = DesignTokens.radiusPanel
         originIconBg.backgroundColor = theme.accentSoft
         originIconView.imageScaling = .scaleProportionallyUpOrDown
         if let sym = NSImage(systemSymbolName: Self.symbolName(for: plan.origin), accessibilityDescription: plan.origin.displayTitle) {
@@ -333,7 +334,7 @@ public final class GhostDiffWindowController: NSWindowController {
             self?.toggleOperation(at: row)
         }
 
-        tableContainer.cornerRadius = 10
+        tableContainer.cornerRadius = DesignTokens.paneCornerRadius
         tableContainer.borderWidth = 0.5
         tableContainer.backgroundColor = theme.canvasBackground
         tableContainer.borderColor = theme.paneBorderOuter
@@ -595,7 +596,7 @@ private final class GhostDiffRowView: NSTableRowView {
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 4, dy: 2)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         if isSelected {
             theme.rowSelected.setFill()
             path.fill()

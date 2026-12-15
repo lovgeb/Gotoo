@@ -639,7 +639,7 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
 
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
-        let bgPath = NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9)
+        let bgPath = NSBezierPath(roundedRect: bounds, xRadius: DesignTokens.radiusPanel, yRadius: DesignTokens.radiusPanel)
         if isSelected {
             theme.sidebarSelected.setFill()
             bgPath.fill()

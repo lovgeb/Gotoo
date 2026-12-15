@@ -13,7 +13,7 @@ private final class TimelineRootView: NSView {
 
 /// 工作区操作时间轴（Transaction Journal）：跨会话持久记录每次 AI / 手动文件变更批次，支持整批时间旅行撤回。
 @MainActor
-public final class TransactionTimelineWindowController: NSWindowController {
+public final class TransactionTimelineWindowController: NSWindowController, GotooThemeable {
 
     private let journal: TransactionJournal
     public let isEmbedded: Bool
@@ -45,8 +45,8 @@ public final class TransactionTimelineWindowController: NSWindowController {
     private let opsHeaderTitle = NSTextField(labelWithString: "选择一个事务批次")
     private let opsHeaderMeta = NSTextField(labelWithString: "")
     private let opsHeaderDivider = HairlineView(frame: .zero)
-    private let summaryCountLabel = GotooCenteredLabel(string: "")
-    private let inlineStatusLabel = GotooCenteredLabel(string: "", alignment: .right)
+    private let summaryCountLabel = NSTextField.gotooOpticallyCenteredLabel("")
+    private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
     private let statusLabel = NSTextField(labelWithString: "")
     private let refreshBtn = GotooPillButton(title: "刷新", symbol: "arrow.clockwise", style: .neutral)
     private let refreshIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新加载持久化事务日志")
@@ -85,6 +85,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
             self?.ensureInitialSplitPosition()
         }
         buildUI()
+        registerForThemeUpdates()
         reload()
     }
 
@@ -201,7 +202,7 @@ public final class TransactionTimelineWindowController: NSWindowController {
 
         rollbackBtn.title = "回滚"
         rollbackBtn.font = DesignTokens.fontMicro(10.5)
-        rollbackBtn.cornerRadius = 5
+        rollbackBtn.cornerRadius = DesignTokens.radiusControl
         rollbackBtn.horizontalPadding = 7
         rollbackBtn.verticalPadding = 2
         rollbackBtn.symbolPointSize = 9.5
@@ -676,7 +677,7 @@ private final class TimelineRowView: NSTableRowView {
         let theme = AppState.shared.resolvedTheme
         let pill = bounds.insetBy(dx: 4, dy: 2)
         theme.rowSelected.setFill()
-        let path = NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6)
+        let path = NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow)
         path.fill()
     }
 }

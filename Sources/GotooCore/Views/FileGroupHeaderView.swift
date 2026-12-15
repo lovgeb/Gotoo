@@ -36,7 +36,7 @@ final class FileGroupHeaderView: NSTableCellView, NSCollectionViewElement {
         titleLabel.usesSingleLineMode = true
         titleLabel.maximumNumberOfLines = 1
 
-        countBadge.cornerRadius = 6.5
+        countBadge.cornerRadius = DesignTokens.radiusControl
         let countCell = OpticallyCenteredTextFieldCell(textCell: "")
         countCell.alignment = .center
         countLabel.cell = countCell

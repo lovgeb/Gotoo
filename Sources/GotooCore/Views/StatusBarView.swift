@@ -29,14 +29,14 @@ public final class StatusBarView: NSView {
     public var onOpenAIDedupe: (() -> Void)?
     public var onOpenAITimeline: (() -> Void)?
 
-    private let summaryLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11))
+    private let summaryLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11))
     private let messageIconView = NSImageView(frame: .zero)
-    private let messageLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .center)
-    private let aiBriefLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let messageLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .center)
+    private let aiBriefLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiOrganizeBtn = GotooPillButton(title: "AI 整理", symbol: "sparkles", style: .ghost, compactIconOnly: false, tooltip: "AI 整理当前目录 (⌥⌘O)")
     private let taskProgress = NSProgressIndicator(frame: .zero)
     private let taskButton = GotooPillButton(title: "", symbol: "checklist", style: .ghost, compactIconOnly: true, tooltip: "任务队列 (⇧⌘L)")
-    private let freeSpaceLabel = GotooCenteredLabel(string: "", font: DesignTokens.fontMonoDigits(11), alignment: .right)
+    private let freeSpaceLabel = NSTextField.gotooOpticallyCenteredLabel("", font: DesignTokens.fontMonoDigits(11), alignment: .right)
     private let aiInboxBtn = GotooPillButton(title: "", symbol: "tray.2.fill", style: .ghost, compactIconOnly: true, tooltip: "AI 智能收件箱 (⌥⌘I)")
     private let aiDedupeBtn = GotooPillButton(title: "", symbol: "square.on.square.dashed", style: .ghost, compactIconOnly: true, tooltip: "视觉与字节去重 (⌥⌘U)")
     private let aiTimelineBtn = GotooPillButton(title: "", symbol: "clock.arrow.2.circlepath", style: .ghost, compactIconOnly: true, tooltip: "操作时间轴 (⌥⌘T)")
@@ -148,7 +148,7 @@ public final class StatusBarView: NSView {
         freeSpaceLabel.setAccessibilityLabel("磁盘可用空间")
 
         aiOrganizeBtn.font = DesignTokens.fontMicro(10.5)
-        aiOrganizeBtn.cornerRadius = 5
+        aiOrganizeBtn.cornerRadius = DesignTokens.radiusControl
         aiOrganizeBtn.compactIconOnly = false
         aiOrganizeBtn.horizontalPadding = 6
         aiOrganizeBtn.verticalPadding = 2
@@ -165,7 +165,7 @@ public final class StatusBarView: NSView {
         taskProgress.setAccessibilityLabel("后台任务进度")
 
         taskButton.font = DesignTokens.fontMonoDigits(10.5, weight: .medium)
-        taskButton.cornerRadius = 5
+        taskButton.cornerRadius = DesignTokens.radiusControl
         taskButton.compactIconOnly = true
         taskButton.horizontalPadding = 5
         taskButton.verticalPadding = 2
@@ -208,7 +208,7 @@ public final class StatusBarView: NSView {
             (aiTimelineBtn, #selector(openAITimeline)),
         ] {
             btn.font = DesignTokens.fontMicro(10.5)
-            btn.cornerRadius = 5
+            btn.cornerRadius = DesignTokens.radiusControl
             btn.compactIconOnly = true
             btn.horizontalPadding = 5
             btn.verticalPadding = 2
@@ -348,7 +348,7 @@ public final class StatusBarView: NSView {
         aiClusterSep.isHidden = true
         aiClusterSep.frame = .zero
 
-        let labelFont = freeSpaceLabel.font
+        let labelFont = freeSpaceLabel.font ?? DesignTokens.fontMonoDigits(11)
         let fontLineH = ceil(labelFont.ascender - labelFont.descender + labelFont.leading)
         let scaledBaseH = max(20, ceil(20 * DesignTokens.activeTextScale))
         let itemH = min(max(20, h - 2), max(scaledBaseH, fontLineH + 4))

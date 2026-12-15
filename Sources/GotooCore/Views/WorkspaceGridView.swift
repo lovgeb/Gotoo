@@ -389,7 +389,7 @@ public final class PaneView: GotooFocusableView {
         let roundedPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
         cardContainer.layer?.backgroundColor = theme.canvasBackground.cgColor
         innerRimLayer.borderColor = theme.paneInnerRim.cgColor
-        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
         shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
         shadowHost.layer?.shadowRadius = 4.5
         shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)
@@ -1096,7 +1096,11 @@ public final class PaneHeaderBar: GotooFocusableView, NSTextFieldDelegate {
         bounds.fill()
 
         if pathInteractiveRect.width > 0 && pathInteractiveRect.height > 0 {
-            let capsule = NSBezierPath(roundedRect: pathInteractiveRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+            let capsule = NSBezierPath(
+                roundedRect: pathInteractiveRect.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: DesignTokens.radiusControl,
+                yRadius: DesignTokens.radiusControl
+            )
             if isEditingPath {
                 theme.surfaceRaised.setFill()
                 capsule.fill()

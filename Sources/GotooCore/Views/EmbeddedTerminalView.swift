@@ -367,7 +367,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         ]
         cursorLayer.actions = noActions
         cursorLayer.zPosition = 100
-        cursorLayer.cornerRadius = 1.5
+        cursorLayer.cornerRadius = DesignTokens.radiusMicro / 2
         cursorBarLayer.actions = noActions
         cursorLayer.addSublayer(cursorBarLayer)
         ensureCursorLayerAttached()
@@ -405,7 +405,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
         cursorLayer.contentsScale = scale
         cursorBarLayer.contentsScale = scale
         cursorLayer.frame = cursorRect
-        cursorLayer.cornerRadius = 1.5
+        cursorLayer.cornerRadius = DesignTokens.radiusMicro / 2
 
         if isFocused {
             cursorLayer.isHidden = !cursorBlinkOn
@@ -1017,7 +1017,7 @@ public final class TerminalCanvasView: NSView, @preconcurrency NSTextInputClient
             let thumbRect = NSRect(x: bounds.width - 5, y: thumbY, width: 3, height: thumbH)
             if thumbRect.intersects(dirtyRect) {
                 palette.scrollIndicatorFill.setFill()
-                NSBezierPath(roundedRect: thumbRect, xRadius: 1.5, yRadius: 1.5).fill()
+                NSBezierPath(roundedRect: thumbRect, xRadius: thumbRect.width / 2, yRadius: thumbRect.width / 2).fill()
             }
         }
     }
@@ -1914,7 +1914,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         headerHairline.translatesAutoresizingMaskIntoConstraints = false
 
-        statusDot.cornerRadius = 3.5
+        statusDot.cornerRadius = DesignTokens.radiusMicro
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.setAccessibilityElement(true)
         statusDot.setAccessibilityRole(.staticText)
@@ -1929,7 +1929,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         shellBadge.font = DesignTokens.fontMicro(10)
         shellBadge.symbolPointSize = 8.5
         shellBadge.symbolPosition = .trailing
-        shellBadge.cornerRadius = 6
+        shellBadge.cornerRadius = DesignTokens.radiusControl
         shellBadge.horizontalPadding = 7
         shellBadge.verticalPadding = 1.5
         shellBadge.isEnabled = true
@@ -1986,7 +1986,7 @@ public final class EmbeddedTerminalPanelView: NSView {
             self?.dismissCompletionPopup(restoreFocus: restoreFocus)
         }
 
-        exitedBanner.cornerRadius = 7
+        exitedBanner.cornerRadius = DesignTokens.radiusControl
         exitedBanner.borderWidth = 0.5
         exitedBanner.isHidden = true
         exitedBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -1997,7 +1997,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         exitedLabel.font = DesignTokens.fontSmall(11)
         exitedLabel.translatesAutoresizingMaskIntoConstraints = false
         exitedRestartBtn.font = DesignTokens.fontMicro(10.5)
-        exitedRestartBtn.cornerRadius = 5
+        exitedRestartBtn.cornerRadius = DesignTokens.radiusControl
         exitedRestartBtn.horizontalPadding = 8
         exitedRestartBtn.verticalPadding = 2
         exitedRestartBtn.target = self
@@ -2205,7 +2205,7 @@ public final class EmbeddedTerminalPanelView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowColor = theme.shadowColor.cgColor
         shadowHost.layer?.shadowOpacity = theme.paneShadowOpacity
         shadowHost.layer?.shadowRadius = 4.5
         shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -2)

@@ -742,6 +742,9 @@ public final class AppState {
     }
 
     private func notifyObservers(for topicSet: Set<ChangeTopic>) {
+        if topicSet.contains(.theme) {
+            GotooThemeRegistry.shared.applyThemeToAll(refreshFonts: true)
+        }
         let currentObservers = observers
         for entry in currentObservers {
             switch entry {

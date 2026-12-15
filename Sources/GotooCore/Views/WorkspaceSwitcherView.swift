@@ -303,7 +303,7 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
     public override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6.5, yRadius: 6.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
 
         if isPopoverOpen {
             theme.accentSoft.setFill()
@@ -505,9 +505,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         searchContainer.addSubview(searchClearBtn)
 
         // 2. 当前工作区卡片
-        activeCard.cornerRadius = 8.5
+        activeCard.cornerRadius = DesignTokens.radiusPanel
         activeCard.borderWidth = DesignTokens.strokeHairline
-        activeIconBg.cornerRadius = 6.5
+        activeIconBg.cornerRadius = DesignTokens.radiusControl
         activeTitleLabel.font = DesignTokens.fontTitle(12.5)
         activeTitleLabel.lineBreakMode = .byTruncatingTail
         activeTitleLabel.maximumNumberOfLines = 1
@@ -515,14 +515,14 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         activeSubtitleLabel.lineBreakMode = .byTruncatingTail
         activeSubtitleLabel.maximumNumberOfLines = 1
 
-        statusBadgeBg.cornerRadius = 9
+        statusBadgeBg.cornerRadius = DesignTokens.radiusPanel
         statusBadgeLabel.font = DesignTokens.fontMicro(10)
         statusBadgeLabel.alignment = .center
         statusBadgeBg.addSubview(statusBadgeLabel)
 
         savePrimaryBtn.font = DesignTokens.fontMedium(11)
         savePrimaryBtn.symbolPointSize = 10.5
-        savePrimaryBtn.cornerRadius = 6.5
+        savePrimaryBtn.cornerRadius = DesignTokens.radiusControl
         savePrimaryBtn.horizontalPadding = 8
         savePrimaryBtn.verticalPadding = 3
         savePrimaryBtn.target = self
@@ -530,7 +530,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         restoreBtn.font = DesignTokens.fontMedium(11)
         restoreBtn.symbolPointSize = 10.5
-        restoreBtn.cornerRadius = 6.5
+        restoreBtn.cornerRadius = DesignTokens.radiusControl
         restoreBtn.horizontalPadding = 8
         restoreBtn.verticalPadding = 3
         restoreBtn.target = self
@@ -542,7 +542,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
 
         // 3. 内联保存 / 编辑表单
-        formCard.cornerRadius = 8.5
+        formCard.cornerRadius = DesignTokens.radiusPanel
         formCard.borderWidth = DesignTokens.strokeHairline
         formCard.isHidden = true
 
@@ -560,7 +560,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             return btn
         }
 
-        nameFieldBg.cornerRadius = 6.5
+        nameFieldBg.cornerRadius = DesignTokens.radiusControl
         nameFieldBg.borderWidth = DesignTokens.strokeHairline
         nameField.cell = VerticallyCenteredTextFieldCell(textCell: "")
         nameField.isEditable = true
@@ -576,14 +576,14 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         nameFieldBg.addSubview(nameField)
 
         formConfirmBtn.font = DesignTokens.fontMedium(11)
-        formConfirmBtn.cornerRadius = 6.5
+        formConfirmBtn.cornerRadius = DesignTokens.radiusControl
         formConfirmBtn.horizontalPadding = 8
         formConfirmBtn.verticalPadding = 3
         formConfirmBtn.target = self
         formConfirmBtn.action = #selector(confirmFormClicked)
 
         formCancelBtn.font = DesignTokens.fontMedium(11)
-        formCancelBtn.cornerRadius = 6.5
+        formCancelBtn.cornerRadius = DesignTokens.radiusControl
         formCancelBtn.horizontalPadding = 8
         formCancelBtn.verticalPadding = 3
         formCancelBtn.target = self
@@ -615,7 +615,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         // 5. 条件底部栏 + 快捷键提示
         saveAsNewBtn.font = DesignTokens.fontMedium(11)
         saveAsNewBtn.symbolPointSize = 10.5
-        saveAsNewBtn.cornerRadius = 6.5
+        saveAsNewBtn.cornerRadius = DesignTokens.radiusControl
         saveAsNewBtn.horizontalPadding = 8
         saveAsNewBtn.verticalPadding = 3
         saveAsNewBtn.toolTip = "另存为新工作区 (⇧⌘S)"
@@ -1630,7 +1630,7 @@ private final class WorkspaceIconChoiceButton: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let theme = AppState.shared.resolvedTheme
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 5.5, yRadius: 5.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: DesignTokens.radiusControl, yRadius: DesignTokens.radiusControl)
         if isSelected {
             theme.accentSoft.setFill()
             path.fill()
@@ -1685,7 +1685,7 @@ private final class WorkspaceRowView: NSView {
 
     private func setup() {
         wantsLayer = true
-        iconBg.cornerRadius = 6.5
+        iconBg.cornerRadius = DesignTokens.radiusControl
         titleLabel.font = DesignTokens.fontMedium(12.5)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1

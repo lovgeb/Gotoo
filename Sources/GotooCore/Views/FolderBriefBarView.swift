@@ -51,7 +51,7 @@ public final class FolderBriefBarView: NSView {
             (closeBtn, #selector(actClose)),
         ] {
             b.font = DesignTokens.fontMicro(10)
-            b.cornerRadius = 5
+            b.cornerRadius = DesignTokens.radiusControl
             b.horizontalPadding = 7
             b.verticalPadding = 2
             b.target = self

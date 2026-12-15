@@ -17,7 +17,7 @@ private final class DedupeAccessoryBarView: NSView {
 
 /// 双层智能去重工作室：支持字节完全一致（SHA-256）+ Apple Vision 视觉近似度聚类与推荐保留，一键送入 Ghost-Diff 安全清理。
 @MainActor
-public final class DedupeStudioWindowController: NSWindowController {
+public final class DedupeStudioWindowController: NSWindowController, GotooThemeable {
 
     public private(set) var targetDirectory: URL
     public let isEmbedded: Bool
@@ -45,7 +45,7 @@ public final class DedupeStudioWindowController: NSWindowController {
 
     private let headerLabel = NSTextField(labelWithString: "")
     private let dirPillBtn = GotooPillButton(title: "", symbol: "folder", style: .ghost)
-    private let thresholdLabel = GotooCenteredLabel(string: "")
+    private let thresholdLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let thresholdSlider = NSSlider(value: 86, minValue: 75, maxValue: 99, target: nil, action: nil)
     private let rescanBtn = GotooPillButton(title: "重新扫描", symbol: "arrow.clockwise", style: .neutral)
     private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
@@ -60,7 +60,7 @@ public final class DedupeStudioWindowController: NSWindowController {
     private let emptyStateBox: PanelEmptyOverlayView
     private let footerDivider = HairlineView(frame: .zero)
     private let scanSpinner = NSProgressIndicator(frame: .zero)
-    private let statusLabel = GotooCenteredLabel(string: "")
+    private let statusLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let statusStack = NSStackView()
     private let cancelBtn = GotooPillButton(title: "关闭", style: .neutral)
     private let sendToDiffBtn = GotooPillButton(title: "预览并移入废纸篓", symbol: "trash", style: .destructivePrimary)
@@ -90,6 +90,7 @@ public final class DedupeStudioWindowController: NSWindowController {
             super.init(window: window)
         }
         buildUI()
+        registerForThemeUpdates()
         if let precomputedGroups {
             loadPrecomputedGroups(precomputedGroups)
         } else {
@@ -164,7 +165,7 @@ public final class DedupeStudioWindowController: NSWindowController {
 
     private func buildEmbeddedUI() {
         dirPillBtn.font = DesignTokens.fontMicro(10.5)
-        dirPillBtn.cornerRadius = 5
+        dirPillBtn.cornerRadius = DesignTokens.radiusControl
         dirPillBtn.horizontalPadding = 6
         dirPillBtn.verticalPadding = 2
         dirPillBtn.symbolPointSize = 9.5
@@ -174,7 +175,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         dirPillBtn.translatesAutoresizingMaskIntoConstraints = false
 
         recursiveToggleBtn.font = DesignTokens.fontMicro(10.5)
-        recursiveToggleBtn.cornerRadius = 5
+        recursiveToggleBtn.cornerRadius = DesignTokens.radiusControl
         recursiveToggleBtn.compactIconOnly = true
         recursiveToggleBtn.title = ""
         recursiveToggleBtn.horizontalPadding = 5
@@ -197,7 +198,7 @@ public final class DedupeStudioWindowController: NSWindowController {
 
         sendToDiffBtn.title = "清理"
         sendToDiffBtn.font = DesignTokens.fontMicro(10.5)
-        sendToDiffBtn.cornerRadius = 5
+        sendToDiffBtn.cornerRadius = DesignTokens.radiusControl
         sendToDiffBtn.horizontalPadding = 7
         sendToDiffBtn.verticalPadding = 2
         sendToDiffBtn.symbolPointSize = 9.5
@@ -673,7 +674,7 @@ private final class DedupeItemCell: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         thumbView.wantsLayer = true
-        thumbView.layer?.cornerRadius = 5
+        thumbView.layer?.cornerRadius = DesignTokens.radiusControl
         thumbView.layer?.masksToBounds = true
         thumbView.imageScaling = .scaleProportionallyUpOrDown
         nameLbl.font = DesignTokens.fontBody(12)
@@ -767,7 +768,7 @@ private final class AccentFillSliderCell: NSSliderCell {
         let theme = AppState.shared.resolvedTheme
         let barH: CGFloat = 4
         let barRect = NSRect(x: rect.minX, y: floor(rect.midY - barH * 0.5), width: rect.width, height: barH)
-        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: 2, yRadius: 2)
+        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: barRect.height / 2, yRadius: barRect.height / 2)
         theme.controlPressed.setFill()
         trackPath.fill()
 
@@ -776,7 +777,7 @@ private final class AccentFillSliderCell: NSSliderCell {
         let fillW = barRect.width * ratio
         if fillW > 1 {
             let fillRect = NSRect(x: barRect.minX, y: barRect.minY, width: fillW, height: barH)
-            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: 2, yRadius: 2)
+            let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: fillRect.height / 2, yRadius: fillRect.height / 2)
             (isEnabled ? theme.accent : theme.inkTertiary).setFill()
             fillPath.fill()
         }

@@ -91,7 +91,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         }
 
         // 行内快速筛选条
-        quickFilterBar.cornerRadius = 0
+        quickFilterBar.cornerRadius = DesignTokens.radiusNone
         quickFilterBar.isHidden = true
 
         quickFilterField.cell = VerticallyCenteredTextFieldCell(textCell: "")

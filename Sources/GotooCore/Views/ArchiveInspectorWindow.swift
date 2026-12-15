@@ -2,7 +2,7 @@ import AppKit
 
 /// 增强归档浏览器窗口：免全盘解压即浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 虚拟目录树，实时预览文本与图像并支持单选/按需提取。
 @MainActor
-public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate {
+public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onExtracted: ((String) -> Void)?
 
@@ -57,6 +57,8 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         super.init(window: window)
         window.delegate = self
         buildUI()
+        registerForThemeUpdates()
+        applyTheme()
         loadArchive()
     }
 
@@ -177,6 +179,27 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         tableView.reloadData()
         updateActionButtons()
         updatePreviewForSelection()
+    }
+
+    public func applyTheme() {
+        let theme = AppState.shared.resolvedTheme
+        window?.appearance = theme.appearance
+        window?.backgroundColor = theme.windowBackground
+        window?.contentView?.layer?.backgroundColor = theme.windowBackground.cgColor
+        pathLabel.textColor = theme.inkPrimary
+        statsLabel.textColor = theme.inkTertiary
+        previewTitleLabel.textColor = theme.inkPrimary
+        previewTextLabel.textColor = theme.inkPrimary
+        selectionSummaryLabel.textColor = theme.inkTertiary
+        dividerLine.lineColor = theme.hairline
+        previewHeaderDivider.lineColor = theme.hairline.scalingAlpha(by: 0.7)
+        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
+        searchField.applyTheme()
+        mainCard.needsDisplay = true
+        upBtn.needsDisplay = true
+        extractPrimaryBtn.needsDisplay = true
+        extractToBtn.needsDisplay = true
+        tableView.reloadData()
     }
 
     private func buildUI() {
@@ -651,7 +674,7 @@ private final class ArchiveRowView: NSTableRowView {
         let visibleW = min(bounds.width, enclosingScrollView?.contentSize.width ?? bounds.width)
         let pill = NSRect(x: 6, y: 2, width: max(20, visibleW - 12), height: max(10, bounds.height - 4))
         theme.rowSelected.setFill()
-        NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+        NSBezierPath(roundedRect: pill, xRadius: DesignTokens.radiusRow, yRadius: DesignTokens.radiusRow).fill()
     }
 }
 
