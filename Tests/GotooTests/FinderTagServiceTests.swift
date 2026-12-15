@@ -197,7 +197,8 @@ struct FinderTagServiceTests {
             hasClipboard: false,
             hasOtherPane: false
         )
-        let tagSub = menu.items.first { $0.title == "标签" }?.submenu
+        let moreSub = menu.items.first { $0.title == "更多操作" }?.submenu
+        let tagSub = moreSub?.items.first { $0.title == "标签" }?.submenu
         #expect(tagSub != nil)
 
         let redItem = tagSub?.items.first { $0.title == redName }

@@ -211,7 +211,8 @@ struct InlineArchiveBrowsingTests {
             hasClipboard: false,
             hasOtherPane: false
         )
-        #expect(localMenu.items.contains(where: { $0.title == "用系统归档工具打开" && $0.isEnabled }))
+        let archiveSub = localMenu.items.first(where: { $0.title == "归档与压缩" })?.submenu
+        #expect(archiveSub?.items.contains(where: { $0.title == "用系统归档工具打开" && $0.isEnabled }) == true)
     }
 
     @Test("FileDragDrop rejects drops into archives and vends NSFilePromiseProvider for archive files")

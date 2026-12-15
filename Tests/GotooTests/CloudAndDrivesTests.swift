@@ -2208,6 +2208,17 @@ struct CloudAndDrivesTests {
             hasOtherPane: false,
             isCloudDirectory: true
         )
+        let cloudTrashIdx = cloudOnlyMenu.items.firstIndex { $0.title == "移到云端废纸篓" }
+        let cloudDeleteIdx = cloudOnlyMenu.items.firstIndex { $0.title == "永久删除…" }
+        #expect(cloudTrashIdx != nil && cloudDeleteIdx == cloudTrashIdx.map { $0 + 1 })
+        if let cloudDeleteIdx {
+            let cloudDeleteItem = cloudOnlyMenu.items[cloudDeleteIdx]
+            #expect(cloudDeleteItem.isAlternate == true)
+            #expect(cloudDeleteItem.keyEquivalentModifierMask.contains(.option))
+        }
+        #expect(cloudOnlyMenu.items.first?.isSeparatorItem != true)
+        #expect(cloudOnlyMenu.items.last?.isSeparatorItem != true)
+
         for item in cloudOnlyMenu.items where !item.isSeparatorItem && !item.hasSubmenu && item.isEnabled && (item.target as AnyObject?) === ctxMenu {
             if let action = item.action {
                 _ = ctxMenu.perform(action, with: item)
