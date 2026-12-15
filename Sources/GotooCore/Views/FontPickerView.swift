@@ -67,12 +67,13 @@ public final class GotooFontPickerButton: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -228,7 +229,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     public private(set) var selectedFamily: String
     public private(set) var monospaceOnly: Bool
 
-    private var panel: FontPickerDropdownPanel?
+    private let panelHost = FloatingPopoverPanelHost()
     private weak var anchorView: NSView?
 
     private let panelWidth: CGFloat = 320
@@ -249,7 +250,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     private var currentQuery: String = ""
     private var highlightedIndex: Int = 0
 
-    public var isShown: Bool { panel?.isVisible == true }
+    public var isShown: Bool { panelHost.isShown }
     public var filteredOptionsForTesting: [SystemFontOption] { filteredOptions }
     public var highlightedIndexForTesting: Int { highlightedIndex }
 
@@ -273,7 +274,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public override func loadView() {
-        let surface = FontPickerSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight))
+        let surface = FloatingPopoverSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight))
         surface.onDidLayout = { [weak self] in
             self?.layoutContent()
         }
@@ -382,7 +383,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
 
     public func present(from positioningView: NSView) {
         anchorView = positioningView
-        _ = view // 触发 viewDidLoad
+        _ = view  // 触发 viewDidLoad
         reloadOptions(forceRefresh: false)
         let p = ensurePanel()
         p.appearance = AppState.shared.resolvedTheme.appearance
@@ -394,8 +395,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     }
 
     public func closePopover() {
-        guard let panel, panel.isVisible else { return }
-        panel.orderOut(nil)
+        guard panelHost.dismiss() else { return }
         onClosed?()
     }
 
@@ -403,28 +403,19 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         closePopover()
     }
 
-    private func ensurePanel() -> FontPickerDropdownPanel {
-        if let panel { return panel }
-        let p = FontPickerDropdownPanel(
-            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isFloatingPanel = true
-        p.level = .floating
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = true
-        p.hidesOnDeactivate = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        p.delegate = self
-        p.contentView = view
-        p.onKeyAction = { [weak self] action in
-            self?.handlePanelKeyAction(action) ?? false
+    private func ensurePanel() -> FloatingPopoverPanel {
+        panelHost.ensurePanel(
+            initialSize: NSSize(width: panelWidth, height: panelHeight),
+            contentView: view,
+            delegate: self
+        ) { [weak self] p in
+            p.onCancelOperation = { [weak self] in
+                self?.closePopover()
+            }
+            p.onSendKeyDownEvent = { [weak self] event in
+                self?.handlePanelKeyDown(event) ?? false
+            }
         }
-        panel = p
-        return p
     }
 
     private func positionPanel(_ panel: NSPanel, relativeTo anchor: NSView, size: NSSize) {
@@ -435,23 +426,19 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         }
         let anchorInWin = anchor.convert(anchor.bounds, to: nil)
         let anchorOnScreen = hostWin.convertToScreen(anchorInWin)
-        var x = anchorOnScreen.maxX - size.width
-        var y = anchorOnScreen.minY - 4 - size.height
-
-        if let visible = (hostWin.screen ?? NSScreen.main)?.visibleFrame {
-            x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8))
-            if y < visible.minY + 8 {
-                y = min(visible.maxY - size.height - 8, anchorOnScreen.maxY + 4)
-            }
-        }
-        panel.setFrame(NSRect(x: round(x), y: round(y), width: size.width, height: size.height), display: true)
+        let frame = FloatingPopoverPlacement.frameBelowAnchor(
+            anchorOnScreen: anchorOnScreen,
+            size: size,
+            visibleFrame: (hostWin.screen ?? NSScreen.main)?.visibleFrame,
+            alignment: .trailing
+        )
+        panel.setFrame(frame, display: true)
     }
 
     public func applyTheme() {
         guard isViewLoaded else { return }
         let theme = AppState.shared.resolvedTheme
-        panel?.appearance = theme.appearance
-        (view as? FontPickerSurfaceView)?.needsDisplay = true
+        panelHost.applyTheme(theme, surfaceView: view)
         searchField.applyTheme()
         filterPill.applyTheme()
         countLabel.textColor = theme.inkTertiary
@@ -524,34 +511,37 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         tableView.scrollRowToVisible(highlightedIndex)
     }
 
-    private func handlePanelKeyAction(_ action: FontPickerDropdownPanel.KeyAction) -> Bool {
+    private func handlePanelKeyDown(_ event: NSEvent) -> Bool {
         if (searchField.textField.currentEditor() as? NSTextView)?.hasMarkedText() == true {
             return false
         }
-        switch action {
-        case .moveDown:
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 125:  // Down
             guard !filteredOptions.isEmpty else { return true }
             highlightedIndex = min(filteredOptions.count - 1, max(0, highlightedIndex + 1))
             updateVisibleRowHighlights()
             scrollHighlightedIntoView()
             return true
-        case .moveUp:
+        case 126:  // Up
             guard !filteredOptions.isEmpty else { return true }
             highlightedIndex = max(0, highlightedIndex - 1)
             updateVisibleRowHighlights()
             scrollHighlightedIntoView()
             return true
-        case .confirm:
+        case 36, 76:  // Return / Keypad Enter
             confirmSelection(at: highlightedIndex)
             return true
-        case .resetDefault:
+        case 51 where flags == .command:  // ⌘⌫
             selectedFamily = ""
             onSelectFont?("")
             closePopover()
             return true
-        case .cancel:
+        case 53:  // Escape
             closePopover()
             return true
+        default:
+            return false
         }
     }
 
@@ -600,85 +590,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
     }
 }
 
-// MARK: - 内部弹出窗口、表面与行视图
-
-@MainActor
-private final class FontPickerDropdownPanel: NSPanel {
-    enum KeyAction {
-        case moveUp
-        case moveDown
-        case confirm
-        case resetDefault
-        case cancel
-    }
-
-    var onKeyAction: ((KeyAction) -> Bool)?
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown {
-            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            switch event.keyCode {
-            case 125: // Down
-                if onKeyAction?(.moveDown) == true { return }
-            case 126: // Up
-                if onKeyAction?(.moveUp) == true { return }
-            case 36, 76: // Return / Keypad Enter
-                if onKeyAction?(.confirm) == true { return }
-            case 53: // Escape
-                if onKeyAction?(.cancel) == true { return }
-            case 51 where flags == .command: // ⌘⌫
-                if onKeyAction?(.resetDefault) == true { return }
-            default:
-                break
-            }
-        }
-        super.sendEvent(event)
-    }
-}
-
-@MainActor
-private final class FontPickerSurfaceView: NSView {
-    var onDidLayout: (() -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = DesignTokens.radiusCard
-        layer?.masksToBounds = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layout() {
-        super.layout()
-        onDidLayout?()
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let radius = DesignTokens.radiusCard
-
-        let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let outerPath = NSBezierPath(roundedRect: outerRect, xRadius: radius, yRadius: radius)
-        theme.surfaceRaised.setFill()
-        outerPath.fill()
-
-        outerPath.lineWidth = DesignTokens.strokeHairline
-        theme.sheetOuterStroke.setStroke()
-        outerPath.stroke()
-
-        if theme.isDark {
-            let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
-            let innerPath = NSBezierPath(roundedRect: innerRect, xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
-            innerPath.lineWidth = 1.0
-            theme.sheetInnerStroke.setStroke()
-            innerPath.stroke()
-        }
-    }
-}
+// MARK: - 内部字体列表行视图
 
 @MainActor
 private final class FontOptionRowCell: NSView {
@@ -750,7 +662,8 @@ private final class FontOptionRowCell: NSView {
         checkIcon.tintColor = theme.accent
 
         titleLabel.stringValue = option.displayName
-        titleLabel.font = option.isSystemDefault
+        titleLabel.font =
+            option.isSystemDefault
             ? (isTerminal ? NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium) : NSFont.systemFont(ofSize: 12.5, weight: .medium))
             : SystemFontCatalog.resolveFont(
                 familyName: option.familyName,
@@ -789,12 +702,13 @@ private final class FontOptionRowCell: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -901,7 +815,8 @@ public final class GotooFontPreviewStripView: NSView {
             backingScale: scale
         )
 
-        let sampleText = mode == .terminal
+        let sampleText =
+            mode == .terminal
             ? "$ ls -la ~/Gotoo  # 0O 1lI 中文等宽对齐"
             : "Gotoo 文件管理 · AaBbCc 0123456789 清晰排版"
         let sampleFont = SystemFontCatalog.resolveFont(

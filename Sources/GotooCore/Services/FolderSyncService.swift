@@ -110,17 +110,18 @@ public enum FolderSyncService {
                 case .updateLeft:
                     action = options.deleteExtraneous ? .trashLeft : .skip
                 }
-                items.append(FolderSyncItem(
-                    id: rel,
-                    relativePath: rel,
-                    status: .onlyLeft,
-                    action: action,
-                    isIncluded: action != .skip,
-                    leftSize: l.size,
-                    rightSize: nil,
-                    leftModified: l.modified,
-                    rightModified: nil
-                ))
+                items.append(
+                    FolderSyncItem(
+                        id: rel,
+                        relativePath: rel,
+                        status: .onlyLeft,
+                        action: action,
+                        isIncluded: action != .skip,
+                        leftSize: l.size,
+                        rightSize: nil,
+                        leftModified: l.modified,
+                        rightModified: nil
+                    ))
 
             case (nil, let r?):
                 let action: FolderSyncAction
@@ -130,17 +131,18 @@ public enum FolderSyncService {
                 case .updateLeft, .twoWay:
                     action = .copyToLeft
                 }
-                items.append(FolderSyncItem(
-                    id: rel,
-                    relativePath: rel,
-                    status: .onlyRight,
-                    action: action,
-                    isIncluded: action != .skip,
-                    leftSize: nil,
-                    rightSize: r.size,
-                    leftModified: nil,
-                    rightModified: r.modified
-                ))
+                items.append(
+                    FolderSyncItem(
+                        id: rel,
+                        relativePath: rel,
+                        status: .onlyRight,
+                        action: action,
+                        isIncluded: action != .skip,
+                        leftSize: nil,
+                        rightSize: r.size,
+                        leftModified: nil,
+                        rightModified: r.modified
+                    ))
 
             case (let l?, let r?):
                 let timeDiff = l.modified.timeIntervalSince(r.modified)
@@ -170,17 +172,18 @@ public enum FolderSyncService {
                     action = .skip
                 }
 
-                items.append(FolderSyncItem(
-                    id: rel,
-                    relativePath: rel,
-                    status: status,
-                    action: action,
-                    isIncluded: action != .skip,
-                    leftSize: l.size,
-                    rightSize: r.size,
-                    leftModified: l.modified,
-                    rightModified: r.modified
-                ))
+                items.append(
+                    FolderSyncItem(
+                        id: rel,
+                        relativePath: rel,
+                        status: status,
+                        action: action,
+                        isIncluded: action != .skip,
+                        leftSize: l.size,
+                        rightSize: r.size,
+                        leftModified: l.modified,
+                        rightModified: r.modified
+                    ))
 
             case (nil, nil):
                 continue
@@ -313,14 +316,15 @@ public enum FolderSyncService {
                     var trashedURL: NSURL?
                     try fm.trashItem(at: rightURL, resultingItemURL: &trashedURL)
                     if let trashedPath = trashedURL?.path {
-                        ops.append(TransactionOpRecord(
-                            txID: txID,
-                            seq: ops.count,
-                            kind: .moveToTrash,
-                            srcPath: rightURL.path,
-                            dstPath: nil,
-                            trashedPath: trashedPath
-                        ))
+                        ops.append(
+                            TransactionOpRecord(
+                                txID: txID,
+                                seq: ops.count,
+                                kind: .moveToTrash,
+                                srcPath: rightURL.path,
+                                dstPath: nil,
+                                trashedPath: trashedPath
+                            ))
                     }
                     succeeded += 1
                 } catch {
@@ -342,14 +346,15 @@ public enum FolderSyncService {
                     var trashedURL: NSURL?
                     try fm.trashItem(at: leftURL, resultingItemURL: &trashedURL)
                     if let trashedPath = trashedURL?.path {
-                        ops.append(TransactionOpRecord(
-                            txID: txID,
-                            seq: ops.count,
-                            kind: .moveToTrash,
-                            srcPath: leftURL.path,
-                            dstPath: nil,
-                            trashedPath: trashedPath
-                        ))
+                        ops.append(
+                            TransactionOpRecord(
+                                txID: txID,
+                                seq: ops.count,
+                                kind: .moveToTrash,
+                                srcPath: leftURL.path,
+                                dstPath: nil,
+                                trashedPath: trashedPath
+                            ))
                     }
                     succeeded += 1
                 } catch {
@@ -379,8 +384,9 @@ public enum FolderSyncService {
 
     private static func validatedRelativeSegments(for relativePath: String) -> Result<[String], FileOpError> {
         guard !relativePath.isEmpty,
-              !relativePath.hasPrefix("/"),
-              !relativePath.utf8.contains(0) else {
+            !relativePath.hasPrefix("/"),
+            !relativePath.utf8.contains(0)
+        else {
             return .failure(FileOpError(message: "\(relativePath): 非法相对路径"))
         }
         let segments = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -513,15 +519,16 @@ public enum FolderSyncService {
         }
 
         if targetExists, let trashedPath = trashedURL?.path {
-            ops.append(TransactionOpRecord(
-                txID: txID,
-                seq: ops.count,
-                kind: .moveToTrash,
-                srcPath: targetURL.path,
-                dstPath: nil,
-                trashedPath: trashedPath,
-                prevMetadataJSON: "replaced_by_overwrite"
-            ))
+            ops.append(
+                TransactionOpRecord(
+                    txID: txID,
+                    seq: ops.count,
+                    kind: .moveToTrash,
+                    srcPath: targetURL.path,
+                    dstPath: nil,
+                    trashedPath: trashedPath,
+                    prevMetadataJSON: "replaced_by_overwrite"
+                ))
         }
         return .success(())
     }
@@ -544,11 +551,13 @@ public enum FolderSyncService {
             enumOpts.insert(.skipsHiddenFiles)
         }
 
-        guard let enumerator = fm.enumerator(
-            at: resolvedRoot,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
-            options: enumOpts
-        ) else {
+        guard
+            let enumerator = fm.enumerator(
+                at: resolvedRoot,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
+                options: enumOpts
+            )
+        else {
             return [:]
         }
 

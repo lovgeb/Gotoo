@@ -457,7 +457,10 @@ public final class TaskQueue {
     /// 核心调度泵：空位存在时自动启动队列里的下一个 `.waiting` 任务。
     public func pump() {
         while runningCount < maxConcurrent,
-              let next = tasks.first(where: { if case .waiting = $0.state { return true }; return false }) {
+            let next = tasks.first(where: {
+                if case .waiting = $0.state { return true }; return false
+            })
+        {
             start(next)
         }
     }
@@ -754,7 +757,8 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
             let cell: NSView
             let bar: NSProgressIndicator
             if let reused = tableView.makeView(withIdentifier: cellID, owner: nil),
-               let existingBar = reused.subviews.first as? NSProgressIndicator {
+                let existingBar = reused.subviews.first as? NSProgressIndicator
+            {
                 cell = reused
                 bar = existingBar
             } else {
@@ -783,7 +787,8 @@ extension TaskListWindowController: NSTableViewDataSource, NSTableViewDelegate {
             let cell: NSView
             let btn: NSButton
             if let reused = tableView.makeView(withIdentifier: cellID, owner: nil),
-               let existingBtn = reused.subviews.first as? NSButton {
+                let existingBtn = reused.subviews.first as? NSButton
+            {
                 cell = reused
                 btn = existingBtn
             } else {

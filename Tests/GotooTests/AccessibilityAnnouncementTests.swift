@@ -87,7 +87,8 @@ struct AccessibilityAnnouncementTests {
         func advance(by seconds: TimeInterval) {
             let target = clock.now.addingTimeInterval(max(0, seconds))
             while true {
-                let due = entries
+                let due =
+                    entries
                     .filter { !$0.isCancelled && $0.fireAt <= target }
                     .sorted { $0.fireAt < $1.fireAt }
                 guard let next = due.first else { break }
@@ -313,14 +314,15 @@ struct AccessibilityAnnouncementTests {
 
         // Nil and empty briefs do not announce
         view.update(brief: nil)
-        view.update(brief: FolderBrief(
-            directoryURL: dir,
-            summaryText: "   ",
-            totalCount: 0,
-            recentCount: 0,
-            visualDuplicateHintCount: 0,
-            topCategories: []
-        ))
+        view.update(
+            brief: FolderBrief(
+                directoryURL: dir,
+                summaryText: "   ",
+                totalCount: 0,
+                recentCount: 0,
+                visualDuplicateHintCount: 0,
+                topCategories: []
+            ))
         h.scheduler.advance(by: 1.0)
         #expect(h.poster.posted.isEmpty)
 

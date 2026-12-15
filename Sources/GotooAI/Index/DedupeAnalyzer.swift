@@ -19,11 +19,13 @@ public enum DedupeAnalyzer {
         var candidateURLs: [URL] = []
         let ignorePatterns = PrivacyGuard.loadGotooIgnore(around: directory)
 
-        if recursive, let enumerator = fm.enumerator(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) {
+        if recursive,
+            let enumerator = fm.enumerator(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            )
+        {
             for case let u as URL in enumerator {
                 let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey])
                 if vals?.isSymbolicLink == true { continue }
@@ -39,11 +41,12 @@ public enum DedupeAnalyzer {
                 }
             }
         } else {
-            let items = (try? fm.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
-                options: [.skipsHiddenFiles]
-            )) ?? []
+            let items =
+                (try? fm.contentsOfDirectory(
+                    at: directory,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .fileSizeKey, .creationDateKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
             for u in items {
                 let vals = try? u.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 if vals?.isSymbolicLink == true { continue }
@@ -115,11 +118,12 @@ public enum DedupeAnalyzer {
                         selectedForTrash: idx > 0
                     )
                 }
-                groups.append(DuplicateGroup(
-                    kind: .exactByte,
-                    title: "完全一致 · \(sorted[0].url.lastPathComponent) (\(sorted.count) 份)",
-                    items: items
-                ))
+                groups.append(
+                    DuplicateGroup(
+                        kind: .exactByte,
+                        title: "完全一致 · \(sorted[0].url.lastPathComponent) (\(sorted.count) 份)",
+                        items: items
+                    ))
             }
         }
 
@@ -134,24 +138,25 @@ public enum DedupeAnalyzer {
         }
 
         let imageCandidates = candidateURLs.filter {
-            ContentExtractor.classifyKind(for: $0) == "image" &&
-            !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
+            ContentExtractor.classifyKind(for: $0) == "image" && !exactDuplicatesPaths.contains($0.standardizedFileURL.path)
         }.prefix(100)
 
         var features: [ImgFeature] = []
         for u in imageCandidates {
             if let ex = ContentExtractor.extractVisualFeaturePrintOnly(url: u),
-               let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData) {
+                let obs = ContentExtractor.unarchiveFeaturePrint(ex.printData)
+            {
                 let cachedMeta = metaByPath[u.standardizedFileURL.path]
                 let vals = cachedMeta == nil ? (try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])) : nil
-                features.append(ImgFeature(
-                    url: u,
-                    size: cachedMeta?.size ?? Int64(vals?.fileSize ?? 0),
-                    pw: ex.pixelWidth,
-                    ph: ex.pixelHeight,
-                    created: cachedMeta?.created ?? vals?.creationDate ?? Date.distantFuture,
-                    observation: obs
-                ))
+                features.append(
+                    ImgFeature(
+                        url: u,
+                        size: cachedMeta?.size ?? Int64(vals?.fileSize ?? 0),
+                        pw: ex.pixelWidth,
+                        ph: ex.pixelHeight,
+                        created: cachedMeta?.created ?? vals?.creationDate ?? Date.distantFuture,
+                        observation: obs
+                    ))
             }
         }
 
@@ -164,7 +169,8 @@ public enum DedupeAnalyzer {
 
             for j in features.indices where !visited.contains(j) {
                 if let dist = ContentExtractor.visualDistance(features[i].observation, features[j].observation),
-                   dist <= maxDistance {
+                    dist <= maxDistance
+                {
                     visited.insert(j)
                     clusterIndices.append(j)
                 }
@@ -202,11 +208,12 @@ public enum DedupeAnalyzer {
                     )
                 }
                 let leadName = features[sorted[0]].url.lastPathComponent
-                groups.append(DuplicateGroup(
-                    kind: .visualSimilar,
-                    title: "视觉相似 · \(leadName) 等 \(sorted.count) 张",
-                    items: items
-                ))
+                groups.append(
+                    DuplicateGroup(
+                        kind: .visualSimilar,
+                        title: "视觉相似 · \(leadName) 等 \(sorted.count) 张",
+                        items: items
+                    ))
             }
         }
 
@@ -276,7 +283,8 @@ public enum DedupeAnalyzer {
 
     private static func imagePixelSize(url: URL) -> (Int, Int) {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        else {
             return (0, 0)
         }
         let pw = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0

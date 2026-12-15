@@ -747,18 +747,19 @@ struct ComprehensiveOptimizationTests {
             let size = root.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
 
             func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
@@ -894,7 +895,8 @@ struct ComprehensiveOptimizationTests {
             let analysis = try analyzeRegion(in: rep, minX: 0, maxX: rep.pixelsWide - 1)
             #expect(analysis.clusters.count >= 2)
             if let icon = analysis.clusters.first,
-               let text = mergeTextClusters(Array(analysis.clusters.dropFirst())) {
+                let text = mergeTextClusters(Array(analysis.clusters.dropFirst()))
+            {
                 let leftMargin = icon.minX
                 let rightMargin = (rep.pixelsWide - 1) - text.maxX
                 #expect(abs(leftMargin - rightMargin) <= 2)
@@ -907,9 +909,10 @@ struct ComprehensiveOptimizationTests {
 
         // 1. BottomAIPanelView modeSegmented (22pt tall, icon + title)
         let modeSeg = GotooSegmentedPill(frame: .zero)
-        modeSeg.configure(items: BottomAIPanelMode.allCases.map {
-            GotooSegmentedPill.Item(title: $0.shortTitle, symbol: $0.symbolName, tooltip: $0.title)
-        })
+        modeSeg.configure(
+            items: BottomAIPanelMode.allCases.map {
+                GotooSegmentedPill.Item(title: $0.shortTitle, symbol: $0.symbolName, tooltip: $0.title)
+            })
         let segSize = modeSeg.intrinsicContentSize
         modeSeg.frame = NSRect(x: 0, y: 0, width: segSize.width, height: 22)
         modeSeg.layoutSubtreeIfNeeded()
@@ -980,14 +983,15 @@ struct ComprehensiveOptimizationTests {
         // 4. Composite StatusBarView full-row alignment (1040×26, 2-col & 3-col): 4 icon buttons + simplified AI brief + AI 整理 + messageLabel + freeSpaceLabel share optical midline <= 1.0px
         let bar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 1040, height: 26))
         bar.setFreeSpaceTextForTesting("可用 245.6 GB")
-        bar.updateFolderBrief(FolderBrief(
-            directoryURL: URL(fileURLWithPath: "/tmp"),
-            summaryText: "含 19 个文件夹 · 近 7 天更新 9 项",
-            totalCount: 19,
-            recentCount: 9,
-            visualDuplicateHintCount: 0,
-            topCategories: [("文件夹", 19)]
-        ))
+        bar.updateFolderBrief(
+            FolderBrief(
+                directoryURL: URL(fileURLWithPath: "/tmp"),
+                summaryText: "含 19 个文件夹 · 近 7 天更新 9 项",
+                totalCount: 19,
+                recentCount: 9,
+                visualDuplicateHintCount: 0,
+                topCategories: [("文件夹", 19)]
+            ))
         bar.update(pane: nil, statusText: "已切换到工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
         bar.layoutSubtreeIfNeeded()
         let barButtons = bar.subviews.compactMap { $0 as? GotooPillButton }
@@ -1179,10 +1183,15 @@ struct ComprehensiveOptimizationTests {
             aiPanel.layoutSubtreeIfNeeded()
 
             var controls: [NSView] = []
-            controls.append(contentsOf: headerView.subviews.filter {
-                $0 is GotooCenteredSymbolView || $0 is GotooSegmentedPill || $0 is IconToolButton
-            })
-            if let acc = (mode == .inbox ? inboxCtrl.embeddedHeaderAccessoryView : (mode == .dedupe ? dedupeCtrl.embeddedHeaderAccessoryView : timelineCtrl.embeddedHeaderAccessoryView)) as NSView? {
+            controls.append(
+                contentsOf: headerView.subviews.filter {
+                    $0 is GotooCenteredSymbolView || $0 is GotooSegmentedPill || $0 is IconToolButton
+                })
+            if let acc =
+                (mode == .inbox
+                ? inboxCtrl.embeddedHeaderAccessoryView : (mode == .dedupe ? dedupeCtrl.embeddedHeaderAccessoryView : timelineCtrl.embeddedHeaderAccessoryView))
+                as NSView?
+            {
                 func gatherLeafControls(_ root: NSView) {
                     for sub in root.subviews where !sub.isHidden {
                         if sub is GotooSegmentedPill || sub is GotooPillButton || sub is IconToolButton || sub is GotooCenteredLabel {
@@ -1295,7 +1304,9 @@ struct ComprehensiveOptimizationTests {
         for item in [
             HoverMenuActionItem(id: "chk-icon", title: "双栏布局", symbol: "rectangle.split.2x1", isToggledOn: true, showsCheckmark: true, action: {}),
             HoverMenuActionItem(id: "chk-only", title: "外观：跟随系统", symbol: "", isToggledOn: true, showsCheckmark: true, action: {}),
-            HoverMenuActionItem(id: "sub-task", title: "复制 3 项 → 桌面", symbol: "doc.on.doc", badgeText: "45%", isToggledOn: true, subtitle: "12.4 MB / 27.5 MB · 点击取消任务", action: {}),
+            HoverMenuActionItem(
+                id: "sub-task", title: "复制 3 项 → 桌面", symbol: "doc.on.doc", badgeText: "45%", isToggledOn: true, subtitle: "12.4 MB / 27.5 MB · 点击取消任务",
+                action: {}),
         ] {
             let row = HoverActionRowView(item: item)
             let rowH = HoverActionRowView.preferredHeight(for: item)
@@ -1324,7 +1335,8 @@ struct ComprehensiveOptimizationTests {
                     return Double(lo + hi) / 2.0
                 }
                 if let iconMidY = topBandMidY(xRange: 20...64, yRange: 6...45),
-                   let titleMidY = topBandMidY(xRange: 66...360, yRange: 6...45) {
+                    let titleMidY = topBandMidY(xRange: 66...360, yRange: 6...45)
+                {
                     #expect(abs(iconMidY - titleMidY) <= 0.5)
                 } else {
                     Issue.record("Expected top-band icon and title ink in HoverActionRowView for \(item.id)")
@@ -1387,7 +1399,8 @@ struct ComprehensiveOptimizationTests {
         let badgeRep = try renderComposite2x(badgeView)
         let badgeFull = try analyzeRegion(in: badgeRep, minX: 6, maxX: badgeRep.pixelsWide - 7, xInset: 2, yPad: 6, bgSamplePoint: (badgeRep.pixelsWide / 2, 8))
         if let ringBox = badgeFull.clusters.first,
-           let secBox = mergeTextClusters(Array(badgeFull.clusters.dropFirst())) {
+            let secBox = mergeTextClusters(Array(badgeFull.clusters.dropFirst()))
+        {
             let leftMargin = ringBox.minX
             let rightMargin = (badgeRep.pixelsWide - 1) - secBox.maxX
             #expect(abs(leftMargin - rightMargin) <= 2)
@@ -1929,18 +1942,19 @@ struct ComprehensiveOptimizationTests {
             let size = root.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
 
             func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
@@ -2148,14 +2162,15 @@ struct ComprehensiveOptimizationTests {
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 756, height: DesignTokens.statusBarHeight + 2))
         statusBar.setTypographyTier(.compact)
         statusBar.setFreeSpaceTextForTesting("可用 245.6 GB")
-        statusBar.updateFolderBrief(FolderBrief(
-            directoryURL: URL(fileURLWithPath: "/tmp"),
-            summaryText: "含 8 个文件夹 · 近 7 天更新 3 项",
-            totalCount: 8,
-            recentCount: 3,
-            visualDuplicateHintCount: 0,
-            topCategories: [("文件夹", 8)]
-        ))
+        statusBar.updateFolderBrief(
+            FolderBrief(
+                directoryURL: URL(fileURLWithPath: "/tmp"),
+                summaryText: "含 8 个文件夹 · 近 7 天更新 3 项",
+                totalCount: 8,
+                recentCount: 3,
+                visualDuplicateHintCount: 0,
+                topCategories: [("文件夹", 8)]
+            ))
         statusBar.update(pane: nil, statusText: "1/4 屏紧凑字体", activeTasks: 0, totalTasks: 0, showHidden: false)
         statusBar.layoutSubtreeIfNeeded()
         let sbRep = try renderComposite2x(statusBar)
@@ -2203,18 +2218,19 @@ struct ComprehensiveOptimizationTests {
 
             let pw = 408
             let ph = 52
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = btn.bounds.size
 
             NSGraphicsContext.saveGraphicsState()
@@ -2261,18 +2277,19 @@ struct ComprehensiveOptimizationTests {
     @Test("Font preview strips, OpticallyCenteredTextFieldCell, and FileListView rows maintain Retina 2x optical centering across custom fonts")
     func fontPreviewStripAndListCellsRetina2xOpticalAlignment() throws {
         func make2xRep(size: NSSize) throws -> NSBitmapImageRep {
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: max(2, Int(ceil(size.width * 2))),
-                pixelsHigh: max(2, Int(ceil(size.height * 2))),
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: max(2, Int(ceil(size.width * 2))),
+                    pixelsHigh: max(2, Int(ceil(size.height * 2))),
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
             return rep
         }
@@ -2373,7 +2390,8 @@ struct ComprehensiveOptimizationTests {
         let orig = state.settings
         defer { state.replaceSettings(orig) }
 
-        let targetUI = SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
+        let targetUI =
+            SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
             ? "FZKeBenFangSongS-R-GB"
             : (SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue")
         let normalLabel = NSTextField(labelWithString: "常规标签")
@@ -2454,12 +2472,15 @@ struct ComprehensiveOptimizationTests {
         let orig = state.settings
         defer { state.replaceSettings(orig) }
 
-        let customUI = SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
+        let customUI =
+            SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
             ? "FZKeBenFangSongS-R-GB"
             : (SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue")
         state.applyUIFontFamily(customUI)
 
-        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 3, bgPt: NSPoint) throws -> (minY: Double, maxY: Double, midY: Double) {
+        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 3, bgPt: NSPoint) throws -> (
+            minY: Double, maxY: Double, midY: Double
+        ) {
             let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
             let data = try #require(rep.bitmapData)
             let bpr = rep.bytesPerRow
@@ -2532,9 +2553,10 @@ struct ComprehensiveOptimizationTests {
         let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 960, height: 40))
         toolbar.applyTheme()
         toolbar.layoutSubtreeIfNeeded()
-        let searchContainer = try #require(toolbar.subviews.first { sub in
-            sub.subviews.contains { $0 is GotooCenteredSymbolView } && sub.subviews.contains { $0 is NSTextField }
-        })
+        let searchContainer = try #require(
+            toolbar.subviews.first { sub in
+                sub.subviews.contains { $0 is GotooCenteredSymbolView } && sub.subviews.contains { $0 is NSTextField }
+            })
         let searchField = try #require(searchContainer.subviews.compactMap { $0 as? NSTextField }.first)
         searchContainer.layoutSubtreeIfNeeded()
 
@@ -2594,18 +2616,19 @@ struct ComprehensiveOptimizationTests {
             let size = root.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
 
             func drawNode(_ view: NSView, in cg: CGContext, parentFlipped: Bool, parentH: CGFloat) {
@@ -2647,7 +2670,9 @@ struct ComprehensiveOptimizationTests {
             return rep
         }
 
-        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (minY: Double, maxY: Double, midY: Double) {
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (
+            minY: Double, maxY: Double, midY: Double
+        ) {
             let data = try #require(rep.bitmapData)
             let bpr = rep.bytesPerRow
             let spp = rep.samplesPerPixel
@@ -2682,10 +2707,11 @@ struct ComprehensiveOptimizationTests {
         let tabBar = TerminalSessionTabBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
         let id1 = UUID()
         let id2 = UUID()
-        tabBar.updateSessions([
-            TerminalSessionTabItem(id: id1, title: "Gotoo", symbolName: "terminal", isRunning: true, isRemote: false),
-            TerminalSessionTabItem(id: id2, title: "prod-gpu", symbolName: "bolt.horizontal.circle", isRunning: true, isRemote: true),
-        ], activeID: id1)
+        tabBar.updateSessions(
+            [
+                TerminalSessionTabItem(id: id1, title: "Gotoo", symbolName: "terminal", isRunning: true, isRemote: false),
+                TerminalSessionTabItem(id: id2, title: "prod-gpu", symbolName: "bolt.horizontal.circle", isRunning: true, isRemote: true),
+            ], activeID: id1)
         tabBar.layoutSubtreeIfNeeded()
         #expect(tabBar.subviews.allSatisfy { $0.frame.maxX <= 340.5 })
 
@@ -2741,24 +2767,27 @@ struct ComprehensiveOptimizationTests {
             let size = view.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
             view.cacheDisplay(in: view.bounds, to: rep)
             return rep
         }
 
-        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (minX: Double, maxX: Double, minY: Double, maxY: Double, midY: Double) {
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint) throws -> (
+            minX: Double, maxX: Double, minY: Double, maxY: Double, midY: Double
+        ) {
             let data = try #require(rep.bitmapData)
             let bpr = rep.bytesPerRow
             let spp = rep.samplesPerPixel
@@ -2936,10 +2965,12 @@ struct ComprehensiveOptimizationTests {
         let tabBar = TerminalSessionTabBarView(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
         let id1 = UUID()
         let id2 = UUID()
-        tabBar.updateSessions([
-            TerminalSessionTabItem(id: id1, title: "Gotoo", symbolName: "terminal", isRunning: true, isRemote: false, tooltipDetail: "/tmp/Gotoo"),
-            TerminalSessionTabItem(id: id2, title: "prod-gpu", symbolName: "network", isRunning: true, isRemote: true, tooltipDetail: "prod-gpu · /srv/app"),
-        ], activeID: id1)
+        tabBar.updateSessions(
+            [
+                TerminalSessionTabItem(id: id1, title: "Gotoo", symbolName: "terminal", isRunning: true, isRemote: false, tooltipDetail: "/tmp/Gotoo"),
+                TerminalSessionTabItem(
+                    id: id2, title: "prod-gpu", symbolName: "network", isRunning: true, isRemote: true, tooltipDetail: "prod-gpu · /srv/app"),
+            ], activeID: id1)
         tabBar.refreshShortcutTooltips()
         tabBar.layoutSubtreeIfNeeded()
 
@@ -2952,17 +2983,18 @@ struct ComprehensiveOptimizationTests {
         #expect((chipViews[0].toolTip ?? "").contains("/tmp/Gotoo"))
         #expect((chipViews[1].toolTip ?? "").contains("/srv/app"))
 
-        let dummyEvent = try #require(NSEvent.mouseEvent(
-            with: .rightMouseDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
+        let dummyEvent = try #require(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
         let chipMenu = try #require(chipViews[0].menu(for: dummyEvent))
         let newTabMenuItem = try #require(chipMenu.items.first { $0.title == "新建终端标签" })
         #expect(newTabMenuItem.keyEquivalent == "n")
@@ -2998,18 +3030,19 @@ struct ComprehensiveOptimizationTests {
             let size = view.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
             view.cacheDisplay(in: view.bounds, to: rep)
             return rep
@@ -3290,24 +3323,27 @@ struct ComprehensiveOptimizationTests {
             let size = view.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
             view.cacheDisplay(in: view.bounds, to: rep)
             return rep
         }
 
-        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint, threshold: Int = 24) throws -> (minY: Double, maxY: Double, midY: Double) {
+        func span2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yMinPt: CGFloat, yMaxPt: CGFloat, bgPt: NSPoint, threshold: Int = 24) throws
+            -> (minY: Double, maxY: Double, midY: Double)
+        {
             let data = try #require(rep.bitmapData)
             let bpr = rep.bytesPerRow
             let spp = rep.samplesPerPixel
@@ -3395,7 +3431,9 @@ struct ComprehensiveOptimizationTests {
         phHost.layoutSubtreeIfNeeded()
         let focusedPhRep = try makeExact2xRep(for: phField)
         let focusedPhSpan = try span2x(in: focusedPhRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 18)
-        #expect(abs(focusedPhSpan.midY - basePhSpan.midY) <= 1.0, "Focused empty placeholder midY=\(focusedPhSpan.midY) vs baseline=\(basePhSpan.midY) | afterSpan=\(afterSpan.midY)")
+        #expect(
+            abs(focusedPhSpan.midY - basePhSpan.midY) <= 1.0,
+            "Focused empty placeholder midY=\(focusedPhSpan.midY) vs baseline=\(basePhSpan.midY) | afterSpan=\(afterSpan.midY)")
 
         // Prepopulated text focused/selected BEFORE layout
         let txtHost = BackgroundView(frame: NSRect(x: 0, y: 0, width: 320, height: 60))
@@ -3413,19 +3451,23 @@ struct ComprehensiveOptimizationTests {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         txtHost.layoutSubtreeIfNeeded()
         if let editor = txtField.textField.currentEditor() as? NSTextView,
-           let clip = editor.superview as? NSClipView {
+            let clip = editor.superview as? NSClipView
+        {
             #expect(clip.frame.origin.y > 0.5, "Field editor clipView hugged top edge: y=\(clip.frame.origin.y)")
         }
         let focusedSelRep = try makeExact2xRep(for: txtField)
         let focusedSelSpan = try span2x(in: focusedSelRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 35)
-        #expect(abs(focusedSelSpan.midY - baseTxtSpan.midY) <= 2.0, "Focused selected text midY=\(focusedSelSpan.midY) drifted from baseline=\(baseTxtSpan.midY)")
+        #expect(
+            abs(focusedSelSpan.midY - baseTxtSpan.midY) <= 2.0, "Focused selected text midY=\(focusedSelSpan.midY) drifted from baseline=\(baseTxtSpan.midY)")
 
         if let editor = txtField.textField.currentEditor() as? NSTextView {
             editor.selectedRange = NSRange(location: editor.string.count, length: 0)
             txtHost.layoutSubtreeIfNeeded()
             let focusedGlyphRep = try makeExact2xRep(for: txtField)
             let focusedGlyphSpan = try span2x(in: focusedGlyphRep, xMinPt: 11, xMaxPt: 180, yMinPt: 4, yMaxPt: 24, bgPt: NSPoint(x: 240, y: 14), threshold: 40)
-            #expect(abs(focusedGlyphSpan.midY - baseTxtSpan.midY) <= 1.0, "Focused live glyph midY=\(focusedGlyphSpan.midY) vs baseline=\(baseTxtSpan.midY) | afterSpan=\(afterSpan.midY)")
+            #expect(
+                abs(focusedGlyphSpan.midY - baseTxtSpan.midY) <= 1.0,
+                "Focused live glyph midY=\(focusedGlyphSpan.midY) vs baseline=\(baseTxtSpan.midY) | afterSpan=\(afterSpan.midY)")
         }
     }
 
@@ -3444,18 +3486,19 @@ struct ComprehensiveOptimizationTests {
             let size = view.bounds.size
             let pw = max(2, Int(ceil(size.width * 2)))
             let ph = max(2, Int(ceil(size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pw,
-                pixelsHigh: ph,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = size
             view.cacheDisplay(in: view.bounds, to: rep)
             return rep
@@ -3549,7 +3592,8 @@ struct ComprehensiveOptimizationTests {
             #expect(field.cell?.isScrollable == true)
             #expect(field.cell?.wraps == false)
             if let editor = field.currentEditor() as? NSTextView,
-               let clip = editor.superview as? NSClipView {
+                let clip = editor.superview as? NSClipView
+            {
                 #expect(clip.frame.origin.y > 0.5, "Field editor clipView hugged top edge (font=\(family)): y=\(clip.frame.origin.y)")
             }
 
@@ -3605,7 +3649,8 @@ struct ComprehensiveOptimizationTests {
                 #expect(sidebar.isFilterBarVisibleForTesting == true)
                 #expect(sidebar.isFilterFocusedForTesting == true)
                 if let editor = field.currentEditor() as? NSTextView,
-                   let clip = editor.superview as? NSClipView {
+                    let clip = editor.superview as? NSClipView
+                {
                     #expect(clip.frame.origin.y > 0.5, "[\(family) w=\(width)] clipView drifted: y=\(clip.frame.origin.y)")
                 }
                 try verifyAlignment(label: "resized-\(Int(width))", thresholdText: 18)
@@ -3808,24 +3853,26 @@ struct ComprehensiveOptimizationTests {
         #expect(popField.cell?.isScrollable == true)
         #expect(popField.cell?.wraps == false)
         if let editor = popField.currentEditor() as? NSTextView,
-           let clip = editor.superview as? NSClipView {
+            let clip = editor.superview as? NSClipView
+        {
             #expect(clip.frame.origin.y > 0.5, "Popover field editor hugged top edge: y=\(clip.frame.origin.y)")
         }
 
         // Verify @2x optical centering inside compact popover search container
         let popSearchBox = popover.searchInputContainerForTesting
-        let popRep = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: max(2, Int(ceil(popSearchBox.bounds.width * 2))),
-            pixelsHigh: max(2, Int(ceil(popSearchBox.bounds.height * 2))),
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ))
+        let popRep = try #require(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: max(2, Int(ceil(popSearchBox.bounds.width * 2))),
+                pixelsHigh: max(2, Int(ceil(popSearchBox.bounds.height * 2))),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
         popRep.size = popSearchBox.bounds.size
         popSearchBox.cacheDisplay(in: popSearchBox.bounds, to: popRep)
         if let data = popRep.bitmapData {
@@ -4020,17 +4067,18 @@ struct ComprehensiveOptimizationTests {
         let centerPt = pv.convert(NSPoint(x: pv.header.bounds.midX, y: pv.header.bounds.midY), from: pv.header)
         #expect(pv.header.hitTest(centerPt) === pv.header)
 
-        let clickEvt = try #require(NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: pv.header.convert(NSPoint(x: 120, y: pv.header.bounds.midY), to: nil),
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: hostWin.windowNumber,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
+        let clickEvt = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: pv.header.convert(NSPoint(x: 120, y: pv.header.bounds.midY), to: nil),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: hostWin.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
         pv.header.mouseDown(with: clickEvt)
         #expect(pv.header.isEditingPath == true)
         #expect(pv.header.pathEditorText == subB.standardizedFileURL.path)
@@ -4102,12 +4150,15 @@ struct ComprehensiveOptimizationTests {
         let orig = state.settings
         defer { state.replaceSettings(orig) }
 
-        let customUI = SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
+        let customUI =
+            SystemFontCatalog.isFamilyInstalled("FZKeBenFangSongS-R-GB")
             ? "FZKeBenFangSongS-R-GB"
             : (SystemFontCatalog.isFamilyInstalled("PingFang SC") ? "PingFang SC" : "Helvetica Neue")
         state.applyUIFontFamily(customUI)
 
-        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 4, bgPt: NSPoint) throws -> (minY: Double, maxY: Double, midY: Double) {
+        func verticalSpan2x(in rep: NSBitmapImageRep, xMinPt: CGFloat, xMaxPt: CGFloat, yPadPt: CGFloat = 4, bgPt: NSPoint) throws -> (
+            minY: Double, maxY: Double, midY: Double
+        ) {
             let scale = Double(rep.pixelsHigh) / Double(rep.size.height)
             let data = try #require(rep.bitmapData)
             let bpr = rep.bytesPerRow

@@ -245,54 +245,6 @@ public struct TransactionRecord: Identifiable, Codable, Sendable, Equatable {
 
 // MARK: - 语义索引、搜索命中、空间聚类与自动化模型
 
-public struct IndexedDocument: Identifiable, Codable, Sendable, Equatable {
-    public let fileID: Int64
-    public let url: URL
-    public let inode: Int64
-    public let parentPath: String
-    public let fileName: String
-    public let ext: String
-    public let sizeBytes: Int64
-    public let modifiedAt: Date
-    public let contentHash: String?
-    public let kind: String
-    public let ocrText: String?
-    public let summaryBrief: String?
-    public let indexedAt: Date
-
-    public var id: String { url.path }
-
-    public init(
-        fileID: Int64 = 0,
-        url: URL,
-        inode: Int64,
-        parentPath: String,
-        fileName: String,
-        ext: String,
-        sizeBytes: Int64,
-        modifiedAt: Date,
-        contentHash: String? = nil,
-        kind: String,
-        ocrText: String? = nil,
-        summaryBrief: String? = nil,
-        indexedAt: Date = Date()
-    ) {
-        self.fileID = fileID
-        self.url = url
-        self.inode = inode
-        self.parentPath = parentPath
-        self.fileName = fileName
-        self.ext = ext
-        self.sizeBytes = sizeBytes
-        self.modifiedAt = modifiedAt
-        self.contentHash = contentHash
-        self.kind = kind
-        self.ocrText = ocrText
-        self.summaryBrief = summaryBrief
-        self.indexedAt = indexedAt
-    }
-}
-
 public struct SearchHit: Identifiable, Sendable, Equatable {
     public let url: URL
     public let fileName: String
@@ -424,13 +376,9 @@ public struct FolderBrief: Sendable, Equatable {
     public let topCategories: [(label: String, count: Int)]
 
     public static func == (lhs: FolderBrief, rhs: FolderBrief) -> Bool {
-        lhs.directoryURL == rhs.directoryURL &&
-        lhs.summaryText == rhs.summaryText &&
-        lhs.totalCount == rhs.totalCount &&
-        lhs.recentCount == rhs.recentCount &&
-        lhs.visualDuplicateHintCount == rhs.visualDuplicateHintCount &&
-        lhs.topCategories.count == rhs.topCategories.count &&
-        zip(lhs.topCategories, rhs.topCategories).allSatisfy { $0.label == $1.label && $0.count == $1.count }
+        lhs.directoryURL == rhs.directoryURL && lhs.summaryText == rhs.summaryText && lhs.totalCount == rhs.totalCount && lhs.recentCount == rhs.recentCount
+            && lhs.visualDuplicateHintCount == rhs.visualDuplicateHintCount && lhs.topCategories.count == rhs.topCategories.count
+            && zip(lhs.topCategories, rhs.topCategories).allSatisfy { $0.label == $1.label && $0.count == $1.count }
     }
 
     public init(

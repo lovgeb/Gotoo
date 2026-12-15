@@ -73,7 +73,8 @@ public final class SystemIntegrationService {
         var sawIncompleteRecentFile = false
         for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where file.pathExtension.lowercased() == "json" {
             if let data = try? Data(contentsOf: file),
-               let plan = try? decoder.decode(AIActionPlan.self, from: data) {
+                let plan = try? decoder.decode(AIActionPlan.self, from: data)
+            {
                 try? fm.removeItem(at: file)
                 onIncomingExternalPlan?(plan)
             } else {
@@ -115,12 +116,13 @@ public final class SystemIntegrationService {
             "mcpServers": [
                 "gotoo": [
                     "command": exePath,
-                    "args": ["--mcp-stdio"]
+                    "args": ["--mcp-stdio"],
                 ]
             ]
         ]
         if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
-           let str = String(data: data, encoding: .utf8) {
+            let str = String(data: data, encoding: .utf8)
+        {
             return str
         }
         return "{}"

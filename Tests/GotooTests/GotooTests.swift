@@ -62,7 +62,8 @@ struct GotooTests {
 
         // 复制冲突 KeepBoth 自动编号
         guard case .success(let copies1) = FileService.copyURLs([fileA], to: docsDir, conflict: .keepBoth),
-              case .success(let copies2) = FileService.copyURLs([fileA], to: docsDir, conflict: .keepBoth) else {
+            case .success(let copies2) = FileService.copyURLs([fileA], to: docsDir, conflict: .keepBoth)
+        else {
             Issue.record("copy failed")
             return
         }
@@ -100,9 +101,10 @@ struct GotooTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         guard case .success(let d1) = FileService.createNewFolder(at: dir, name: "F1"),
-              case .success(let d2) = FileService.createNewFolder(at: dir, name: "F2"),
-              case .success = FileService.createNewFile(at: d1, name: "one.txt", content: Data("1".utf8)),
-              case .success = FileService.createNewFile(at: d2, name: "two.txt", content: Data("2".utf8)) else {
+            case .success(let d2) = FileService.createNewFolder(at: dir, name: "F2"),
+            case .success = FileService.createNewFile(at: d1, name: "one.txt", content: Data("1".utf8)),
+            case .success = FileService.createNewFile(at: d2, name: "two.txt", content: Data("2".utf8))
+        else {
             Issue.record("setup failed")
             return
         }
@@ -156,8 +158,9 @@ struct GotooTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         guard case .success(let f1) = FileService.createNewFile(at: dir, name: "note.md", content: Data("# Hi".utf8)),
-              case .success(let sub) = FileService.createNewFolder(at: dir, name: "sub"),
-              case .success = FileService.createNewFile(at: sub, name: "inner.txt", content: Data("inside".utf8)) else {
+            case .success(let sub) = FileService.createNewFolder(at: dir, name: "sub"),
+            case .success = FileService.createNewFile(at: sub, name: "inner.txt", content: Data("inside".utf8))
+        else {
             Issue.record("setup failed")
             return
         }
@@ -197,10 +200,11 @@ struct GotooTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         guard case .success(let flagFile) = FileService.createNewFile(at: dir, name: "-flag.txt", content: Data("flag-data".utf8)),
-              case .success(let optFile) = FileService.createNewFile(at: dir, name: "--option", content: Data("option-data".utf8)),
-              case .success(let normalFile) = FileService.createNewFile(at: dir, name: "normal.txt", content: Data("normal-data".utf8)),
-              case .success(let otherDir) = FileService.createNewFolder(at: dir, name: "other"),
-              case .success(let otherFile) = FileService.createNewFile(at: otherDir, name: "elsewhere.txt", content: Data("elsewhere".utf8)) else {
+            case .success(let optFile) = FileService.createNewFile(at: dir, name: "--option", content: Data("option-data".utf8)),
+            case .success(let normalFile) = FileService.createNewFile(at: dir, name: "normal.txt", content: Data("normal-data".utf8)),
+            case .success(let otherDir) = FileService.createNewFolder(at: dir, name: "other"),
+            case .success(let otherFile) = FileService.createNewFile(at: otherDir, name: "elsewhere.txt", content: Data("elsewhere".utf8))
+        else {
             Issue.record("setup failed")
             return
         }
@@ -208,7 +212,7 @@ struct GotooTests {
         let entries = [
             FileService.makeEntry(for: flagFile),
             FileService.makeEntry(for: optFile),
-            FileService.makeEntry(for: normalFile)
+            FileService.makeEntry(for: normalFile),
         ]
 
         let zipURL = dir.appendingPathComponent("dash.zip")
@@ -255,7 +259,9 @@ struct GotooTests {
 
         // Invalid zip exclude patterns must be rejected
         for badPattern in ["@", "@list.txt", "-TT"] {
-            if case .success = FileService.compress([FileService.makeEntry(for: normalFile)], to: dir.appendingPathComponent("bad-exclude.zip"), format: .zip, excludePatterns: [badPattern]) {
+            if case .success = FileService.compress(
+                [FileService.makeEntry(for: normalFile)], to: dir.appendingPathComponent("bad-exclude.zip"), format: .zip, excludePatterns: [badPattern])
+            {
                 Issue.record("Expected zip compress to reject invalid exclude pattern: \(badPattern)")
             }
         }
@@ -431,11 +437,13 @@ struct GotooTests {
         func walk(_ dir: URL, depth: Int) {
             if results.count >= limit { return }
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            guard let children = try? fm.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: FileService.standardResourceKeys,
-                options: options
-            ) else { return }
+            guard
+                let children = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: FileService.standardResourceKeys,
+                    options: options
+                )
+            else { return }
 
             var subdirs: [URL] = []
             for item in children {
@@ -683,7 +691,8 @@ struct GotooTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         guard case .success(let orig) = FileService.createNewFile(at: dir, name: "draft.txt"),
-              case .success(let renamed) = FileService.rename(url: orig, to: "final.txt") else {
+            case .success(let renamed) = FileService.rename(url: orig, to: "final.txt")
+        else {
             Issue.record("setup failed")
             return
         }
@@ -765,22 +774,22 @@ struct GotooTests {
     @Test("WebDAV PROPFIND XML response parser")
     func webDAVXMLParser() {
         let xml = """
-        <?xml version="1.0" encoding="utf-8"?>
-        <D:multistatus xmlns:D="DAV:">
-          <D:response>
-            <D:href>/dav/</D:href>
-            <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
-          </D:response>
-          <D:response>
-            <D:href>/dav/Projects/</D:href>
-            <D:propstat><D:prop><D:displayname>Projects</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
-          </D:response>
-          <D:response>
-            <D:href>/dav/readme.md</D:href>
-            <D:propstat><D:prop><D:displayname>readme.md</D:displayname><D:getcontentlength>4096</D:getcontentlength><D:resourcetype/></D:prop></D:propstat>
-          </D:response>
-        </D:multistatus>
-        """
+            <?xml version="1.0" encoding="utf-8"?>
+            <D:multistatus xmlns:D="DAV:">
+              <D:response>
+                <D:href>/dav/</D:href>
+                <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+              </D:response>
+              <D:response>
+                <D:href>/dav/Projects/</D:href>
+                <D:propstat><D:prop><D:displayname>Projects</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+              </D:response>
+              <D:response>
+                <D:href>/dav/readme.md</D:href>
+                <D:propstat><D:prop><D:displayname>readme.md</D:displayname><D:getcontentlength>4096</D:getcontentlength><D:resourcetype/></D:prop></D:propstat>
+              </D:response>
+            </D:multistatus>
+            """
         let base = URL(string: "https://files.example.com/dav/")!
         let parsed = NetworkService.parseWebDAVMultiStatus(data: Data(xml.utf8), requestURL: base)
         #expect(parsed.count == 2)
@@ -1063,17 +1072,20 @@ struct GotooTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let srcPNG = dir.appendingPathComponent("rect.png")
-        guard let ctx = CGContext(
-            data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
+        guard
+            let ctx = CGContext(
+                data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else {
             Issue.record("Failed to allocate CGContext")
             return
         }
         ctx.setFillColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
         guard let cg = ctx.makeImage(),
-              let dest = CGImageDestinationCreateWithURL(srcPNG as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            let dest = CGImageDestinationCreateWithURL(srcPNG as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else {
             Issue.record("Failed to create test PNG")
             return
         }
@@ -1286,8 +1298,10 @@ struct GotooTests {
             summary: "归入 Docs 目录并改名",
             operations: [
                 AIFileOperation(kind: .createDirectory, destinationURL: subDir, rationale: "新建 Docs", isApproved: true),
-                AIFileOperation(kind: .move, sourceURL: srcA, destinationURL: subDir.appendingPathComponent("alpha.txt"), rationale: "归档 note_a", isApproved: true),
-                AIFileOperation(kind: .move, sourceURL: srcB, destinationURL: subDir.appendingPathComponent("beta.txt"), rationale: "未勾选应跳过", isApproved: false)
+                AIFileOperation(
+                    kind: .move, sourceURL: srcA, destinationURL: subDir.appendingPathComponent("alpha.txt"), rationale: "归档 note_a", isApproved: true),
+                AIFileOperation(
+                    kind: .move, sourceURL: srcB, destinationURL: subDir.appendingPathComponent("beta.txt"), rationale: "未勾选应跳过", isApproved: false),
             ]
         )
 
@@ -1492,6 +1506,7 @@ struct GotooTests {
         for style in [GotooPillButton.Style.neutral, .accent, .ghost, .destructive] {
             let btn = GotooPillButton(title: "动作", symbol: "sparkles", style: style)
             btn.frame = NSRect(origin: .zero, size: btn.intrinsicContentSize)
+            #expect(btn.bezelStyle == .flexiblePush)
             #expect(btn.intrinsicContentSize.width > 20)
             #expect(btn.intrinsicContentSize.height >= 24)
             btn.isEnabled = false
@@ -1586,8 +1601,9 @@ struct GotooTests {
                 return true
             }
             if let btn = root as? NSButton,
-               !(btn is GotooPillButton),
-               btn.bezelStyle == .rounded || btn.bezelStyle == .recessed {
+                !(btn is GotooPillButton),
+                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+            {
                 return true
             }
             return root.subviews.contains(where: { containsLegacyControl(in: $0) })
@@ -1603,8 +1619,9 @@ struct GotooTests {
         palette.open(relativeTo: nil, activeEntries: [])
         palette.orderOut(nil)
         if let scroll = palette.contentView?.subviews.first?.subviews.compactMap({ $0 as? NSScrollView }).first,
-           let table = scroll.documentView as? NSTableView,
-           let col = table.tableColumns.first {
+            let table = scroll.documentView as? NSTableView,
+            let col = table.tableColumns.first
+        {
             #expect(col.width <= scroll.contentSize.width + 0.5)
         }
 
@@ -2027,9 +2044,10 @@ struct GotooTests {
         let stashBtn = try #require(buttons.first { $0.symbolName == "tray.and.arrow.down" })
         let appearanceBtn = try #require(buttons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
         let overflowBtn = try #require(buttons.first { $0.symbolName == "ellipsis" })
-        let searchContainer = try #require(toolbar.subviews.compactMap { $0 as? BackgroundView }.first { bg in
-            bg.subviews.contains { $0 is NSTextField }
-        })
+        let searchContainer = try #require(
+            toolbar.subviews.compactMap { $0 as? BackgroundView }.first { bg in
+                bg.subviews.contains { $0 is NSTextField }
+            })
         let terminalBtn = try #require(buttons.first { $0.symbolName == "terminal" })
         let previewBtn = try #require(buttons.first { $0.symbolName == "sidebar.right" })
 
@@ -2043,7 +2061,7 @@ struct GotooTests {
         let orderedViews: [NSView] = [
             backBtn, forwardBtn, upBtn,
             viewModeSeg, sortBtn, layoutBtn, stashBtn, appearanceBtn,
-            searchContainer, terminalBtn, previewBtn
+            searchContainer, terminalBtn, previewBtn,
         ]
         for pair in zip(orderedViews, orderedViews.dropFirst()) {
             #expect(pair.0.frame.maxX <= pair.1.frame.minX)
@@ -2138,9 +2156,10 @@ struct GotooTests {
         toolbar.setSidebarVisible(false)
         toolbar.layoutSubtreeIfNeeded()
 
-        let navBg = try #require(toolbar.subviews.compactMap { $0 as? BackgroundView }.first { bg in
-            !bg.subviews.contains { $0 is NSTextField }
-        })
+        let navBg = try #require(
+            toolbar.subviews.compactMap { $0 as? BackgroundView }.first { bg in
+                !bg.subviews.contains { $0 is NSTextField }
+            })
         #expect(navBg.frame.minX == DesignTokens.trafficLightsClearance)
 
         toolbar.setTrafficLightsLeadingInset(DesignTokens.windowEdgeMargin)
@@ -2152,17 +2171,17 @@ struct GotooTests {
     func savedWorkspaceLegacyAndExtendedRoundTrip() throws {
         let legacyID = UUID()
         let legacyJSON = """
-        {
-          "id": "\(legacyID.uuidString)",
-          "name": "旧版工作区",
-          "tabs": [
             {
-              "layout": "垂直双栏",
-              "panePaths": ["/tmp"]
+              "id": "\(legacyID.uuidString)",
+              "name": "旧版工作区",
+              "tabs": [
+                {
+                  "layout": "垂直双栏",
+                  "panePaths": ["/tmp"]
+                }
+              ]
             }
-          ]
-        }
-        """
+            """
         let legacy = try JSONDecoder().decode(SavedWorkspace.self, from: Data(legacyJSON.utf8))
         #expect(legacy.id == legacyID)
         #expect(legacy.name == "旧版工作区")
@@ -2806,9 +2825,13 @@ struct GotooTests {
         let base = URL(fileURLWithPath: "/tmp/group-test")
 
         let dir = FileEntry(url: base.appendingPathComponent("Docs"), isDirectory: true, modificationDate: today)
-        let huge = FileEntry(url: base.appendingPathComponent("video.mov"), isDirectory: false, fileSize: 2_000_000_000, modificationDate: today, localizedKind: "影片", tagNames: ["媒体"])
-        let small = FileEntry(url: base.appendingPathComponent("notes.txt"), isDirectory: false, fileSize: 512, modificationDate: yesterday, localizedKind: "文本文稿", tagNames: [])
-        let oldNoExt = FileEntry(url: base.appendingPathComponent("Makefile"), isDirectory: false, fileSize: 0, modificationDate: lastYear, localizedKind: "文稿", tagNames: ["构建"])
+        let huge = FileEntry(
+            url: base.appendingPathComponent("video.mov"), isDirectory: false, fileSize: 2_000_000_000, modificationDate: today, localizedKind: "影片",
+            tagNames: ["媒体"])
+        let small = FileEntry(
+            url: base.appendingPathComponent("notes.txt"), isDirectory: false, fileSize: 512, modificationDate: yesterday, localizedKind: "文本文稿", tagNames: [])
+        let oldNoExt = FileEntry(
+            url: base.appendingPathComponent("Makefile"), isDirectory: false, fileSize: 0, modificationDate: lastYear, localizedKind: "文稿", tagNames: ["构建"])
 
         let all = [small, oldNoExt, huge, dir]
 
@@ -2840,11 +2863,11 @@ struct GotooTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let legacyJSON = """
-        {
-            "foldersOnTop": false,
-            "showHiddenFiles": true
-        }
-        """
+            {
+                "foldersOnTop": false,
+                "showHiddenFiles": true
+            }
+            """
         let decoded = try JSONDecoder().decode(UserSettings.self, from: Data(legacyJSON.utf8))
         #expect(decoded.folderPlacement == .mixed)
         #expect(decoded.foldersOnTop == false)
@@ -3073,7 +3096,8 @@ struct GotooTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let ultraLongName = "This Champions Guide will focus on the Workshop experience and will offer exercises simple facilitation techniques and a high-level outline of a workshop that you can follow to guide your team..pdf"
+        let ultraLongName =
+            "This Champions Guide will focus on the Workshop experience and will offer exercises simple facilitation techniques and a high-level outline of a workshop that you can follow to guide your team..pdf"
         let fileURL = dir.appendingPathComponent(ultraLongName)
         try Data("pdf".utf8).write(to: fileURL)
 
@@ -3114,8 +3138,9 @@ struct GotooTests {
                 return true
             }
             if let btn = root as? NSButton,
-               !(btn is GotooPillButton),
-               btn.bezelStyle == .rounded || btn.bezelStyle == .recessed {
+                !(btn is GotooPillButton),
+                btn.bezelStyle == .rounded || btn.bezelStyle == .recessed
+            {
                 return true
             }
             return root.subviews.contains(where: { containsLegacyControl(in: $0) })
@@ -3125,7 +3150,9 @@ struct GotooTests {
         let targetDir = dir.appendingPathComponent("Archives", isDirectory: true)
         let cleanOps = [
             AIFileOperation(kind: .createDirectory, destinationURL: targetDir, rationale: "物化语义簇目标目录", confidence: 0.96),
-            AIFileOperation(kind: .move, sourceURL: dir.appendingPathComponent("ArchiveTool.dmg"), destinationURL: targetDir.appendingPathComponent("ArchiveTool.dmg"), rationale: "移入 Archives", confidence: 0.92),
+            AIFileOperation(
+                kind: .move, sourceURL: dir.appendingPathComponent("ArchiveTool.dmg"), destinationURL: targetDir.appendingPathComponent("ArchiveTool.dmg"),
+                rationale: "移入 Archives", confidence: 0.92),
         ]
         let cleanPlan = AIActionPlan(
             origin: .spatialMaterialize,
@@ -3149,7 +3176,7 @@ struct GotooTests {
                 confidence: 0.92,
                 hasConflict: true,
                 isApproved: false
-            ),
+            )
         ]
         let conflictPlan = AIActionPlan(
             origin: .spatialMaterialize,
@@ -3245,9 +3272,10 @@ struct GotooTests {
         let plan = MainWindowController.buildMaterializePlan(for: cluster, in: dir)
         #expect(plan.summary.contains("标签：软件"))
         #expect(plan.operations.contains(where: { $0.kind == .createDirectory && $0.destinationURL?.lastPathComponent == "Archives" }))
-        #expect(plan.operations.contains(where: {
-            $0.kind == .updateFinderTags && $0.sourceURL?.lastPathComponent == "Archives" && $0.commentOrTags == ["软件"]
-        }))
+        #expect(
+            plan.operations.contains(where: {
+                $0.kind == .updateFinderTags && $0.sourceURL?.lastPathComponent == "Archives" && $0.commentOrTags == ["软件"]
+            }))
 
         let validated = PrivacyGuard.validatePlan(plan)
         #expect(validated.operations.count == plan.operations.count)
@@ -3584,12 +3612,14 @@ struct GotooTests {
         try FileManager.default.createDirectory(at: fakeAlacritty, withIntermediateDirectories: true)
         settings.customTerminalApp = fakeAlacritty.path
         if case .success(let plan) = TerminalService.buildExternalLaunchPlan(for: spacedFolder, settings: settings) {
-            #expect(plan == .runProcess(
-                executable: "/usr/bin/open",
-                arguments: ["-na", fakeAlacritty.path, "--args", "--working-directory", spacedFolder.standardizedFileURL.path],
-                workingDirectory: spacedFolder.standardizedFileURL,
-                displayName: "Alacritty"
-            ))
+            #expect(
+                plan
+                    == .runProcess(
+                        executable: "/usr/bin/open",
+                        arguments: ["-na", fakeAlacritty.path, "--args", "--working-directory", spacedFolder.standardizedFileURL.path],
+                        workingDirectory: spacedFolder.standardizedFileURL,
+                        displayName: "Alacritty"
+                    ))
         } else {
             Issue.record("Expected runProcess plan for Alacritty")
         }
@@ -3598,12 +3628,14 @@ struct GotooTests {
         try FileManager.default.createDirectory(at: fakeKitty, withIntermediateDirectories: true)
         settings.customTerminalApp = fakeKitty.path
         if case .success(let plan) = TerminalService.buildExternalLaunchPlan(for: spacedFolder, settings: settings) {
-            #expect(plan == .runProcess(
-                executable: "/usr/bin/open",
-                arguments: ["-na", fakeKitty.path, "--args", "--directory", spacedFolder.standardizedFileURL.path],
-                workingDirectory: spacedFolder.standardizedFileURL,
-                displayName: "kitty"
-            ))
+            #expect(
+                plan
+                    == .runProcess(
+                        executable: "/usr/bin/open",
+                        arguments: ["-na", fakeKitty.path, "--args", "--directory", spacedFolder.standardizedFileURL.path],
+                        workingDirectory: spacedFolder.standardizedFileURL,
+                        displayName: "kitty"
+                    ))
         } else {
             Issue.record("Expected runProcess plan for Kitty")
         }
@@ -3879,10 +3911,11 @@ struct GotooTests {
         }
 
         // 1. 模型计数、顺序、显示名称与 Codable 编解码
-        #expect(PaneLayout.allCases == [
-            .single, .vertical, .horizontal, .quartered,
-            .leftOneRightTwo, .leftTwoRightOne, .topOneBottomTwo, .topTwoBottomOne,
-        ])
+        #expect(
+            PaneLayout.allCases == [
+                .single, .vertical, .horizontal, .quartered,
+                .leftOneRightTwo, .leftTwoRightOne, .topOneBottomTwo, .topTwoBottomOne,
+            ])
         for layout in [PaneLayout.leftOneRightTwo, .leftTwoRightOne, .topOneBottomTwo, .topTwoBottomOne] {
             #expect(layout.paneCount == 3)
             #expect(layout.displayName == "三分屏")
@@ -3908,18 +3941,19 @@ struct GotooTests {
             let ink = GotooSymbolMetrics.inkBounds(for: symbol, pointSize: pointSize, weight: .medium, image: img)
             let w = max(1, Int(ceil(img.size.width * 2)))
             let h = max(1, Int(ceil(img.size.height * 2)))
-            let rep = try #require(NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: w,
-                pixelsHigh: h,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: w,
+                    pixelsHigh: h,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
             rep.size = img.size
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
@@ -4279,14 +4313,15 @@ struct GotooTests {
 
         // 4. 窄版底部状态栏 (580×26)：AI 三按钮左顶格，右侧显示简化目录简报与 AI 整理，各区块互不重叠
         let statusBar = StatusBarView(frame: NSRect(x: 0, y: 0, width: 580, height: 26))
-        statusBar.updateFolderBrief(FolderBrief(
-            directoryURL: URL(fileURLWithPath: "/tmp"),
-            summaryText: "含 5 个文件 · 近 7 天更新 2 项",
-            totalCount: 5,
-            recentCount: 2,
-            visualDuplicateHintCount: 0,
-            topCategories: [("文档", 5)]
-        ))
+        statusBar.updateFolderBrief(
+            FolderBrief(
+                directoryURL: URL(fileURLWithPath: "/tmp"),
+                summaryText: "含 5 个文件 · 近 7 天更新 2 项",
+                totalCount: 5,
+                recentCount: 2,
+                visualDuplicateHintCount: 0,
+                topCategories: [("文档", 5)]
+            ))
         statusBar.update(pane: state.activePane, statusText: "已保存工作区「1/4」", activeTasks: 0, totalTasks: 0, showHidden: false)
         statusBar.layoutSubtreeIfNeeded()
         #expect(statusBar.visibleSummaryFrame == .zero)
@@ -4542,6 +4577,111 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("BottomFadeScrimView enforces height guard, nil provider, 1.0pt overflow boundary, bounds notifications, and clean reattach")
+    func bottomFadeScrimViewVisibilityAndObservation() {
+        @MainActor
+        final class ProviderState {
+            var contentHeight: CGFloat?
+            var callCount = 0
+
+            init(contentHeight: CGFloat? = 240) {
+                self.contentHeight = contentHeight
+            }
+        }
+
+        let scrim = BottomFadeScrimView(frame: NSRect(x: 0, y: 0, width: 200, height: 16))
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        scrollView.borderType = .noBorder
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 240))
+        scrollView.documentView = docView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let firstState = ProviderState(contentHeight: 240)
+        scrim.attach(to: scrollView) {
+            firstState.callCount += 1
+            return firstState.contentHeight
+        }
+        #expect(scrollView.contentView.postsBoundsChangedNotifications == true)
+        #expect(scrim.isHidden == false)
+
+        // Height <= 20 guard hides the scrim even when content overflows.
+        scrollView.frame = NSRect(x: 0, y: 0, width: 200, height: 20)
+        scrollView.layoutSubtreeIfNeeded()
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == true)
+
+        scrollView.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        scrollView.layoutSubtreeIfNeeded()
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == false)
+
+        // Returning nil from contentMaxY hides the scrim.
+        firstState.contentHeight = nil
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == true)
+
+        // Exact 1.0pt overflow threshold: <= 1.0 hides, > 1.0 shows.
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        firstState.contentHeight = visibleMaxY + 1.0
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == true)
+
+        firstState.contentHeight = visibleMaxY + 1.1
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == false)
+
+        // Bounds change notifications update visibility automatically.
+        firstState.contentHeight = 240
+        scrim.refreshVisibility()
+        #expect(scrim.isHidden == false)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 140))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        #expect(scrim.isHidden == true)
+
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        #expect(scrim.isHidden == false)
+
+        // Reattaching to the same scroll view does not register duplicate observers.
+        let reattachSameState = ProviderState(contentHeight: 240)
+        scrim.attach(to: scrollView) {
+            reattachSameState.callCount += 1
+            return reattachSameState.contentHeight
+        }
+        reattachSameState.callCount = 0
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+        #expect(reattachSameState.callCount == 1)
+
+        // Reattaching to a different scroll view detaches the previous clip view observer.
+        let secondScrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        secondScrollView.borderType = .noBorder
+        let secondDocView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 240))
+        secondScrollView.documentView = secondDocView
+        secondScrollView.layoutSubtreeIfNeeded()
+
+        let secondState = ProviderState(contentHeight: 240)
+        scrim.attach(to: secondScrollView) {
+            secondState.callCount += 1
+            return secondState.contentHeight
+        }
+        secondState.callCount = 0
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+        #expect(secondState.callCount == 0)
+
+        NotificationCenter.default.post(
+            name: NSView.boundsDidChangeNotification,
+            object: secondScrollView.contentView
+        )
+        #expect(secondState.callCount == 1)
+    }
+
+    @MainActor
     @Test("Small-screen compact rail allows dragging right to expand full sidebar and dragging back to collapse")
     func compactWindowSidebarDragExpandAndCollapse() throws {
         let state = AppState.shared
@@ -4679,9 +4819,10 @@ struct GotooTests {
         var checkedIcons = 0
         for row in 0..<outline.numberOfRows {
             if let node = outline.item(atRow: row) as? SidebarNode,
-               node.kind != .section,
-               let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView,
-               let icon = cell.subviews.compactMap({ $0 as? NSImageView }).first(where: { !$0.isHidden }) {
+                node.kind != .section,
+                let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView,
+                let icon = cell.subviews.compactMap({ $0 as? NSImageView }).first(where: { !$0.isHidden })
+            {
                 checkedIcons += 1
                 #expect(icon.frame.width > 0)
                 #expect(icon.frame.minX >= 0)
@@ -4890,7 +5031,8 @@ struct GotooTests {
         #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
         checkNoToolbarOverlap()
 
-        controller.workspaceSwitcher.configure(title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: true, changeHint: "1 项变动")
+        controller.workspaceSwitcher.configure(
+            title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: true, changeHint: "1 项变动")
         controller.layoutWindowSubtree()
         #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
         checkNoToolbarOverlap()
@@ -4931,7 +5073,8 @@ struct GotooTests {
         #expect(controller.workspaceSwitcher.frame.width <= 156)
         checkNoToolbarOverlap()
 
-        controller.workspaceSwitcher.configure(title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: false, changeHint: nil)
+        controller.workspaceSwitcher.configure(
+            title: "工作区", iconName: SavedWorkspace.defaultIconName, isNamedWorkspace: false, isModified: false, changeHint: nil)
         controller.layoutWindowSubtree()
         #expect(controller.workspaceSwitcher.isTitleFullyVisible == true)
         checkNoToolbarOverlap()
@@ -5426,8 +5569,10 @@ struct GotooTests {
         #expect(!infoLabels.contains { $0.stringValue.contains("679 字节") })
         #expect(infoLabels.contains { $0.stringValue == "679 B" })
 
-        let dedupeItemA = DuplicateGroup.Item(url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 1.0, isRecommendedKeeper: true, selectedForTrash: false)
-        let dedupeItemB = DuplicateGroup.Item(url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 0.94, isRecommendedKeeper: false, selectedForTrash: true)
+        let dedupeItemA = DuplicateGroup.Item(
+            url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 1.0, isRecommendedKeeper: true, selectedForTrash: false)
+        let dedupeItemB = DuplicateGroup.Item(
+            url: smallURL, sizeBytes: 679, pixelWidth: 800, pixelHeight: 600, similarity: 0.94, isRecommendedKeeper: false, selectedForTrash: true)
         let dedupeGroup = DuplicateGroup(kind: .visualSimilar, title: "截图对比", items: [dedupeItemA, dedupeItemB])
         let dedupeWC = DedupeStudioWindowController(directory: dir, precomputedGroups: [dedupeGroup])
         let dedupeButtons: [GotooPillButton] = findViews(in: dedupeWC.window?.contentView)
@@ -5751,9 +5896,11 @@ struct GotooTests {
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 220, height: 300))
         sidebar.setNodes([
-            SidebarNode(id: "sec-loc", kind: .section, title: "位置", children: [
-                SidebarNode(id: "trash-node", kind: .trash, title: "废纸篓", iconName: "trash", path: FileService.defaultTrashURL().path)
-            ])
+            SidebarNode(
+                id: "sec-loc", kind: .section, title: "位置",
+                children: [
+                    SidebarNode(id: "trash-node", kind: .trash, title: "废纸篓", iconName: "trash", path: FileService.defaultTrashURL().path)
+                ])
         ])
         sidebar.layoutSubtreeIfNeeded()
         // Validate AppDelegate.validateMenuItem states and dynamic titles
@@ -6277,7 +6424,7 @@ struct GotooTests {
                 scopeMatched: false,
                 source: .zshHistory,
                 matchedRanges: []
-            )
+            ),
         ]
         suggestionList.selectedIndex = 0
         var selectedSuggestionRow: Int?
@@ -6432,7 +6579,8 @@ struct GotooTests {
         #expect(activatedPaneID == paneID)
 
         let headerBar = PaneHeaderBar(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-        headerBar.configure(url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false)
+        headerBar.configure(
+            url: URL(fileURLWithPath: "/tmp"), canBack: false, canForward: false, isActive: true, isMultiPane: false, isMaximized: false, syncOn: false)
         #expect(headerBar.isAccessibilityElement())
         #expect(headerBar.accessibilityRole() == .group)
         #expect(!headerBar.isEditingPath)
@@ -6533,54 +6681,58 @@ struct GotooTests {
         #expect(openBinding.menuKeyEquivalent == "`")
         #expect(toggleBinding.menuKeyEquivalent == "~")
 
-        let ctrlBacktick = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "`",
-            charactersIgnoringModifiers: "`",
-            isARepeat: false,
-            keyCode: 50
-        ))
-        let ctrlMiddleDotIME = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "·",
-            charactersIgnoringModifiers: "·",
-            isARepeat: false,
-            keyCode: 50
-        ))
-        let ctrlShiftTilde = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control, .shift],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "~",
-            charactersIgnoringModifiers: "~",
-            isARepeat: false,
-            keyCode: 50
-        ))
-        let ctrlShiftTildeIME = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.control, .shift],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "～",
-            charactersIgnoringModifiers: "～",
-            isARepeat: false,
-            keyCode: 50
-        ))
+        let ctrlBacktick = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "`",
+                charactersIgnoringModifiers: "`",
+                isARepeat: false,
+                keyCode: 50
+            ))
+        let ctrlMiddleDotIME = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "·",
+                charactersIgnoringModifiers: "·",
+                isARepeat: false,
+                keyCode: 50
+            ))
+        let ctrlShiftTilde = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control, .shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "~",
+                charactersIgnoringModifiers: "~",
+                isARepeat: false,
+                keyCode: 50
+            ))
+        let ctrlShiftTildeIME = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.control, .shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "～",
+                charactersIgnoringModifiers: "～",
+                isARepeat: false,
+                keyCode: 50
+            ))
 
         #expect(openBinding.matches(event: ctrlBacktick) == true)
         #expect(openBinding.matches(event: ctrlMiddleDotIME) == true)
@@ -6706,7 +6858,8 @@ struct GotooTests {
             // 顶栏中栏控件严格位于中栏区间内
             let tbButtons = controller.toolbarView.subviews.compactMap { $0 as? IconToolButton }
             let navBg = try #require(controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { !$0.subviews.contains { $0 is NSTextField } })
-            let searchBox = try #require(controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { $0.subviews.contains { $0 is NSTextField } })
+            let searchBox = try #require(
+                controller.toolbarView.subviews.compactMap { $0 as? BackgroundView }.first { $0.subviews.contains { $0 is NSTextField } })
             let terminalBtn = try #require(tbButtons.first { $0.symbolName == "terminal" })
             let previewBtn = try #require(tbButtons.first { $0.symbolName == "sidebar.right" })
             let appearanceBtn = try #require(tbButtons.first { $0.symbolName == "moon" || $0.symbolName == "sun.max" })
@@ -6725,14 +6878,15 @@ struct GotooTests {
             #expect(abs(previewInWin.maxX - rightCardBoundsInWin.maxX) <= 1.5)
 
             // 底栏 AI 三按钮左顶格对齐中栏起点，简化简报与「AI 整理」右对齐中栏终点
-            controller.statusBar.updateFolderBrief(FolderBrief(
-                directoryURL: URL(fileURLWithPath: "/tmp"),
-                summaryText: "含 6 个文档 · 近 7 天更新 2 项",
-                totalCount: 6,
-                recentCount: 2,
-                visualDuplicateHintCount: 0,
-                topCategories: [("文档", 6)]
-            ))
+            controller.statusBar.updateFolderBrief(
+                FolderBrief(
+                    directoryURL: URL(fileURLWithPath: "/tmp"),
+                    summaryText: "含 6 个文档 · 近 7 天更新 2 项",
+                    totalCount: 6,
+                    recentCount: 2,
+                    visualDuplicateHintCount: 0,
+                    topCategories: [("文档", 6)]
+                ))
             controller.statusBar.layoutSubtreeIfNeeded()
 
             let inboxInWin = controller.statusBar.convert(controller.statusBar.visibleAIInboxButtonFrame, to: nil)
@@ -6857,10 +7011,11 @@ struct GotooTests {
                     #expect(abs(m.top - m.bottom) <= 1.0)
                 }
                 if let scMidY = m.shortcutMidY,
-                   let kcLead = m.keycapLeading,
-                   let kcTrail = m.keycapTrailing,
-                   let kcTop = m.keycapTop,
-                   let kcBottom = m.keycapBottom {
+                    let kcLead = m.keycapLeading,
+                    let kcTrail = m.keycapTrailing,
+                    let kcTop = m.keycapTop,
+                    let kcBottom = m.keycapBottom
+                {
                     #expect(abs(m.labelMidY - scMidY) <= 1.0)
                     #expect(abs(kcLead - kcTrail) <= 1.0)
                     #expect(abs(kcTop - kcBottom) <= 1.0)
@@ -6937,25 +7092,27 @@ struct GotooTests {
         win.layoutIfNeeded()
 
         func arrowEvent(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [.numericPad, .function]) throws -> NSEvent {
-            let scalar: UnicodeScalar = switch keyCode {
-            case 123: UnicodeScalar(NSLeftArrowFunctionKey)!
-            case 124: UnicodeScalar(NSRightArrowFunctionKey)!
-            case 125: UnicodeScalar(NSDownArrowFunctionKey)!
-            default: UnicodeScalar(NSUpArrowFunctionKey)!
-            }
+            let scalar: UnicodeScalar =
+                switch keyCode {
+                case 123: UnicodeScalar(NSLeftArrowFunctionKey)!
+                case 124: UnicodeScalar(NSRightArrowFunctionKey)!
+                case 125: UnicodeScalar(NSDownArrowFunctionKey)!
+                default: UnicodeScalar(NSUpArrowFunctionKey)!
+                }
             let s = String(scalar)
-            return try #require(NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: win.windowNumber,
-                context: nil,
-                characters: s,
-                charactersIgnoringModifiers: s,
-                isARepeat: false,
-                keyCode: keyCode
-            ))
+            return try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: win.windowNumber,
+                    context: nil,
+                    characters: s,
+                    charactersIgnoringModifiers: s,
+                    isARepeat: false,
+                    keyCode: keyCode
+                ))
         }
 
         let activePV = try #require(controller.workspaceGrid.activePaneView(for: state.activeTab))
@@ -6966,7 +7123,7 @@ struct GotooTests {
         #expect(win.firstResponder === outline)
         #expect(controller.sidebarView.isOutlineFocused == true)
 
-        win.sendEvent(try arrowEvent(124)) // → into center list
+        win.sendEvent(try arrowEvent(124))  // → into center list
         let listTable = try #require(win.firstResponder as? NSTableView)
         #expect(listTable.isDescendant(of: activePV.browserView.listView) == true)
         #expect(controller.sidebarView.isOutlineFocused == false)
@@ -6981,7 +7138,7 @@ struct GotooTests {
         listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         #expect(activePV.browserView.selectedEntries.map(\.url.lastPathComponent) == ["b_file.txt"])
 
-        win.sendEvent(try arrowEvent(123)) // ← to sidebar
+        win.sendEvent(try arrowEvent(123))  // ← to sidebar
         #expect(win.firstResponder === outline)
         #expect(controller.sidebarView.isOutlineFocused == true)
         #expect(activePV.browserView.selectedEntries.map(\.url.lastPathComponent) == ["b_file.txt"])
@@ -7000,7 +7157,8 @@ struct GotooTests {
         let selectedRowBeforeLeft = outline.selectedRow
         #expect(selectedRowBeforeLeft >= 0)
         if let selectedNode = outline.item(atRow: selectedRowBeforeLeft) as? SidebarNode,
-           let parentSection = outline.parent(forItem: selectedNode) as? SidebarNode {
+            let parentSection = outline.parent(forItem: selectedNode) as? SidebarNode
+        {
             #expect(outline.isItemExpanded(parentSection) == true)
             win.sendEvent(try arrowEvent(123))
             #expect(win.firstResponder === outline)
@@ -7051,13 +7209,13 @@ struct GotooTests {
         iconsCol.layoutSubtreeIfNeeded()
         let col1IP = IndexPath(item: 1, section: 0)
         iconsCol.selectionIndexPaths = [col1IP]
-        win.sendEvent(try arrowEvent(123)) // Not at leading edge -> stays in icons collection
+        win.sendEvent(try arrowEvent(123))  // Not at leading edge -> stays in icons collection
         #expect(win.firstResponder !== outline)
         let col0IP = IndexPath(item: 0, section: 0)
         iconsCol.selectionIndexPaths = [col0IP]
-        win.sendEvent(try arrowEvent(123)) // At leading edge -> returns to sidebar
+        win.sendEvent(try arrowEvent(123))  // At leading edge -> returns to sidebar
         #expect(win.firstResponder === outline)
-        win.sendEvent(try arrowEvent(124)) // → back to icons
+        win.sendEvent(try arrowEvent(124))  // → back to icons
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.iconsView) == true)
 
         // 6. Columns mode boundary
@@ -7068,14 +7226,14 @@ struct GotooTests {
         #expect(activePV.browserView.columnsView.activeColumnDepth == 0)
         activePV.browserView.selectURLs([subDir])
         await activePV.browserView.columnsView.waitForPendingColumnLoads()
-        win.sendEvent(try arrowEvent(124)) // → into depth 1
+        win.sendEvent(try arrowEvent(124))  // → into depth 1
         #expect(activePV.browserView.columnsView.activeColumnDepth == 1)
-        win.sendEvent(try arrowEvent(123)) // ← from depth 1 -> depth 0
+        win.sendEvent(try arrowEvent(123))  // ← from depth 1 -> depth 0
         #expect(activePV.browserView.columnsView.activeColumnDepth == 0)
         #expect(win.firstResponder !== outline)
-        win.sendEvent(try arrowEvent(123)) // ← from depth 0 -> sidebar
+        win.sendEvent(try arrowEvent(123))  // ← from depth 0 -> sidebar
         #expect(win.firstResponder === outline)
-        win.sendEvent(try arrowEvent(124)) // → back to columns
+        win.sendEvent(try arrowEvent(124))  // → back to columns
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.columnsView) == true)
 
         // 7. Gallery mode boundary
@@ -7083,14 +7241,14 @@ struct GotooTests {
         win.layoutIfNeeded()
         #expect(controller.focusActivePaneFromSidebar() == true)
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.galleryView) == true)
-        win.sendEvent(try arrowEvent(124)) // → step to index 1
+        win.sendEvent(try arrowEvent(124))  // → step to index 1
         #expect(activePV.browserView.selectedEntries.first?.url.lastPathComponent == "b_file.txt")
-        win.sendEvent(try arrowEvent(123)) // ← back to index 0
+        win.sendEvent(try arrowEvent(123))  // ← back to index 0
         #expect(activePV.browserView.selectedEntries.first?.url.lastPathComponent == "a_dir")
         #expect(win.firstResponder !== outline)
-        win.sendEvent(try arrowEvent(123)) // ← from index 0 -> sidebar
+        win.sendEvent(try arrowEvent(123))  // ← from index 0 -> sidebar
         #expect(win.firstResponder === outline)
-        win.sendEvent(try arrowEvent(124)) // → back to gallery
+        win.sendEvent(try arrowEvent(124))  // → back to gallery
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.galleryView) == true)
 
         // 8. Spatial mode round-trip
@@ -7098,9 +7256,9 @@ struct GotooTests {
         win.layoutIfNeeded()
         #expect(controller.focusActivePaneFromSidebar() == true)
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.spatialView) == true)
-        win.sendEvent(try arrowEvent(123)) // ← to sidebar
+        win.sendEvent(try arrowEvent(123))  // ← to sidebar
         #expect(win.firstResponder === outline)
-        win.sendEvent(try arrowEvent(124)) // → back to spatial
+        win.sendEvent(try arrowEvent(124))  // → back to spatial
         #expect((win.firstResponder as? NSView)?.isDescendant(of: activePV.browserView.spatialView) == true)
     }
 
@@ -7515,29 +7673,29 @@ struct GotooTests {
         }
 
         let samplePlist = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>images</key>
-            <array>
-                <dict>
-                    <key>image-path</key>
-                    <string>/Users/tester/Downloads/Cursor.dmg</string>
-                    <key>system-entities</key>
-                    <array>
-                        <dict>
-                            <key>dev-entry</key>
-                            <string>/dev/disk9s1</string>
-                            <key>mount-point</key>
-                            <string>/Volumes/Cursor</string>
-                        </dict>
-                    </array>
-                </dict>
-            </array>
-        </dict>
-        </plist>
-        """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+                <key>images</key>
+                <array>
+                    <dict>
+                        <key>image-path</key>
+                        <string>/Users/tester/Downloads/Cursor.dmg</string>
+                        <key>system-entities</key>
+                        <array>
+                            <dict>
+                                <key>dev-entry</key>
+                                <string>/dev/disk9s1</string>
+                                <key>mount-point</key>
+                                <string>/Volumes/Cursor</string>
+                            </dict>
+                        </array>
+                    </dict>
+                </array>
+            </dict>
+            </plist>
+            """
 
         let state = AppState.shared
         let origSettings = state.settings
@@ -7728,7 +7886,8 @@ struct GotooTests {
             return nil
         }
         if let uiMidY = screenMidY(forLabel: "界面字体", in: prefs.window?.contentView),
-           let termMidY = screenMidY(forLabel: "终端字体", in: prefs.window?.contentView) {
+            let termMidY = screenMidY(forLabel: "终端字体", in: prefs.window?.contentView)
+        {
             // 窗口根坐标自底向上，界面字体应位于终端字体上方（midY 更大）
             #expect(uiMidY > termMidY)
         } else {
@@ -7793,12 +7952,13 @@ struct GotooTests {
         #expect(decoded.notifications == custom.notifications)
 
         // Out-of-bounds quiet hours clamp to 0...23 and blank registryURL falls back to default
-        let clampedJSON = Data("""
-        {
-          "pluginSystem": { "registryURL": "   " },
-          "notifications": { "quietHoursStartHour": 99, "quietHoursEndHour": -5 }
-        }
-        """.utf8)
+        let clampedJSON = Data(
+            """
+            {
+              "pluginSystem": { "registryURL": "   " },
+              "notifications": { "quietHoursStartHour": 99, "quietHoursEndHour": -5 }
+            }
+            """.utf8)
         let clamped = try JSONDecoder().decode(UserSettings.self, from: clampedJSON)
         #expect(clamped.pluginSystem.registryURL == PluginSystemSettings.defaultRegistryURL)
         #expect(clamped.notifications.quietHoursStartHour == 23)
@@ -8055,10 +8215,18 @@ struct GotooTests {
             title: "Tampered MCP plan",
             summary: "Should drop out-of-root and cross-directory rename operations",
             operations: [
-                AIFileOperation(kind: .move, sourceURL: srcInRoot, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "escape root", isApproved: true),
-                AIFileOperation(kind: .move, sourceURL: srcOutside, destinationURL: root.appendingPathComponent("imported.txt"), rationale: "outside source", isApproved: true),
-                AIFileOperation(kind: .rename, sourceURL: srcInRoot, destinationURL: sub.appendingPathComponent("doc_moved.txt"), rationale: "cross-dir rename", isApproved: true),
-                AIFileOperation(kind: .rename, sourceURL: srcInRoot, destinationURL: root.appendingPathComponent("doc_renamed.txt"), rationale: "valid same-dir rename", isApproved: true)
+                AIFileOperation(
+                    kind: .move, sourceURL: srcInRoot, destinationURL: outside.appendingPathComponent("escaped.txt"), rationale: "escape root", isApproved: true
+                ),
+                AIFileOperation(
+                    kind: .move, sourceURL: srcOutside, destinationURL: root.appendingPathComponent("imported.txt"), rationale: "outside source",
+                    isApproved: true),
+                AIFileOperation(
+                    kind: .rename, sourceURL: srcInRoot, destinationURL: sub.appendingPathComponent("doc_moved.txt"), rationale: "cross-dir rename",
+                    isApproved: true),
+                AIFileOperation(
+                    kind: .rename, sourceURL: srcInRoot, destinationURL: root.appendingPathComponent("doc_renamed.txt"), rationale: "valid same-dir rename",
+                    isApproved: true),
             ]
         )
 
@@ -8078,7 +8246,9 @@ struct GotooTests {
             title: "Empty roots MCP plan",
             summary: "Should fail closed",
             operations: [
-                AIFileOperation(kind: .rename, sourceURL: root.appendingPathComponent("doc_renamed.txt"), destinationURL: root.appendingPathComponent("doc_v2.txt"), rationale: "blocked when empty", isApproved: true)
+                AIFileOperation(
+                    kind: .rename, sourceURL: root.appendingPathComponent("doc_renamed.txt"), destinationURL: root.appendingPathComponent("doc_v2.txt"),
+                    rationale: "blocked when empty", isApproved: true)
             ]
         )
         let closedReport = AIPlanExecutor.execute(plan: failClosedPlan, journal: journal, settings: emptySettings)
@@ -8728,18 +8898,19 @@ struct GotooTests {
         #expect(ctrl.isVisible == false)
 
         // 3. Plain Escape consumes event only when tooltip is visible
-        let plainEsc = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: win.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
+        let plainEsc = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false,
+                keyCode: 53
+            ))
         #expect(ctrl.handleMonitoredEvent(plainEsc) != nil)
 
         ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
@@ -8751,18 +8922,19 @@ struct GotooTests {
         #expect(ctrl.handleMonitoredEvent(plainEsc) != nil)
 
         // Modifier + Escape is not consumed as plain Escape
-        let cmdEsc = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.command],
-            timestamp: 0,
-            windowNumber: win.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
+        let cmdEsc = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false,
+                keyCode: 53
+            ))
         ctrl.showImmediately(text: iconBtn.toolTip ?? "", for: iconBtn, anchorRect: iconBtn.bounds, trigger: .hover)
         #expect(ctrl.handleMonitoredEvent(cmdEsc) != nil)
         #expect(ctrl.isVisible == false)
@@ -8854,30 +9026,32 @@ struct GotooTests {
         #expect(ctrl.currentTrigger == .focus)
         #expect(ctrl.currentDisplayedText == GotooTooltipController.displayButtonName(from: ViewMode.allCases[0].toolTip))
 
-        let rightArrow = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: win.windowNumber,
-            context: nil,
-            characters: "",
-            charactersIgnoringModifiers: "",
-            isARepeat: false,
-            keyCode: 124
-        ))
-        let leftArrow = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: win.windowNumber,
-            context: nil,
-            characters: "",
-            charactersIgnoringModifiers: "",
-            isARepeat: false,
-            keyCode: 123
-        ))
+        let rightArrow = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: 124
+            ))
+        let leftArrow = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: win.windowNumber,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: 123
+            ))
 
         #expect(ctrl.handleMonitoredEvent(rightArrow) != nil)
         #expect(ctrl.isVisible == true)
@@ -9060,13 +9234,13 @@ struct GotooTests {
 
         // 1. v1 settings.json with untouched v1 defaults migrates to v2 defaults
         let v1UntouchedJSON = """
-        {
-            "defaultSortKey": "名称",
-            "defaultSortAscending": true,
-            "defaultGroupBy": "不分组",
-            "folderPlacement": "文件夹置顶"
-        }
-        """
+            {
+                "defaultSortKey": "名称",
+                "defaultSortAscending": true,
+                "defaultGroupBy": "不分组",
+                "folderPlacement": "文件夹置顶"
+            }
+            """
         let migrated = try JSONDecoder().decode(UserSettings.self, from: Data(v1UntouchedJSON.utf8))
         #expect(migrated.defaultSortKey == .dateAdded)
         #expect(migrated.defaultSortAscending == false)
@@ -9076,14 +9250,14 @@ struct GotooTests {
 
         // 2. v2 settings.json with explicit name/asc/none/top choice is preserved
         let v2ExplicitJSON = """
-        {
-            "sortDefaultsVersion": 2,
-            "defaultSortKey": "名称",
-            "defaultSortAscending": true,
-            "defaultGroupBy": "不分组",
-            "folderPlacement": "文件夹置顶"
-        }
-        """
+            {
+                "sortDefaultsVersion": 2,
+                "defaultSortKey": "名称",
+                "defaultSortAscending": true,
+                "defaultGroupBy": "不分组",
+                "folderPlacement": "文件夹置顶"
+            }
+            """
         let preservedV2 = try JSONDecoder().decode(UserSettings.self, from: Data(v2ExplicitJSON.utf8))
         #expect(preservedV2.defaultSortKey == .name)
         #expect(preservedV2.defaultSortAscending == true)
@@ -9093,13 +9267,13 @@ struct GotooTests {
 
         // 3. v1 settings.json with custom sort key is preserved
         let v1CustomJSON = """
-        {
-            "defaultSortKey": "大小",
-            "defaultSortAscending": false,
-            "defaultGroupBy": "类型",
-            "folderPlacement": "文件夹置顶"
-        }
-        """
+            {
+                "defaultSortKey": "大小",
+                "defaultSortAscending": false,
+                "defaultGroupBy": "类型",
+                "folderPlacement": "文件夹置顶"
+            }
+            """
         let preservedCustom = try JSONDecoder().decode(UserSettings.self, from: Data(v1CustomJSON.utf8))
         #expect(preservedCustom.defaultSortKey == .size)
         #expect(preservedCustom.defaultSortAscending == false)

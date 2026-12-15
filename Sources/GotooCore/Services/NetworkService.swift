@@ -2,60 +2,22 @@ import AppKit
 import Darwin
 import Foundation
 import GotooAI
-import Security
 
 /// 系统钥匙串凭据读写（远程服务器密码绝不写入 JSON）。
 public enum KeychainHelper {
-    private static let service = "com.gotoo.app.server"
+    static let service = "com.gotoo.app.server"
 
     @discardableResult
     public static func savePassword(_ password: String, account: String) -> Bool {
-        let data = Data(password.utf8)
-        let matchQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attrs: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let status = SecItemUpdate(matchQuery as CFDictionary, attrs as CFDictionary)
-        if status == errSecSuccess {
-            return true
-        }
-        if status == errSecItemNotFound {
-            var addQuery = matchQuery
-            addQuery[kSecValueData as String] = data
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
-        }
-        return false
+        KeychainStore.save(password, service: service, account: account)
     }
 
     public static func loadPassword(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
+        KeychainStore.load(service: service, account: account)
     }
 
     public static func deletePassword(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        KeychainStore.delete(service: service, account: account)
     }
 }
 
@@ -119,8 +81,9 @@ public enum NetworkService {
         cfg.timeoutIntervalForRequest = timeoutInterval
         cfg.timeoutIntervalForResource = max(60, timeoutInterval * 4)
         if let route = tailscaleRoute,
-           let proxyHost = route.httpProxyHost,
-           let proxyPort = route.httpProxyPort {
+            let proxyHost = route.httpProxyHost,
+            let proxyPort = route.httpProxyPort
+        {
             cfg.connectionProxyDictionary = [
                 kCFNetworkProxiesHTTPEnable as String: 1,
                 kCFNetworkProxiesHTTPProxy as String: proxyHost,
@@ -151,29 +114,32 @@ public enum NetworkService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> Result<[FileEntry], FileOpError> {
-        let propBody = Data("""
-        <?xml version="1.0" encoding="utf-8" ?>
-        <D:propfind xmlns:D="DAV:">
-          <D:prop>
-            <D:displayname/>
-            <D:getcontentlength/>
-            <D:getlastmodified/>
-            <D:resourcetype/>
-          </D:prop>
-        </D:propfind>
-        """.utf8)
-        guard let request = makeWebDAVRequest(
-            method: "PROPFIND",
-            config: config,
-            remotePath: remotePath,
-            password: password,
-            headers: [
-                "Depth": "1",
-                "Content-Type": "application/xml; charset=utf-8",
-            ],
-            body: propBody,
-            ensureTrailingSlash: true
-        ), let url = request.url else {
+        let propBody = Data(
+            """
+            <?xml version="1.0" encoding="utf-8" ?>
+            <D:propfind xmlns:D="DAV:">
+              <D:prop>
+                <D:displayname/>
+                <D:getcontentlength/>
+                <D:getlastmodified/>
+                <D:resourcetype/>
+              </D:prop>
+            </D:propfind>
+            """.utf8)
+        guard
+            let request = makeWebDAVRequest(
+                method: "PROPFIND",
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                headers: [
+                    "Depth": "1",
+                    "Content-Type": "application/xml; charset=utf-8",
+                ],
+                body: propBody,
+                ensureTrailingSlash: true
+            ), let url = request.url
+        else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
 
@@ -184,7 +150,8 @@ public enum NetworkService {
                     return .failure(FileOpError(message: "WebDAV 响应错误：HTTP \(http.statusCode)"))
                 }
                 if let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
-                   contentType.contains("text/html") {
+                    contentType.contains("text/html")
+                {
                     return .failure(FileOpError(message: "WebDAV 返回了 HTML 登录页而非目录 XML，请检查认证信息"))
                 }
             }
@@ -281,15 +248,17 @@ public enum NetworkService {
         guard FileManager.default.fileExists(atPath: localURL.path) else {
             return .failure(FileOpError(message: "本地文件不存在：\(localURL.lastPathComponent)"))
         }
-        guard let request = makeWebDAVRequest(
-            method: "PUT",
-            config: config,
-            remotePath: remotePath,
-            password: password,
-            headers: ["Content-Type": "application/octet-stream"],
-            body: nil,
-            timeoutInterval: 120
-        ) else {
+        guard
+            let request = makeWebDAVRequest(
+                method: "PUT",
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                headers: ["Content-Type": "application/octet-stream"],
+                body: nil,
+                timeoutInterval: 120
+            )
+        else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         let delegate = StreamingTransferDelegate(
@@ -315,13 +284,15 @@ public enum NetworkService {
         password: String?,
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
-        guard let request = makeWebDAVRequest(
-            method: "MKCOL",
-            config: config,
-            remotePath: remotePath,
-            password: password,
-            ensureTrailingSlash: true
-        ) else {
+        guard
+            let request = makeWebDAVRequest(
+                method: "MKCOL",
+                config: config,
+                remotePath: remotePath,
+                password: password,
+                ensureTrailingSlash: true
+            )
+        else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         do {
@@ -363,13 +334,14 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil
     ) async -> OpResult {
         guard let destURL = buildWebDAVURL(config: config, remotePath: toPath),
-              let request = makeWebDAVRequest(
+            let request = makeWebDAVRequest(
                 method: "MOVE",
                 config: config,
                 remotePath: fromPath,
                 password: password,
                 headers: ["Destination": destURL.absoluteString, "Overwrite": "T"]
-              ) else {
+            )
+        else {
             return .failure(FileOpError(message: "无效的 WebDAV 地址"))
         }
         do {
@@ -406,7 +378,7 @@ public enum NetworkService {
         }
         let ignoredNames: Set<String> = [
             ".ds_store", "config", "known_hosts", "known_hosts.old",
-            "authorized_keys", "authorized_keys2", "environment"
+            "authorized_keys", "authorized_keys2", "environment",
         ]
         var items: [SSHIdentityCandidate] = []
         for u in urls {
@@ -441,11 +413,13 @@ public enum NetworkService {
     }
 
     public static func escapeSFTPPath(_ path: String) -> String {
-        let cleaned = path
+        let cleaned =
+            path
             .replacingOccurrences(of: "\r", with: "")
             .replacingOccurrences(of: "\n", with: "")
             .replacingOccurrences(of: "\0", with: "")
-        let escaped = cleaned
+        let escaped =
+            cleaned
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""
@@ -467,8 +441,9 @@ public enum NetworkService {
     private static func validateSSHHostAndUser(config: ServerConnectionConfig) -> Result<String, FileOpError> {
         let host = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty,
-              !host.hasPrefix("-"),
-              !host.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" }) else {
+            !host.hasPrefix("-"),
+            !host.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" })
+        else {
             return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
         }
         if (host.contains("[") || host.contains("]")) && !(host.hasPrefix("[") && host.hasSuffix("]")) {
@@ -480,7 +455,8 @@ public enum NetworkService {
         let cleanUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetUser = cleanUser.isEmpty ? NSUserName() : cleanUser
         guard !targetUser.hasPrefix("-"),
-              !targetUser.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" || $0 == "@" }) else {
+            !targetUser.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" || $0 == "@" })
+        else {
             return .failure(FileOpError(message: "无效的 SFTP 用户名"))
         }
         let formattedHost: String
@@ -538,16 +514,19 @@ public enum NetworkService {
             args.append(contentsOf: ["-o", "BatchMode=yes"])
         }
         if let rawKey = config.sshIdentityFile?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawKey.isEmpty {
+            !rawKey.isEmpty
+        {
             let expandedKey = (rawKey as NSString).expandingTildeInPath
             guard !expandedKey.hasPrefix("-"),
-                  !expandedKey.contains(where: { $0.isNewline || $0 == "\0" }) else {
+                !expandedKey.contains(where: { $0.isNewline || $0 == "\0" })
+            else {
                 return .failure(FileOpError(message: "无效的 SSH 私钥文件路径"))
             }
             args.append(contentsOf: ["-i", expandedKey, "-o", "IdentitiesOnly=yes"])
         }
         if let rawJump = config.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawJump.isEmpty {
+            !rawJump.isEmpty
+        {
             switch SSHConnectionService.validateToken(rawJump, fieldName: "ProxyJump 跳板机", allowAt: true) {
             case .success(let jump):
                 args.append(contentsOf: ["-J", jump])
@@ -636,8 +615,8 @@ public enum NetworkService {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        let outBox = LockedStreamBuffer()
-        let errBox = LockedStreamBuffer()
+        let outBox = LockedDataBuffer()
+        let errBox = LockedDataBuffer()
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
@@ -684,20 +663,21 @@ public enum NetworkService {
 
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            outBox.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            outBox.append((try? outPipe.fileHandleForReading.readToEnd()) ?? Data())
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullOut = outBox.snapshot()
             let fullErr = errBox.snapshot()
 
             let output = String(data: fullOut, encoding: .utf8) ?? ""
             let errOut = String(data: fullErr, encoding: .utf8) ?? ""
             if process.terminationStatus != 0 {
-                return .failure(FileOpError(
-                    message: friendlySSHErrorMessage(
-                        from: errOut,
-                        fallback: "SFTP 操作失败（请确认密码、SSH 私钥或免密配置）"
-                    )
-                ))
+                return .failure(
+                    FileOpError(
+                        message: friendlySSHErrorMessage(
+                            from: errOut,
+                            fallback: "SFTP 操作失败（请确认密码、SSH 私钥或免密配置）"
+                        )
+                    ))
             }
             return .success(output)
         } catch {
@@ -798,7 +778,8 @@ public enum NetworkService {
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
         guard case .success(let escRemote) = validatedSFTPPath(remotePath),
-              case .success(let escLocal) = validatedSFTPPath(localURL.path) else {
+            case .success(let escLocal) = validatedSFTPPath(localURL.path)
+        else {
             return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
         }
         do {
@@ -836,7 +817,8 @@ public enum NetworkService {
         onProcessCreated: (@Sendable (Process) -> Void)? = nil
     ) -> OpResult {
         guard case .success(let escLocal) = validatedSFTPPath(localURL.path),
-              case .success(let escRemote) = validatedSFTPPath(remotePath) else {
+            case .success(let escRemote) = validatedSFTPPath(remotePath)
+        else {
             return .failure(FileOpError(message: "SFTP 路径不安全或包含非法字符"))
         }
         let total = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? Int64) ?? 0
@@ -899,7 +881,8 @@ public enum NetworkService {
         tailscaleRoute: TailscaleDialRoute? = nil
     ) -> OpResult {
         guard case .success(let escFrom) = validatedSFTPPath(fromPath),
-              case .success(let escTo) = validatedSFTPPath(toPath) else {
+            case .success(let escTo) = validatedSFTPPath(toPath)
+        else {
             return .failure(FileOpError(message: "SFTP 路径包含非法控制字符或换行符"))
         }
         return runSFTPBatch(
@@ -933,7 +916,8 @@ public enum NetworkService {
         for line in output.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty,
-                  trimmed.hasPrefix("d") || trimmed.hasPrefix("-") || trimmed.hasPrefix("l") else { continue }
+                trimmed.hasPrefix("d") || trimmed.hasPrefix("-") || trimmed.hasPrefix("l")
+            else { continue }
             let parts = trimmed.split(maxSplits: 8, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count >= 9 else { continue }
             let rawName = String(parts[8])
@@ -950,15 +934,16 @@ public enum NetworkService {
             let modDate = parseSFTPDate(month: String(parts[5]), day: String(parts[6]), timeOrYear: String(parts[7]))
             let fullRemote = "\(base)/\(name)"
             if let url = buildSFTPURL(config: config, remotePath: fullRemote) {
-                entries.append(FileEntry(
-                    url: url,
-                    name: name,
-                    isDirectory: isDir,
-                    isSymlink: isSymlink,
-                    fileSize: isDir ? nil : sizeVal,
-                    modificationDate: modDate,
-                    isRemote: true
-                ))
+                entries.append(
+                    FileEntry(
+                        url: url,
+                        name: name,
+                        isDirectory: isDir,
+                        isSymlink: isSymlink,
+                        fileSize: isDir ? nil : sizeVal,
+                        modificationDate: modDate,
+                        isRemote: true
+                    ))
             }
         }
         return entries.sorted { lhs, rhs in
@@ -1022,7 +1007,8 @@ public enum NetworkService {
     ) async -> Result<String, FileOpError> {
         let identity = localIdentity ?? LocalHostIdentity.current()
         if case .local(let reason) = identity.classify(serverConfig: config),
-           (config.kind == .ssh || config.kind == .sftp || config.kind == .smb) {
+            (config.kind == .ssh || config.kind == .sftp || config.kind == .smb)
+        {
             return .success("检测到本机地址（\(reason.displayDescription)），将直接打开本地目录或终端")
         }
 
@@ -1101,7 +1087,8 @@ public enum NetworkService {
             process.terminate()
             return .failure(FileOpError(message: "SSH 连接测试超时"))
         }
-        let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
+        let errText = String(data: errData, encoding: .utf8) ?? ""
         if process.terminationStatus == 0 {
             return .success("SSH 免密连接就绪")
         }
@@ -1169,57 +1156,52 @@ public enum NetworkService {
     }
 }
 
-internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    private let host: String
-    private let allowInsecureTLS: Bool
+internal struct WebDAVSessionPolicy: Sendable {
+    let host: String
+    let allowInsecureTLS: Bool
 
-    init(host: String, allowInsecureTLS: Bool) {
-        self.host = host
-        self.allowInsecureTLS = allowInsecureTLS
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    func handleAuthenticationChallenge(
+        _ challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           allowInsecureTLS,
-           challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
-           let trust = challenge.protectionSpace.serverTrust {
+            allowInsecureTLS,
+            challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
+            let trust = challenge.protectionSpace.serverTrust
+        {
             completionHandler(.useCredential, URLCredential(trust: trust))
             return
         }
         completionHandler(.performDefaultHandling, nil)
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    func handleRedirect(
+        task: URLSessionTask, response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         completionHandler(
             HTTPRedirectPolicy.sanitizedRedirectRequest(
-                originalRequest: task.originalRequest,
-                responseURL: response.url,
-                newRequest: request,
-                preserveOriginalAuthorizationOnSameOrigin: true
-            )
-        )
+                originalRequest: task.originalRequest, responseURL: response.url, newRequest: request, preserveOriginalAuthorizationOnSameOrigin: true))
     }
 }
 
-private final class LockedStreamBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
+internal final class WebDAVSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let policy: WebDAVSessionPolicy
+
+    init(host: String, allowInsecureTLS: Bool) {
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
     }
-    func snapshot() -> Data {
-        lock.withLock { data }
+
+    func urlSession(
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        policy.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
     }
 }
 
@@ -1267,7 +1249,10 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
         return elementName.lowercased()
     }
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+    func parser(
+        _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
         let name = localName(elementName)
         currentText = ""
         if name == "response" {
@@ -1310,7 +1295,8 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
 
     private func appendCurrentEntry() {
         let encodedHref = href.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? href
-        let resolvedURL = URL(string: href, relativeTo: baseURL)?.absoluteURL
+        let resolvedURL =
+            URL(string: href, relativeTo: baseURL)?.absoluteURL
             ?? URL(string: href)
             ?? URL(string: encodedHref, relativeTo: baseURL)?.absoluteURL
             ?? URL(string: encodedHref)
@@ -1324,21 +1310,21 @@ private final class WebDAVXMLParser: NSObject, XMLParserDelegate {
         let title = displayName.isEmpty ? fallbackName : displayName
         guard !title.isEmpty else { return }
 
-        entries.append(FileEntry(
-            url: itemURL,
-            name: title,
-            isDirectory: isCollection,
-            fileSize: isCollection ? nil : contentLength,
-            modificationDate: lastModified,
-            isRemote: true
-        ))
+        entries.append(
+            FileEntry(
+                url: itemURL,
+                name: title,
+                isDirectory: isCollection,
+                fileSize: isCollection ? nil : contentLength,
+                modificationDate: lastModified,
+                isRemote: true
+            ))
     }
 }
 
 internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let destinationURL: URL?
-    private let host: String
-    private let allowInsecureTLS: Bool
+    private let policy: WebDAVSessionPolicy
     private let onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     private let semaphore = DispatchSemaphore(value: 0)
     private let lock = NSLock()
@@ -1351,41 +1337,22 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
         onProgress: (@Sendable (Double, Int64, Int64) -> Void)?
     ) {
         self.destinationURL = destinationURL
-        self.host = host
-        self.allowInsecureTLS = allowInsecureTLS
+        self.policy = WebDAVSessionPolicy(host: host, allowInsecureTLS: allowInsecureTLS)
         self.onProgress = onProgress
     }
 
     func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
+        _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           allowInsecureTLS,
-           challenge.protectionSpace.host.caseInsensitiveCompare(host) == .orderedSame,
-           let trust = challenge.protectionSpace.serverTrust {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-            return
-        }
-        completionHandler(.performDefaultHandling, nil)
+        policy.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
     }
 
     func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        completionHandler(
-            HTTPRedirectPolicy.sanitizedRedirectRequest(
-                originalRequest: task.originalRequest,
-                responseURL: response.url,
-                newRequest: request,
-                preserveOriginalAuthorizationOnSameOrigin: true
-            )
-        )
+        policy.handleRedirect(task: task, response: response, newRequest: request, completionHandler: completionHandler)
     }
 
     func wait() -> OpResult {
@@ -1399,55 +1366,31 @@ internal final class StreamingTransferDelegate: NSObject, URLSessionDownloadDele
     }
 
     func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let ratio = totalBytesExpectedToWrite > 0 ? min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) : 0
-        onProgress?(ratio, totalBytesWritten, max(0, totalBytesExpectedToWrite))
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesWritten, expectedBytes: totalBytesExpectedToWrite, to: onProgress)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            finish(.failure(FileOpError(message: "下载失败：HTTP \(http.statusCode)")))
-            return
-        }
         guard let dest = destinationURL else {
-            finish(.success(()))
+            finish(TransferDelegateHelpers.validateDownloadHTTPStatus(response: downloadTask.response).map(OpResult.failure) ?? .success(()))
             return
         }
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: dest.path) {
-                _ = try fm.replaceItemAt(dest, withItemAt: location, backupItemName: nil, options: [])
-            } else {
-                try fm.moveItem(at: location, to: dest)
-            }
-            let sourceURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url ?? downloadTask.originalRequest?.url
-            if case .failure(let quarantineError) = FileQuarantine.apply(to: dest, sourceURL: sourceURL) {
-                finish(.failure(quarantineError))
-                return
-            }
-            let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int64) ?? 0
+        switch TransferDelegateHelpers.finalizeDownload(
+            from: location, to: dest, response: downloadTask.response, currentRequest: downloadTask.currentRequest,
+            originalRequest: downloadTask.originalRequest)
+        {
+        case .success(let size):
             onProgress?(1.0, size, size)
             finish(.success(()))
-        } catch {
-            finish(.failure(FileOpError(message: error.localizedDescription)))
+        case .failure(let err):
+            finish(.failure(err))
         }
     }
 
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        let ratio = totalBytesExpectedToSend > 0 ? min(0.99, Double(totalBytesSent) / Double(totalBytesExpectedToSend)) : 0
-        onProgress?(ratio, totalBytesSent, max(0, totalBytesExpectedToSend))
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        TransferDelegateHelpers.reportInFlightProgress(completedBytes: totalBytesSent, expectedBytes: totalBytesExpectedToSend, to: onProgress)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

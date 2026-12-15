@@ -2,7 +2,6 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
-import UniformTypeIdentifiers
 
 public struct FileOpError: Error, Sendable {
     public let message: String
@@ -180,16 +179,19 @@ public enum FileService {
         }
 
         let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-        guard let items = try? fm.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: standardResourceKeys,
-            options: options
-        ) else {
+        guard
+            let items = try? fm.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: standardResourceKeys,
+                options: options
+            )
+        else {
             return []
         }
 
         let keySet = Set(standardResourceKeys)
-        let activePatterns = customHiddenPatterns
+        let activePatterns =
+            customHiddenPatterns
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
@@ -246,17 +248,20 @@ public enum FileService {
             if Task.isCancelled { return [] }
 
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            guard let items = try? fm.contentsOfDirectory(
-                at: url,
-                includingPropertiesForKeys: standardResourceKeys,
-                options: options
-            ) else {
+            guard
+                let items = try? fm.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: standardResourceKeys,
+                    options: options
+                )
+            else {
                 return []
             }
             if Task.isCancelled { return [] }
 
             let keySet = Set(standardResourceKeys)
-            let activePatterns = customHiddenPatterns
+            let activePatterns =
+                customHiddenPatterns
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
 
@@ -305,11 +310,13 @@ public enum FileService {
             let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey]
             let keySet = Set(keys)
             let options: FileManager.DirectoryEnumerationOptions = showHidden ? [] : [.skipsHiddenFiles]
-            guard let items = try? fm.contentsOfDirectory(
-                at: parentURL,
-                includingPropertiesForKeys: keys,
-                options: options
-            ) else {
+            guard
+                let items = try? fm.contentsOfDirectory(
+                    at: parentURL,
+                    includingPropertiesForKeys: keys,
+                    options: options
+                )
+            else {
                 return []
             }
             if Task.isCancelled { return [] }
@@ -327,12 +334,13 @@ public enum FileService {
                 if !showHidden && isHidden {
                     continue
                 }
-                directories.append(FileEntry(
-                    url: itemURL,
-                    name: fileName,
-                    isDirectory: true,
-                    isHidden: isHidden
-                ))
+                directories.append(
+                    FileEntry(
+                        url: itemURL,
+                        name: fileName,
+                        isDirectory: true,
+                        isHidden: isHidden
+                    ))
             }
             if Task.isCancelled { return [] }
             directories.sort { lhs, rhs in
@@ -414,7 +422,7 @@ public enum FileService {
             let lEmpty = l.isEmpty
             let rEmpty = r.isEmpty
             if lEmpty && rEmpty { return .orderedSame }
-            if lEmpty { return .orderedDescending } // 缺失值始终置后
+            if lEmpty { return .orderedDescending }  // 缺失值始终置后
             if rEmpty { return .orderedAscending }
             let cmp = l.localizedStandardCompare(r)
             if cmp == .orderedSame { return .orderedSame }
@@ -526,11 +534,13 @@ public enum FileService {
     ) -> [FileEntryGroup] {
         guard !entries.isEmpty else { return [] }
         if groupBy == .none {
-            return [FileEntryGroup(
-                id: "all",
-                title: "",
-                entries: sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
-            )]
+            return [
+                FileEntryGroup(
+                    id: "all",
+                    title: "",
+                    entries: sortEntries(entries, by: sortKey, ascending: ascending, folderPlacement: folderPlacement)
+                )
+            ]
         }
 
         func sortBucket(_ items: [FileEntry]) -> [FileEntry] {
@@ -659,7 +669,8 @@ public enum FileService {
                 }
             }
 
-            let matchesSort = (groupBy == .date && sortKey == .date)
+            let matchesSort =
+                (groupBy == .date && sortKey == .date)
                 || (groupBy == .created && sortKey == .created)
                 || (groupBy == .dateAdded && sortKey == .dateAdded)
             var datedIndices = Array(0...6)
@@ -762,11 +773,7 @@ public enum FileService {
     // MARK: - 基础文件操作
 
     public static func isValidItemName(_ trimmed: String) -> Bool {
-        !trimmed.isEmpty &&
-        trimmed != "." &&
-        trimmed != ".." &&
-        !trimmed.contains("/") &&
-        !trimmed.contains("\0")
+        !trimmed.isEmpty && trimmed != "." && trimmed != ".." && !trimmed.contains("/") && !trimmed.contains("\0")
     }
 
     public static func itemExistsAtPath(_ path: String, fm: FileManager = .default) -> Bool {
@@ -777,7 +784,8 @@ public enum FileService {
 
     public static func isSameFile(_ a: URL, _ b: URL) -> Bool {
         if let idA = (try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject,
-           let idB = (try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject {
+            let idB = (try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+        {
             return idA.isEqual(idB)
         }
         return a.resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().standardizedFileURL.path
@@ -894,7 +902,8 @@ public enum FileService {
             let matches = re.matches(in: result, range: fullRange).reversed()
             for m in matches {
                 guard let allRange = Range(m.range, in: result),
-                      let fmtRange = Range(m.range(at: 1), in: result) else { continue }
+                    let fmtRange = Range(m.range(at: 1), in: result)
+                else { continue }
                 let fmt = String(result[fmtRange]).trimmingCharacters(in: .whitespacesAndNewlines)
                 result.replaceSubrange(allRange, with: formatTemplateDate(now, format: fmt))
             }
@@ -1352,11 +1361,13 @@ public enum FileService {
         do {
             for folder in dirs {
                 let parent = folder.url.deletingLastPathComponent()
-                guard let enumerator = fm.enumerator(
-                    at: folder.url,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
-                    options: [.skipsPackageDescendants]
-                ) else { continue }
+                guard
+                    let enumerator = fm.enumerator(
+                        at: folder.url,
+                        includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                        options: [.skipsPackageDescendants]
+                    )
+                else { continue }
                 var itemsToMove: [URL] = []
                 while let item = enumerator.nextObject() as? URL {
                     let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
@@ -1535,11 +1546,13 @@ public enum FileService {
             let resolvedSource = source.resolvingSymlinksInPath().standardizedFileURL
             let basePath = resolvedSource.path
             let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
-            guard let enumerator = fm.enumerator(
-                at: resolvedSource,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                options: []
-            ) else {
+            guard
+                let enumerator = fm.enumerator(
+                    at: resolvedSource,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                    options: []
+                )
+            else {
                 return .success(())
             }
             while let item = enumerator.nextObject() as? URL {
@@ -1590,8 +1603,9 @@ public enum FileService {
             return getxattr(url.path, finderCommentAttr, base, len, 0, XATTR_NOFOLLOW)
         }
         guard readLen > 0,
-              let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
-              let str = plist as? String else {
+            let plist = try? PropertyListSerialization.propertyList(from: buf.prefix(readLen), options: [], format: nil),
+            let str = plist as? String
+        else {
             return ""
         }
         return str
@@ -1719,11 +1733,13 @@ public enum FileService {
     ) -> (bytes: Int64, itemCount: Int) {
         if isCancelled?() == true { return (0, 0) }
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey],
-            options: []
-        ) else {
+        guard
+            let enumerator = fm.enumerator(
+                at: url,
+                includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey],
+                options: []
+            )
+        else {
             return (0, 0)
         }
         var total: Int64 = 0
@@ -1734,7 +1750,8 @@ public enum FileService {
             }
             count += 1
             if let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-               values.isRegularFile == true {
+                values.isRegularFile == true
+            {
                 total += Int64(values.fileSize ?? 0)
             }
         }
@@ -1765,16 +1782,17 @@ public enum FileService {
             }
             let finalCRC = crc ^ 0xFFFFFFFF
 
-            return .success(FileHashResult(
-                fileName: url.lastPathComponent,
-                byteCount: totalBytes,
-                md5: md5.finalize().hexString,
-                sha1: sha1.finalize().hexString,
-                sha256: sha256.finalize().hexString,
-                sha384: sha384.finalize().hexString,
-                sha512: sha512.finalize().hexString,
-                crc32: String(format: "%08x", finalCRC)
-            ))
+            return .success(
+                FileHashResult(
+                    fileName: url.lastPathComponent,
+                    byteCount: totalBytes,
+                    md5: md5.finalize().hexString,
+                    sha1: sha1.finalize().hexString,
+                    sha256: sha256.finalize().hexString,
+                    sha384: sha384.finalize().hexString,
+                    sha512: sha512.finalize().hexString,
+                    crc32: String(format: "%08x", finalCRC)
+                ))
         } catch {
             return .failure(FileOpError(message: error.localizedDescription))
         }
@@ -1823,7 +1841,7 @@ public enum FileService {
         let lower = tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let colorNames: Set<String> = [
             "红色", "橙色", "黄色", "绿色", "蓝色", "紫色", "灰色",
-            "red", "orange", "yellow", "green", "blue", "purple", "gray", "grey"
+            "red", "orange", "yellow", "green", "blue", "purple", "gray", "grey",
         ]
         return colorNames.contains(lower)
     }
@@ -1889,7 +1907,9 @@ public enum FileService {
         if lower.contains("蓝") || lower.contains("blue") || lower.contains("个人") || lower.contains("文档") || lower.contains("目录") {
             return .systemBlue
         }
-        if lower.contains("紫") || lower.contains("purple") || lower.contains("图片") || lower.contains("截图") || lower.contains("影音") || lower.contains("视频") || lower.contains("音频") {
+        if lower.contains("紫") || lower.contains("purple") || lower.contains("图片") || lower.contains("截图") || lower.contains("影音") || lower.contains("视频")
+            || lower.contains("音频")
+        {
             return .systemPurple
         }
         if lower.contains("灰") || lower.contains("gray") || lower.contains("grey") || lower.contains("其他") {
@@ -2002,7 +2022,7 @@ public enum FileService {
 
         let errPipe = Pipe()
         process.standardError = errPipe
-        let errBox = LockedDataBox()
+        let errBox = LockedDataBuffer()
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
@@ -2016,7 +2036,7 @@ public enum FileService {
             try process.run()
             process.waitUntilExit()
             errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
                 try? fm.removeItem(at: normalizedArchiveURL)
@@ -2060,7 +2080,9 @@ public enum FileService {
 
         let nameLower = archive.name.lowercased()
         let process = Process()
-        if nameLower.hasSuffix(".tar.gz") || nameLower.hasSuffix(".tgz") || nameLower.hasSuffix(".tar") || nameLower.hasSuffix(".tar.bz2") || nameLower.hasSuffix(".tar.xz") {
+        if nameLower.hasSuffix(".tar.gz") || nameLower.hasSuffix(".tgz") || nameLower.hasSuffix(".tar") || nameLower.hasSuffix(".tar.bz2")
+            || nameLower.hasSuffix(".tar.xz")
+        {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
             process.arguments = ["-xf", archive.url.path, "-C", stagingDir.path]
         } else {
@@ -2070,7 +2092,7 @@ public enum FileService {
 
         let errPipe = Pipe()
         process.standardError = errPipe
-        let errBox = LockedDataBox()
+        let errBox = LockedDataBuffer()
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
@@ -2084,7 +2106,7 @@ public enum FileService {
             try process.run()
             process.waitUntilExit()
             errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
             let fullErrData = errBox.snapshot()
             if process.terminationReason == .uncaughtSignal {
                 return .failure(FileOpError(message: "解压已取消"))
@@ -2111,8 +2133,9 @@ public enum FileService {
 
     public static func volumeCapacityInfo(for url: URL) -> (available: Int64, total: Int64)? {
         guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
-              let avail = values.volumeAvailableCapacityForImportantUsage,
-              let total = values.volumeTotalCapacity else {
+            let avail = values.volumeAvailableCapacityForImportantUsage,
+            let total = values.volumeTotalCapacity
+        else {
             return nil
         }
         return (avail, Int64(total))
@@ -2407,11 +2430,12 @@ public enum FileService {
 
     public static func trashContents(in trashURL: URL? = nil) -> [URL] {
         let target = trashURL ?? defaultTrashURL()
-        let items = (try? FileManager.default.contentsOfDirectory(
-            at: target,
-            includingPropertiesForKeys: nil,
-            options: []
-        )) ?? []
+        let items =
+            (try? FileManager.default.contentsOfDirectory(
+                at: target,
+                includingPropertiesForKeys: nil,
+                options: []
+            )) ?? []
         return items.filter { $0.lastPathComponent != ".DS_Store" }
     }
 
@@ -2524,18 +2548,6 @@ private final class GlobRegexCache: @unchecked Sendable {
             }
         }
         return compiled
-    }
-}
-
-private final class LockedDataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
-    }
-    func snapshot() -> Data {
-        lock.withLock { data }
     }
 }
 

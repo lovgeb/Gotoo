@@ -1,0 +1,107 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-and-shell:
+    name: Hygiene & ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pre-commit
+        run: python -m pip install --upgrade pip pre-commit
+
+      - name: Validate pre-commit configuration
+        run: pre-commit validate-config .pre-commit-config.yaml
+
+      - name: Run file hygiene pre-commit hooks
+        run: |
+          for hook in \
+            trailing-whitespace \
+            end-of-file-fixer \
+            check-yaml \
+            check-json \
+            check-merge-conflict \
+            check-added-large-files \
+            check-executables-have-shebangs \
+            check-shebang-scripts-are-executable \
+            mixed-line-ending; do
+            pre-commit run "$hook" --all-files
+          done
+
+      - name: Run ShellCheck
+        run: |
+          shopt -s globstar nullglob
+          scripts=(scripts/*.sh)
+          if [ "${#scripts[@]}" -eq 0 ]; then
+            echo "No shell scripts found under scripts/" >&2
+            exit 1
+          fi
+          shellcheck -x --severity=warning "${scripts[@]}"
+
+  go-lint:
+    name: Go Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: Tools/gotoo-tsnet/go.mod
+          cache-dependency-path: Tools/gotoo-tsnet/go.sum
+
+      - name: Check gofmt
+        working-directory: Tools/gotoo-tsnet
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Run go vet
+        working-directory: Tools/gotoo-tsnet
+        run: go vet ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.1.6
+          working-directory: Tools/gotoo-tsnet
+          args: --config ../../.golangci.yml ./...
+
+  swift-lint:
+    name: Swift Lint & Format
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
+      - name: Run SwiftLint (strict)
+        run: swiftlint lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift
+
+      - name: Run swift format lint (strict)
+        run: swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests scripts/generate-icon.swift

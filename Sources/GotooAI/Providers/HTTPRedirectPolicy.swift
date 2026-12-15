@@ -30,15 +30,16 @@ public enum HTTPRedirectPolicy: Sendable {
     /// 按规范化 scheme、host 与有效端口判断两个 URL 是否严格同源。
     public static func isSameOrigin(_ lhs: URL?, _ rhs: URL?) -> Bool {
         guard let lhs, let rhs,
-              let lhsScheme = lhs.scheme?.lowercased(),
-              let rhsScheme = rhs.scheme?.lowercased(),
-              (lhsScheme == "http" || lhsScheme == "https"),
-              (rhsScheme == "http" || rhsScheme == "https"),
-              let lhsHost = lhs.host?.lowercased(),
-              let rhsHost = rhs.host?.lowercased(),
-              !lhsHost.isEmpty, !rhsHost.isEmpty,
-              let lhsPort = effectivePort(for: lhs),
-              let rhsPort = effectivePort(for: rhs) else {
+            let lhsScheme = lhs.scheme?.lowercased(),
+            let rhsScheme = rhs.scheme?.lowercased(),
+            (lhsScheme == "http" || lhsScheme == "https"),
+            (rhsScheme == "http" || rhsScheme == "https"),
+            let lhsHost = lhs.host?.lowercased(),
+            let rhsHost = rhs.host?.lowercased(),
+            !lhsHost.isEmpty, !rhsHost.isEmpty,
+            let lhsPort = effectivePort(for: lhs),
+            let rhsPort = effectivePort(for: rhs)
+        else {
             return false
         }
         return lhsScheme == rhsScheme && lhsHost == rhsHost && lhsPort == rhsPort
@@ -56,10 +57,11 @@ public enum HTTPRedirectPolicy: Sendable {
         preserveOriginalAuthorizationOnSameOrigin: Bool = false
     ) -> URLRequest? {
         guard let newURL = newRequest.url,
-              let newScheme = newURL.scheme?.lowercased(),
-              (newScheme == "http" || newScheme == "https"),
-              let newHost = newURL.host,
-              !newHost.isEmpty else {
+            let newScheme = newURL.scheme?.lowercased(),
+            (newScheme == "http" || newScheme == "https"),
+            let newHost = newURL.host,
+            !newHost.isEmpty
+        else {
             return nil
         }
 
@@ -78,8 +80,9 @@ public enum HTTPRedirectPolicy: Sendable {
         if !sameOrigin {
             stripSensitiveHeaders(from: &sanitized)
         } else if preserveOriginalAuthorizationOnSameOrigin,
-                  sanitized.value(forHTTPHeaderField: "Authorization") == nil,
-                  let originalAuth = originalRequest?.value(forHTTPHeaderField: "Authorization") {
+            sanitized.value(forHTTPHeaderField: "Authorization") == nil,
+            let originalAuth = originalRequest?.value(forHTTPHeaderField: "Authorization")
+        {
             sanitized.setValue(originalAuth, forHTTPHeaderField: "Authorization")
         }
         return sanitized
@@ -118,12 +121,14 @@ public final class HTTPRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate,
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        guard let sanitized = HTTPRedirectPolicy.sanitizedRedirectRequest(
-            originalRequest: task.originalRequest,
-            responseURL: response.url,
-            newRequest: request,
-            preserveOriginalAuthorizationOnSameOrigin: preserveOriginalAuthorizationOnSameOrigin
-        ) else {
+        guard
+            let sanitized = HTTPRedirectPolicy.sanitizedRedirectRequest(
+                originalRequest: task.originalRequest,
+                responseURL: response.url,
+                newRequest: request,
+                preserveOriginalAuthorizationOnSameOrigin: preserveOriginalAuthorizationOnSameOrigin
+            )
+        else {
             completionHandler(nil)
             return
         }

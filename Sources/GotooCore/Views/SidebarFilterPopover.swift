@@ -313,13 +313,13 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     var onClearFilter: (() -> Void)?
     var onPopoverClosed: (() -> Void)?
 
-    var isShown: Bool { panel?.isVisible == true }
+    var isShown: Bool { panelHost.isShown }
     var recentlyDismissed: Bool {
-        ProcessInfo.processInfo.systemUptime - lastDismissUptime < 0.22
+        panelHost.recentlyDismissed(within: 0.22)
     }
     private(set) var highlightedIndex: Int?
     var displayedNodeCount: Int { filteredItems.count }
-    var panelFrame: NSRect { panel?.frame ?? .zero }
+    var panelFrame: NSRect { panelHost.panelFrame }
     var filterFieldForTesting: NSTextField { filterField }
     var searchInputContainerForTesting: NSView { searchBox }
     var currentTypographyTier: TypographyTier { typographyTier }
@@ -331,10 +331,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     private let maxListHeight: CGFloat = 196
     private let emptyBodyHeight: CGFloat = 72
 
-    private var panel: CompactFilterDropdownPanel?
-    private weak var anchorWindow: NSWindow?
-    nonisolated(unsafe) private var parentWindowObservers: [any NSObjectProtocol] = []
-    private var lastDismissUptime: TimeInterval = 0
+    private let panelHost = FloatingPopoverPanelHost()
     private var typographyTier: TypographyTier = .standard
     private var isFieldFocused = false
     private var currentQuery = ""
@@ -379,14 +376,8 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         alignment: .center
     )
 
-    deinit {
-        for obs in parentWindowObservers {
-            NotificationCenter.default.removeObserver(obs)
-        }
-    }
-
     override func loadView() {
-        let root = CompactFilterPopupSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 220))
+        let root = FloatingPopoverSurfaceView(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 220))
         root.onDidLayout = { [weak self] in
             self?.layoutContent()
         }
@@ -440,28 +431,16 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         }
     }
 
-    private func ensurePanel() -> CompactFilterDropdownPanel {
-        if let panel { return panel }
-        let p = CompactFilterDropdownPanel(
-            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 220),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isFloatingPanel = true
-        p.level = .floating
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.hasShadow = true
-        p.hidesOnDeactivate = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        p.delegate = self
-        p.contentView = view
-        p.onCancelOperation = { [weak self] in
-            self?.clearAndDismiss()
+    private func ensurePanel() -> FloatingPopoverPanel {
+        panelHost.ensurePanel(
+            initialSize: NSSize(width: panelWidth, height: 220),
+            contentView: view,
+            delegate: self
+        ) { [weak self] p in
+            p.onCancelOperation = { [weak self] in
+                self?.clearAndDismiss()
+            }
         }
-        panel = p
-        return p
     }
 
     func present(
@@ -485,7 +464,9 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
         positionPanel(p, hostWindow: hostWin, anchorView: anchorView, sidebarFrameInWindow: sidebarFrameInWindow)
-        attachParentWindowObservers(to: hostWin)
+        panelHost.attachParentWindowObservers(to: hostWin) { [weak self] in
+            self?.closePopover()
+        }
 
         p.makeKeyAndOrderFront(nil)
         p.makeFirstResponder(filterField)
@@ -513,22 +494,12 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
     }
 
     func closePopover(recordOutsideDismiss: Bool = false, restoreFocus: Bool = false) {
-        removeParentWindowObservers()
-        guard let panel else { return }
-        let wasVisible = panel.isVisible
-        if wasVisible {
-            if recordOutsideDismiss {
-                lastDismissUptime = ProcessInfo.processInfo.systemUptime
-            }
-            if restoreFocus {
-                panel.dismissRestoringFocus()
-            } else {
-                panel.clearSavedHostFocus()
-                panel.orderOut(nil)
-            }
-        } else {
-            panel.clearSavedHostFocus()
-        }
+        let hadPanel = panelHost.panel != nil
+        let wasVisible = panelHost.dismiss(
+            recordDismissal: recordOutsideDismiss,
+            restoreFocus: restoreFocus
+        )
+        guard hadPanel else { return }
         isFieldFocused = false
         updateSearchBoxAppearance()
         if wasVisible {
@@ -557,8 +528,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         guard isViewLoaded else { return }
         let theme = AppState.shared.resolvedTheme
         let scale = DesignTokens.typography(for: typographyTier)
-        panel?.appearance = theme.appearance
-        (view as? CompactFilterPopupSurfaceView)?.needsDisplay = true
+        panelHost.applyTheme(theme, surfaceView: view)
 
         filterField.font = scale.controlFont
         filterField.textColor = theme.inkPrimary
@@ -712,42 +682,35 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         anchorView: NSView,
         sidebarFrameInWindow: NSRect
     ) {
-        let refInWin = sidebarFrameInWindow.isEmpty
+        let refInWin =
+            sidebarFrameInWindow.isEmpty
             ? anchorView.convert(anchorView.bounds, to: nil)
             : sidebarFrameInWindow
         let sidebarOnScreen = hostWindow.convertToScreen(refInWin)
-        let visible = (hostWindow.screen ?? NSScreen.main)?.visibleFrame
+        let visible =
+            (hostWindow.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        let maxAllowedH = max(140, visible.height - 16)
-        let height = min(preferredPanelHeight(), maxAllowedH)
-
-        var x = sidebarOnScreen.maxX + 6
-        if x + panelWidth > visible.maxX - 8 {
-            let leftCandidate = sidebarOnScreen.minX - 6 - panelWidth
-            if leftCandidate >= visible.minX + 8 {
-                x = leftCandidate
-            } else {
-                x = max(visible.minX + 8, min(x, visible.maxX - panelWidth - 8))
-            }
-        }
-
-        let minY = visible.minY + 8
-        let maxY = max(minY, visible.maxY - height - 8)
-        let y = min(max(round(sidebarOnScreen.minY + 4), ceil(minY)), floor(maxY))
-
-        panel.setFrame(NSRect(x: round(x), y: y, width: panelWidth, height: round(height)), display: true)
+        let frame = FloatingPopoverPlacement.frameBesideAnchor(
+            anchorOnScreen: sidebarOnScreen,
+            width: panelWidth,
+            preferredHeight: preferredPanelHeight(),
+            visibleFrame: visible
+        )
+        panel.setFrame(frame, display: true)
     }
 
     private func resizePanelPreservingTopEdge() {
-        guard let panel, panel.isVisible else { return }
-        let visible = (panel.screen ?? anchorWindow?.screen ?? NSScreen.main)?.visibleFrame
+        guard let panel = panelHost.panel, panel.isVisible else { return }
+        let visible =
+            (panel.screen ?? panelHost.observedParentWindow?.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let currentTopY = panel.frame.maxY
-        let maxHBelowTop = max(120, currentTopY - (visible.minY + 8))
-        let targetH = round(min(preferredPanelHeight(), maxHBelowTop))
-        let targetY = round(max(visible.minY + 8, currentTopY - targetH))
-        let targetFrame = NSRect(x: panel.frame.origin.x, y: targetY, width: panelWidth, height: targetH)
+        let targetFrame = FloatingPopoverPlacement.resizedFramePreservingTopEdge(
+            currentFrame: panel.frame,
+            width: panelWidth,
+            preferredHeight: preferredPanelHeight(),
+            visibleFrame: visible
+        )
         if abs(panel.frame.height - targetFrame.height) > 0.5 || abs(panel.frame.origin.y - targetFrame.origin.y) > 0.5 {
             panel.setFrame(targetFrame, display: true)
         }
@@ -824,7 +787,7 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
             updateSearchBoxAppearance()
             resizePanelPreservingTopEdge()
             layoutContent()
-            panel?.makeFirstResponder(filterField)
+            panelHost.panel?.makeFirstResponder(filterField)
             filterField.recenterEditorIfNeeded()
         } else {
             closePopover(restoreFocus: true)
@@ -862,28 +825,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
         if let targetRow = rowViews[safe: next] {
             documentView.scrollToVisible(targetRow.frame.insetBy(dx: 0, dy: -4))
         }
-    }
-
-    private func attachParentWindowObservers(to hostWin: NSWindow) {
-        removeParentWindowObservers()
-        anchorWindow = hostWin
-        let nc = NotificationCenter.default
-        for name in [NSWindow.willCloseNotification, NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
-            let token = nc.addObserver(forName: name, object: hostWin, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.closePopover()
-                }
-            }
-            parentWindowObservers.append(token)
-        }
-    }
-
-    private func removeParentWindowObservers() {
-        for obs in parentWindowObservers {
-            NotificationCenter.default.removeObserver(obs)
-        }
-        parentWindowObservers.removeAll()
-        anchorWindow = nil
     }
 
     // MARK: - NSTextFieldDelegate
@@ -936,51 +877,6 @@ internal final class SidebarCompactFilterPopoverController: NSViewController, NS
 }
 
 // MARK: - 紧凑筛选弹出面板辅助视图
-
-@MainActor
-private final class CompactFilterDropdownPanel: AccessibleFloatingPanel {
-}
-
-@MainActor
-private final class CompactFilterPopupSurfaceView: NSView {
-    var onDidLayout: (() -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = DesignTokens.radiusCard
-        layer?.masksToBounds = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layout() {
-        super.layout()
-        onDidLayout?()
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let theme = AppState.shared.resolvedTheme
-        let radius = DesignTokens.radiusCard
-
-        let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let outerPath = NSBezierPath(roundedRect: outerRect, xRadius: radius, yRadius: radius)
-        theme.surfaceRaised.setFill()
-        outerPath.fill()
-
-        outerPath.lineWidth = DesignTokens.strokeHairline
-        theme.sheetOuterStroke.setStroke()
-        outerPath.stroke()
-
-        if theme.isDark {
-            let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
-            let innerPath = NSBezierPath(roundedRect: innerRect, xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
-            innerPath.lineWidth = 1.0
-            theme.sheetInnerStroke.setStroke()
-            innerPath.stroke()
-        }
-    }
-}
 
 @MainActor
 private final class FlippedCompactFilterListView: NSView {
@@ -1070,7 +966,8 @@ private final class CompactFilterResultRowView: NSView {
             } else if let tagCol = node.tagColor {
                 iconView.contentTintColor = tagCol
             } else if node.kind == .tailscaleNode {
-                iconView.contentTintColor = (node.isOnline == true)
+                iconView.contentTintColor =
+                    (node.isOnline == true)
                     ? theme.success
                     : theme.inkSecondary.withAlphaComponent(theme.isDark ? 0.80 : 0.85)
             } else if isKeyboardHighlighted {
@@ -1079,7 +976,8 @@ private final class CompactFilterResultRowView: NSView {
                 iconView.contentTintColor = theme.inkSecondary
             }
 
-            titleLabel.textColor = (node.kind == .tailscaleNode && node.isOnline == false)
+            titleLabel.textColor =
+                (node.kind == .tailscaleNode && node.isOnline == false)
                 ? (theme.isDark ? theme.inkSecondary.withAlphaComponent(0.82) : theme.inkSecondary)
                 : theme.inkPrimary
         }

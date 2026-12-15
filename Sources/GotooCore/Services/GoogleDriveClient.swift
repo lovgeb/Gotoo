@@ -145,7 +145,8 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
                 return
             }
             guard let data, let raw = String(data: data, encoding: .utf8),
-                  let firstLine = raw.components(separatedBy: "\r\n").first else {
+                let firstLine = raw.components(separatedBy: "\r\n").first
+            else {
                 self.sendHTTPResponse(on: connection, status: "400 Bad Request", html: Self.htmlPage(title: "请求无效", body: "无法解析浏览器回调请求。"))
                 return
             }
@@ -191,9 +192,11 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
 
     private func sendHTTPResponse(on connection: NWConnection, status: String, html: String) {
         let payload = Self.buildHTTPResponse(status: status, html: html)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        connection.send(
+            content: payload,
+            completion: .contentProcessed { _ in
+                connection.cancel()
+            })
     }
 
     static func buildHTTPResponse(status: String, html: String) -> Data {
@@ -217,12 +220,12 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
         let escapedTitle = escapeHTML(title)
         let escapedBody = escapeHTML(body)
         return """
-        <!DOCTYPE html>
-        <html lang="zh-CN">
-        <head><meta charset="utf-8"><title>\(escapedTitle) - Gotoo</title>
-        <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;color:#1d1d1f;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}main{background:#fff;padding:28px 34px;border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.08);max-width:440px;text-align:center}h1{font-size:20px;margin:0 0 10px}p{font-size:14px;color:#555;line-height:1.5;margin:0}</style>
-        </head><body><main><h1>\(escapedTitle)</h1><p>\(escapedBody)</p></main></body></html>
-        """
+            <!DOCTYPE html>
+            <html lang="zh-CN">
+            <head><meta charset="utf-8"><title>\(escapedTitle) - Gotoo</title>
+            <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f7;color:#1d1d1f;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}main{background:#fff;padding:28px 34px;border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.08);max-width:440px;text-align:center}h1{font-size:20px;margin:0 0 10px}p{font-size:14px;color:#555;line-height:1.5;margin:0}</style>
+            </head><body><main><h1>\(escapedTitle)</h1><p>\(escapedBody)</p></main></body></html>
+            """
     }
 
     private static func escapeHTML(_ value: String) -> String {
@@ -268,14 +271,14 @@ public final class GoogleDriveClient: Sendable {
 
     public static let defaultBaseURL = "https://www.googleapis.com"
     public static let allowedUploadDomainSuffixes: [String] = [
-        ".googleapis.com",
+        ".googleapis.com"
     ]
     public static let defaultAuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
     public static let defaultTokenEndpoint = "https://oauth2.googleapis.com/token"
     public static let defaultScope = "https://www.googleapis.com/auth/drive"
     public static let sharedDrivesVirtualID = "__shared_drives__"
     public static let resumableThresholdBytes: Int64 = 5 * 1024 * 1024
-    public static let resumableChunkSize: Int = 8 * 1024 * 1024 // 32 * 256 KiB
+    public static let resumableChunkSize: Int = 8 * 1024 * 1024  // 32 * 256 KiB
     private static let maxPaginationPages = 50
 
     public let transport: any CloudHTTPTransport
@@ -314,7 +317,8 @@ public final class GoogleDriveClient: Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(token),
-              let json = String(data: data, encoding: .utf8) else {
+            let json = String(data: data, encoding: .utf8)
+        else {
             return false
         }
         return secretStore.saveSecret(json, key: Self.tokenSecretKey(accountID: accountID))
@@ -322,7 +326,8 @@ public final class GoogleDriveClient: Sendable {
 
     public func loadToken(accountID: UUID) -> CloudOAuthToken? {
         guard let json = secretStore.loadSecret(key: Self.tokenSecretKey(accountID: accountID)),
-              let data = json.data(using: .utf8) else {
+            let data = json.data(using: .utf8)
+        else {
             return nil
         }
         let decoder = JSONDecoder()
@@ -345,9 +350,11 @@ public final class GoogleDriveClient: Sendable {
     }
 
     public func loadClientSecret(accountID: UUID) -> String? {
-        guard let val = secretStore.loadSecret(key: Self.clientSecretKey(accountID: accountID))?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !val.isEmpty else {
+        guard
+            let val = secretStore.loadSecret(key: Self.clientSecretKey(accountID: accountID))?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            !val.isEmpty
+        else {
             return nil
         }
         return val
@@ -427,7 +434,8 @@ public final class GoogleDriveClient: Sendable {
         }
         try CloudURLValidator.validate(url, purpose: "Google Token 端点地址")
 
-        let effectiveSecret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSecret =
+            clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? loadClientSecret(accountID: account.id)
 
         var params: [(String, String)] = [
@@ -508,8 +516,9 @@ public final class GoogleDriveClient: Sendable {
         clientSecret: String? = nil
     ) async throws -> CloudOAuthToken {
         guard let existing = loadToken(accountID: account.id),
-              let refreshToken = existing.refreshToken,
-              !refreshToken.isEmpty else {
+            let refreshToken = existing.refreshToken,
+            !refreshToken.isEmpty
+        else {
             throw FileOpError(message: "缺少 Google Refresh Token，请重新登录授权")
         }
         let resolvedClientID = (clientID ?? account.customClientID ?? "")
@@ -522,7 +531,8 @@ public final class GoogleDriveClient: Sendable {
         }
         try CloudURLValidator.validate(url, purpose: "Google Token 端点地址")
 
-        let resolvedSecret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSecret =
+            clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? loadClientSecret(accountID: account.id)
 
         var params: [(String, String)] = [
@@ -574,8 +584,9 @@ public final class GoogleDriveClient: Sendable {
             try await self.transport.send(immutableReq)
         }
         if http.statusCode == 401,
-           let refresh = token.refreshToken, !refresh.isEmpty,
-           !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let refresh = token.refreshToken, !refresh.isEmpty,
+            !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
             token = try await refreshAccessTokenSingleFlight(
                 account: account,
                 failedAccessToken: token.accessToken
@@ -595,8 +606,9 @@ public final class GoogleDriveClient: Sendable {
             throw FileOpError(message: "未找到 Google Drive 登录凭据，请先连接账号")
         }
         if token.isExpiringSoon(within: 60),
-           let refresh = token.refreshToken, !refresh.isEmpty,
-           !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let refresh = token.refreshToken, !refresh.isEmpty,
+            !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
             token = try await refreshAccessTokenSingleFlight(
                 account: account,
                 failedAccessToken: token.accessToken
@@ -622,7 +634,8 @@ public final class GoogleDriveClient: Sendable {
             throw Self.parseAPIError(data: data, statusCode: http.statusCode, fallbackPrefix: "获取 Google Drive 配额失败")
         }
         let about = try JSONDecoder().decode(DriveAboutResponse.self, from: data)
-        let used = about.storageQuota?.usage?.int64Value
+        let used =
+            about.storageQuota?.usage?.int64Value
             ?? about.storageQuota?.usageInDrive?.int64Value
             ?? 0
         let total = about.storageQuota?.limit?.int64Value
@@ -650,23 +663,25 @@ public final class GoogleDriveClient: Sendable {
 
         if resolvedFolderID == "root" || resolvedFolderID == account.rootFolderID {
             if let sharedDrives = try? await listSharedDrivesPage(account: account, pageSize: 1, pageToken: nil),
-               !sharedDrives.drives.isEmpty {
+                !sharedDrives.drives.isEmpty
+            {
                 let virtualURL = CloudLocationURL.make(
                     provider: .googleDrive,
                     accountID: account.id,
                     remoteID: Self.sharedDrivesVirtualID
                 )
-                entries.append(FileEntry(
-                    url: virtualURL,
-                    name: "共享云端硬盘 (Shared Drives)",
-                    isDirectory: true,
-                    localizedKind: "共享云端硬盘",
-                    isRemote: true,
-                    remoteID: Self.sharedDrivesVirtualID,
-                    mimeType: "application/vnd.google-apps.folder",
-                    cloudSyncState: .cloudOnly,
-                    sizeOnDisk: nil
-                ))
+                entries.append(
+                    FileEntry(
+                        url: virtualURL,
+                        name: "共享云端硬盘 (Shared Drives)",
+                        isDirectory: true,
+                        localizedKind: "共享云端硬盘",
+                        isRemote: true,
+                        remoteID: Self.sharedDrivesVirtualID,
+                        mimeType: "application/vnd.google-apps.folder",
+                        cloudSyncState: .cloudOnly,
+                        sizeOnDisk: nil
+                    ))
             }
         }
 
@@ -701,9 +716,10 @@ public final class GoogleDriveClient: Sendable {
             }
             pagesFetched += 1
             guard let nextToken = listResp.nextPageToken,
-                  !nextToken.isEmpty,
-                  nextToken != pageToken,
-                  seenPageTokens.insert(nextToken).inserted else {
+                !nextToken.isEmpty,
+                nextToken != pageToken,
+                seenPageTokens.insert(nextToken).inserted
+            else {
                 break
             }
             pageToken = nextToken
@@ -723,23 +739,25 @@ public final class GoogleDriveClient: Sendable {
             let resp = try await listSharedDrivesPage(account: account, pageSize: 100, pageToken: pageToken)
             for drive in resp.drives {
                 let url = CloudLocationURL.make(provider: .googleDrive, accountID: account.id, remoteID: drive.id)
-                entries.append(FileEntry(
-                    url: url,
-                    name: drive.name,
-                    isDirectory: true,
-                    localizedKind: "共享云端硬盘",
-                    isRemote: true,
-                    remoteID: drive.id,
-                    mimeType: "application/vnd.google-apps.folder",
-                    cloudSyncState: .cloudOnly,
-                    sizeOnDisk: nil
-                ))
+                entries.append(
+                    FileEntry(
+                        url: url,
+                        name: drive.name,
+                        isDirectory: true,
+                        localizedKind: "共享云端硬盘",
+                        isRemote: true,
+                        remoteID: drive.id,
+                        mimeType: "application/vnd.google-apps.folder",
+                        cloudSyncState: .cloudOnly,
+                        sizeOnDisk: nil
+                    ))
             }
             pagesFetched += 1
             guard let nextToken = resp.nextPageToken,
-                  !nextToken.isEmpty,
-                  nextToken != pageToken,
-                  seenPageTokens.insert(nextToken).inserted else {
+                !nextToken.isEmpty,
+                nextToken != pageToken,
+                seenPageTokens.insert(nextToken).inserted
+            else {
                 break
             }
             pageToken = nextToken
@@ -851,7 +869,7 @@ public final class GoogleDriveClient: Sendable {
                     account: account,
                     path: "/drive/v3/files/\(encodedID)/export",
                     queryItems: [
-                        URLQueryItem(name: "mimeType", value: spec.exportMime),
+                        URLQueryItem(name: "mimeType", value: spec.exportMime)
                     ]
                 )
             } else {
@@ -873,9 +891,10 @@ public final class GoogleDriveClient: Sendable {
 
             let result = await transport.download(request, to: destination, onProgress: onProgress, onTaskCreated: onTaskCreated)
             if case .failure(let err) = result,
-               err.message.contains("HTTP 401"),
-               let refresh = token.refreshToken, !refresh.isEmpty,
-               !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                err.message.contains("HTTP 401"),
+                let refresh = token.refreshToken, !refresh.isEmpty,
+                !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
                 token = try await refreshAccessTokenSingleFlight(
                     account: account,
                     failedAccessToken: token.accessToken
@@ -1045,8 +1064,9 @@ public final class GoogleDriveClient: Sendable {
             return .failure(Self.parseAPIError(data: initData, statusCode: initHTTP.statusCode, fallbackPrefix: "初始化 Google Drive 分块上传失败"))
         }
         guard let rawLocation = initHTTP.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawLocation.isEmpty,
-              let sessionURI = URL(string: rawLocation, relativeTo: initURL)?.absoluteURL else {
+            !rawLocation.isEmpty,
+            let sessionURI = URL(string: rawLocation, relativeTo: initURL)?.absoluteURL
+        else {
             return .failure(FileOpError(message: "Google Drive 未返回可续传上传会话 URI (Location)"))
         }
         let allowedHosts: Set<String> = initURL.host.map { Set([CloudURLValidator.normalizedHost($0)]) } ?? []
@@ -1101,7 +1121,8 @@ public final class GoogleDriveClient: Sendable {
             case .success(let (respData, respHTTP)):
                 if respHTTP.statusCode == 308 {
                     if let rangeHeader = respHTTP.value(forHTTPHeaderField: "Range"),
-                       let nextOffset = Self.parseRangeNextOffset(rangeHeader) {
+                        let nextOffset = Self.parseRangeNextOffset(rangeHeader)
+                    {
                         if nextOffset <= offset {
                             return .failure(FileOpError(message: "Google Drive 分块上传未前进（服务器已接收字节偏移未增长：\(nextOffset) <= \(offset)）"))
                         }
@@ -1156,9 +1177,10 @@ public final class GoogleDriveClient: Sendable {
                 return .failure(err)
             case .success(let (data, http)):
                 if http.statusCode == 401,
-                   !refreshedOnUnauthorized,
-                   let refresh = token.refreshToken, !refresh.isEmpty,
-                   !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    !refreshedOnUnauthorized,
+                    let refresh = token.refreshToken, !refresh.isEmpty,
+                    !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
                     refreshedOnUnauthorized = true
                     token = try await refreshAccessTokenSingleFlight(
                         account: account,
@@ -1382,7 +1404,8 @@ public final class GoogleDriveClient: Sendable {
             syncState = .cloudOnly
             diskSize = nil
         } else if let cacheManager,
-                  cacheManager.isMaterialized(accountID: account.id, remoteID: file.id, filename: cacheFilename) {
+            cacheManager.isMaterialized(accountID: account.id, remoteID: file.id, filename: cacheFilename)
+        {
             syncState = .materialized
             diskSize = cacheManager.cachedSizeOnDisk(accountID: account.id, remoteID: file.id, filename: cacheFilename) ?? 0
         } else {
@@ -1495,7 +1518,8 @@ public final class GoogleDriveClient: Sendable {
 
     private static func parseAPIError(data: Data, statusCode: Int, fallbackPrefix: String) -> FileOpError {
         if let errResp = try? JSONDecoder().decode(DriveErrorEnvelope.self, from: data),
-           let msg = errResp.error?.message, !msg.isEmpty {
+            let msg = errResp.error?.message, !msg.isEmpty
+        {
             return FileOpError(message: "\(fallbackPrefix)（HTTP \(statusCode)）：\(msg)")
         }
         if let oauthErr = try? JSONDecoder().decode(OAuthErrorResponse.self, from: data) {

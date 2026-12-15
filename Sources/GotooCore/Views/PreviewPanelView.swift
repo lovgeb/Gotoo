@@ -246,17 +246,14 @@ public final class PreviewPanelView: NSView {
         codeScroll.borderType = .noBorder
         codeScroll.automaticallyAdjustsContentInsets = false
         codeScroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
-        codeScroll.contentView.postsBoundsChangedNotifications = true
         codeScroll.translatesAutoresizingMaskIntoConstraints = false
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleCodeScrollChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: codeScroll.contentView
-        )
 
         codeBottomFade.isHidden = true
         codeBottomFade.translatesAutoresizingMaskIntoConstraints = false
+        codeBottomFade.attach(to: codeScroll) { [weak self] in
+            guard let self, !self.codeCard.isHidden else { return nil }
+            return self.codeDocView.frame.height
+        }
 
         codeCard.addSubview(codeHeaderLabel)
         codeCard.addSubview(codeScroll)
@@ -542,7 +539,8 @@ public final class PreviewPanelView: NSView {
         if windowTypographyTier != .standard
             || (cardWidth > 20 && cardWidth < 246)
             || (cardHeight > 20 && cardHeight < 380)
-            || (isBottomPanelVisible && (cardHeight <= 20 || cardHeight < 500)) {
+            || (isBottomPanelVisible && (cardHeight <= 20 || cardHeight < 500))
+        {
             return .compact
         }
         return .standard
@@ -713,7 +711,8 @@ public final class PreviewPanelView: NSView {
             let keyCount = min(candidates.count, 3)
 
             let allowPreview = !suppressVisualPreviewForGallery
-            let tagThreshold = (allowPreview ? (comfortPreviewH + gap) : 0)
+            let tagThreshold =
+                (allowPreview ? (comfortPreviewH + gap) : 0)
                 + (keyCount > 0 ? metaHeight(for: keyCount) + gap : 0)
                 + (tagBarH + gap)
             if rem >= tagThreshold {
@@ -754,7 +753,8 @@ public final class PreviewPanelView: NSView {
             showActionBar = availableH >= (minPreviewH + gap + actionBarH)
             var rem = availableH - (showActionBar ? (actionBarH + gap) : 0)
             let keyCount = min(candidates.count, 3)
-            let tagThreshold = (comfortPreviewH + gap)
+            let tagThreshold =
+                (comfortPreviewH + gap)
                 + (keyCount > 0 ? metaHeight(for: keyCount) + gap : 0)
                 + (tagBarH + gap)
             if rem >= tagThreshold {
@@ -988,21 +988,7 @@ public final class PreviewPanelView: NSView {
         let fitting = codeLabel.fittingSize
         let docH = max(codeScroll.contentSize.height, ceil(fitting.height) + 22)
         codeDocView.frame = NSRect(x: 0, y: 0, width: scrollW, height: docH)
-        updateCodeBottomFade()
-    }
-
-    @objc private func handleCodeScrollChanged(_ notification: Notification) {
-        updateCodeBottomFade()
-    }
-
-    private func updateCodeBottomFade() {
-        guard !codeCard.isHidden, codeScroll.frame.height > 20 else {
-            codeBottomFade.isHidden = true
-            return
-        }
-        let contentMaxY = codeDocView.frame.height
-        let visibleMaxY = codeScroll.contentView.bounds.maxY
-        codeBottomFade.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        codeBottomFade.refreshVisibility()
     }
 
     public func applyTheme() {
@@ -1198,7 +1184,8 @@ public final class PreviewPanelView: NSView {
         lazyPreviewBox.isHidden = true
         refreshAdaptiveVerticalLayout()
         let previewURL = localMaterializedURL ?? entry.url
-        let previewEntry = (previewURL == entry.url)
+        let previewEntry =
+            (previewURL == entry.url)
             ? entry
             : FileEntry(
                 url: previewURL,
@@ -1237,7 +1224,8 @@ public final class PreviewPanelView: NSView {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let posix = !isRemote ? FileService.readPOSIXPermissions(for: previewURL) : nil
             let imgMeta = isImage ? ImageToolsService.metadata(for: previewURL) : nil
-            let dirStats = (isDirectory && !isRemote)
+            let dirStats =
+                (isDirectory && !isRemote)
                 ? FileService.calculateDirectorySize(at: previewURL, isCancelled: { cancelToken.isCancelled })
                 : nil
             let snippet = !isDirectory ? FileService.readTextSnippet(for: previewURL) : nil
@@ -1263,7 +1251,8 @@ public final class PreviewPanelView: NSView {
                     self.fallbackImageView.isHidden = true
                     self.quickLook?.isHidden = true
                     self.quickLook?.previewItem = nil
-                    self.codeHeaderLabel.stringValue = snippet.truncated
+                    self.codeHeaderLabel.stringValue =
+                        snippet.truncated
                         ? "UTF-8 · 前 \(snippet.lineCount) 行（已截断）"
                         : "UTF-8 · \(snippet.lineCount) 行"
                     self.codeLabel.stringValue = snippet.text
@@ -1293,8 +1282,9 @@ public final class PreviewPanelView: NSView {
         }
         if entry.isRemote {
             if let parsed = CloudLocationURL.parse(entry.url),
-               let acc = AppState.shared.cloudAccount(id: parsed.accountID),
-               AppState.shared.cloudDriveService.isMaterialized(account: acc, entry: entry) {
+                let acc = AppState.shared.cloudAccount(id: parsed.accountID),
+                AppState.shared.cloudDriveService.isMaterialized(account: acc, entry: entry)
+            {
                 return AppState.shared.cloudDriveService.cachedFileURL(account: acc, entry: entry)
             }
             return nil

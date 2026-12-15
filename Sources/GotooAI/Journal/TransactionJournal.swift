@@ -41,7 +41,7 @@ public final class TransactionJournal: @unchecked Sendable {
                     .text(origin),
                     .text(title),
                     .double(now.timeIntervalSince1970),
-                    .text(TransactionStatus.committed.rawValue)
+                    .text(TransactionStatus.committed.rawValue),
                 ]
             )
             for (idx, op) in ops.enumerated() {
@@ -58,7 +58,7 @@ public final class TransactionJournal: @unchecked Sendable {
                         op.srcPath.map(SQLiteDatabase.BindValue.text) ?? .null,
                         op.dstPath.map(SQLiteDatabase.BindValue.text) ?? .null,
                         op.trashedPath.map(SQLiteDatabase.BindValue.text) ?? .null,
-                        op.prevMetadataJSON.map(SQLiteDatabase.BindValue.text) ?? .null
+                        op.prevMetadataJSON.map(SQLiteDatabase.BindValue.text) ?? .null,
                     ]
                 )
             }
@@ -290,8 +290,9 @@ public final class TransactionJournal: @unchecked Sendable {
                     continue
                 }
                 if let prev = op.prevMetadataJSON,
-                   let data = prev.data(using: .utf8),
-                   let prevTags = try? JSONDecoder().decode([String].self, from: data) {
+                    let data = prev.data(using: .utf8),
+                    let prevTags = try? JSONDecoder().decode([String].self, from: data)
+                {
                     do {
                         try (url as NSURL).setResourceValue(prevTags, forKey: .tagNamesKey)
                         markOpRolledBack(op.id)
@@ -352,7 +353,8 @@ public final class TransactionJournal: @unchecked Sendable {
 
     private func isSamePhysicalFile(_ a: URL, _ b: URL) -> Bool {
         if let idA = (try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject,
-           let idB = (try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject {
+            let idB = (try? b.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier as? NSObject
+        {
             return idA.isEqual(idB)
         }
         return a.resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().standardizedFileURL.path

@@ -210,10 +210,11 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
 
     public var activeDialRoute: TailscaleDialRoute? {
         guard source == .embedded,
-              state.isRunning,
-              outboundEnabled,
-              let helperBinaryPath, !helperBinaryPath.isEmpty,
-              let socketPath, !socketPath.isEmpty else {
+            state.isRunning,
+            outboundEnabled,
+            let helperBinaryPath, !helperBinaryPath.isEmpty,
+            let socketPath, !socketPath.isEmpty
+        else {
             return nil
         }
         let httpParsed = Self.parseHostPort(httpProxyAddress)
@@ -230,14 +231,16 @@ public struct TailscaleStatusSnapshot: Equatable, Sendable {
 
     private static func parseHostPort(_ raw: String?) -> (String, Int)? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              let colonIdx = raw.lastIndex(of: ":") else {
+            !raw.isEmpty,
+            let colonIdx = raw.lastIndex(of: ":")
+        else {
             return nil
         }
         let host = String(raw[..<colonIdx]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         guard !host.isEmpty,
-              let port = Int(raw[raw.index(after: colonIdx)...]),
-              (1...65535).contains(port) else {
+            let port = Int(raw[raw.index(after: colonIdx)...]),
+            (1...65535).contains(port)
+        else {
             return nil
         }
         return (host, port)
@@ -322,10 +325,11 @@ public enum TailscaleService {
         // 1. CGNAT IPv4 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
         if octets.count == 4,
-           let a = Int(octets[0]), let b = Int(octets[1]),
-           let c = Int(octets[2]), let d = Int(octets[3]),
-           (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d),
-           a == 100, (64...127).contains(b) {
+            let a = Int(octets[0]), let b = Int(octets[1]),
+            let c = Int(octets[2]), let d = Int(octets[3]),
+            (0...255).contains(a), (0...255).contains(b), (0...255).contains(c), (0...255).contains(d),
+            a == 100, (64...127).contains(b)
+        {
             return true
         }
 
@@ -339,8 +343,9 @@ public enum TailscaleService {
             return true
         }
         if let suffix = snapshot.magicDNSSuffix?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r")).lowercased(),
-           !suffix.isEmpty,
-           (host == suffix || host.hasSuffix(".\(suffix)")) {
+            !suffix.isEmpty,
+            (host == suffix || host.hasSuffix(".\(suffix)"))
+        {
             return true
         }
 
@@ -392,8 +397,8 @@ public enum TailscaleService {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        let outBox = StreamBox()
-        let errBox = StreamBox()
+        let outBox = LockedDataBuffer()
+        let errBox = LockedDataBuffer()
 
         outPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
@@ -452,8 +457,12 @@ public enum TailscaleService {
 
         outPipe.fileHandleForReading.readabilityHandler = nil
         errPipe.fileHandleForReading.readabilityHandler = nil
-        outBox.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-        errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+        if let remainingOut = try? outPipe.fileHandleForReading.readToEnd(), !remainingOut.isEmpty {
+            outBox.append(remainingOut)
+        }
+        if let remainingErr = try? errPipe.fileHandleForReading.readToEnd(), !remainingErr.isEmpty {
+            errBox.append(remainingErr)
+        }
 
         let outData = outBox.snapshot()
         if !outData.isEmpty {
@@ -510,7 +519,8 @@ public enum TailscaleService {
         if let peerMap = root["Peer"] as? [String: Any] {
             for (key, value) in peerMap {
                 guard let dict = value as? [String: Any],
-                      let node = parseNodeDict(dict, fallbackID: key) else { continue }
+                    let node = parseNodeDict(dict, fallbackID: key)
+                else { continue }
                 peers.append(node)
             }
         }
@@ -556,8 +566,9 @@ public enum TailscaleService {
         }
 
         if let errField = (root["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !errField.isEmpty,
-           root["backendState"] == nil {
+            !errField.isEmpty,
+            root["backendState"] == nil
+        {
             return TailscaleStatusSnapshot(
                 state: .error(errField),
                 source: .embedded,
@@ -575,7 +586,8 @@ public enum TailscaleService {
         let enabled = (root["enabled"] as? Bool) ?? false
         let backendRaw = (root["backendState"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lastError = (root["lastError"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let state: TailscaleBackendState = enabled
+        let state: TailscaleBackendState =
+            enabled
             ? mapBackendState(backendRaw, errorText: lastError)
             : .stopped
 
@@ -662,7 +674,8 @@ public enum TailscaleService {
         let sshHostKeys = (dict["SSHHostKeys"] as? [Any]) ?? []
         let capMap = (dict["CapMap"] as? [String: Any]) ?? [:]
         let capabilities = (dict["Capabilities"] as? [String]) ?? []
-        let supportsTailscaleSSH = !sshHostKeys.isEmpty
+        let supportsTailscaleSSH =
+            !sshHostKeys.isEmpty
             || capMap.keys.contains { $0.localizedCaseInsensitiveContains("ssh") }
             || capabilities.contains { $0.localizedCaseInsensitiveContains("ssh") }
         let tags = (dict["Tags"] as? [String]) ?? []
@@ -717,19 +730,5 @@ public enum TailscaleService {
             return true
         }
         return false
-    }
-}
-
-private final class StreamBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.withLock { data.append(chunk) }
-    }
-
-    func snapshot() -> Data {
-        lock.withLock { data }
     }
 }

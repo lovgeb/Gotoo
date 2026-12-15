@@ -478,10 +478,10 @@ public enum DesignTokens {
         let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
         let weightRaw = (traits?[.weight] as? CGFloat) ?? 0
         let features = font.fontDescriptor.object(forKey: .featureSettings) as? [[NSFontDescriptor.FeatureKey: Any]]
-        let hasTabular = features?.contains { feat in
-            (feat[.typeIdentifier] as? Int) == kNumberSpacingType &&
-            (feat[.selectorIdentifier] as? Int) == kMonospacedNumbersSelector
-        } ?? false
+        let hasTabular =
+            features?.contains { feat in
+                (feat[.typeIdentifier] as? Int) == kNumberSpacingType && (feat[.selectorIdentifier] as? Int) == kMonospacedNumbersSelector
+            } ?? false
         return FontIdentityKey(
             fontName: font.fontName,
             pt10: Int(round(font.pointSize * 10)),
@@ -1593,7 +1593,8 @@ public final class FloatingSurfaceView: NSView {
         fallbackSurface.layer?.cornerRadius = cornerRadius
         fallbackSurface.layer?.backgroundColor = theme.surfaceRaised.cgColor
         fallbackSurface.layer?.borderWidth = increaseContrast ? 1.5 : 1.0
-        fallbackSurface.layer?.borderColor = (increaseContrast
+        fallbackSurface.layer?.borderColor =
+            (increaseContrast
             ? theme.strokeStrong
             : (theme.isDark ? theme.sheetInnerStroke : theme.strokeStrong)).cgColor
         fallbackSurface.frame = bounds

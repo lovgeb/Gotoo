@@ -238,7 +238,8 @@ public final class AccessibilityAnnouncementService {
 
         cancelPending(for: channel)
 
-        let effectiveDebounce = priority == .high
+        let effectiveDebounce =
+            priority == .high
             ? 0
             : max(0, debounceInterval ?? channel.defaultDebounceInterval)
 
@@ -304,8 +305,9 @@ public final class AccessibilityAnnouncementService {
     ) {
         let currentTime = nowProvider()
         if let last = lastDeliveredByChannel[channel],
-           last.message == message,
-           currentTime.timeIntervalSince(last.timestamp) < deduplicationWindow {
+            last.message == message,
+            currentTime.timeIntervalSince(last.timestamp) < deduplicationWindow
+        {
             return
         }
         lastDeliveredByChannel[channel] = DeliveredAnnouncement(

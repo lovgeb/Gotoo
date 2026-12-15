@@ -68,7 +68,8 @@ public final class BackgroundView: NSView {
         if borderWidth > 0 && borderColor.alphaComponent > 0 {
             let inset = borderWidth / 2
             let rect = bounds.insetBy(dx: inset, dy: inset)
-            let path = cornerRadius > 0
+            let path =
+                cornerRadius > 0
                 ? NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
                 : NSBezierPath(rect: rect)
             path.lineWidth = borderWidth
@@ -315,16 +316,6 @@ public final class InlineRenameOverlayField: NSTextField, NSTextFieldDelegate {
 
 // MARK: - Gotoo 轻量复用控件
 
-private func verticallyCenteredCellRect(for bounds: NSRect, contentHeight: CGFloat) -> NSRect {
-    let dy = max(0, (bounds.height - contentHeight) / 2.0)
-    return NSRect(
-        x: bounds.origin.x,
-        y: bounds.origin.y + dy,
-        width: bounds.width,
-        height: min(bounds.height, contentHeight)
-    )
-}
-
 @MainActor
 private enum VerticallyCenteredCellGeometry {
     static func configureDefaults(on cell: NSTextFieldCell) {
@@ -344,7 +335,8 @@ private enum VerticallyCenteredCellGeometry {
         forEditor: Bool
     ) -> NSRect {
         let activeFont = font ?? DesignTokens.fontSmall(12)
-        let offset = forEditor
+        let offset =
+            forEditor
             ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
             : GotooTextMetrics.inputCellOpticalCenterOffsetFromTop(for: activeFont)
         let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
@@ -354,7 +346,8 @@ private enum VerticallyCenteredCellGeometry {
 
     static func alignFieldEditor(_ editor: NSText, in controlView: NSView, font: NSFont?, lineHeight: CGFloat) {
         guard controlView.bounds.height > 2,
-              let tv = editor as? NSTextView else { return }
+            let tv = editor as? NSTextView
+        else { return }
         let base = (controlView as? NSTextField)?.cell?.drawingRect(forBounds: controlView.bounds) ?? controlView.bounds
         let target = shiftedRect(for: base, font: font, lineHeight: lineHeight, forEditor: true)
         guard let clip = tv.superview as? NSClipView else { return }
@@ -371,7 +364,9 @@ private enum VerticallyCenteredCellGeometry {
             return
         }
         tv.textContainerInset = .zero
-        if abs(clip.frame.origin.x - target.origin.x) > 0.25 || abs(clip.frame.origin.y - target.origin.y) > 0.25 || abs(clip.frame.height - target.height) > 0.25 || abs(clip.frame.width - target.width) > 0.5 {
+        if abs(clip.frame.origin.x - target.origin.x) > 0.25 || abs(clip.frame.origin.y - target.origin.y) > 0.25
+            || abs(clip.frame.height - target.height) > 0.25 || abs(clip.frame.width - target.width) > 0.5
+        {
             clip.frame = target
         }
         let resetX: CGFloat = tv.frame.width <= clip.bounds.width + 1 ? 0 : clip.bounds.origin.x
@@ -411,7 +406,8 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
 
     public static func recenterActiveFieldEditor(in textField: NSTextField) {
         guard textField.bounds.height > 2,
-              let editor = textField.currentEditor() else { return }
+            let editor = textField.currentEditor()
+        else { return }
         let lh: CGFloat
         if let vCell = textField.cell as? VerticallyCenteredTextFieldCell {
             lh = vCell.lineHeight(forWidth: 100_000)
@@ -424,7 +420,8 @@ public final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
     }
 
     public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        let targetFrame = isEditingOrSelecting
+        let targetFrame =
+            isEditingOrSelecting
             ? cellFrame
             : VerticallyCenteredCellGeometry.shiftedRect(
                 for: cellFrame,
@@ -510,7 +507,8 @@ public final class VerticallyCenteredSecureTextFieldCell: NSSecureTextFieldCell 
     }
 
     public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        let targetFrame = isEditingOrSelecting
+        let targetFrame =
+            isEditingOrSelecting
             ? cellFrame
             : VerticallyCenteredCellGeometry.shiftedRect(
                 for: cellFrame,
@@ -605,14 +603,16 @@ public final class OpticallyCenteredTextFieldCell: NSTextFieldCell {
 
     private func shiftedRect(for rect: NSRect, clampTop: Bool = false, forEditor: Bool = false) -> NSRect {
         let activeFont = self.font ?? DesignTokens.fontBody(13)
-        let offset = forEditor
+        let offset =
+            forEditor
             ? GotooTextMetrics.editorOpticalCenterOffsetFromTop(for: activeFont)
             : GotooTextMetrics.cellOpticalCenterOffsetFromTop(for: activeFont)
         let rawTop = floor((rect.midY - offset) * 2.0 + 0.5 - 1e-6) / 2.0
         let topY = clampTop ? max(rect.origin.y, rawTop) : rawTop
-        let lineH = ceil(super.cellSize(
-            forBounds: NSRect(x: 0, y: 0, width: max(1, rect.width), height: .greatestFiniteMagnitude)
-        ).height)
+        let lineH = ceil(
+            super.cellSize(
+                forBounds: NSRect(x: 0, y: 0, width: max(1, rect.width), height: .greatestFiniteMagnitude)
+            ).height)
         return NSRect(x: rect.origin.x, y: topY, width: rect.width, height: max(lineH, rect.maxY - topY))
     }
 
@@ -821,18 +821,20 @@ public enum GotooSymbolMetrics {
         let scale = 2
         let pw = max(1, Int(ceil(s.width * CGFloat(scale))))
         let ph = max(1, Int(ceil(s.height * CGFloat(scale))))
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pw,
-            pixelsHigh: ph,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        else {
             return NSRect(origin: .zero, size: s)
         }
         rep.size = s
@@ -884,12 +886,14 @@ public enum GotooSymbolMetrics {
         backingScale: CGFloat = 2.0,
         isFlipped: Bool = false
     ) {
-        guard let styled = configuredImage(
-            name,
-            pointSize: pointSize,
-            weight: weight,
-            accessibilityDescription: accessibilityDescription
-        ) else {
+        guard
+            let styled = configuredImage(
+                name,
+                pointSize: pointSize,
+                weight: weight,
+                accessibilityDescription: accessibilityDescription
+            )
+        else {
             return
         }
         let s = styled.size
@@ -1077,18 +1081,20 @@ public enum GotooTextMetrics {
         let ph = Int(hPt) * scale
         let fallback = opticalCenterOffsetFromTop(for: font)
 
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pw,
-            pixelsHigh: ph,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        else {
             return fallback
         }
         rep.size = NSSize(width: wPt, height: hPt)
@@ -1165,18 +1171,20 @@ public enum GotooTextMetrics {
         let ph = Int(hPt) * scale
 
         let fallback = max(1, font.ascender - font.capHeight / 2.0)
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pw,
-            pixelsHigh: ph,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pw,
+                pixelsHigh: ph,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        else {
             return fallback
         }
         rep.size = NSSize(width: wPt, height: hPt)
@@ -1302,18 +1310,20 @@ public enum GotooTextMetrics {
 
         var iconVisualW: CGFloat = 0
         if let symbolName,
-           let styled = GotooSymbolMetrics.configuredImage(
-               symbolName,
-               pointSize: symbolPointSize,
-               weight: symbolWeight,
-               accessibilityDescription: accessibilityDescription
-           ) {
-            iconVisualW = GotooSymbolMetrics.inkBounds(
-                for: symbolName,
+            let styled = GotooSymbolMetrics.configuredImage(
+                symbolName,
                 pointSize: symbolPointSize,
                 weight: symbolWeight,
-                image: styled
-            ).width
+                accessibilityDescription: accessibilityDescription
+            )
+        {
+            iconVisualW =
+                GotooSymbolMetrics.inkBounds(
+                    for: symbolName,
+                    pointSize: symbolPointSize,
+                    weight: symbolWeight,
+                    image: styled
+                ).width
         }
         let hasIcon = symbolName != nil && iconVisualW > 0
         let hasTitle = !title.isEmpty
@@ -1708,7 +1718,7 @@ public final class GotooPillButton: NSButton {
 
     private func configureDefaults() {
         isBordered = false
-        bezelStyle = .regularSquare
+        bezelStyle = .flexiblePush
         setButtonType(.momentaryPushIn)
         focusRingType = .none
         font = DesignTokens.fontMedium(11)
@@ -1754,12 +1764,13 @@ public final class GotooPillButton: NSButton {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
         let activeOption: NSTrackingArea.Options = tracksHoverWhenInactive ? .activeAlways : .activeInKeyWindow
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, activeOption, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, activeOption, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -2026,8 +2037,8 @@ func isCurrentEventMouseClick() -> Bool {
     guard let type = NSApp?.currentEvent?.type else { return false }
     switch type {
     case .leftMouseDown, .rightMouseDown, .otherMouseDown,
-         .leftMouseUp, .rightMouseUp, .otherMouseUp,
-         .appKitDefined, .systemDefined, .applicationDefined:
+        .leftMouseUp, .rightMouseUp, .otherMouseUp,
+        .appKitDefined, .systemDefined, .applicationDefined:
         return true
     default:
         return false
@@ -2208,10 +2219,12 @@ public enum GotooKeyViewLoop {
         }
         if let window {
             if let preferred = preferredInitialFirstResponder,
-               collected.contains(where: { $0 === preferred }) {
+                collected.contains(where: { $0 === preferred })
+            {
                 window.initialFirstResponder = preferred
             } else if window.initialFirstResponder == nil
-                        || !collected.contains(where: { $0 === window.initialFirstResponder }) {
+                || !collected.contains(where: { $0 === window.initialFirstResponder })
+            {
                 window.initialFirstResponder = collected.first
             }
         }
@@ -2402,12 +2415,13 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -2502,7 +2516,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             super.keyDown(with: event)
             return
         }
-        if event.keyCode == 123 { // Left arrow
+        if event.keyCode == 123 {  // Left arrow
             let next = max(0, selectedIndex - 1)
             if next != selectedIndex {
                 selectedIndex = next
@@ -2511,7 +2525,7 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
             showTooltipForFocusedSegment()
             return
         }
-        if event.keyCode == 124 { // Right arrow
+        if event.keyCode == 124 {  // Right arrow
             let next = min(items.count - 1, selectedIndex + 1)
             if next != selectedIndex {
                 selectedIndex = next
@@ -2939,7 +2953,8 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         bgView.backgroundColor = isFocusedField ? theme.surfaceRaised : theme.controlBg
-        bgView.borderColor = isFocusedField
+        bgView.borderColor =
+            isFocusedField
             ? theme.accent.withAlphaComponent(0.85)
             : theme.hairline.scalingAlpha(by: 0.75)
         bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline)
@@ -3026,11 +3041,12 @@ public final class GotooCanvasSplitView: NSSplitView {
         let leading = arrangedSubviews[dividerIndex]
         let trailing = arrangedSubviews[dividerIndex + 1]
         guard !leading.isHidden,
-              !trailing.isHidden,
-              !isSubviewCollapsed(leading),
-              !isSubviewCollapsed(trailing),
-              bounds.width > 0,
-              bounds.height > 0 else {
+            !trailing.isHidden,
+            !isSubviewCollapsed(leading),
+            !isSubviewCollapsed(trailing),
+            bounds.width > 0,
+            bounds.height > 0
+        else {
             return .zero
         }
         if isVertical {
@@ -3065,11 +3081,13 @@ public final class GotooCanvasSplitView: NSSplitView {
         guard total > 0 else { return nil }
         let leading = arrangedSubviews[dividerIndex]
         let trailing = arrangedSubviews[dividerIndex + 1]
-        let minBase: CGFloat = dividerIndex == 0
+        let minBase: CGFloat =
+            dividerIndex == 0
             ? 0
             : (isVertical ? leading.frame.minX : leading.frame.minY)
         let trailingMax = isVertical ? trailing.frame.maxX : trailing.frame.maxY
-        let maxBase = trailingMax > minBase + dividerThickness
+        let maxBase =
+            trailingMax > minBase + dividerThickness
             ? (trailingMax - dividerThickness)
             : max(minBase, total - dividerThickness)
         let minCoord = delegate?.splitView?(self, constrainMinCoordinate: minBase, ofSubviewAt: dividerIndex) ?? minBase
@@ -3083,7 +3101,8 @@ public final class GotooCanvasSplitView: NSSplitView {
     public func stepDivider(at dividerIndex: Int = 0, delta: CGFloat) -> CGFloat? {
         guard dividerIndex >= 0 && dividerIndex < arrangedSubviews.count - 1 else { return nil }
         let leading = arrangedSubviews[dividerIndex]
-        let minBase: CGFloat = dividerIndex == 0
+        let minBase: CGFloat =
+            dividerIndex == 0
             ? 0
             : (isVertical ? leading.frame.minX : leading.frame.minY)
         let current: CGFloat
@@ -3110,11 +3129,13 @@ public final class GotooCanvasSplitView: NSSplitView {
         let clampedRatio = min(1.0, max(0.0, ratio))
         let leading = arrangedSubviews[dividerIndex]
         let trailing = arrangedSubviews[dividerIndex + 1]
-        let minBase: CGFloat = dividerIndex == 0
+        let minBase: CGFloat =
+            dividerIndex == 0
             ? 0
             : (isVertical ? leading.frame.minX : leading.frame.minY)
         let trailingMax = isVertical ? trailing.frame.maxX : trailing.frame.maxY
-        let maxBase = trailingMax > minBase + dividerThickness
+        let maxBase =
+            trailingMax > minBase + dividerThickness
             ? (trailingMax - dividerThickness)
             : max(minBase, total - dividerThickness)
         let proposed = minBase + round((maxBase - minBase) * clampedRatio)
@@ -3208,12 +3229,13 @@ public final class GotooCanvasSplitView: NSSplitView {
 
     public var collapsedLeadingEdgeDragRect: NSRect {
         guard isVertical,
-              arrangedSubviews.count >= 2,
-              let leading = arrangedSubviews.first,
-              (isSubviewCollapsed(leading) || leading.isHidden),
-              let rect = collapsedLeadingEdgeDragRectProvider?(self),
-              rect.width > 0,
-              rect.height > 0 else {
+            arrangedSubviews.count >= 2,
+            let leading = arrangedSubviews.first,
+            (isSubviewCollapsed(leading) || leading.isHidden),
+            let rect = collapsedLeadingEdgeDragRectProvider?(self),
+            rect.width > 0,
+            rect.height > 0
+        else {
             return .zero
         }
         return rect
@@ -3250,8 +3272,9 @@ public final class GotooCanvasSplitView: NSSplitView {
 
     public func applyCollapsedLeadingEdgeDrag(toX x: CGFloat) {
         guard isVertical,
-              arrangedSubviews.count >= 2,
-              let leading = arrangedSubviews.first else { return }
+            arrangedSubviews.count >= 2,
+            let leading = arrangedSubviews.first
+        else { return }
         let minCoord = delegate?.splitView?(self, constrainMinCoordinate: 0, ofSubviewAt: 0) ?? DesignTokens.sidebarCompactRailWidth
         let maxCoord = delegate?.splitView?(self, constrainMaxCoordinate: bounds.width, ofSubviewAt: 0) ?? bounds.width
         let collapseThreshold = minCoord * 0.5
@@ -3295,8 +3318,9 @@ public final class GotooCanvasSplitView: NSSplitView {
                     if didDrag {
                         self.applyCollapsedLeadingEdgeDrag(toX: pt.x)
                         if let first = self.arrangedSubviews.first,
-                           !self.isSubviewCollapsed(first),
-                           !first.isHidden {
+                            !self.isSubviewCollapsed(first),
+                            !first.isHidden
+                        {
                             NSCursor.resizeLeftRight.set()
                         } else {
                             NSCursor.resizeRight.set()
@@ -3317,8 +3341,9 @@ public final class GotooCanvasSplitView: NSSplitView {
         }
 
         if isVertical,
-           arrangedSubviews.count >= 2,
-           (onInteractiveDragDidBegin != nil || onInteractiveDragDidEnd != nil) {
+            arrangedSubviews.count >= 2,
+            (onInteractiveDragDidBegin != nil || onInteractiveDragDidEnd != nil)
+        {
             onInteractiveDragDidBegin?(0)
             super.mouseDown(with: event)
             onInteractiveDragDidEnd?(0)
@@ -3384,14 +3409,16 @@ public final class TableMarqueeSelectionController {
         }
 
         if flags.contains(.shift) {
-            let anchor = selectionAnchorRow.flatMap { isRowSelectable(tableView, row: $0) ? $0 : nil }
+            let anchor =
+                selectionAnchorRow.flatMap { isRowSelectable(tableView, row: $0) ? $0 : nil }
                 ?? tableView.selectedRowIndexes.first
                 ?? row
             var rangeSelection = IndexSet()
             for r in min(anchor, row)...max(anchor, row) where isRowSelectable(tableView, row: r) {
                 rangeSelection.insert(r)
             }
-            let next = flags.contains(.command)
+            let next =
+                flags.contains(.command)
                 ? tableView.selectedRowIndexes.union(rangeSelection)
                 : rangeSelection
             tableView.selectRowIndexes(next, byExtendingSelection: false)
@@ -3607,12 +3634,13 @@ public final class GotooToggleSwitch: NSControl {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -3644,7 +3672,7 @@ public final class GotooToggleSwitch: NSControl {
     }
 
     public override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 && isEnabled { // Space
+        if event.keyCode == 49 && isEnabled {  // Space
             toggleValue()
             return
         }
@@ -3831,7 +3859,8 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         bgView.borderWidth = DesignTokens.strokeHairline
         addSubview(bgView)
 
-        textField.cell = (textField is NSSecureTextField)
+        textField.cell =
+            (textField is NSSecureTextField)
             ? VerticallyCenteredSecureTextFieldCell(textCell: "")
             : VerticallyCenteredTextFieldCell(textCell: "")
         textField.isEditable = true
@@ -4034,12 +4063,13 @@ public final class GotooPopUpButton: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -4257,12 +4287,13 @@ public final class GotooCheckBox: NSControl {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -4704,6 +4735,9 @@ public class GotooScrollView: NSScrollView {
 @MainActor
 public final class BottomFadeScrimView: NSView {
     private let gradientLayer = CAGradientLayer()
+    private weak var observedScrollView: NSScrollView?
+    private weak var observedClipView: NSClipView?
+    private var contentMaxYProvider: (@MainActor () -> CGFloat?)?
 
     public var baseColor: NSColor = .clear {
         didSet {
@@ -4729,6 +4763,49 @@ public final class BottomFadeScrimView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func attach(to scrollView: NSScrollView, contentMaxY: @escaping @MainActor () -> CGFloat?) {
+        if let oldClip = observedClipView {
+            NotificationCenter.default.removeObserver(
+                self,
+                name: NSView.boundsDidChangeNotification,
+                object: oldClip
+            )
+            observedClipView = nil
+        }
+        observedScrollView = scrollView
+        contentMaxYProvider = contentMaxY
+        let clipView = scrollView.contentView
+        clipView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleObservedBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: clipView
+        )
+        observedClipView = clipView
+        refreshVisibility()
+    }
+
+    func refreshVisibility() {
+        guard let scrollView = observedScrollView,
+            scrollView.frame.height > 20,
+            let contentMaxY = contentMaxYProvider?()
+        else {
+            isHidden = true
+            return
+        }
+        let visibleMaxY = scrollView.contentView.bounds.maxY
+        isHidden = (contentMaxY - visibleMaxY) <= 1.0
+    }
+
+    @objc private func handleObservedBoundsChanged(_ notification: Notification) {
+        refreshVisibility()
+    }
 
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -4848,12 +4925,13 @@ public final class GotooHoverButton: NSButton {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -4913,8 +4991,9 @@ public enum GotooAccessibilityHelpers {
     public static func resolvedLabel(title: String, tooltip: String?, explicitLabel: String?) -> String? {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if let explicit = explicitLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !explicit.isEmpty,
-           explicit != trimmedTitle {
+            !explicit.isEmpty,
+            explicit != trimmedTitle
+        {
             return explicit
         }
         if !trimmedTitle.isEmpty {
@@ -5197,7 +5276,8 @@ public final class GotooTooltipController {
         guard !trimmed.isEmpty else { return ("", nil) }
 
         if let openRange = trimmed.range(of: " (", options: .backwards),
-           trimmed.hasSuffix(")") {
+            trimmed.hasSuffix(")")
+        {
             let innerStart = openRange.upperBound
             let innerEnd = trimmed.index(before: trimmed.endIndex)
             let inner = String(trimmed[innerStart..<innerEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5209,7 +5289,8 @@ public final class GotooTooltipController {
 
         if let lastSpace = trimmed.range(of: " ", options: .backwards) {
             let trailing = String(trimmed[lastSpace.upperBound...])
-            let startsWithModifier = trailing.hasPrefix("⌘")
+            let startsWithModifier =
+                trailing.hasPrefix("⌘")
                 || trailing.hasPrefix("⌥")
                 || trailing.hasPrefix("⌃")
                 || trailing.hasPrefix("⇧")
@@ -5374,9 +5455,10 @@ public final class GotooTooltipController {
         let work = DispatchWorkItem { [weak self, weak owner] in
             guard let self, let owner else { return }
             guard self.pendingOwner === owner,
-                  let win = owner.window,
-                  win.isVisible,
-                  !owner.isHiddenOrHasHiddenAncestor else {
+                let win = owner.window,
+                win.isVisible,
+                !owner.isHiddenOrHasHiddenAncestor
+            else {
                 return
             }
             self.showImmediately(text: rawText, for: owner, anchorRect: anchorRect, preferredSide: preferredSide, trigger: .hover)
@@ -5427,7 +5509,8 @@ public final class GotooTooltipController {
         let pillSize = bubbleView.measurePillSize(for: text)
         let rectInWindow = owner.convert(anchorRect, to: nil)
         let anchorScreenRect = window.convertToScreen(rectInWindow)
-        let visibleFrame = window.screen?.visibleFrame
+        let visibleFrame =
+            window.screen?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let placement = Self.computedPlacement(
@@ -5562,9 +5645,10 @@ public final class GotooTooltipController {
             guard let self else { return }
             self.pendingHideWork = nil
             guard self.isVisible,
-                  self.currentTrigger == .hover,
-                  !self.isPointerInsideAnchor,
-                  !self.isPointerInsideBubble else {
+                self.currentTrigger == .hover,
+                !self.isPointerInsideAnchor,
+                !self.isPointerInsideBubble
+            else {
                 return
             }
             if let owner, self.currentOwner !== owner {
@@ -5702,12 +5786,13 @@ private final class GotooTooltipBubbleView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -5958,7 +6043,7 @@ private final class GotooTooltipBubbleView: NSView {
                     palette: palette,
                     textColor: palette.primaryTextColor,
                     scale: scale
-                ),
+                )
             ]
         }
         return []
@@ -6167,10 +6252,11 @@ public final class TypeAheadMatcher {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let disallowed = flags.subtracting([.shift, .capsLock])
         guard disallowed.isEmpty,
-              let chars = event.charactersIgnoringModifiers,
-              chars.count == 1,
-              let ch = chars.first,
-              ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-" else {
+            let chars = event.charactersIgnoringModifiers,
+            chars.count == 1,
+            let ch = chars.first,
+            ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-"
+        else {
             return nil
         }
         return feed(character: String(ch), entries: entries, currentIndex: currentIndex)
@@ -6363,12 +6449,407 @@ open class AccessibleFloatingPanel: NSPanel {
     private static func normalizedResponder(_ responder: NSResponder?, in hostWindow: NSWindow?) -> NSResponder? {
         guard let responder else { return nil }
         if let textView = responder as? NSTextView,
-           textView.isFieldEditor,
-           let delegateView = textView.delegate as? NSView,
-           delegateView.window === hostWindow {
+            textView.isFieldEditor,
+            let delegateView = textView.delegate as? NSView,
+            delegateView.window === hostWindow
+        {
             return delegateView
         }
         return responder
     }
 }
 
+// MARK: - 共享浮动弹出面板宿主、表面视图与定位计算
+
+/// 浮动弹出面板基类：统一无边框 key-capable 面板行为与键盘事件钩子，复用 `AccessibleFloatingPanel` 的焦点恢复能力。
+@MainActor
+internal final class FloatingPopoverPanel: AccessibleFloatingPanel {
+    /// 在 `sendEvent(_:)` 阶段拦截 `.keyDown` 事件（先于 field editor 分发），返回 `true` 表示已消费。
+    var onSendKeyDownEvent: ((NSEvent) -> Bool)?
+    /// 在 `keyDown(with:)` 阶段处理面板级按键事件，返回 `true` 表示已消费。
+    var onKeyDownEvent: ((NSEvent) -> Bool)?
+    /// 面板级 `moveDown(_:)` 回调，返回 `true` 表示已消费。
+    var onMoveDown: (() -> Bool)?
+    /// 面板级 `moveUp(_:)` 回调，返回 `true` 表示已消费。
+    var onMoveUp: (() -> Bool)?
+    /// 面板级 Command 快捷键回调（`performKeyEquivalent`），返回 `true` 表示已消费。
+    var onCommandShortcut: ((String, NSEvent.ModifierFlags) -> Bool)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onSendKeyDownEvent?(event) == true {
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        if onMoveDown?() != true {
+            super.moveDown(sender)
+        }
+    }
+
+    override func moveUp(_ sender: Any?) {
+        if onMoveUp?() != true {
+            super.moveUp(sender)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if onKeyDownEvent?(event) == true {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if !chars.isEmpty && flags.contains(.command) {
+            if onCommandShortcut?(chars, flags) == true {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// 浮动弹出面板通用圆角卡片表面视图，可选启用指针悬停追踪。
+@MainActor
+internal final class FloatingPopoverSurfaceView: NSView {
+    var onDidLayout: (() -> Void)?
+    var onPointerHoverChanged: ((Bool) -> Void)? {
+        didSet {
+            let hadTracking = oldValue != nil
+            let hasTracking = onPointerHoverChanged != nil
+            if hadTracking != hasTracking {
+                updateTrackingAreas()
+            }
+        }
+    }
+
+    private var isPointerInside = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = DesignTokens.radiusCard
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard onPointerHoverChanged != nil else { return }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard onPointerHoverChanged != nil else {
+            super.mouseEntered(with: event)
+            return
+        }
+        isPointerInside = true
+        onPointerHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard onPointerHoverChanged != nil else {
+            super.mouseExited(with: event)
+            return
+        }
+        isPointerInside = false
+        onPointerHoverChanged?(false)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil && isPointerInside {
+            isPointerInside = false
+            onPointerHoverChanged?(false)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        onDidLayout?()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = AppState.shared.resolvedTheme
+        let radius = DesignTokens.radiusCard
+
+        let outerRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+        let outerPath = NSBezierPath(roundedRect: outerRect, xRadius: radius, yRadius: radius)
+        theme.surfaceRaised.setFill()
+        outerPath.fill()
+
+        outerPath.lineWidth = DesignTokens.strokeHairline
+        theme.sheetOuterStroke.setStroke()
+        outerPath.stroke()
+
+        if theme.isDark {
+            let innerRect = bounds.insetBy(dx: 1.0, dy: 1.0)
+            let innerPath = NSBezierPath(roundedRect: innerRect, xRadius: max(1, radius - 1), yRadius: max(1, radius - 1))
+            innerPath.lineWidth = 1.0
+            theme.sheetInnerStroke.setStroke()
+            innerPath.stroke()
+        }
+    }
+}
+
+/// 浮动弹出面板纯几何定位与屏幕边界裁剪计算。
+internal enum FloatingPopoverPlacement: Sendable {
+    internal enum HorizontalAlignment: Sendable {
+        case leading
+        case trailing
+    }
+
+    /// 锚点下方弹出（支持左对齐/右对齐），底部越界时翻转至锚点上方并裁剪至可见屏幕内。
+    static func frameBelowAnchor(
+        anchorOnScreen: NSRect,
+        size: NSSize,
+        visibleFrame: NSRect?,
+        alignment: HorizontalAlignment,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        var x: CGFloat =
+            switch alignment {
+            case .leading:
+                anchorOnScreen.minX
+            case .trailing:
+                anchorOnScreen.maxX - size.width
+            }
+        var y = anchorOnScreen.minY - gap - size.height
+
+        if let visible = visibleFrame {
+            x = max(visible.minX + screenMargin, min(x, visible.maxX - size.width - screenMargin))
+            if y < visible.minY + screenMargin {
+                y = min(visible.maxY - size.height - screenMargin, anchorOnScreen.maxY + gap)
+            }
+        }
+        return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
+    }
+
+    /// 锚点下方动态缩放时保留当前水平位置（裁剪至屏幕内）并按需翻转至锚点上方。
+    static func resizedFrameBelowAnchor(
+        currentFrame: NSRect,
+        anchorOnScreen: NSRect,
+        newSize: NSSize,
+        visibleFrame: NSRect?,
+        gap: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        var frame = currentFrame
+        frame.size = newSize
+        frame.origin.y = anchorOnScreen.minY - gap - newSize.height
+        if let visible = visibleFrame {
+            frame.origin.x = max(visible.minX + screenMargin, min(frame.origin.x, visible.maxX - newSize.width - screenMargin))
+            if frame.origin.y < visible.minY + screenMargin {
+                frame.origin.y = min(visible.maxY - newSize.height - screenMargin, anchorOnScreen.maxY + gap)
+            }
+        }
+        return frame
+    }
+
+    /// 锚点侧边弹出（优先右侧，越界时回退左侧或裁剪至屏幕内），并按可见屏幕高度裁剪。
+    static func frameBesideAnchor(
+        anchorOnScreen: NSRect,
+        width: CGFloat,
+        preferredHeight: CGFloat,
+        visibleFrame: NSRect,
+        minHeight: CGFloat = 140,
+        horizontalGap: CGFloat = 6,
+        verticalOffset: CGFloat = 4,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        let maxAllowedH = max(minHeight, visibleFrame.height - screenMargin * 2)
+        let height = min(preferredHeight, maxAllowedH)
+
+        var x = anchorOnScreen.maxX + horizontalGap
+        if x + width > visibleFrame.maxX - screenMargin {
+            let leftCandidate = anchorOnScreen.minX - horizontalGap - width
+            if leftCandidate >= visibleFrame.minX + screenMargin {
+                x = leftCandidate
+            } else {
+                x = max(visibleFrame.minX + screenMargin, min(x, visibleFrame.maxX - width - screenMargin))
+            }
+        }
+
+        let minY = visibleFrame.minY + screenMargin
+        let maxY = max(minY, visibleFrame.maxY - height - screenMargin)
+        let y = min(max(round(anchorOnScreen.minY + verticalOffset), ceil(minY)), floor(maxY))
+
+        return NSRect(x: round(x), y: y, width: width, height: round(height))
+    }
+
+    /// 保持顶部边缘不动地调整面板高度，并确保底边不越过可见屏幕下边距。
+    static func resizedFramePreservingTopEdge(
+        currentFrame: NSRect,
+        width: CGFloat,
+        preferredHeight: CGFloat,
+        visibleFrame: NSRect,
+        minHeight: CGFloat = 120,
+        screenMargin: CGFloat = 8
+    ) -> NSRect {
+        let currentTopY = currentFrame.maxY
+        let maxHBelowTop = max(minHeight, currentTopY - (visibleFrame.minY + screenMargin))
+        let targetH = round(min(preferredHeight, maxHBelowTop))
+        let targetY = round(max(visibleFrame.minY + screenMargin, currentTopY - targetH))
+        return NSRect(x: currentFrame.origin.x, y: targetY, width: width, height: targetH)
+    }
+}
+
+/// 浮动弹出面板组合宿主：统一延迟创建 `FloatingPopoverPanel`、关闭防抖计时、宿主窗口监听及本地事件监控。
+@MainActor
+internal final class FloatingPopoverPanelHost {
+    private(set) var panel: FloatingPopoverPanel?
+    private(set) weak var observedParentWindow: NSWindow?
+    private(set) var lastDismissUptime: TimeInterval = 0
+
+    nonisolated(unsafe) private var parentWindowObservers: [any NSObjectProtocol] = []
+    nonisolated(unsafe) private var localEventMonitor: Any?
+
+    var isShown: Bool {
+        panel?.isVisible == true
+    }
+
+    var panelFrame: NSRect {
+        panel?.frame ?? .zero
+    }
+
+    deinit {
+        for obs in parentWindowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+    }
+
+    func recentlyDismissed(
+        within interval: TimeInterval = 0.22,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        now - lastDismissUptime < interval
+    }
+
+    func recordDismissal(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lastDismissUptime = uptime
+    }
+
+    func ensurePanel(
+        initialSize: NSSize,
+        contentView: NSView,
+        delegate: any NSWindowDelegate,
+        configure: (@MainActor (FloatingPopoverPanel) -> Void)? = nil
+    ) -> FloatingPopoverPanel {
+        if let panel { return panel }
+        let p = FloatingPopoverPanel(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.isFloatingPanel = true
+        p.level = .floating
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = true
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.delegate = delegate
+        p.contentView = contentView
+        configure?(p)
+        panel = p
+        return p
+    }
+
+    func applyTheme(
+        _ theme: ResolvedTheme = AppState.shared.resolvedTheme,
+        surfaceView: NSView? = nil
+    ) {
+        panel?.appearance = theme.appearance
+        (surfaceView as? FloatingPopoverSurfaceView)?.needsDisplay = true
+    }
+
+    @discardableResult
+    func dismiss(
+        recordDismissal: Bool = false,
+        restoreFocus: Bool = false,
+        uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        removeParentWindowObservers()
+        removeLocalEventMonitor()
+        guard let panel else { return false }
+        let wasVisible = panel.isVisible
+        if wasVisible {
+            if recordDismissal {
+                lastDismissUptime = uptime
+            }
+            if restoreFocus {
+                panel.dismissRestoringFocus()
+            } else {
+                panel.clearSavedHostFocus()
+                panel.orderOut(nil)
+            }
+        } else {
+            panel.clearSavedHostFocus()
+        }
+        return wasVisible
+    }
+
+    func attachParentWindowObservers(
+        to hostWindow: NSWindow,
+        onEvent: @escaping @MainActor @Sendable () -> Void
+    ) {
+        removeParentWindowObservers()
+        observedParentWindow = hostWindow
+        let nc = NotificationCenter.default
+        for name in [NSWindow.willCloseNotification, NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+            let token = nc.addObserver(forName: name, object: hostWindow, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    onEvent()
+                }
+            }
+            parentWindowObservers.append(token)
+        }
+    }
+
+    func removeParentWindowObservers() {
+        for obs in parentWindowObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        parentWindowObservers.removeAll()
+        observedParentWindow = nil
+    }
+
+    func installLocalEventMonitorIfNeeded(
+        matching mask: NSEvent.EventTypeMask,
+        handler: @escaping @MainActor (NSEvent) -> NSEvent?
+    ) {
+        guard localEventMonitor == nil else { return }
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            handler(event)
+        }
+    }
+
+    func removeLocalEventMonitor() {
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+    }
+}

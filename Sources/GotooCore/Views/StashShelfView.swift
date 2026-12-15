@@ -79,7 +79,6 @@ public final class StashShelfView: NSView {
     internal var stackSummaryViewForTesting: StashStackSummaryView { stackSummaryView }
     public var autoStashIndicatorViewForTesting: NSView { autoStashIndicator }
     public var activeHoverTriggerForTesting: StashHoverTrigger? { hoverCoordinator.activeTrigger }
-    public var activeHoverDirectionForTesting: StashHoverDirection? { hoverCoordinator.activeDirection }
     public var visibleActionButtonTitlesForTesting: [String] {
         [smartClassifyBtn, putHereBtn, moreBtn].filter { !$0.isHidden }.map(\.title)
     }
@@ -235,12 +234,13 @@ public final class StashShelfView: NSView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -440,21 +440,6 @@ public final class StashShelfView: NSView {
 
     public func triggerSmartClassifyForTesting() {
         actSmartClassify()
-    }
-
-    public func triggerOpenStackPopoverForTesting() {
-        recordUserAction()
-        if onBuildFilesHoverController != nil {
-            hoverCoordinator.handleTriggerClicked(
-                trigger: .files,
-                anchor: stackSummaryView,
-                alignment: .leading
-            ) { [weak self] in
-                self?.makeFilesHoverController()
-            }
-        } else {
-            onOpenStackPopover?(stackSummaryView)
-        }
     }
 
     private func isPointerCurrentlyInsideShelf() -> Bool {
@@ -660,7 +645,8 @@ public final class StashShelfView: NSView {
                         guard let self else { return }
                         self.actToggleAutoStash()
                         if self.hoverCoordinator.activeTrigger == .more,
-                           let menuVC = self.hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+                            let menuVC = self.hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController
+                        {
                             menuVC.updateSections(self.buildMoreMenuSections())
                         }
                     }
@@ -729,7 +715,8 @@ public final class StashShelfView: NSView {
 
     public func setAutoStashEnabled(_ enabled: Bool) {
         isAutoStashEnabled = enabled
-        autoStashIndicator.toolTip = enabled
+        autoStashIndicator.toolTip =
+            enabled
             ? "已开启自动收入：监控目录（默认下载）的新增文件会自动进入暂存架（可在「更多」中切换）"
             : nil
         needsLayout = true
@@ -738,7 +725,8 @@ public final class StashShelfView: NSView {
         }
         autoStashIndicator.needsDisplay = true
         if hoverCoordinator.activeTrigger == .more,
-           let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController
+        {
             menuVC.updateSections(buildMoreMenuSections())
         }
     }
@@ -749,10 +737,12 @@ public final class StashShelfView: NSView {
 
     public func refreshShortcutTooltips() {
         if hoverCoordinator.activeTrigger == .putHere,
-           let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController
+        {
             menuVC.updateSections(buildPutHereMenuSections())
         } else if hoverCoordinator.activeTrigger == .more,
-                  let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController
+        {
             menuVC.updateSections(buildMoreMenuSections())
         }
     }
@@ -760,7 +750,8 @@ public final class StashShelfView: NSView {
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         layer?.backgroundColor = NSColor.clear.cgColor
-        cardContainer.backgroundColor = isDropHighlighted
+        cardContainer.backgroundColor =
+            isDropHighlighted
             ? theme.accent.withAlphaComponent(0.08)
             : theme.surfaceBackground
         cardContainer.borderColor = isDropHighlighted ? theme.accent : theme.paneBorderOuter
@@ -883,15 +874,18 @@ public final class StashShelfView: NSView {
 
         if !hasItems {
             if let active = hoverCoordinator.activeTrigger,
-               active == .files || active == .putHere || active == .smartClassify {
+                active == .files || active == .putHere || active == .smartClassify
+            {
                 hoverCoordinator.dismiss()
             }
         }
         if hoverCoordinator.activeTrigger == .putHere,
-           let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController
+        {
             menuVC.updateSections(buildPutHereMenuSections())
         } else if hoverCoordinator.activeTrigger == .more,
-                  let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController {
+            let menuVC = hoverCoordinator.activeContentControllerForTesting as? StashHoverActionMenuController
+        {
             menuVC.updateSections(buildMoreMenuSections())
         }
 
@@ -950,7 +944,8 @@ public final class StashShelfView: NSView {
         guard isDropHighlighted != highlighted else { return }
         isDropHighlighted = highlighted
         let theme = AppState.shared.resolvedTheme
-        cardContainer.backgroundColor = highlighted
+        cardContainer.backgroundColor =
+            highlighted
             ? theme.accent.withAlphaComponent(0.08)
             : theme.surfaceBackground
         cardContainer.borderColor = highlighted ? theme.accent : theme.paneBorderOuter
@@ -1114,12 +1109,14 @@ private final class StashCountdownBadgeView: NSView {
         let spacing: CGFloat = 3.5
         let align: (CGFloat) -> CGFloat = { round($0 * scale) / scale }
         let textInk = GotooTextMetrics.opticalInkBounds(for: text, attributes: textAttrs)
-        let textMeasuredW = textInk.width > 0
+        let textMeasuredW =
+            textInk.width > 0
             ? textInk.width
             : ceil((text as NSString).size(withAttributes: textAttrs).width)
         let totalW = ringDiameter + spacing + textMeasuredW
         let startX = max(4, align(bounds.midX - totalW / 2.0))
-        let textX = textInk.width > 0
+        let textX =
+            textInk.width > 0
             ? align(startX + ringDiameter + spacing - textInk.origin.x)
             : align(startX + ringDiameter + spacing)
         let textRect = NSRect(x: textX, y: 0, width: max(12, bounds.maxX - textX - 2), height: bounds.height)
@@ -1196,7 +1193,7 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 125 { // Down arrow opens stack popover
+        if event.keyCode == 125 {  // Down arrow opens stack popover
             guard !items.isEmpty else { return }
             onClick?(self)
             return
@@ -1215,7 +1212,8 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
         let visibleSlice = Array(newItems.prefix(3))
         var nextThumbs: [String: NSImage] = [:]
         for item in visibleSlice {
-            nextThumbs[item.id] = thumbnailsByID[item.id]
+            nextThumbs[item.id] =
+                thumbnailsByID[item.id]
                 ?? ThumbnailService.shared.immediateIcon(for: item.entry, size: 22)
         }
         thumbnailsByID = nextThumbs
@@ -1234,12 +1232,13 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1271,7 +1270,8 @@ internal final class StashStackSummaryView: GotooFocusableView, NSDraggingSource
         let cardRect = bounds.insetBy(dx: 0.5, dy: 2.5)
         let bgPath = NSBezierPath(roundedRect: cardRect, xRadius: 7, yRadius: 7)
         let activeHighlight = isHovered || isHoverMenuOpen
-        (isHoverMenuOpen ? theme.accentSoft.withAlphaComponent(theme.isDark ? 0.45 : 0.35) : (activeHighlight ? theme.controlHover : theme.surfaceRaised)).setFill()
+        (isHoverMenuOpen ? theme.accentSoft.withAlphaComponent(theme.isDark ? 0.45 : 0.35) : (activeHighlight ? theme.controlHover : theme.surfaceRaised))
+            .setFill()
         bgPath.fill()
         (isHoverMenuOpen ? theme.accent.withAlphaComponent(0.45) : theme.hairline.scalingAlpha(by: activeHighlight ? 1.0 : 0.75)).setStroke()
         bgPath.lineWidth = 0.6

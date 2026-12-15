@@ -40,9 +40,11 @@ public struct DefaultFileManagerStatus: Equatable, Sendable {
     }
 
     public var isFinderDefault: Bool {
-        let viewerIsFinder = fileViewerBundleID == nil
+        let viewerIsFinder =
+            fileViewerBundleID == nil
             || Self.matchesBundleID(fileViewerBundleID, DefaultFileManagerService.finderBundleID)
-        let folderIsFinder = folderHandlerBundleID == nil
+        let folderIsFinder =
+            folderHandlerBundleID == nil
             || Self.matchesBundleID(folderHandlerBundleID, DefaultFileManagerService.finderBundleID)
         return viewerIsFinder && folderIsFinder
     }
@@ -120,12 +122,14 @@ public struct SystemDefaultFileManagerBackend: DefaultFileManagerBackend, Sendab
     public init() {}
 
     public func readGlobalFileViewer() -> String? {
-        guard let raw = CFPreferencesCopyValue(
-            DefaultFileManagerService.globalFileViewerKey as CFString,
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesAnyHost
-        ) as? String else {
+        guard
+            let raw = CFPreferencesCopyValue(
+                DefaultFileManagerService.globalFileViewerKey as CFString,
+                kCFPreferencesAnyApplication,
+                kCFPreferencesCurrentUser,
+                kCFPreferencesAnyHost
+            ) as? String
+        else {
             return nil
         }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -165,8 +169,9 @@ public struct SystemDefaultFileManagerBackend: DefaultFileManagerBackend, Sendab
         let fm = FileManager.default
         let mainURL = Bundle.main.bundleURL
         if mainURL.pathExtension.lowercased() == "app",
-           Bundle.main.bundleIdentifier?.caseInsensitiveCompare(DefaultFileManagerService.gotooBundleID) == .orderedSame,
-           fm.fileExists(atPath: mainURL.path) {
+            Bundle.main.bundleIdentifier?.caseInsensitiveCompare(DefaultFileManagerService.gotooBundleID) == .orderedSame,
+            fm.fileExists(atPath: mainURL.path)
+        {
             return mainURL
         }
         let applicationsURL = URL(fileURLWithPath: "/Applications/Gotoo.app")
@@ -197,15 +202,18 @@ public struct SystemDefaultFileManagerBackend: DefaultFileManagerBackend, Sendab
     public func appDisplayName(forAppURL url: URL) -> String? {
         let bundle = Bundle(url: url)
         if let bid = bundle?.bundleIdentifier,
-           bid.caseInsensitiveCompare(DefaultFileManagerService.finderBundleID) == .orderedSame {
+            bid.caseInsensitiveCompare(DefaultFileManagerService.finderBundleID) == .orderedSame
+        {
             return "访达"
         }
         if let displayName = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-           !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
             return displayName
         }
         if let bundleName = bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
-           !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
             return bundleName
         }
         return url.deletingPathExtension().lastPathComponent

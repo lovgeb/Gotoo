@@ -264,7 +264,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             advancedToggleBtn, advancedBox,
             colorLabel, colorStack,
             statusCard, footerDivider,
-            testQuotaBtn, cancelBtn, saveBtn
+            testQuotaBtn, cancelBtn, saveBtn,
         ] {
             content.addSubview(v)
         }
@@ -297,7 +297,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
         for v: NSView in [
             googleNameField, googleClientIDField, googleClientSecretField,
-            googleOAuthBtn, googleManualToggleBtn, googleManualBox
+            googleOAuthBtn, googleManualToggleBtn, googleManualBox,
         ] {
             googleFormBox.addSubview(v)
         }
@@ -326,7 +326,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
 
         for v: NSView in [
             panNameField, panClientIDField, panClientSecretField,
-            panAuthBtn, panManualToggleBtn, panManualBox
+            panAuthBtn, panManualToggleBtn, panManualBox,
         ] {
             panFormBox.addSubview(v)
         }
@@ -425,7 +425,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         let hasQuota = !quotaLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let statusCardH: CGFloat = hasQuota ? 52 : 36
 
-        let formH: CGFloat = (selectedProvider == .googleDrive)
+        let formH: CGFloat =
+            (selectedProvider == .googleDrive)
             ? (164 + googleManualH)
             : (164 + panManualH)
         let cardContentH: CGFloat = 12 + formH + 26 + advH + 30 + 12

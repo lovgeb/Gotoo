@@ -99,7 +99,8 @@ public final class AIProviderRouter: Sendable {
             }
         }
 
-        let fallback = (try? await deterministic.proposeOrganizationPlan(request))
+        let fallback =
+            (try? await deterministic.proposeOrganizationPlan(request))
             ?? AIActionPlan(origin: request.origin, title: request.intent, summary: "无可规划条目", operations: [])
         return PrivacyGuard.validatePlan(fallback, settings: settings, allowedRoot: request.targetDirectory)
     }

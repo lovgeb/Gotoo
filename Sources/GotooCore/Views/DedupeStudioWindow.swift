@@ -2,11 +2,6 @@ import AppKit
 import GotooAI
 
 @MainActor
-private final class DedupeEmptyOverlayView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-@MainActor
 private final class DedupeAccessoryBarView: NSView {
     var onWidthChanged: ((CGFloat) -> Void)?
     private var lastWidth: CGFloat = 0
@@ -56,15 +51,13 @@ public final class DedupeStudioWindowController: NSWindowController {
     private let rescanIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新扫描当前目录")
     private let recursiveSwitch = GotooToggleSwitch(isOn: false)
     private let recursiveLabel = NSTextField(labelWithString: "包含子目录")
-    private let recursiveToggleBtn = GotooPillButton(title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
+    private let recursiveToggleBtn = GotooPillButton(
+        title: "", symbol: "folder.badge.gearshape", style: .ghost, compactIconOnly: true, tooltip: "包含子目录递归扫描：已关闭")
 
     private let listCard = GotooCardView(frame: .zero)
-    private let scrollView = GotooScrollView(frame: .zero)
+    private lazy var scrollView = DualHostWindowChrome.makeBorderlessScrollView(documentView: table)
     private let table = NSTableView(frame: .zero)
-    private let emptyStateBox = DedupeEmptyOverlayView(frame: .zero)
-    private let emptyStateIcon = NSImageView()
-    private let emptyStateTitle = NSTextField(labelWithString: "未发现重复文件")
-    private let emptyStateSub = NSTextField(labelWithString: "可调低相似度阈值或开启「子目录」后重新扫描")
+    private let emptyStateBox: PanelEmptyOverlayView
     private let footerDivider = HairlineView(frame: .zero)
     private let scanSpinner = NSProgressIndicator(frame: .zero)
     private let statusLabel = GotooCenteredLabel(string: "")
@@ -77,19 +70,23 @@ public final class DedupeStudioWindowController: NSWindowController {
     public init(directory: URL, precomputedGroups: [DuplicateGroup]? = nil, embedded: Bool = false) {
         self.targetDirectory = directory
         self.isEmbedded = embedded
+        self.emptyStateBox = PanelEmptyOverlayView(
+            symbolName: "checkmark.seal",
+            title: "未发现重复文件",
+            subtitle: "可调低相似度阈值或开启「子目录」后重新扫描",
+            symbolPointSize: embedded ? 18 : 22,
+            iconBoxSize: embedded ? 22 : 26,
+            titleFontSize: embedded ? 11.5 : 12
+        )
         if embedded {
             super.init(window: nil)
         } else {
-            let window = NSWindow(
+            let window = DualHostWindowChrome.makeStandaloneWindow(
+                title: "视觉与字节去重工作室 — \(directory.lastPathComponent)",
                 contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
-                styleMask: [.titled, .closable, .resizable],
-                backing: .buffered,
-                defer: false
+                minSize: NSSize(width: 620, height: 400),
+                contentView: rootView
             )
-            window.title = "视觉与字节去重工作室 — \(directory.lastPathComponent)"
-            window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 620, height: 400)
-            window.contentView = rootView
             super.init(window: window)
         }
         buildUI()
@@ -108,13 +105,12 @@ public final class DedupeStudioWindowController: NSWindowController {
 
     private func buildUI() {
         let theme = AppState.shared.resolvedTheme
-        if let window {
-            window.appearance = theme.appearance
-            window.titlebarAppearsTransparent = true
-            window.backgroundColor = theme.windowBackground
-        }
-        rootView.wantsLayer = true
-        rootView.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        DualHostWindowChrome.configureInitialChrome(
+            window: window,
+            rootView: rootView,
+            isEmbedded: isEmbedded,
+            theme: theme
+        )
 
         thresholdLabel.font = DesignTokens.fontMonoDigits(isEmbedded ? 10.5 : 11.5)
         thresholdLabel.textColor = theme.inkSecondary
@@ -145,44 +141,7 @@ public final class DedupeStudioWindowController: NSWindowController {
         table.target = self
         table.doubleAction = #selector(tableDoubleClicked)
 
-        scrollView.documentView = table
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-
-        if let img = NSImage(systemSymbolName: "checkmark.seal", accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: isEmbedded ? 18 : 22, weight: .light)
-            let styled = img.withSymbolConfiguration(cfg) ?? img
-            styled.isTemplate = true
-            emptyStateIcon.image = styled
-        }
-        emptyStateIcon.imageScaling = .scaleProportionallyUpOrDown
-        emptyStateTitle.font = DesignTokens.fontMedium(isEmbedded ? 11.5 : 12)
-        emptyStateTitle.alignment = .center
-        emptyStateSub.font = DesignTokens.fontSmall(10.5)
-        emptyStateSub.alignment = .center
-        emptyStateSub.lineBreakMode = .byTruncatingTail
         emptyStateBox.isHidden = true
-        emptyStateBox.translatesAutoresizingMaskIntoConstraints = false
-        for v: NSView in [emptyStateIcon, emptyStateTitle, emptyStateSub] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            emptyStateBox.addSubview(v)
-        }
-
-        let iconSz: CGFloat = isEmbedded ? 22 : 26
-        NSLayoutConstraint.activate([
-            emptyStateIcon.topAnchor.constraint(equalTo: emptyStateBox.topAnchor),
-            emptyStateIcon.centerXAnchor.constraint(equalTo: emptyStateBox.centerXAnchor),
-            emptyStateIcon.widthAnchor.constraint(equalToConstant: iconSz),
-            emptyStateIcon.heightAnchor.constraint(equalToConstant: iconSz),
-            emptyStateTitle.topAnchor.constraint(equalTo: emptyStateIcon.bottomAnchor, constant: 4),
-            emptyStateTitle.centerXAnchor.constraint(equalTo: emptyStateBox.centerXAnchor),
-            emptyStateSub.topAnchor.constraint(equalTo: emptyStateTitle.bottomAnchor, constant: 2),
-            emptyStateSub.leadingAnchor.constraint(equalTo: emptyStateBox.leadingAnchor),
-            emptyStateSub.trailingAnchor.constraint(equalTo: emptyStateBox.trailingAnchor),
-            emptyStateSub.bottomAnchor.constraint(equalTo: emptyStateBox.bottomAnchor),
-        ])
 
         scanSpinner.style = .spinning
         scanSpinner.controlSize = .small
@@ -191,7 +150,6 @@ public final class DedupeStudioWindowController: NSWindowController {
 
         statusLabel.font = isEmbedded ? DesignTokens.fontMonoDigits(10.5) : DesignTokens.fontSmall(11)
         statusLabel.textColor = theme.inkTertiary
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -362,10 +320,10 @@ public final class DedupeStudioWindowController: NSWindowController {
         sendToDiffBtn.target = self
         sendToDiffBtn.action = #selector(sendToGhostDiff)
 
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-
-        for v: NSView in [headerLabel, thresholdLabel, thresholdSlider, recursiveSwitch, recursiveLabel, rescanBtn,
-                          listCard, footerDivider, statusStack, cancelBtn, sendToDiffBtn] {
+        for v: NSView in [
+            headerLabel, thresholdLabel, thresholdSlider, recursiveSwitch, recursiveLabel, rescanBtn,
+            listCard, footerDivider, statusStack, cancelBtn, sendToDiffBtn,
+        ] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rootView.addSubview(v)
         }
@@ -414,8 +372,7 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     public func rebuildKeyViewLoop() {
-        guard !isEmbedded, let window else { return }
-        GotooKeyViewLoop.rebuild(in: window, orderedRoots: [rootView])
+        DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: rootView, isEmbedded: isEmbedded)
     }
 
     public func setPendingDirectoryHint(_ directory: URL?) {
@@ -458,21 +415,20 @@ public final class DedupeStudioWindowController: NSWindowController {
 
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
-        if let window {
-            window.appearance = theme.appearance
-            window.backgroundColor = theme.windowBackground
-        }
-        rootView.layer?.backgroundColor = isEmbedded ? NSColor.clear.cgColor : theme.windowBackground.cgColor
+        DualHostWindowChrome.applyTheme(
+            window: window,
+            rootView: rootView,
+            footerDivider: footerDivider,
+            isEmbedded: isEmbedded,
+            theme: theme
+        )
         headerLabel.textColor = theme.inkPrimary
         thresholdLabel.textColor = theme.inkSecondary
         thresholdSlider.trackFillColor = theme.accent
         thresholdSlider.needsDisplay = true
         recursiveLabel.textColor = theme.inkPrimary
         statusLabel.textColor = theme.inkTertiary
-        footerDivider.lineColor = theme.hairline.scalingAlpha(by: theme.isDark ? 1.05 : 0.75)
-        emptyStateIcon.contentTintColor = theme.inkTertiary
-        emptyStateTitle.textColor = theme.inkSecondary
-        emptyStateSub.textColor = theme.inkTertiary
+        emptyStateBox.applyTheme(theme)
         if isEmbedded {
             dirPillBtn.needsDisplay = true
             recursiveToggleBtn.needsDisplay = true
@@ -516,7 +472,8 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     private func refreshRecursiveButtonTooltip() {
-        recursiveToggleBtn.toolTip = recursiveToggleBtn.isToggledOn
+        recursiveToggleBtn.toolTip =
+            recursiveToggleBtn.isToggledOn
             ? "包含子目录递归扫描：已开启"
             : "包含子目录递归扫描：已关闭"
     }
@@ -626,17 +583,14 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     public override func cancelOperation(_ sender: Any?) {
-        if isEmbedded {
-            onRequestClose?()
-        } else {
-            close()
-        }
+        DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
     @objc private func toggleTrashItem(_ sender: GotooCheckBox) {
         let rIdx = sender.tag
         guard case .item(let gi, let ii, _)? = rows[safe: rIdx],
-              groups.indices.contains(gi), groups[gi].items.indices.contains(ii) else { return }
+            groups.indices.contains(gi), groups[gi].items.indices.contains(ii)
+        else { return }
         groups[gi].items[ii].selectedForTrash = sender.isChecked
         rows[rIdx] = .item(groupIndex: gi, itemIndex: ii, groups[gi].items[ii])
         table.reloadData(forRowIndexes: IndexSet(integer: rIdx), columnIndexes: IndexSet(integer: 0))
@@ -644,11 +598,7 @@ public final class DedupeStudioWindowController: NSWindowController {
     }
 
     @objc private func closeWindow() {
-        if isEmbedded {
-            onRequestClose?()
-        } else {
-            close()
-        }
+        DualHostWindowChrome.performClose(for: self, isEmbedded: isEmbedded, onRequestClose: onRequestClose)
     }
 
     @objc private func sendToGhostDiff() {
@@ -773,22 +723,27 @@ private final class DedupeItemCell: NSTableCellView {
 
         let name = url.lastPathComponent
         if item.selectedForTrash {
-            let attr = NSAttributedString(string: name, attributes: [
-                .font: DesignTokens.fontBody(12),
-                .foregroundColor: theme.inkTertiary,
-                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-            ])
+            let attr = NSAttributedString(
+                string: name,
+                attributes: [
+                    .font: DesignTokens.fontBody(12),
+                    .foregroundColor: theme.inkTertiary,
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                ])
             nameLbl.attributedStringValue = attr
             nameLbl.alphaValue = 1.0
         } else {
-            nameLbl.attributedStringValue = NSAttributedString(string: name, attributes: [
-                .font: DesignTokens.fontBody(12),
-                .foregroundColor: theme.inkPrimary,
-            ])
+            nameLbl.attributedStringValue = NSAttributedString(
+                string: name,
+                attributes: [
+                    .font: DesignTokens.fontBody(12),
+                    .foregroundColor: theme.inkPrimary,
+                ])
             nameLbl.alphaValue = 1.0
         }
 
-        let sizeStr = item.sizeBytes < 1000
+        let sizeStr =
+            item.sizeBytes < 1000
             ? "\(item.sizeBytes) B"
             : ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""

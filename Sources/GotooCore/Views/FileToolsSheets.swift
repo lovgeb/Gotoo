@@ -188,15 +188,15 @@ public final class FileHashWindowController: NSWindowController {
     @objc private func copyAllHashes() {
         guard let h = result else { return }
         let txt = """
-        文件: \(h.fileName)
-        大小: \(h.byteCount) 字节
-        MD5: \(h.md5)
-        SHA-1: \(h.sha1)
-        SHA-256: \(h.sha256)
-        SHA-384: \(h.sha384)
-        SHA-512: \(h.sha512)
-        CRC32: \(h.crc32)
-        """
+            文件: \(h.fileName)
+            大小: \(h.byteCount) 字节
+            MD5: \(h.md5)
+            SHA-1: \(h.sha1)
+            SHA-256: \(h.sha256)
+            SHA-384: \(h.sha384)
+            SHA-512: \(h.sha512)
+            CRC32: \(h.crc32)
+            """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(txt, forType: .string)
         AppState.shared.setStatus("已复制全部 6 项哈希报告", severity: .success)
@@ -363,7 +363,8 @@ public final class SyncSelectWindowController: NSWindowController {
     @objc private func cancel() { window?.close() }
     @objc private func apply() {
         if let title = criterionPopUp.titleOfSelectedItem,
-           let crit = SyncCompareCriterion(rawValue: title) {
+            let crit = SyncCompareCriterion(rawValue: title)
+        {
             onSelectCriterion?(crit)
         }
         window?.close()
@@ -534,7 +535,8 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         headerTitle.autoresizingMask = [.width, .minYMargin]
         content.addSubview(headerTitle)
 
-        let headerSub = NSTextField.gotooOpticallyCenteredLabel("支持 WebDAV / SFTP / SSH / SMB / FTP 与 Tailscale 节点，密码与密钥安全存储", font: DesignTokens.fontSmall(11), alignment: .left)
+        let headerSub = NSTextField.gotooOpticallyCenteredLabel(
+            "支持 WebDAV / SFTP / SSH / SMB / FTP 与 Tailscale 节点，密码与密钥安全存储", font: DesignTokens.fontSmall(11), alignment: .left)
         headerSub.textColor = theme.inkTertiary
         headerSub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 15)
         headerSub.autoresizingMask = [.width, .minYMargin]
@@ -789,12 +791,13 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         if let path, !path.isEmpty, !sshCandidates.contains(where: { $0.path == path }) {
             let name = URL(fileURLWithPath: path).lastPathComponent
             titles.append("自定义：\(name) (\(path))")
-            sshCandidates.append(NetworkService.SSHIdentityCandidate(
-                path: path,
-                name: name,
-                posixPermissions: FileService.readPOSIXPermissions(for: URL(fileURLWithPath: path)),
-                isPermissionsSecure: ((FileService.readPOSIXPermissions(for: URL(fileURLWithPath: path)) ?? 0o644) & 0o077) == 0
-            ))
+            sshCandidates.append(
+                NetworkService.SSHIdentityCandidate(
+                    path: path,
+                    name: name,
+                    posixPermissions: FileService.readPOSIXPermissions(for: URL(fileURLWithPath: path)),
+                    isPermissionsSecure: ((FileService.readPOSIXPermissions(for: URL(fileURLWithPath: path)) ?? 0o644) & 0o077) == 0
+                ))
         }
         titles.append("浏览其他私钥文件…")
 
@@ -841,7 +844,8 @@ public final class ConnectServerWindowController: NSWindowController, NSWindowDe
         proxyJumpLabel.isHidden = !usesSSH
         proxyJumpField.isHidden = !usesSSH
         sshPermLabel.isHidden = !usesSSH
-        sshFixPermBtn.isHidden = !usesSSH || (selectedSSHKeyPath == nil) || (sshCandidates.first(where: { $0.path == selectedSSHKeyPath })?.isPermissionsSecure ?? true)
+        sshFixPermBtn.isHidden =
+            !usesSSH || (selectedSSHKeyPath == nil) || (sshCandidates.first(where: { $0.path == selectedSSHKeyPath })?.isPermissionsSecure ?? true)
         pathField.placeholderString = (k == .ssh) ? "可选初始工作目录（如 ~/projects）" : "例如：/ 或 /srv/data"
         if usesSSH {
             updateSSHPermissionBadge()
@@ -1122,7 +1126,8 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         title.frame = NSRect(x: 20, y: H - 30, width: W - 40, height: 20)
         content.addSubview(title)
 
-        let sub = NSTextField.gotooOpticallyCenteredLabel("输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机", font: DesignTokens.fontSmall(11), alignment: .left)
+        let sub = NSTextField.gotooOpticallyCenteredLabel(
+            "输入 user@host[:port]，或直接选择 Tailscale / ~/.ssh/config 主机", font: DesignTokens.fontSmall(11), alignment: .left)
         sub.textColor = theme.inkTertiary
         sub.frame = NSRect(x: 20, y: H - 48, width: W - 40, height: 16)
         content.addSubview(sub)
@@ -1298,7 +1303,8 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
             jumpField.stringValue = cfg.proxyJump ?? ""
             tsSSHCheck.isChecked = cfg.useTailscaleSSH
             if remotePathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !cfg.basePath.isEmpty, cfg.basePath != "/" {
+                !cfg.basePath.isEmpty, cfg.basePath != "/"
+            {
                 remotePathField.stringValue = cfg.basePath
             }
             rebuildKeyPopUpItems(selectingPath: cfg.sshIdentityFile)
@@ -1331,11 +1337,12 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         let cleanPath = remotePath.isEmpty ? nil : remotePath
 
         if case .tailscaleNode(let node, _, _) = selectedPresetTarget,
-           let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port),
-           parsed.host == node.preferredConnectHost || parsed.host == node.hostName,
-           parsed.port == 22,
-           selectedKey == nil,
-           jump.isEmpty {
+            let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port),
+            parsed.host == node.preferredConnectHost || parsed.host == node.hostName,
+            parsed.port == 22,
+            selectedKey == nil,
+            jump.isEmpty
+        {
             if !parsed.username.isEmpty {
                 AppState.shared.rememberSSHUsername(parsed.username, forHostKey: selectedPresetTarget!.hostKey)
             }
@@ -1343,22 +1350,24 @@ public final class SSHQuickConnectWindowController: NSWindowController, NSWindow
         }
 
         if case .sshConfigHost(let entry) = selectedPresetTarget,
-           rawTarget == entry.alias,
-           port == (entry.port ?? 22),
-           selectedKey == selectedPresetDefaultKeyPath,
-           jump == (entry.proxyJump ?? ""),
-           !tsSSHCheck.isChecked {
+            rawTarget == entry.alias,
+            port == (entry.port ?? 22),
+            selectedKey == selectedPresetDefaultKeyPath,
+            jump == (entry.proxyJump ?? ""),
+            !tsSSHCheck.isChecked
+        {
             return (.sshConfigHost(entry), cleanPath)
         }
 
         if case .savedServer(let cfg) = selectedPresetTarget,
-           let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port),
-           parsed.host == cfg.host,
-           parsed.port == cfg.port,
-           parsed.username == cfg.username,
-           selectedKey == selectedPresetDefaultKeyPath,
-           jump == (cfg.proxyJump ?? ""),
-           tsSSHCheck.isChecked == cfg.useTailscaleSSH {
+            let parsed = SSHConnectionService.parseQuickConnectSpec(rawTarget, defaultPort: port),
+            parsed.host == cfg.host,
+            parsed.port == cfg.port,
+            parsed.username == cfg.username,
+            selectedKey == selectedPresetDefaultKeyPath,
+            jump == (cfg.proxyJump ?? ""),
+            tsSSHCheck.isChecked == cfg.useTailscaleSSH
+        {
             return (.savedServer(cfg), cleanPath)
         }
 

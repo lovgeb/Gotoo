@@ -143,7 +143,8 @@ public final class AutoStashService {
 
     /// 按路径字符串配置（支持 `~` 展开；空数组或全空白时默认监听 `~/Downloads`）。
     public func configure(enabled: Bool, directoryPaths: [String]) {
-        let urls: [URL] = directoryPaths
+        let urls: [URL] =
+            directoryPaths
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
@@ -185,7 +186,8 @@ public final class AutoStashService {
             let dirKey = Self.canonicalDirectoryKey(for: dirURL)
             if knownPathsByDirectory[dirKey] == nil {
                 if snapshotExistingItems(in: dirURL, dirKey: dirKey),
-                   watchersByDirKey[dirKey]?.isWatching != true {
+                    watchersByDirKey[dirKey]?.isWatching != true
+                {
                     startWatcher(for: dirURL, dirKey: dirKey)
                 }
                 continue
@@ -358,11 +360,13 @@ public final class AutoStashService {
     }
 
     private func listDirectItems(in dirURL: URL, dirKey: String) -> [(itemKey: String, url: URL)]? {
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: dirURL,
-            includingPropertiesForKeys: [.isHiddenKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let urls = try? FileManager.default.contentsOfDirectory(
+                at: dirURL,
+                includingPropertiesForKeys: [.isHiddenKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return nil
         }
         return urls.map { itemURL in
@@ -396,7 +400,8 @@ public final class AutoStashService {
         guard isEnabled else { return }
 
         let now = Date()
-        let dueKeys = pendingCandidates
+        let dueKeys =
+            pendingCandidates
             .filter { $0.value.checkAfter <= now.addingTimeInterval(0.005) }
             .map(\.key)
 
@@ -407,8 +412,9 @@ public final class AutoStashService {
 
             // 若目录已停止监听，或文件已被删除/变成临时或隐藏文件，直接丢弃
             guard directoryURLByDirKey[candidate.dirKey] != nil,
-                  !Self.shouldIgnore(candidate.url),
-                  let currentSnapshot = Self.captureStabilitySnapshot(for: candidate.url) else {
+                !Self.shouldIgnore(candidate.url),
+                let currentSnapshot = Self.captureStabilitySnapshot(for: candidate.url)
+            else {
                 pendingCandidates.removeValue(forKey: itemKey)
                 continue
             }

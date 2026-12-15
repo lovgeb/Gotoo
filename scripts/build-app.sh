@@ -6,23 +6,100 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/dist/Gotoo.app"
 CONFIG="release"
 INSTALL=0
+ALLOW_MISSING_TSNET=0
+APP_VERSION="${GOTOO_VERSION:-}"
+BUILD_NUMBER="${GOTOO_BUILD_NUMBER:-${GOTOO_BUILD_VERSION:-}}"
+REQUIRE_TSNET="${GOTOO_REQUIRE_TSNET:-0}"
+HARDENED_RUNTIME="${GOTOO_HARDENED_RUNTIME:-0}"
+KEYCHAIN_PATH="${GOTOO_KEYCHAIN_PATH:-}"
+TMP_ICONGEN=""
+TMP_ACTOOL=""
 
-for arg in "$@"; do
-  case "$arg" in
+cleanup() {
+  if [ -n "${TMP_ICONGEN:-}" ]; then
+    rm -f "$TMP_ICONGEN"
+  fi
+  if [ -n "${TMP_ACTOOL:-}" ]; then
+    rm -rf "$TMP_ACTOOL"
+  fi
+}
+trap cleanup EXIT
+
+usage() {
+  echo "用法: $0 [release|debug] [--install] [--allow-missing-tsnet] [--version <ver>] [--build-number <num>]"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
     --install)
       INSTALL=1
       ;;
+    --allow-missing-tsnet)
+      ALLOW_MISSING_TSNET=1
+      ;;
+    --version)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "错误: --version 需要提供版本号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      APP_VERSION="$2"
+      shift
+      ;;
+    --version=*)
+      APP_VERSION="${1#*=}"
+      if [ -z "$APP_VERSION" ]; then
+        echo "错误: --version 需要提供版本号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
+    --build-number)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "错误: --build-number 需要提供构建号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      BUILD_NUMBER="$2"
+      shift
+      ;;
+    --build-number=*)
+      BUILD_NUMBER="${1#*=}"
+      if [ -z "$BUILD_NUMBER" ]; then
+        echo "错误: --build-number 需要提供构建号参数" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
     debug|release)
-      CONFIG="$arg"
+      CONFIG="$1"
       ;;
     *)
-      echo "未知参数: $arg (支持: release | debug | --install)"
+      echo "未知参数: $1 (支持: release | debug | --install | --allow-missing-tsnet | --version <ver> | --build-number <num>)" >&2
       exit 1
       ;;
   esac
+  shift
 done
 
-echo "==> 构建 ($CONFIG)"
+if [ -z "$APP_VERSION" ]; then
+  GIT_TAG="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || true)"
+  APP_VERSION="${GIT_TAG#v}"
+  APP_VERSION="${APP_VERSION:-1.1.0}"
+fi
+BUILD_NUMBER="${BUILD_NUMBER:-$APP_VERSION}"
+
+VERSION_REGEX='^[0-9A-Za-z._-]+$'
+if [[ ! "$APP_VERSION" =~ $VERSION_REGEX ]] || [[ ! "$BUILD_NUMBER" =~ $VERSION_REGEX ]]; then
+  echo "无效版本号: APP_VERSION='$APP_VERSION', BUILD_NUMBER='$BUILD_NUMBER'" >&2
+  exit 1
+fi
+
+echo "==> 构建 ($CONFIG, 版本 $APP_VERSION)"
 cd "$ROOT"
 swift build -c "$CONFIG"
 
@@ -37,24 +114,33 @@ chmod +x "$APP/Contents/MacOS/Gotoo"
 
 TSNET_DIR="$ROOT/Tools/gotoo-tsnet"
 TSNET_BIN="$APP/Contents/Helpers/gotoo-tsnet"
-GO_BIN="$(command -v go || true)"
-if [ -z "$GO_BIN" ] && [ -x "$HOME/.local/go/bin/go" ]; then
+GO_BIN=""
+if found_go="$(command -v go)"; then
+  GO_BIN="$found_go"
+elif [ -x "$HOME/.local/go/bin/go" ]; then
   GO_BIN="$HOME/.local/go/bin/go"
 fi
 if [ -n "$GO_BIN" ] && [ -f "$TSNET_DIR/go.mod" ]; then
   echo "==> 编译内置 Tailscale 服务 (gotoo-tsnet)"
   (
     cd "$TSNET_DIR"
-    GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
+    GOPROXY="${GOPROXY:-https://proxy.golang.org,https://goproxy.cn,direct}" "$GO_BIN" build -ldflags="-s -w" -o "$TSNET_BIN" .
   )
   chmod +x "$TSNET_BIN"
-  cp "$TSNET_BIN" "$ROOT/.build/gotoo-tsnet" 2>/dev/null || true
+  mkdir -p "$ROOT/.build"
+  cp "$TSNET_BIN" "$ROOT/.build/gotoo-tsnet"
 elif [ -x "$ROOT/.build/gotoo-tsnet" ]; then
   echo "==> 复制预编译 gotoo-tsnet"
   cp "$ROOT/.build/gotoo-tsnet" "$TSNET_BIN"
   chmod +x "$TSNET_BIN"
+elif [ "$REQUIRE_TSNET" = "1" ]; then
+  echo "错误: 未找到 Go 工具链或预编译 gotoo-tsnet，且已启用 GOTOO_REQUIRE_TSNET=1" >&2
+  exit 1
+elif [ "$CONFIG" = "debug" ] && [ "$ALLOW_MISSING_TSNET" -eq 1 ]; then
+  echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，因 --allow-missing-tsnet 跳过内置 Tailscale 助手打包" >&2
 else
-  echo "警告: 未找到 Go 工具链或预编译 gotoo-tsnet，将跳过内置 Tailscale 助手打包"
+  echo "错误: 未找到 Go 工具链或预编译 gotoo-tsnet，无法打包内置 Tailscale 助手（可在 debug 模式下使用 --allow-missing-tsnet 跳过）" >&2
+  exit 1
 fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -96,6 +182,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # 生成应用图标：macOS 27 Liquid Glass 风格（AppIcon.icns + AppIcon.icon）
@@ -105,17 +194,19 @@ if [ ! -f "$ROOT/Resources/AppIcon.icns" ]; then
   swiftc -O "$ROOT/scripts/generate-icon.swift" -o "$TMP_ICONGEN"
   "$TMP_ICONGEN" "$ROOT/Resources"
   rm -f "$TMP_ICONGEN"
+  TMP_ICONGEN=""
 fi
 
 if [ -f "$ROOT/Resources/AppIcon.icns" ]; then
   cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-  /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist"
 fi
 
 # 若系统安装了完整 Xcode（含 actool），额外编译 layered .icon bundle -> Assets.car
 if [ -d "$ROOT/Resources/AppIcon.icon" ] && xcrun actool --version >/dev/null 2>&1; then
   echo "==> 编译 AppIcon.icon (actool)"
-  TMP_ACTOOL=$(mktemp -d)
+  TMP_ACTOOL="$(mktemp -d)"
+  ACTOOL_LOG="$TMP_ACTOOL/actool.log"
   if xcrun actool "$ROOT/Resources/AppIcon.icon" \
       --compile "$APP/Contents/Resources" \
       --output-format human-readable-text \
@@ -127,16 +218,25 @@ if [ -d "$ROOT/Resources/AppIcon.icon" ] && xcrun actool --version >/dev/null 2>
       --development-region en \
       --target-device mac \
       --minimum-deployment-target 26.0 \
-      --platform macosx >/dev/null 2>&1; then
-    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$APP/Contents/Info.plist" 2>/dev/null || true
+      --platform macosx >"$ACTOOL_LOG" 2>&1; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$APP/Contents/Info.plist"
+  else
+    echo "警告: actool 编译 AppIcon.icon 失败，跳过 Assets.car 生成:" >&2
+    cat "$ACTOOL_LOG" >&2
   fi
   rm -rf "$TMP_ACTOOL"
+  TMP_ACTOOL=""
 fi
 
 SIGN_IDENTITY="${GOTOO_SIGN_IDENTITY:-}"
 SIGN_LABEL=""
 if [ -z "$SIGN_IDENTITY" ]; then
-  APPLE_DEV_LINE="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development:/ {print; exit}' || true)"
+  APPLE_DEV_LINE=""
+  if IDENTITIES="$(security find-identity -v -p codesigning)"; then
+    APPLE_DEV_LINE="$(printf '%s\n' "$IDENTITIES" | awk '/"Apple Development:/ {print; exit}')"
+  else
+    echo "警告: 无法读取 codesigning 证书列表，将回退到 ad-hoc 签名" >&2
+  fi
   if [ -n "$APPLE_DEV_LINE" ]; then
     SIGN_IDENTITY="$(printf '%s\n' "$APPLE_DEV_LINE" | awk '{print $2}')"
     SIGN_LABEL="$(printf '%s\n' "$APPLE_DEV_LINE" | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -151,10 +251,18 @@ else
 fi
 
 echo "==> 代码签名（${SIGN_LABEL}）"
-if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
-  codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+CODESIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+if [ "$HARDENED_RUNTIME" = "1" ] && [ "$SIGN_IDENTITY" != "-" ]; then
+  CODESIGN_ARGS+=(--options runtime --timestamp)
 fi
-codesign --force --sign "$SIGN_IDENTITY" "$APP" 2>&1 | tail -2
+if [ -n "$KEYCHAIN_PATH" ]; then
+  CODESIGN_ARGS+=(--keychain "$KEYCHAIN_PATH")
+fi
+if [ -x "$APP/Contents/Helpers/gotoo-tsnet" ]; then
+  codesign "${CODESIGN_ARGS[@]}" "$APP/Contents/Helpers/gotoo-tsnet" 2>&1 | tail -2
+fi
+codesign "${CODESIGN_ARGS[@]}" "$APP" 2>&1 | tail -2
+codesign --verify --deep --strict -vvv "$APP"
 
 echo "==> 完成: $APP"
 du -sh "$APP"
@@ -162,9 +270,13 @@ du -sh "$APP"
 if [ "$INSTALL" -eq 1 ]; then
   echo "==> 安装到 /Applications（同步清理旧版）"
   if pgrep -x Gotoo >/dev/null 2>&1; then
-    osascript -e 'tell application "Gotoo" to quit' >/dev/null 2>&1 || true
+    if ! osascript -e 'tell application "Gotoo" to quit'; then
+      echo "警告: 通过 AppleScript 退出 Gotoo 失败，将继续尝试结束进程" >&2
+    fi
     sleep 1
-    pkill -x Gotoo >/dev/null 2>&1 || true
+    if pgrep -x Gotoo >/dev/null 2>&1; then
+      pkill -x Gotoo
+    fi
   fi
 
   LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -173,7 +285,9 @@ if [ "$INSTALL" -eq 1 ]; then
     for old_app in "$search_dir"/Gotoo*.app; do
       [ -e "$old_app" ] || continue
       if [ -x "$LSREG" ]; then
-        "$LSREG" -u "$old_app" >/dev/null 2>&1 || true
+        if ! "$LSREG" -u "$old_app"; then
+          echo "警告: 注销旧版 LaunchServices 记录失败: $old_app" >&2
+        fi
       fi
       echo "    移除旧版: $old_app"
       rm -rf "$old_app"
@@ -182,7 +296,9 @@ if [ "$INSTALL" -eq 1 ]; then
 
   ditto "$APP" "/Applications/Gotoo.app"
   if [ -x "$LSREG" ]; then
-    "$LSREG" -f "/Applications/Gotoo.app" >/dev/null 2>&1 || true
+    if ! "$LSREG" -f "/Applications/Gotoo.app"; then
+      echo "警告: 刷新 LaunchServices 注册记录失败: /Applications/Gotoo.app" >&2
+    fi
   fi
   codesign --verify --deep --strict -vvv "/Applications/Gotoo.app"
   echo "==> 已安装新版: /Applications/Gotoo.app"

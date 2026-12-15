@@ -184,7 +184,8 @@ public final class AIWorkspaceCoordinator {
             )
             let localAvail = await localOpenAI.availability()
             if localAvail.isAvailable {
-                localStatus = isLocalHost
+                localStatus =
+                    isLocalHost
                     ? "Ollama 已连接 (\(settings.ollamaModel))"
                     : "远程兼容模型已配置 (\(settings.ollamaModel))"
             } else {

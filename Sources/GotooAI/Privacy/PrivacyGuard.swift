@@ -8,16 +8,16 @@ public enum PrivacyGuard {
 
     public static let builtinExcludedDirectories: Set<String> = [
         ".git", ".svn", ".hg", "node_modules", ".build", "deriveddata",
-        ".trash", "caches", "__pycache__", ".venv", "venv", ".next", "dist"
+        ".trash", "caches", "__pycache__", ".venv", "venv", ".next", "dist",
     ]
 
     public static let sensitiveDirectoryNames: Set<String> = [
         ".ssh", ".gnupg", ".aws", ".kube", ".docker", "keychains",
-        "launchagents", "launchdaemons", "startupitems", "application scripts"
+        "launchagents", "launchdaemons", "startupitems", "application scripts",
     ]
 
     public static let sensitiveExtensions: Set<String> = [
-        "pem", "p12", "pfx", "key", "kdbx", "mobileprovision", "keystore", "jks"
+        "pem", "p12", "pfx", "key", "kdbx", "mobileprovision", "keystore", "jks",
     ]
 
     public static let sensitiveFileNames: Set<String> = [
@@ -25,7 +25,7 @@ public enum PrivacyGuard {
         ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa",
         "credentials.json", "secrets.json", "secrets.yml", "secrets.yaml",
         ".zshrc", ".zshenv", ".zprofile", ".zlogin",
-        ".bashrc", ".bash_profile", ".bash_login", ".profile", ".gitconfig"
+        ".bashrc", ".bash_profile", ".bash_login", ".profile", ".gitconfig",
     ]
 
     /// 规范化文件路径：沿父目录向上寻找最深的已存在文件系统节点（`lstat`），
@@ -36,7 +36,8 @@ public enum PrivacyGuard {
         var currentPath = url.absoluteURL.path
 
         for pass in 0..<2 {
-            let components = currentPath
+            let components =
+                currentPath
                 .split(separator: "/")
                 .map(String.init)
                 .filter { !$0.isEmpty && $0 != "." }
@@ -45,7 +46,8 @@ public enum PrivacyGuard {
             var hadDotDot = false
 
             for existingCount in stride(from: components.count, through: 0, by: -1) {
-                let prefixPath = existingCount == 0
+                let prefixPath =
+                    existingCount == 0
                     ? "/"
                     : "/" + components[0..<existingCount].joined(separator: "/")
 
@@ -55,7 +57,8 @@ public enum PrivacyGuard {
                         // 已存在节点无法被 realpath 解析（断裂符号链接、循环链接或权限受限）-> fail-closed
                         return nil
                     }
-                    var resolvedParts = resolvedAncestor
+                    var resolvedParts =
+                        resolvedAncestor
                         .split(separator: "/")
                         .map(String.init)
                         .filter { !$0.isEmpty }
@@ -217,7 +220,8 @@ public enum PrivacyGuard {
         guard let canSrc = canonicalFileURL(sourceURL), let canDst = canonicalFileURL(destinationURL) else {
             return false
         }
-        let resSame = canSrc.deletingLastPathComponent().path.lowercased()
+        let resSame =
+            canSrc.deletingLastPathComponent().path.lowercased()
             == canDst.deletingLastPathComponent().path.lowercased()
         return stdSame && resSame
     }
@@ -319,7 +323,8 @@ public enum PrivacyGuard {
         let resolvedLower = resolved.path.lowercased()
         let stdLower = std.path.lowercased()
         let resolvedInRoot = canonicalRoots.contains { isPath(resolvedLower, withinNormalizedRoot: $0) }
-        let lexicalInRoot = lexicalRoots.contains { isPath(stdLower, withinNormalizedRoot: $0) }
+        let lexicalInRoot =
+            lexicalRoots.contains { isPath(stdLower, withinNormalizedRoot: $0) }
             || canonicalRoots.contains { isPath(stdLower, withinNormalizedRoot: $0) }
         return resolvedInRoot && lexicalInRoot
     }
@@ -327,11 +332,12 @@ public enum PrivacyGuard {
     public static func isLoopbackEndpoint(_ urlString: String) -> Bool {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              let components = URLComponents(string: trimmed),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              var host = components.host,
-              !host.isEmpty else {
+            let components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            var host = components.host,
+            !host.isEmpty
+        else {
             return false
         }
         if host.hasPrefix("[") && host.hasSuffix("]") {
@@ -415,7 +421,8 @@ public enum PrivacyGuard {
                 }
                 let resSrcLower = resSrc.path.lowercased()
                 let stdSrcLower = stdSrc.path.lowercased()
-                let isPlannedNewDir = (op.kind == .updateFinderTags || op.kind == .updateFinderComment)
+                let isPlannedNewDir =
+                    (op.kind == .updateFinderTags || op.kind == .updateFinderComment)
                     && (plannedCreatedDirs.contains(resSrcLower) || plannedCreatedDirs.contains(stdSrcLower))
                 if op.kind != .createDirectory && !isPlannedNewDir && !fm.fileExists(atPath: resSrc.path) {
                     continue
@@ -591,21 +598,24 @@ public enum PrivacyGuard {
             if pattern.hasPrefix("*") && pattern.hasSuffix("*") && pattern.count >= 3 {
                 let mid = pattern.dropFirst().dropLast()
                 if !mid.contains("*") && !mid.contains("?"),
-                   let bytes = asciiLowerBytesIfASCII(String(mid)) {
+                    let bytes = asciiLowerBytesIfASCII(String(mid))
+                {
                     return .contains(bytes)
                 }
             }
             if pattern.hasPrefix("*") && pattern.count >= 2 {
                 let suffix = pattern.dropFirst()
                 if !suffix.contains("*") && !suffix.contains("?"),
-                   let bytes = asciiLowerBytesIfASCII(String(suffix)) {
+                    let bytes = asciiLowerBytesIfASCII(String(suffix))
+                {
                     return .suffix(bytes)
                 }
             }
             if pattern.hasSuffix("*") && pattern.count >= 2 {
                 let prefix = pattern.dropLast()
                 if !prefix.contains("*") && !prefix.contains("?"),
-                   let bytes = asciiLowerBytesIfASCII(String(prefix)) {
+                    let bytes = asciiLowerBytesIfASCII(String(prefix))
+                {
                     return .prefix(bytes)
                 }
             }

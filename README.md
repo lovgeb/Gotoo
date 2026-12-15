@@ -10,6 +10,9 @@
 # 运行全部单元测试（macOS Command Line Tools 环境下加载 TestingMacros 插件）
 swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 
+# 运行内置 Tailscale 助手（Go 模块）的单元测试与静态检查
+(cd Tools/gotoo-tsnet && go test ./... && go vet ./...)
+
 # 构建带 ad-hoc 签名与图标的 Release 应用包 -> dist/Gotoo.app
 ./scripts/build-app.sh release
 
@@ -22,6 +25,20 @@ swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/us
 # 运行无头 GUI 视觉回归与状态检查
 GOTOO_SNAPSHOT=/tmp/gotoo-verify/s ./dist/Gotoo.app/Contents/MacOS/Gotoo
 ```
+
+### 代码规范与 Pre-commit 检查
+
+提交前建议启用 `pre-commit`（需本机已安装 `pre-commit`、`swiftlint`、`go`、`golangci-lint`、`shellcheck`）：
+
+```bash
+# 安装 Git pre-commit 钩子
+pre-commit install
+
+# 全仓库运行所有格式与静态检查（与 CI `.github/workflows/lint.yml` 一致）
+pre-commit run --all-files
+```
+
+完整的本地构建、测试与分语言 Lint 检查命令（涵盖 Swift、Go 与 Shell 脚本）请参阅 [AGENTS.md](AGENTS.md)。
 
 ---
 
@@ -51,8 +68,47 @@ GOTOO_SNAPSHOT=/tmp/gotoo-verify/s ./dist/Gotoo.app/Contents/MacOS/Gotoo
 - `Sources/GotooCore/`：AppKit 桌面界面核心（设计令牌、主窗口与多窗格控制器、工作区切换器、文件/网络/云盘服务与各类视图窗口）
 - `Sources/GotooApp/`：应用入口（支持 `--mcp-stdio` 无窗口模式）
 - `Tests/`：`GotooTests` 与 `GotooAITests` 单元测试套件
+- `Tools/gotoo-tsnet/`：内置 Tailscale (`tsnet`) 辅助服务（Go 1.24 模块与单元测试）
 - `scripts/`：[build-app.sh](scripts/build-app.sh)、[generate-icon.swift](scripts/generate-icon.swift)
 - `docs/`：[AI 演进规划 (M0–M5)](docs/ai-future-roadmap.md)
+
+---
+
+## 发布与校验 (Releases & Verification)
+
+### 触发自动发布
+本项目通过 [`.github/workflows/release.yml`](.github/workflows/release.yml) 自动构建、打包、生成 `SHA256SUMS.txt` 与 SLSA 构建来源证明（Build Provenance），并发布到 GitHub Releases：
+
+```bash
+# 推送语义化版本标签（支持预发布标签，如 v1.2.0-rc.1）
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+也可在 GitHub Actions 页面通过 **Run workflow (`workflow_dispatch`)** 手动指定已有语义化版本标签重新触发发布流程。
+
+### 可选 Apple Developer ID 签名与公证 Secrets
+在仓库的 **Settings → Secrets and variables → Actions** 中配置以下 Secrets 时，发布流水线会自动使用 Developer ID 硬化运行时签名（先签 `Contents/Helpers/gotoo-tsnet`，再签 `Gotoo.app`），并通过 `xcrun notarytool` 提交 Apple 公证与 `xcrun stapler` 装订票据：
+
+- `APPLE_CERT_P12_BASE64`：Base64 编码的 Developer ID Application `.p12` 证书
+- `APPLE_CERT_PASSWORD`：`.p12` 证书导出密码
+- `APPLE_SIGNING_IDENTITY`：签名身份名称（例如 `Developer ID Application: Your Name (TEAMID)`）
+- `APPLE_NOTARY_KEY_ID`：App Store Connect API Key ID
+- `APPLE_NOTARY_ISSUER_ID`：App Store Connect API Issuer ID
+- `APPLE_NOTARY_PRIVATE_KEY`：App Store Connect `.p8` 私钥（支持原始 PEM 或 Base64 编码）
+
+若未配置上述 Secrets，流水线会自动回退至 ad-hoc 签名（`GOTOO_SIGN_IDENTITY=-`），跳过 Apple 公证，并在 Release 说明中标明 ad-hoc 签名状态。
+
+### 下载校验
+从 GitHub Releases 下载 `Gotoo-<version>-macos-<arch>.zip` 与 `SHA256SUMS.txt` 后，可使用以下命令校验文件完整性与构建来源：
+
+```bash
+# 1. 校验 SHA-256 摘要
+shasum -a 256 -c SHA256SUMS.txt
+
+# 2. 校验 GitHub SLSA 构建来源证明
+gh attestation verify Gotoo-<version>-macos-<arch>.zip --repo lovgeb/Gotoo
+```
 
 ---
 

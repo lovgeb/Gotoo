@@ -491,8 +491,12 @@ public final class TerminalScreenBuffer {
     private var inverse: Bool = false
     private var strikethrough: Bool = false
 
-    private var mainSavedCursor = CursorSnapshot(row: 0, col: 0, fg: .defaultForeground, bg: .defaultBackground, bold: false, dim: false, italic: false, underline: false, inverse: false, strikethrough: false, wrapPending: false)
-    private var altSavedCursor = CursorSnapshot(row: 0, col: 0, fg: .defaultForeground, bg: .defaultBackground, bold: false, dim: false, italic: false, underline: false, inverse: false, strikethrough: false, wrapPending: false)
+    private var mainSavedCursor = CursorSnapshot(
+        row: 0, col: 0, fg: .defaultForeground, bg: .defaultBackground, bold: false, dim: false, italic: false, underline: false, inverse: false,
+        strikethrough: false, wrapPending: false)
+    private var altSavedCursor = CursorSnapshot(
+        row: 0, col: 0, fg: .defaultForeground, bg: .defaultBackground, bold: false, dim: false, italic: false, underline: false, inverse: false,
+        strikethrough: false, wrapPending: false)
 
     private var parserState: ParserState = .ground
     private var pendingUTF8: [UInt8] = []
@@ -684,28 +688,20 @@ public final class TerminalScreenBuffer {
         }
         if v < 0x1100 { return 1 }
 
-        if (v >= 0x1100 && v <= 0x115F) ||
-            (v == 0x2329 || v == 0x232A) ||
-            (v >= 0x2E80 && v <= 0x303E) ||
-            (v >= 0x3040 && v <= 0xA4CF) ||
-            (v >= 0xAC00 && v <= 0xD7A3) ||
-            (v >= 0xF900 && v <= 0xFAFF) ||
-            (v >= 0xFE10 && v <= 0xFE19) ||
-            (v >= 0xFE30 && v <= 0xFE6F) ||
-            (v >= 0xFF00 && v <= 0xFF60) ||
-            (v >= 0xFFE0 && v <= 0xFFE6) ||
-            (v >= 0x1F300 && v <= 0x1FAFF) ||
-            (v >= 0x20000 && v <= 0x2FFFD) ||
-            (v >= 0x30000 && v <= 0x3FFFD) {
+        if (v >= 0x1100 && v <= 0x115F) || (v == 0x2329 || v == 0x232A) || (v >= 0x2E80 && v <= 0x303E) || (v >= 0x3040 && v <= 0xA4CF)
+            || (v >= 0xAC00 && v <= 0xD7A3) || (v >= 0xF900 && v <= 0xFAFF) || (v >= 0xFE10 && v <= 0xFE19) || (v >= 0xFE30 && v <= 0xFE6F)
+            || (v >= 0xFF00 && v <= 0xFF60) || (v >= 0xFFE0 && v <= 0xFFE6) || (v >= 0x1F300 && v <= 0x1FAFF) || (v >= 0x20000 && v <= 0x2FFFD)
+            || (v >= 0x30000 && v <= 0x3FFFD)
+        {
             return 2
         }
         switch v {
         case 0x231A, 0x231B, 0x23E9...0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615,
-             0x2648...0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD,
-             0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3,
-             0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C,
-             0x274E, 0x2753...0x2755, 0x2757, 0x2795...0x2797, 0x27B0, 0x27BF,
-             0x2B1B, 0x2B1C, 0x2B50, 0x2B55:
+            0x2648...0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26AB, 0x26BD,
+            0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F3,
+            0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C,
+            0x274E, 0x2753...0x2755, 0x2757, 0x2795...0x2797, 0x27B0, 0x27BF,
+            0x2B1B, 0x2B1C, 0x2B50, 0x2B55:
             return 2
         default:
             return 1
@@ -744,7 +740,7 @@ public final class TerminalScreenBuffer {
             }
 
         case .oscEscape:
-            if byte == 0x5C { // '\'
+            if byte == 0x5C {  // '\'
                 commitOSC()
                 parserState = .ground
             } else {
@@ -778,20 +774,20 @@ public final class TerminalScreenBuffer {
                 putScalar(Unicode.Scalar(0xFFFD)!)
             }
             switch byte {
-            case 0x1B: // ESC
+            case 0x1B:  // ESC
                 parserState = .escape
-            case 0x0D: // CR
+            case 0x0D:  // CR
                 cursorCol = 0
                 wrapPending = false
-            case 0x0A, 0x0B, 0x0C: // LF / VT / FF
+            case 0x0A, 0x0B, 0x0C:  // LF / VT / FF
                 lineFeed()
-            case 0x08: // BS
+            case 0x08:  // BS
                 if wrapPending {
                     wrapPending = false
                 } else if cursorCol > 0 {
                     cursorCol -= 1
                 }
-            case 0x09: // TAB
+            case 0x09:  // TAB
                 wrapPending = false
                 let nextStop = min(cols - 1, ((cursorCol / 8) + 1) * 8)
                 cursorCol = nextStop
@@ -846,45 +842,45 @@ public final class TerminalScreenBuffer {
 
     private func processEscapeByte(_ byte: UInt8) {
         switch byte {
-        case 0x5B: // '[' CSI
+        case 0x5B:  // '[' CSI
             csiPrivatePrefix = nil
             csiParams.removeAll(keepingCapacity: true)
             csiCurrentParam = nil
             csiIntermediate.removeAll(keepingCapacity: true)
             parserState = .csiEntry
 
-        case 0x5D: // ']' OSC
+        case 0x5D:  // ']' OSC
             oscBytes.removeAll(keepingCapacity: true)
             parserState = .oscString
 
-        case 0x50, 0x58, 0x5E, 0x5F: // DCS / SOS / PM / APC
+        case 0x50, 0x58, 0x5E, 0x5F:  // DCS / SOS / PM / APC
             parserState = .dcsIgnored
 
-        case 0x20...0x2F: // 字符集/中间字节，例如 ESC ( B
+        case 0x20...0x2F:  // 字符集/中间字节，例如 ESC ( B
             parserState = .escapeIntermediate
 
-        case 0x37: // ESC 7 (DECSC)
+        case 0x37:  // ESC 7 (DECSC)
             saveCursor()
             parserState = .ground
 
-        case 0x38: // ESC 8 (DECRC)
+        case 0x38:  // ESC 8 (DECRC)
             restoreCursor()
             parserState = .ground
 
-        case 0x44: // ESC D (IND)
+        case 0x44:  // ESC D (IND)
             lineFeed()
             parserState = .ground
 
-        case 0x45: // ESC E (NEL)
+        case 0x45:  // ESC E (NEL)
             cursorCol = 0
             lineFeed()
             parserState = .ground
 
-        case 0x4D: // ESC M (RI)
+        case 0x4D:  // ESC M (RI)
             reverseIndex()
             parserState = .ground
 
-        case 0x63: // ESC c (RIS)
+        case 0x63:  // ESC c (RIS)
             resetTerminal()
             parserState = .ground
 
@@ -903,13 +899,13 @@ public final class TerminalScreenBuffer {
             csiCurrentParam = min(99999, (csiCurrentParam ?? 0) * 10 + digit)
             return
         }
-        if byte == 0x3B || byte == 0x3A { // ';' or ':'
+        if byte == 0x3B || byte == 0x3A {  // ';' or ':'
             csiParams.append(csiCurrentParam ?? 0)
             csiCurrentParam = nil
             return
         }
         if (byte >= 0x3C && byte <= 0x3F) && csiParams.isEmpty && csiCurrentParam == nil {
-            csiPrivatePrefix = byte // '?' '>' '<' '='
+            csiPrivatePrefix = byte  // '?' '>' '<' '='
             return
         }
         if byte >= 0x20 && byte <= 0x2F {
@@ -931,7 +927,7 @@ public final class TerminalScreenBuffer {
     }
 
     private func dispatchCSI(finalByte: UInt8) {
-        if csiPrivatePrefix == 0x3F { // '?'
+        if csiPrivatePrefix == 0x3F {  // '?'
             dispatchPrivateMode(finalByte: finalByte)
             return
         }
@@ -943,61 +939,61 @@ public final class TerminalScreenBuffer {
         let p0One = max(1, p0)
 
         switch finalByte {
-        case 0x41: // A - CUU
+        case 0x41:  // A - CUU
             cursorRow = max(0, cursorRow - p0One)
             wrapPending = false
-        case 0x42: // B - CUD
+        case 0x42:  // B - CUD
             cursorRow = min(rows - 1, cursorRow + p0One)
             wrapPending = false
-        case 0x43: // C - CUF
+        case 0x43:  // C - CUF
             cursorCol = min(cols - 1, cursorCol + p0One)
             wrapPending = false
-        case 0x44: // D - CUB
+        case 0x44:  // D - CUB
             cursorCol = max(0, cursorCol - p0One)
             wrapPending = false
-        case 0x45: // E - CNL
+        case 0x45:  // E - CNL
             cursorRow = min(rows - 1, cursorRow + p0One)
             cursorCol = 0
             wrapPending = false
-        case 0x46: // F - CPL
+        case 0x46:  // F - CPL
             cursorRow = max(0, cursorRow - p0One)
             cursorCol = 0
             wrapPending = false
-        case 0x47, 0x60: // G / ` - CHA
+        case 0x47, 0x60:  // G / ` - CHA
             cursorCol = max(0, min(cols - 1, p0One - 1))
             wrapPending = false
-        case 0x48, 0x66: // H / f - CUP
+        case 0x48, 0x66:  // H / f - CUP
             let r = max(1, csiParams.first ?? 1)
             let c = max(1, csiParams.count >= 2 ? csiParams[1] : 1)
             cursorRow = max(0, min(rows - 1, r - 1))
             cursorCol = max(0, min(cols - 1, c - 1))
             wrapPending = false
-        case 0x64: // d - VPA
+        case 0x64:  // d - VPA
             cursorRow = max(0, min(rows - 1, p0One - 1))
             wrapPending = false
-        case 0x4A: // J - ED
+        case 0x4A:  // J - ED
             eraseInDisplay(mode: p0)
-        case 0x4B: // K - EL
+        case 0x4B:  // K - EL
             eraseInLine(mode: p0)
-        case 0x58: // X - ECH
+        case 0x58:  // X - ECH
             let count = p0One
             let endCol = min(cols, cursorCol + count)
             for c in cursorCol..<endCol {
                 clearCellWithCurrentBG(row: cursorRow, col: c)
             }
-        case 0x4C: // L - IL
+        case 0x4C:  // L - IL
             insertLines(count: p0One)
-        case 0x4D: // M - DL
+        case 0x4D:  // M - DL
             deleteLines(count: p0One)
-        case 0x40: // @ - ICH
+        case 0x40:  // @ - ICH
             insertChars(count: p0One)
-        case 0x50: // P - DCH
+        case 0x50:  // P - DCH
             deleteChars(count: p0One)
-        case 0x53: // S - SU
+        case 0x53:  // S - SU
             scrollUpRegion(top: scrollTop, bottom: scrollBottom, lines: p0One, pushScrollback: !usingAlternateScreen && scrollTop == 0)
-        case 0x54: // T - SD
+        case 0x54:  // T - SD
             scrollDownRegion(top: scrollTop, bottom: scrollBottom, lines: p0One)
-        case 0x72: // r - DECSTBM
+        case 0x72:  // r - DECSTBM
             let top = max(1, csiParams.first ?? 1) - 1
             let bottom = max(1, (csiParams.count >= 2 && csiParams[1] > 0) ? csiParams[1] : rows) - 1
             if top < bottom && bottom < rows {
@@ -1010,17 +1006,17 @@ public final class TerminalScreenBuffer {
             cursorRow = 0
             cursorCol = 0
             wrapPending = false
-        case 0x73: // s
+        case 0x73:  // s
             saveCursor()
-        case 0x75: // u
+        case 0x75:  // u
             restoreCursor()
-        case 0x6E: // n - DSR
+        case 0x6E:  // n - DSR
             if p0 == 6 {
                 onResponse?("\u{1b}[\(cursorRow + 1);\(cursorCol + 1)R")
             } else if p0 == 5 {
                 onResponse?("\u{1b}[0n")
             }
-        case 0x6D: // m - SGR
+        case 0x6D:  // m - SGR
             applySGR(csiParams.isEmpty ? [0] : csiParams)
         default:
             break
@@ -1031,15 +1027,15 @@ public final class TerminalScreenBuffer {
         let enable: Bool
         switch finalByte {
         case 0x68: enable = true  // 'h'
-        case 0x6C: enable = false // 'l'
+        case 0x6C: enable = false  // 'l'
         default: return
         }
 
         for param in (csiParams.isEmpty ? [0] : csiParams) {
             switch param {
-            case 1: // DECCKM
+            case 1:  // DECCKM
                 applicationCursorKeys = enable
-            case 25: // DECTCEM
+            case 25:  // DECTCEM
                 cursorVisible = enable
             case 47, 1047:
                 setAlternateScreen(enable, saveCursorFirst: false)

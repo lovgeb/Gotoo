@@ -336,7 +336,8 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         case .columns:
             let contextKey: String?
             if let pane = lastPane {
-                let baseKey = pane.currentURL.isFileURL
+                let baseKey =
+                    pane.currentURL.isFileURL
                     ? pane.currentURL.standardizedFileURL.path
                     : pane.currentURL.absoluteString
                 contextKey = pane.isSearching ? "search:\(pane.searchQuery)|\(baseKey)" : baseKey

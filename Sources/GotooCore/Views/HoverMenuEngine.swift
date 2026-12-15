@@ -274,12 +274,13 @@ public final class HoverActionRowView: GotooFocusableView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseEntered(with event: NSEvent) {
@@ -390,7 +391,8 @@ public final class HoverActionRowView: GotooFocusableView {
         ]
 
         let hasSubtitle = !(item.subtitle?.isEmpty ?? true)
-        let titleBoxRect = hasSubtitle
+        let titleBoxRect =
+            hasSubtitle
             ? NSRect(x: titleX, y: 4, width: titleW, height: 19)
             : NSRect(x: titleX, y: 0, width: titleW, height: bounds.height)
 
@@ -462,7 +464,8 @@ public final class HoverActionRowView: GotooFocusableView {
             )
         }
 
-        let verticalSpanRect = hasSubtitle
+        let verticalSpanRect =
+            hasSubtitle
             ? NSRect(x: 0, y: 4, width: bounds.width, height: 19)
             : bounds
 
@@ -605,10 +608,6 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
     public var menuItemsForTesting: [HoverMenuActionItem] {
         sections.flatMap(\.items)
-    }
-
-    public var sectionTitlesForTesting: [String] {
-        sections.compactMap(\.title).filter { !$0.isEmpty }
     }
 
     public var rowViewsForTesting: [HoverActionRowView] {
@@ -784,7 +783,8 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
         let enabledIndices = rowViews.indices.filter { rowViews[$0].item.isEnabled }
         guard !enabledIndices.isEmpty else { return }
         if let current = keyboardSelectedRowIndex,
-           let pos = enabledIndices.firstIndex(of: current) {
+            let pos = enabledIndices.firstIndex(of: current)
+        {
             let nextPos = (pos + delta + enabledIndices.count) % enabledIndices.count
             setKeyboardSelection(enabledIndices[nextPos])
         } else {
@@ -795,8 +795,9 @@ public final class HoverActionMenuController: NSViewController, HoverMenuKeyboar
 
     public func activateKeyboardSelection() -> Bool {
         guard let idx = keyboardSelectedRowIndex,
-              rowViews.indices.contains(idx),
-              rowViews[idx].item.isEnabled else {
+            rowViews.indices.contains(idx),
+            rowViews[idx].item.isEnabled
+        else {
             return false
         }
         let item = rowViews[idx].item
@@ -1135,7 +1136,8 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
     ) -> HoverMenuPanelPlacement {
         let screenRect = screenRectForView(anchor)
         activeAnchorScreenRect = screenRect
-        let visibleFrame = (anchor.window?.screen ?? NSScreen.main)?.visibleFrame
+        let visibleFrame =
+            (anchor.window?.screen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         return HoverMenuPanelPlacement.compute(
             contentSize: desiredSize,
@@ -1214,7 +1216,8 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             let panelFrame = panel.frame
             let mousePt = NSEvent.mouseLocation
             if panelFrame.insetBy(dx: -2, dy: -2).contains(mousePt)
-                || liveAnchor.insetBy(dx: -2, dy: -2).contains(mousePt) {
+                || liveAnchor.insetBy(dx: -2, dy: -2).contains(mousePt)
+            {
                 scheduleCloseIfNeeded()
                 return
             }
@@ -1268,34 +1271,36 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
                 return event
             }
             if let keyWin = NSApp?.keyWindow,
-               keyWin !== hostWindow,
-               keyWin !== panel {
+                keyWin !== hostWindow,
+                keyWin !== panel
+            {
                 return event
             }
 
-            if event.keyCode == 53 { // Escape
+            if event.keyCode == 53 {  // Escape
                 dismiss()
                 return nil
             }
-            if event.keyCode == 125 { // Down arrow
+            if event.keyCode == 125 {  // Down arrow
                 if let nav = activeContentController as? HoverMenuKeyboardNavigable {
                     nav.moveSelection(delta: 1)
                     return nil
                 }
             }
-            if event.keyCode == 126 { // Up arrow
+            if event.keyCode == 126 {  // Up arrow
                 if let nav = activeContentController as? HoverMenuKeyboardNavigable {
                     nav.moveSelection(delta: -1)
                     return nil
                 }
             }
-            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+            if event.keyCode == 36 || event.keyCode == 76 {  // Return / Enter
                 if let nav = activeContentController as? HoverMenuKeyboardNavigable {
                     if nav.activateKeyboardSelection() {
                         return nil
                     }
                 } else if let vc = activeContentController,
-                          onHandleReturnKey?(vc, isPinned, isPointerInsidePanel) == true {
+                    onHandleReturnKey?(vc, isPinned, isPointerInsidePanel) == true
+                {
                     return nil
                 }
             }
@@ -1321,9 +1326,10 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             return true
         }
         guard let hostWin = anchor.window,
-              hostWin.isVisible,
-              !hostWin.isMiniaturized,
-              hostWin.alphaValue > 0.05 else {
+            hostWin.isVisible,
+            !hostWin.isMiniaturized,
+            hostWin.alphaValue > 0.05
+        else {
             return false
         }
         if let checker = inactiveWindowTopmostCheckerForTesting {
@@ -1360,12 +1366,14 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
                     }
                     if name == NSApplication.didResignActiveNotification {
                         if let hostWin = self.hostWindow,
-                           !self.isPinned,
-                           let anchor = self.activeAnchorView ?? hostWin.contentView,
-                           self.canAutoOpenHover(for: anchor) {
+                            !self.isPinned,
+                            let anchor = self.activeAnchorView ?? hostWin.contentView,
+                            self.canAutoOpenHover(for: anchor)
+                        {
                             let mousePt = NSEvent.mouseLocation
                             if self.panel?.frame.insetBy(dx: -2, dy: -2).contains(mousePt) == true
-                                || self.activeAnchorScreenRect.insetBy(dx: -2, dy: -2).contains(mousePt) {
+                                || self.activeAnchorScreenRect.insetBy(dx: -2, dy: -2).contains(mousePt)
+                            {
                                 return
                             }
                         }
@@ -1443,12 +1451,13 @@ private final class HoverMenuSurfaceView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {

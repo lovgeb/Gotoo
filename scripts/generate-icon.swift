@@ -182,7 +182,7 @@ func sdArrow(_ x: Float, _ y: Float) -> Float {
 final class FloatImage: @unchecked Sendable {
     let width: Int
     let height: Int
-    var data: [Float] // RGBA straight (unpremultiplied) [0..1+]
+    var data: [Float]  // RGBA straight (unpremultiplied) [0..1+]
 
     init(width: Int, height: Int) {
         self.width = width
@@ -431,7 +431,8 @@ func compositeGlassLayer(
 
                 // 3. Snell's Law Refraction + Chromatic Dispersion
                 // Refract outward/inward based on surface normal XY
-                let refractFactor = style.sphericalDome
+                let refractFactor =
+                    style.sphericalDome
                     ? style.refractStrength
                     : style.refractStrength * (0.20 + 0.80 * powf(1.0 - edgeT, 0.7))
                 let offX = -normal.x * refractFactor
@@ -447,7 +448,8 @@ func compositeGlassLayer(
                 let (_, _, bBlur, _) = frosted.sample(x + offX * (1.0 + disp * 0.5), y + offY * (1.0 + disp * 0.5))
 
                 // Near the curved bevel rim, crisp refraction dominates (visible bending!); center uses mild frost
-                let localFrost = style.sphericalDome
+                let localFrost =
+                    style.sphericalDome
                     ? style.frostMix
                     : style.frostMix * smoothstep(0.05, 0.85, edgeT)
 
@@ -707,7 +709,7 @@ func finalizeSquircleIcon(interior: FloatImage) -> CGImage {
 
     // Outer squircle top-lit macOS 27 Liquid Glass specular bevel rim
     ctx.addPath(squirclePath)
-    ctx.setLineWidth(5.0) // 2.5px visible inside clip
+    ctx.setLineWidth(5.0)  // 2.5px visible inside clip
     ctx.replacePathWithStrokedPath()
     ctx.clip()
     let rimGrad = CGGradient(
@@ -715,7 +717,7 @@ func finalizeSquircleIcon(interior: FloatImage) -> CGImage {
         colors: [
             CGColor(colorSpace: p3, components: [1.0, 1.0, 1.0, 0.88])!,
             CGColor(colorSpace: p3, components: [0.72, 0.94, 1.0, 0.28])!,
-            CGColor(colorSpace: p3, components: [0.55, 0.92, 1.0, 0.45])!
+            CGColor(colorSpace: p3, components: [0.55, 0.92, 1.0, 0.45])!,
         ] as CFArray,
         locations: [0.0, 0.35, 1.0]
     )!
@@ -913,7 +915,7 @@ func exportIconComposerBundle(to iconBundleDir: URL) throws {
         "fill": [
             "linear-gradient": [
                 "display-p3:0.060,0.240,0.840,1.000",
-                "display-p3:0.080,0.720,1.000,1.000"
+                "display-p3:0.080,0.720,1.000,1.000",
             ]
         ],
         "fill-specializations": [
@@ -922,9 +924,9 @@ func exportIconComposerBundle(to iconBundleDir: URL) throws {
                 "value": [
                     "linear-gradient": [
                         "display-p3:0.045,0.180,0.680,1.000",
-                        "display-p3:0.060,0.560,0.920,1.000"
+                        "display-p3:0.060,0.560,0.920,1.000",
                     ]
-                ]
+                ],
             ]
         ],
         "groups": [
@@ -937,11 +939,11 @@ func exportIconComposerBundle(to iconBundleDir: URL) throws {
                     ["glass": true, "image-name": "folder-back.png", "name": "Folder Back", "position": ["scale": 1.0, "translation-in-points": [0, 0]]],
                     ["glass": true, "image-name": "pane-left.png", "name": "Left Pane", "position": ["scale": 1.0, "translation-in-points": [0, 0]]],
                     ["glass": true, "image-name": "pane-right.png", "name": "Right Pane", "position": ["scale": 1.0, "translation-in-points": [0, 0]]],
-                    ["glass": true, "image-name": "goto-lens.png", "name": "Gotoo Lens", "position": ["scale": 1.0, "translation-in-points": [0, 0]]]
-                ]
+                    ["glass": true, "image-name": "goto-lens.png", "name": "Gotoo Lens", "position": ["scale": 1.0, "translation-in-points": [0, 0]]],
+                ],
             ]
         ],
-        "supported-platforms": ["squares": ["shared"]]
+        "supported-platforms": ["squares": ["shared"]],
     ]
     let jsonData = try JSONSerialization.data(withJSONObject: iconJSON, options: [.prettyPrinted, .sortedKeys])
     try jsonData.write(to: iconBundleDir.appendingPathComponent("icon.json"))
@@ -973,19 +975,23 @@ func generatePreviewSheet(master: CGImage, to previewURL: URL) throws {
     // Note: NSBitmapImageRep graphics context is bottom-up (y=0 at bottom)!
     ctx.saveGState()
     ctx.clip(to: CGRect(x: 0, y: 420, width: 720, height: 720))
-    let lightGrad = CGGradient(colorsSpace: p3, colors: [
-        CGColor(colorSpace: p3, components: [0.87, 0.91, 0.96, 1])!,
-        CGColor(colorSpace: p3, components: [0.95, 0.97, 0.99, 1])!
-    ] as CFArray, locations: [0, 1])!
+    let lightGrad = CGGradient(
+        colorsSpace: p3,
+        colors: [
+            CGColor(colorSpace: p3, components: [0.87, 0.91, 0.96, 1])!,
+            CGColor(colorSpace: p3, components: [0.95, 0.97, 0.99, 1])!,
+        ] as CFArray, locations: [0, 1])!
     ctx.drawLinearGradient(lightGrad, start: CGPoint(x: 0, y: 1140), end: CGPoint(x: 720, y: 420), options: [])
     ctx.restoreGState()
 
     ctx.saveGState()
     ctx.clip(to: CGRect(x: 720, y: 420, width: 720, height: 720))
-    let darkGrad = CGGradient(colorsSpace: p3, colors: [
-        CGColor(colorSpace: p3, components: [0.05, 0.07, 0.11, 1])!,
-        CGColor(colorSpace: p3, components: [0.09, 0.13, 0.20, 1])!
-    ] as CFArray, locations: [0, 1])!
+    let darkGrad = CGGradient(
+        colorsSpace: p3,
+        colors: [
+            CGColor(colorSpace: p3, components: [0.05, 0.07, 0.11, 1])!,
+            CGColor(colorSpace: p3, components: [0.09, 0.13, 0.20, 1])!,
+        ] as CFArray, locations: [0, 1])!
     ctx.drawLinearGradient(darkGrad, start: CGPoint(x: 720, y: 1140), end: CGPoint(x: 1440, y: 420), options: [])
     ctx.restoreGState()
 

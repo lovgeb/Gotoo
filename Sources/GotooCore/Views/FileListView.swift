@@ -54,7 +54,7 @@ public final class FileListView: NSView {
         }
         table.reloadData()
         syncColumnsAndLayout()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
     private var groupBy: GroupByKey = .none
     private var folderPlacement: FolderPlacement = .top
@@ -173,7 +173,6 @@ public final class FileListView: NSView {
 
         let clipView = VerticalOnlyClipView()
         clipView.drawsBackground = false
-        clipView.postsBoundsChangedNotifications = true
         scrollView.contentView = clipView
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -185,14 +184,11 @@ public final class FileListView: NSView {
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 4, right: 0)
         addSubview(scrollView)
 
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleScrollBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clipView
-        )
-
         bottomFadeScrim.isHidden = true
+        bottomFadeScrim.attach(to: scrollView) { [weak self] in
+            guard let self, self.emptyView.isHidden, self.table.numberOfRows > 0 else { return nil }
+            return self.table.rect(ofRow: self.table.numberOfRows - 1).maxY
+        }
         addSubview(bottomFadeScrim)
 
         emptyView.isHidden = true
@@ -209,21 +205,7 @@ public final class FileListView: NSView {
         bottomFadeScrim.frame = NSRect(x: 0, y: bottomSafeInset, width: bounds.width, height: min(16, scrollView.frame.height))
         emptyView.frame = bounds
         syncColumnsAndLayout()
-        updateBottomFadeVisibility()
-    }
-
-    @objc private func handleScrollBoundsChanged(_ notification: Notification) {
-        updateBottomFadeVisibility()
-    }
-
-    private func updateBottomFadeVisibility() {
-        guard emptyView.isHidden, table.numberOfRows > 0, scrollView.frame.height > 20 else {
-            bottomFadeScrim.isHidden = true
-            return
-        }
-        let contentMaxY = table.rect(ofRow: table.numberOfRows - 1).maxY
-        let visibleMaxY = scrollView.contentView.bounds.maxY
-        bottomFadeScrim.isHidden = (contentMaxY - visibleMaxY) <= 1.0
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func syncColumnsFromSettings() {
@@ -281,7 +263,8 @@ public final class FileListView: NSView {
             acc + (preferredWidths[col.identifier.rawValue] ?? col.width)
         }
         let minNameW = min(max(60, floor(availW * 0.35)), 110)
-        let optScale: CGFloat = (desiredOptSum > 0 && desiredOptSum + minNameW > availW)
+        let optScale: CGFloat =
+            (desiredOptSum > 0 && desiredOptSum + minNameW > availW)
             ? max(0, (availW - minNameW) / desiredOptSum)
             : 1.0
 
@@ -340,7 +323,7 @@ public final class FileListView: NSView {
         table.reloadData()
         updateHeaderTitles()
         emptyView.applyTheme()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func refreshWindowFocusState() {
@@ -356,12 +339,13 @@ public final class FileListView: NSView {
         emptyMessage: String? = nil
     ) {
         if hasLoadedOnce,
-           FileEntry.listContentEquals(newEntries, lastInputEntries),
-           self.sortKey == sortKey,
-           self.sortAscending == ascending,
-           self.groupBy == groupBy,
-           self.folderPlacement == folderPlacement,
-           self.lastEmptyMessage == emptyMessage {
+            FileEntry.listContentEquals(newEntries, lastInputEntries),
+            self.sortKey == sortKey,
+            self.sortAscending == ascending,
+            self.groupBy == groupBy,
+            self.folderPlacement == folderPlacement,
+            self.lastEmptyMessage == emptyMessage
+        {
             return
         }
         hasLoadedOnce = true
@@ -422,7 +406,7 @@ public final class FileListView: NSView {
             }
         }
         refreshRowStates()
-        updateBottomFadeVisibility()
+        bottomFadeScrim.refreshVisibility()
     }
 
     public func selectURLs(_ urls: Set<URL>) {
@@ -490,7 +474,10 @@ public final class FileListView: NSView {
     public func focusTable(selectFirstIfEmpty: Bool = false) {
         window?.makeFirstResponder(table)
         if selectFirstIfEmpty && table.selectedRowIndexes.isEmpty,
-           let firstIdx = displayRows.firstIndex(where: { if case .entry = $0 { return true }; return false }) {
+            let firstIdx = displayRows.firstIndex(where: {
+                if case .entry = $0 { return true }; return false
+            })
+        {
             table.selectRowIndexes(IndexSet(integer: firstIdx), byExtendingSelection: false)
             table.scrollRowToVisible(firstIdx)
             table.marqueeController.noteSingleRowSelection(firstIdx)
@@ -535,7 +522,7 @@ public final class FileListView: NSView {
             "sizeOnDisk": (.sizeOnDisk, "占用空间"),
         ]
         let nonSortableMap: [String: String] = [
-            "availability": "可用性",
+            "availability": "可用性"
         ]
         for col in table.tableColumns {
             let id = col.identifier.rawValue
@@ -567,7 +554,8 @@ public final class FileListView: NSView {
             let selected = table.isRowSelected(row)
             let isCut = entryAtRow(row).map { cutPaths.contains($0.url.standardizedFileURL.path) } ?? false
             if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileNameCellView,
-               let entry = entryAtRow(row) {
+                let entry = entryAtRow(row)
+            {
                 cell.updateSelected(selected, entry: entry, isCut: isCut)
             }
             let isHidden = entryAtRow(row)?.isHidden ?? false
@@ -596,14 +584,14 @@ public final class FileListView: NSView {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
-        case 123 where mods.isEmpty: // Left arrow -> 回到左栏
+        case 123 where mods.isEmpty:  // Left arrow -> 回到左栏
             if onNavigateToSidebar?() == true {
                 return true
             }
-        case 49 where flags.isEmpty: // Space
+        case 49 where flags.isEmpty:  // Space
             onQuickLook?()
             return true
-        case 36 where flags.isEmpty: // Return -> 行内重命名 / 多选批量重命名
+        case 36 where flags.isEmpty:  // Return -> 行内重命名 / 多选批量重命名
             let selCount = selectedEntries.count
             if selCount > 1 {
                 onRequestBatchRename?()
@@ -612,7 +600,7 @@ public final class FileListView: NSView {
                 startInlineRename()
                 return true
             }
-        case 53 where flags.isEmpty: // Esc -> 取消剪切或清空选中
+        case 53 where flags.isEmpty:  // Esc -> 取消剪切或清空选中
             if AppState.shared.clipboardService.cancelCut() {
                 onCancelOrClearSelection?()
                 return true
@@ -622,46 +610,48 @@ public final class FileListView: NSView {
                 onCancelOrClearSelection?()
                 return true
             }
-        case 115 where flags.isEmpty: // Home
-            if let firstIdx = displayRows.firstIndex(where: { if case .entry = $0 { return true }; return false }) {
+        case 115 where flags.isEmpty:  // Home
+            if let firstIdx = displayRows.firstIndex(where: {
+                if case .entry = $0 { return true }; return false
+            }) {
                 table.selectRowIndexes(IndexSet(integer: firstIdx), byExtendingSelection: false)
                 table.scrollRowToVisible(firstIdx)
                 refreshRowStates()
                 return true
             }
-        case 119 where flags.isEmpty: // End
-            if let lastIdx = displayRows.lastIndex(where: { if case .entry = $0 { return true }; return false }) {
+        case 119 where flags.isEmpty:  // End
+            if let lastIdx = displayRows.lastIndex(where: {
+                if case .entry = $0 { return true }; return false
+            }) {
                 table.selectRowIndexes(IndexSet(integer: lastIdx), byExtendingSelection: false)
                 table.scrollRowToVisible(lastIdx)
                 refreshRowStates()
                 return true
             }
-        case 125 where flags.contains(.command): // ⌘↓ 打开所选
+        case 125 where flags.contains(.command):  // ⌘↓ 打开所选
             let sel = selectedEntries
             if !sel.isEmpty {
-                if let handler = onOpenSelectedEntries { handler(sel) }
-                else if let first = sel.first { onOpen?(first) }
+                if let handler = onOpenSelectedEntries { handler(sel) } else if let first = sel.first { onOpen?(first) }
                 return true
             }
-        case 126 where flags.contains(.command): // ⌘↑ 上一级
+        case 126 where flags.contains(.command):  // ⌘↑ 上一级
             onGoUp?()
             return true
-        case 51 where flags.contains(.command): // ⌘⌫ 废纸篓
+        case 51 where flags.contains(.command):  // ⌘⌫ 废纸篓
             if flags.contains(.option) {
                 NSApp.sendAction(NSSelectorFromString("deleteDirectly"), to: nil, from: nil)
             } else {
                 onDeleteRequested?()
             }
             return true
-        case 44 where flags.isEmpty: // '/' 打开行内快速筛选
+        case 44 where flags.isEmpty:  // '/' 打开行内快速筛选
             onRequestQuickFilter?()
             return true
         default:
             if flags == .command && charsLower == "o" {
                 let sel = selectedEntries
                 if !sel.isEmpty {
-                    if let handler = onOpenSelectedEntries { handler(sel) }
-                    else if let first = sel.first { onOpen?(first) }
+                    if let handler = onOpenSelectedEntries { handler(sel) } else if let first = sel.first { onOpen?(first) }
                     return true
                 }
             }
@@ -672,7 +662,8 @@ public final class FileListView: NSView {
             guard case .entry(let e) = item else { return nil }
             return (idx, e)
         }
-        let currentEntryIdx = table.selectedRow >= 0
+        let currentEntryIdx =
+            table.selectedRow >= 0
             ? rowToEntry.firstIndex(where: { $0.rowIndex == table.selectedRow })
             : nil
         if let matchedIdx = typeAheadMatcher.feed(event: event, entries: rowToEntry.map(\.entry), currentIndex: currentEntryIdx) {
@@ -813,8 +804,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if case .groupHeader(let title, let count, _) = displayRows[safe: row] {
-            let cell = Reuse.cell(tableView, FileListGroupHeaderCellView.self)
-            cell.configure(title: title, count: count, typographyTier: typographyTier)
+            let cell = Reuse.cell(tableView, FileGroupHeaderView.self)
+            cell.configure(title: title, count: count, typographyTier: typographyTier, horizontalInsets: .list)
             return cell
         }
         guard let entry = entryAtRow(row) else { return nil }
@@ -824,7 +815,8 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
 
         if colID == "name" {
             let cell = Reuse.cell(tableView, FileNameCellView.self)
-            cell.configure(entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, typographyTier: typographyTier)
+            cell.configure(
+                entry: entry, selected: selected, showExtension: AppState.shared.settings.showFileExtensions, isCut: isCut, typographyTier: typographyTier)
             return cell
         }
 
@@ -888,7 +880,9 @@ extension FileListView: NSTableViewDataSource, NSTableViewDelegate {
         return entry.url as NSURL
     }
 
-    public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+    public func tableView(
+        _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
         let urls = FileDragDrop.fileURLs(from: info)
         guard !urls.isEmpty else {
             clearDropHighlights()
@@ -1059,7 +1053,8 @@ private final class FileTableView: NSTableView {
         let pt = convert(event.locationInWindow, from: nil)
         let candidate = row(at: pt)
         if candidate >= 0,
-           rowView(atRow: candidate, makeIfNecessary: false) is FileListRowView {
+            rowView(atRow: candidate, makeIfNecessary: false) is FileListRowView
+        {
             setHoveredRow(candidate)
         } else {
             setHoveredRow(-1)
@@ -1071,11 +1066,13 @@ private final class FileTableView: NSTableView {
         let oldRow = hoveredRow
         hoveredRow = newRow
         if oldRow >= 0, oldRow < numberOfRows,
-           let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? FileListRowView {
+            let oldRV = rowView(atRow: oldRow, makeIfNecessary: false) as? FileListRowView
+        {
             oldRV.isHovered = false
         }
         if newRow >= 0, newRow < numberOfRows,
-           let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? FileListRowView {
+            let newRV = rowView(atRow: newRow, makeIfNecessary: false) as? FileListRowView
+        {
             newRV.isHovered = true
         }
     }
@@ -1122,9 +1119,12 @@ private final class FileTableView: NSTableView {
             window?.makeFirstResponder(self)
         }
         onBecameFirstResponder?()
-        if marqueeController.handleMouseDown(in: self, event: event, isBlankRowPoint: { [weak self] row, pt in
-            self?.isBlankRowPoint?(row, pt) ?? false
-        }) {
+        if marqueeController.handleMouseDown(
+            in: self, event: event,
+            isBlankRowPoint: { [weak self] row, pt in
+                self?.isBlankRowPoint?(row, pt) ?? false
+            })
+        {
             return
         }
         super.mouseDown(with: event)
@@ -1544,7 +1544,9 @@ private final class FileMetaCellView: NSTableCellView {
         label.frame = NSRect(x: 10, y: 0, width: max(10, bounds.width - 20), height: bounds.height)
     }
 
-    func configure(text: String, alignment: NSTextAlignment, isHiddenFile: Bool, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard) {
+    func configure(
+        text: String, alignment: NSTextAlignment, isHiddenFile: Bool, selected: Bool, isCut: Bool = false, typographyTier: TypographyTier = .standard
+    ) {
         label.stringValue = text
         label.alignment = alignment
         label.font = DesignTokens.typography(for: typographyTier).listMetaFont
@@ -1569,88 +1571,5 @@ private final class FileListGroupRowView: NSTableRowView {
         let theme = AppState.shared.resolvedTheme
         theme.canvasBackground.setFill()
         bounds.fill()
-    }
-}
-
-@MainActor
-private final class FileListGroupHeaderCellView: NSTableCellView {
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let countBadge = BackgroundView(frame: .zero)
-    private let countLabel = NSTextField(labelWithString: "")
-    private let line = HairlineView(frame: .zero)
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        let titleCell = OpticallyCenteredTextFieldCell(textCell: "")
-        titleCell.lineBreakMode = .byTruncatingTail
-        titleLabel.cell = titleCell
-        titleLabel.font = DesignTokens.fontSection(11.5)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.usesSingleLineMode = true
-        titleLabel.maximumNumberOfLines = 1
-
-        countBadge.cornerRadius = 6.5
-        let countCell = OpticallyCenteredTextFieldCell(textCell: "")
-        countCell.alignment = .center
-        countLabel.cell = countCell
-        countLabel.font = DesignTokens.fontMonoDigits(10, weight: .medium)
-        countLabel.alignment = .center
-        countBadge.addSubview(countLabel)
-
-        addSubview(titleLabel)
-        addSubview(countBadge)
-        addSubview(line)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layout() {
-        super.layout()
-        layoutContent()
-    }
-
-    private func layoutContent() {
-        let h = bounds.height
-        guard h > 0, bounds.width > 0 else { return }
-        let left = DesignTokens.listPillInset + DesignTokens.listInnerPadding
-        let rightMargin = DesignTokens.listPillInset
-
-        let rawCountW = countLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 200, height: 15)).width
-            ?? countLabel.intrinsicContentSize.width
-        let cntW = max(22, ceil(rawCountW) + 10)
-
-        let maxTitleW = max(24, bounds.width - left - cntW - rightMargin - 14)
-        let measuredTitleSize = titleLabel.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 24))
-            ?? NSSize(width: titleLabel.intrinsicContentSize.width + 6, height: 16)
-        let titleW = min(max(20, ceil(measuredTitleSize.width) + 4), maxTitleW)
-        titleLabel.frame = NSRect(x: left, y: 0, width: titleW, height: h)
-
-        let badgeX = left + titleW + 6
-        let badgeY = round(((h - 15) / 2) * 2) / 2
-        countBadge.frame = NSRect(x: badgeX, y: badgeY, width: cntW, height: 15)
-        countLabel.frame = NSRect(x: 0, y: 0, width: cntW, height: 15)
-
-        let lineX = badgeX + cntW + 10
-        let lineW = max(0, bounds.width - lineX - rightMargin)
-        line.isHidden = lineW < 8
-        line.frame = NSRect(x: lineX, y: round(((h - 0.5) / 2) * 2) / 2, width: lineW, height: 0.5)
-    }
-
-    func configure(title: String, count: Int, typographyTier: TypographyTier = .standard) {
-        let theme = AppState.shared.resolvedTheme
-        let scale = DesignTokens.typography(for: typographyTier)
-        titleLabel.font = scale.groupHeaderFont
-        countLabel.font = scale.microMonoFont
-        titleLabel.stringValue = title
-        titleLabel.toolTip = title
-        titleLabel.textColor = theme.inkPrimary
-        countLabel.stringValue = "\(count)"
-        countLabel.textColor = theme.inkSecondary
-        countBadge.backgroundColor = theme.controlBg
-        line.lineColor = theme.hairline
-        needsLayout = true
-        if bounds.width > 0 {
-            layoutContent()
-        }
     }
 }

@@ -111,21 +111,21 @@ public final class TabBarView: GotooFocusableView {
             return
         }
 
-        if mods.isEmpty && event.keyCode == 123 { // Left arrow
+        if mods.isEmpty && event.keyCode == 123 {  // Left arrow
             let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
             focusedSlotIndex = (current - 1 + totalSlots) % totalSlots
             syncFocusedActionTargetFromSlot(showTooltip: true)
             needsDisplay = true
             return
         }
-        if mods.isEmpty && event.keyCode == 124 { // Right arrow
+        if mods.isEmpty && event.keyCode == 124 {  // Right arrow
             let current = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
             focusedSlotIndex = (current + 1) % totalSlots
             syncFocusedActionTargetFromSlot(showTooltip: true)
             needsDisplay = true
             return
         }
-        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) { // Delete / Forward Delete
+        if mods.isEmpty && (event.keyCode == 51 || event.keyCode == 117) {  // Delete / Forward Delete
             let idx = focusedSlotIndex ?? (activeID.flatMap { id in tabs.firstIndex(where: { $0.id == id }) } ?? 0)
             if let tab = tabs[safe: idx], !tab.isPinned && tabs.count > 1 {
                 GotooTooltipController.shared.hide(for: self)
@@ -261,12 +261,13 @@ public final class TabBarView: GotooFocusableView {
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     public override func mouseMoved(with event: NSEvent) {
@@ -283,10 +284,11 @@ public final class TabBarView: GotooFocusableView {
                     anchorRect: plusRect
                 )
             } else if nextKey.hasPrefix("close-"),
-                      let idx = Int(nextKey.dropFirst("close-".count)),
-                      let item = tabRects[safe: idx],
-                      let tab = tabs[safe: idx],
-                      !tab.isPinned && tabs.count > 1 {
+                let idx = Int(nextKey.dropFirst("close-".count)),
+                let item = tabRects[safe: idx],
+                let tab = tabs[safe: idx],
+                !tab.isPinned && tabs.count > 1
+            {
                 let closeRect = closeHitRect(for: item.rect)
                 GotooTooltipController.shared.schedule(
                     text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
@@ -332,8 +334,9 @@ public final class TabBarView: GotooFocusableView {
             )
         case .closeTab(let idx):
             if let item = tabRects[safe: idx],
-               let tab = tabs[safe: idx],
-               !tab.isPinned && tabs.count > 1 {
+                let tab = tabs[safe: idx],
+                !tab.isPinned && tabs.count > 1
+            {
                 let closeRect = closeHitRect(for: item.rect)
                 GotooTooltipController.shared.showForFocus(
                     text: GotooTooltipController.tooltipText("关闭标签页", action: .closeTab),
@@ -415,7 +418,8 @@ public final class TabBarView: GotooFocusableView {
             if tab.isPinned {
                 textStartX += 13
             } else if tab.layout != .single,
-                      let styled = GotooSymbolMetrics.configuredImage(tab.layout.symbol, pointSize: 10, weight: .medium) {
+                let styled = GotooSymbolMetrics.configuredImage(tab.layout.symbol, pointSize: 10, weight: .medium)
+            {
                 layoutIconW = max(10, GotooSymbolMetrics.inkBounds(for: tab.layout.symbol, pointSize: 10, weight: .medium, image: styled).width)
                 textStartX += layoutIconW + 5
             }
@@ -559,8 +563,9 @@ public final class TabBarView: GotooFocusableView {
         defer { setDropTargetTabID(nil) }
         let pt = convert(sender.draggingLocation, from: nil)
         guard let item = tabRects.first(where: { $0.rect.contains(pt) }),
-              let tab = tabs.first(where: { $0.id == item.id }),
-              let dest = tab.activePane?.currentURL else {
+            let tab = tabs.first(where: { $0.id == item.id }),
+            let dest = tab.activePane?.currentURL
+        else {
             return false
         }
         let urls = FileDragDrop.fileURLs(from: sender)
@@ -575,8 +580,9 @@ public final class TabBarView: GotooFocusableView {
     private func validateTabDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
         let pt = convert(sender.draggingLocation, from: nil)
         guard let item = tabRects.first(where: { $0.rect.contains(pt) }),
-              let tab = tabs.first(where: { $0.id == item.id }),
-              let dest = tab.activePane?.currentURL else {
+            let tab = tabs.first(where: { $0.id == item.id }),
+            let dest = tab.activePane?.currentURL
+        else {
             setDropTargetTabID(nil)
             return []
         }
@@ -669,30 +675,34 @@ public final class TabBarView: GotooFocusableView {
         let canMoveLeft = index > range.lowerBound
         let canMoveRight = index < range.upperBound
 
-        menu.addItem(makeReorderItem(
-            "向左移动标签页",
-            from: index,
-            to: max(range.lowerBound, index - 1),
-            enabled: canMoveLeft
-        ))
-        menu.addItem(makeReorderItem(
-            "向右移动标签页",
-            from: index,
-            to: min(range.upperBound, index + 1),
-            enabled: canMoveRight
-        ))
-        menu.addItem(makeReorderItem(
-            "移至最前",
-            from: index,
-            to: range.lowerBound,
-            enabled: canMoveLeft
-        ))
-        menu.addItem(makeReorderItem(
-            "移至最后",
-            from: index,
-            to: range.upperBound,
-            enabled: canMoveRight
-        ))
+        menu.addItem(
+            makeReorderItem(
+                "向左移动标签页",
+                from: index,
+                to: max(range.lowerBound, index - 1),
+                enabled: canMoveLeft
+            ))
+        menu.addItem(
+            makeReorderItem(
+                "向右移动标签页",
+                from: index,
+                to: min(range.upperBound, index + 1),
+                enabled: canMoveRight
+            ))
+        menu.addItem(
+            makeReorderItem(
+                "移至最前",
+                from: index,
+                to: range.lowerBound,
+                enabled: canMoveLeft
+            ))
+        menu.addItem(
+            makeReorderItem(
+                "移至最后",
+                from: index,
+                to: range.upperBound,
+                enabled: canMoveRight
+            ))
     }
 
     private func makeReorderItem(_ title: String, from: Int, to: Int, enabled: Bool) -> NSMenuItem {

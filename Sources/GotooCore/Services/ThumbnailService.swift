@@ -105,7 +105,8 @@ public final class ThumbnailService {
         )
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
             let cgImg = rep?.cgImage
-            let ptSize = cgImg.map { NSSize(width: CGFloat($0.width) / max(1, scale), height: CGFloat($0.height) / max(1, scale)) } ?? NSSize(width: size, height: size)
+            let ptSize =
+                cgImg.map { NSSize(width: CGFloat($0.width) / max(1, scale), height: CGFloat($0.height) / max(1, scale)) } ?? NSSize(width: size, height: size)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let callbacks = self.pendingCallbacks.removeValue(forKey: keyStr) ?? []
@@ -124,7 +125,7 @@ public final class ThumbnailService {
     private func shouldGenerateThumbnail(for entry: FileEntry) -> Bool {
         let thumbExts: Set<String> = [
             "jpg", "jpeg", "png", "gif", "webp", "tiff", "tif", "heic", "heif", "bmp", "svg",
-            "pdf", "mov", "mp4", "m4v", "avi", "mkv", "psd", "ai", "sketch"
+            "pdf", "mov", "mp4", "m4v", "avi", "mkv", "psd", "ai", "sketch",
         ]
         return thumbExts.contains(entry.fileExtension)
     }

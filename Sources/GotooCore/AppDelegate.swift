@@ -86,7 +86,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         if let snapshotPrefix = ProcessInfo.processInfo.environment["GOTOO_SNAPSHOT"] {
             DebugCapture.runVerificationAndCapture(controller: controller, prefix: snapshotPrefix)
         } else {
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
     }
 
@@ -153,7 +153,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     return coerced
                 }
                 if let str = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   str.hasPrefix("/") {
+                    str.hasPrefix("/")
+                {
                     return URL(fileURLWithPath: str)
                 }
                 return nil
@@ -675,7 +676,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     return false
                 }
                 if let resp = keyWin.firstResponder,
-                   resp is NSButton || resp is NSPopUpButton || resp is NSSearchField || resp is NSComboBox {
+                    resp is NSButton || resp is NSPopUpButton || resp is NSSearchField || resp is NSComboBox
+                {
                     return false
                 }
             }
@@ -689,16 +691,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             if !sel.isEmpty { return true }
             return pane?.currentURL.isFileURL == true && pane?.activeServerID == nil && pane?.activeCloudAccountID == nil
         case #selector(openSelected),
-             #selector(moveToTrash),
-             #selector(deleteDirectly),
-             #selector(newFolderWithSelection),
-             #selector(compressSelected),
-             #selector(compressWithOptions),
-             #selector(deselectAll),
-             #selector(invertSelection),
-             #selector(selectSameType),
-             #selector(duplicateSelected),
-             #selector(batchRename):
+            #selector(moveToTrash),
+            #selector(deleteDirectly),
+            #selector(newFolderWithSelection),
+            #selector(compressSelected),
+            #selector(compressWithOptions),
+            #selector(deselectAll),
+            #selector(invertSelection),
+            #selector(selectSameType),
+            #selector(duplicateSelected),
+            #selector(batchRename):
             if action == #selector(batchRename) { return sel.count > 1 }
             return hasSel
         case #selector(renameSelected):
@@ -715,7 +717,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 guard !entry.isRemote, entry.url.isFileURL else { return false }
                 guard AppInstallerService.isInstallablePackage(entry.url) else { return false }
                 if AppInstallerService.isAppBundleURL(entry.url),
-                   AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory) {
+                    AppInstallerService.isURL(entry.url, insideDirectory: AppInstallerService.defaultApplicationsDirectory)
+                {
                     return false
                 }
                 return true
@@ -840,7 +843,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func toggleSidebar() { mainController?.toggleSidebar() }
     @objc private func toggleSidebarSectionMenuItem(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
-              let sec = SidebarToggleableSection(rawValue: raw) else { return }
+            let sec = SidebarToggleableSection(rawValue: raw)
+        else { return }
         let visible = state.toggleSidebarSection(sec)
         state.setStatus("\(visible ? "已显示" : "已隐藏")侧栏「\(sec.displayTitle)」分组", severity: .info)
     }
@@ -925,11 +929,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let alert = NSAlert()
         alert.messageText = "Gotoo 1.1"
         alert.informativeText = """
-        纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。
+            纯 Swift 6 + AppKit 打造的本地优先智能文件工作台。
 
-        核心能力：多窗格工作区 / 5 种视图模式（含 ⌘5 空间语义星图）/ 暂存架 / 流式传输队列 / WebDAV & SFTP + Apple Vision/NL/FoundationModels 本地多模态语义索引、Ghost-Diff 可审批重构、自然语言智能收件箱、视觉去重、事务级时间旅行撤销与 Gotoo MCP Server。
-        界面工艺：克制分层设计令牌 + macOS 26+ 选择性 Liquid Glass 浮层。
-        """
+            核心能力：多窗格工作区 / 5 种视图模式（含 ⌘5 空间语义星图）/ 暂存架 / 流式传输队列 / WebDAV & SFTP + Apple Vision/NL/FoundationModels 本地多模态语义索引、Ghost-Diff 可审批重构、自然语言智能收件箱、视觉去重、事务级时间旅行撤销与 Gotoo MCP Server。
+            界面工艺：克制分层设计令牌 + macOS 26+ 选择性 Liquid Glass 浮层。
+            """
         alert.runModal()
     }
 }

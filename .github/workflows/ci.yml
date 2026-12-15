@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go (gotoo-tsnet)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Tools/gotoo-tsnet
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: Tools/gotoo-tsnet/go.mod
+          cache: true
+          cache-dependency-path: Tools/gotoo-tsnet/go.sum
+
+      - name: Run Go tests
+        run: go test -race -v ./...
+
+      - name: Cross-compile for macOS
+        run: GOOS=darwin go build ./...
+
+  swift:
+    name: Swift (${{ matrix.suite }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: GotooAITests
+            build_command: swift build --product GotooAI
+          - suite: GotooTests
+            build_command: swift build
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Determine Swift toolchain version
+        id: swift-version
+        run: |
+          SWIFT_VERSION="$(swift --version | head -n 1)"
+          echo "Swift toolchain: ${SWIFT_VERSION}"
+          echo "hash=$(printf '%s' "${SWIFT_VERSION}" | shasum -a 256 | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: macos-15-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ matrix.suite }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift', 'Tests/**/*.swift') }}
+          restore-keys: |
+            macos-15-${{ runner.arch }}-swift-${{ steps.swift-version.outputs.hash }}-${{ matrix.suite }}-
+
+      - name: Build Swift targets
+        run: ${{ matrix.build_command }}
+
+      - name: Run ${{ matrix.suite }}
+        run: swift test --filter ${{ matrix.suite }}

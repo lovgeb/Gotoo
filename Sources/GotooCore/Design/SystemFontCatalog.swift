@@ -27,11 +27,11 @@ public enum SystemFontCatalog {
     private static var registeredObserver = false
 
     private static let monospaceNameHints: [String] = [
-        "mono", "code", "console", "term", "courier", "nerd", "fixed", "hack", "menlo", "monaco", "fira", "jetbrains"
+        "mono", "code", "console", "term", "courier", "nerd", "fixed", "hack", "menlo", "monaco", "fira", "jetbrains",
     ]
 
     private static let excludedFaceKeywords: [String] = [
-        "italic", "oblique", "condensed", "compressed", "narrow", "expanded", "extended"
+        "italic", "oblique", "condensed", "compressed", "narrow", "expanded", "extended",
     ]
 
     private static func ensureRegisteredFontsObserver() {
@@ -70,12 +70,13 @@ public enum SystemFontCatalog {
             let secondaryName: String? = (displayName.caseInsensitiveCompare(family) == .orderedSame) ? nil : family
             let isMono = detectMonospace(family: family, members: members, fontManager: fm)
 
-            options.append(SystemFontOption(
-                familyName: family,
-                displayName: displayName,
-                secondaryName: secondaryName,
-                isMonospace: isMono
-            ))
+            options.append(
+                SystemFontOption(
+                    familyName: family,
+                    displayName: displayName,
+                    secondaryName: secondaryName,
+                    isMonospace: isMono
+                ))
         }
 
         options.sort { lhs, rhs in
@@ -164,8 +165,9 @@ public enum SystemFontCatalog {
         let fm = NSFontManager.shared
 
         guard !trimmed.isEmpty,
-              let members = fm.availableMembers(ofFontFamily: trimmed),
-              !members.isEmpty else {
+            let members = fm.availableMembers(ofFontFamily: trimmed),
+            !members.isEmpty
+        else {
             return fallbackSystemFont(size: size, weight: weight, monospacedFallback: monospacedFallback, tabularDigits: tabularDigits)
         }
 
@@ -186,15 +188,17 @@ public enum SystemFontCatalog {
             return true
         }
 
-        let nonItalicMembers = normalMembers.isEmpty ? members.filter { member in
-            if let traitsRaw = member[3] as? UInt, NSFontTraitMask(rawValue: traitsRaw).contains(.italicFontMask) {
-                return false
-            }
-            if let style = (member[1] as? String)?.lowercased(), style.contains("italic") || style.contains("oblique") {
-                return false
-            }
-            return true
-        } : normalMembers
+        let nonItalicMembers =
+            normalMembers.isEmpty
+            ? members.filter { member in
+                if let traitsRaw = member[3] as? UInt, NSFontTraitMask(rawValue: traitsRaw).contains(.italicFontMask) {
+                    return false
+                }
+                if let style = (member[1] as? String)?.lowercased(), style.contains("italic") || style.contains("oblique") {
+                    return false
+                }
+                return true
+            } : normalMembers
 
         let pool = nonItalicMembers.isEmpty ? members : nonItalicMembers
         let bestMember = pool.min { lhs, rhs in
@@ -260,7 +264,8 @@ public enum SystemFontCatalog {
     private static func detectMonospace(family: String, members: [[Any]], fontManager fm: NSFontManager) -> Bool {
         for member in members {
             if let traitsRaw = member[3] as? UInt,
-               NSFontTraitMask(rawValue: traitsRaw).contains(.fixedPitchFontMask) {
+                NSFontTraitMask(rawValue: traitsRaw).contains(.fixedPitchFontMask)
+            {
                 return true
             }
         }

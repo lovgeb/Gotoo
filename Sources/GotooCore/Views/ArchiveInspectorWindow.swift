@@ -149,7 +149,8 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         if trimmed.isEmpty {
             displayedEntries = ArchiveBrowseService.children(of: currentDirPath, in: allEntries)
         } else {
-            displayedEntries = allEntries
+            displayedEntries =
+                allEntries
                 .filter { $0.path.localizedCaseInsensitiveContains(trimmed) }
                 .sorted { lhs, rhs in
                     if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
@@ -157,16 +158,19 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
                 }
         }
         upBtn.isEnabled = !currentDirPath.isEmpty && trimmed.isEmpty
-        pathLabel.stringValue = currentDirPath.isEmpty
+        pathLabel.stringValue =
+            currentDirPath.isEmpty
             ? archiveURL.lastPathComponent
             : "\(archiveURL.lastPathComponent) / \(currentDirPath)"
 
         let fileCount = allEntries.filter { !$0.isDirectory }.count
         let totalBytes = allEntries.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.uncompressedSize }
-        let formatted = totalBytes < 1000
+        let formatted =
+            totalBytes < 1000
             ? "\(totalBytes) B"
             : ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
-        statsLabel.stringValue = trimmed.isEmpty
+        statsLabel.stringValue =
+            trimmed.isEmpty
             ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
             : "匹配 \(displayedEntries.count) 项"
 
@@ -259,7 +263,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         previewTextScroll.drawsBackground = false
         previewTextScroll.borderType = .noBorder
         NSLayoutConstraint.activate([
-            previewDocView.widthAnchor.constraint(equalTo: previewTextScroll.contentView.widthAnchor),
+            previewDocView.widthAnchor.constraint(equalTo: previewTextScroll.contentView.widthAnchor)
         ])
 
         previewImageView.imageScaling = .scaleProportionallyDown
@@ -361,7 +365,8 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         extractPrimaryBtn.invalidateIntrinsicContentSize()
         extractPrimaryBtn.isEnabled = hasSel ? !isExtracting : true
         extractToBtn.isEnabled = hasSel && !isExtracting
-        selectionSummaryLabel.stringValue = hasSel
+        selectionSummaryLabel.stringValue =
+            hasSel
             ? "已选 \(selCount) 项 · 共 \(displayedEntries.count) 项"
             : "当前目录 \(displayedEntries.count) 项"
     }
@@ -396,9 +401,10 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         previewTask = Task { [weak self] in
             let data = await ArchiveBrowseService.previewDataAsync(for: entryPath, in: url, maxBytes: 512 * 1024)
             guard let self,
-                  !Task.isCancelled,
-                  self.previewGeneration == generation,
-                  self.selectedArchiveEntries().first?.path == entryPath else {
+                !Task.isCancelled,
+                self.previewGeneration == generation,
+                self.selectedArchiveEntries().first?.path == entryPath
+            else {
                 return
             }
             self.previewTask = nil
@@ -546,7 +552,8 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let entry = displayedEntries[safe: row] else { return nil }
         let cell = Reuse.cell(tableView, ArchiveRowCell.self)
-        cell.configure(entry: entry, showFullPath: !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isSelected: tableView.isRowSelected(row))
+        cell.configure(
+            entry: entry, showFullPath: !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, isSelected: tableView.isRowSelected(row))
         return cell
     }
 
@@ -554,7 +561,8 @@ extension ArchiveInspectorWindowController: NSTableViewDataSource, NSTableViewDe
         let showFull = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         tableView.enumerateAvailableRowViews { rowView, rowIdx in
             if let cell = rowView.view(atColumn: 0) as? ArchiveRowCell,
-               let entry = displayedEntries[safe: rowIdx] {
+                let entry = displayedEntries[safe: rowIdx]
+            {
                 cell.configure(entry: entry, showFullPath: showFull, isSelected: tableView.isRowSelected(rowIdx))
             }
         }
@@ -602,7 +610,8 @@ private final class ArchiveRowCell: NSTableCellView {
         if entry.isDirectory {
             metaLabel.stringValue = "文件夹"
         } else {
-            let sz = entry.uncompressedSize < 1000
+            let sz =
+                entry.uncompressedSize < 1000
                 ? "\(entry.uncompressedSize) B"
                 : ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)
             let dateTxt = Self.formatArchiveDate(entry.modifiedText)

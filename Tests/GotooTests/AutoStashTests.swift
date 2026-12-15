@@ -261,9 +261,10 @@ struct AutoStashTests {
         service.configure(enabled: true, directories: [])
         #expect(service.isEnabled == true)
         if FileManager.default.fileExists(atPath: AutoStashService.defaultWatchDirectory.path) {
-            #expect(service.watchedDirectories.map { $0.standardizedFileURL.path } == [
-                AutoStashService.defaultWatchDirectory.standardizedFileURL.path
-            ])
+            #expect(
+                service.watchedDirectories.map { $0.standardizedFileURL.path } == [
+                    AutoStashService.defaultWatchDirectory.standardizedFileURL.path
+                ])
         }
     }
 

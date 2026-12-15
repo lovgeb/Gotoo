@@ -97,8 +97,6 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
     internal let removeBtn = GotooPillButton(title: "", symbol: "xmark", style: .ghost, compactIconOnly: true, tooltip: "从暂存架移出")
     private let separator = HairlineView(frame: .zero)
 
-    internal var rowActionButtonsForTesting: [NSView] { [moveBtn, copyBtn, removeBtn] }
-
     private var isHovered = false
     private var mouseDownPoint: NSPoint?
     private var didStartDrag = false
@@ -132,7 +130,8 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
             alignment: .left,
             lineBreakMode: .byTruncatingMiddle
         )
-        super.init(frame: NSRect(x: 0, y: CGFloat(rowIndex) * StashItemsPopoverController.rowHeight, width: rowWidth, height: StashItemsPopoverController.rowHeight))
+        super.init(
+            frame: NSRect(x: 0, y: CGFloat(rowIndex) * StashItemsPopoverController.rowHeight, width: rowWidth, height: StashItemsPopoverController.rowHeight))
         wantsLayer = true
         setup(showSeparator: showSeparator)
     }
@@ -196,12 +195,13 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -226,16 +226,16 @@ internal final class StashHoverFileRowView: GotooFocusableView, NSDraggingSource
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 51, 117: // Delete / Forward Delete
+        case 51, 117:  // Delete / Forward Delete
             onRemove?(item.id)
             return
-        case 124: // Right arrow -> move focus to inline action button
+        case 124:  // Right arrow -> move focus to inline action button
             window?.makeFirstResponder(moveBtn)
             return
-        case 125: // Down arrow
+        case 125:  // Down arrow
             onMoveFocus?(1)
             return
-        case 126: // Up arrow
+        case 126:  // Up arrow
             onMoveFocus?(-1)
             return
         default:
@@ -767,8 +767,9 @@ public final class StashSmartClassifyPopoverController: NSViewController, StashH
             return event
         }
         if let keyWin = NSApp?.keyWindow,
-           keyWin !== view.window,
-           keyWin !== view.window?.parent {
+            keyWin !== view.window,
+            keyWin !== view.window?.parent
+        {
             return event
         }
         if view.window?.firstResponder is NSTextView {
@@ -974,8 +975,9 @@ public final class StashHoverCoordinator {
         }
         c.onHandleReturnKey = { controller, isPinned, isPointerInsidePanel in
             if let smartVC = controller as? StashSmartClassifyPopoverController,
-               (isPinned || isPointerInsidePanel),
-               smartVC.triggerConfirmFromHover() {
+                (isPinned || isPointerInsidePanel),
+                smartVC.triggerConfirmFromHover()
+            {
                 return true
             }
             return false
