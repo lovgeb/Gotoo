@@ -1,19 +1,55 @@
-# AGENTS.md
+# Gotoo Workspace Rules
 
-Shared instructions and local verification commands for contributors and coding agents working on **Gotoo**.
+## 构建后自动启动新版应用
+
+- 在 `Gotoo` 项目中完成代码修改并执行应用构建后，自动完成打包安装并启动新版应用，无需等待用户再次要求：
+  1. 运行 `./scripts/build-app.sh release --install`（构建 Release 产物、退出旧实例并覆盖安装到 `/Applications/Gotoo.app`）。
+  2. 运行 `open -a /Applications/Gotoo.app` 启动新版应用。
+  3. 通过 `pgrep -fl "/Applications/Gotoo.app/Contents/MacOS/Gotoo"` 确认新进程已启动。
+- 例外情况：仅当用户明确要求“只编译/只跑测试/不要启动应用”，或在无头快照回归模式下，才跳过自动启动。
+
+## 悬浮提示与下拉选项展示快捷键
+
+- 仅作用于本项目的 UI 交互规范：所有悬浮提示（Tooltip）与下拉菜单/浮层选项（`NSMenu`、自定义下拉面板、Popover），凡对应操作存在快捷键或键盘交互指令，应尽可能明确展示，便于用户识记与键盘操作。
+- **悬浮提示（Tooltip）**：保留并展示清晰的操作名称 + 快捷键（例如 `后退 ⌘[` 或双行/徽标样式），不得无故剥离按钮或图标的快捷键提示；若快捷键属于 `ShortcutRegistry`，优先读取 `AppState.shared.binding(for:).displayString` 以同步用户自定义绑定。
+- **下拉选项与浮层菜单**：
+  - 原生 `NSMenuItem` 应尽量设置正确的 `keyEquivalent` / `keyEquivalentModifierMask`（或在上下文菜单/子菜单中右对齐展示标准 macOS 修饰符符号 `⌃` `⌥` `⇧` `⌘` `↵` `⌫`）。
+  - 自定义下拉浮层（如工作区切换器、排序/视图/筛选面板等）应在选项右侧对齐展示对应快捷键，并在支持键盘导航/组合键操作（如 `↵`、`⇧↵`、`Esc`）时于底部提供轻量键盘提示栏。
+- **一致性约束**：快捷键展示必须与主菜单及 `ShortcutRegistry` 的实际有效绑定保持一致，避免出现过期或冲突的按键文案。
+
+## 图标与文字光学水平居中规范（防回归硬约束）
+
+- **禁止使用的反模式**：
+  - 严禁在自绘视图/按钮中手写 `(bounds.height - textSize.height) / 2` 作为文字垂直居中坐标（PingFang SC / SF Pro 字形墨迹中心与行框中心存在 ~0.5–1.5px 偏差，且在 `@2x` 下会与图标产生反向半像素取整阶梯）。
+  - 严禁在非翻转坐标系（`isFlipped == false`）中直接传 `height: textSize.height + 1` 而未做顶部补偿（会导致 `maxY` 上移 `1pt`）。
+  - 严禁硬编码文字/图标坐标（如 `y: 3, height: 15` 或 `rect.midY - 7.5`），严禁直接按 `styled.size` 绘制 SF Symbol（SF Symbol 含大量非对称透明留白）。
+  - 严禁对同一组合按钮内的图标和文字分别独立做垂直居中取整。
+- **强制使用的统一原语（见 `Sources/GotooCore/Views/Reuse.swift` & `docs/ui-design-spec.md` §7.5）**：
+  - **图标 + 文字组合**：必须调用 `GotooTextMetrics.drawOpticallyCenteredIconAndText(...)`（内部先锚定文字实际墨迹中心 `renderedTextMidY`，再将 `GotooSymbolMetrics.drawCenteredSymbol` 直接对齐到 `renderedTextMidY`，水平方向基于 `GotooSymbolMetrics.inkBounds` + `GotooTextMetrics.opticalInkBounds` 联合居中）。
+  - **独立自绘文本 + 同行图标**：必须先用 `let textMidY = GotooTextMetrics.drawOpticallyCenteredText(...)` 取得文字光学中线，再把同行图标（`GotooSymbolMetrics.drawCenteredSymbol`）居中对齐到 `textMidY`。
+  - **单行 `NSTextField` 标签（与图标/按钮同排或居于胶囊内）**：严禁直接用普通 `NSTextField(labelWithString:)` 搭配 `(h - 15) / 2` 或 `floor((h - intrinsicHeight) / 2)`；必须使用 `NSTextField.gotooOpticallyCenteredLabel(...)`（内部装配 `OpticallyCenteredTextFieldCell`）并将控件纵框占满容器行高 `bounds.height`，同行 SF Symbol 必须使用 `GotooCenteredSymbolView`（占满同高）。
+  - **单行可编辑输入框（搜索框/筛选框/胶囊输入）**：必须装配 `VerticallyCenteredTextFieldCell` / `VerticallyCenteredSecureTextFieldCell` 并占满行高，严禁开启 `usesSingleLineMode = true`（会导致自定义字体下占位字相对光标与输入文本垂直错层）。
+- **Retina `@2x` 像素级验收红线**：
+  - 控件内部图标与文字中心偏差：`abs(iconMidY - textMidY) <= 0.5px`（`0.25pt`）。
+  - 组合内容水平对称度：`abs(leftMarginPx - rightMarginPx) <= 2px`（`1pt`）。
+  - 同排横向跨控件基线/光学中线（如底栏/标签栏/面包屑栏）：所有相邻图标与文字元素中线差 `<= 1.0px`（`0.5pt`）。
+  - 新增或修改任何自绘图文控件时，必须在 `Tests/GotooTests/ComprehensiveOptimizationTests.swift` 中补充 2x 离屏光栅化像素回归断言。
+
+---
+
+## Repository Targets & Overview
+
+Shared instructions and local verification commands for contributors and coding agents working on **Gotoo** (matches `.github/workflows/ci.yml`).
 
 > Note: `AGENTS.md` is tracked in Git. Keep personal, untracked workspace notes in a gitignored file such as `TODO.md`.
 
-## Repository Targets
-
-- **Swift Package (`Package.swift`)**: Swift 6 / AppKit (macOS 14.0+), zero external Swift dependencies (links system `sqlite3`).
-  - Library targets: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`)
-  - Executable target: `Gotoo` (`Sources/GotooApp`)
-  - Test targets: `GotooAITests` (`Tests/GotooAITests`), `GotooTests` (`Tests/GotooTests`)
-- **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.24+ module (`gotoo-tsnet`) providing the bundled Tailscale helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
+- **Swift Package (`Package.swift`)**: Swift 6.0 / AppKit (macOS 14.0+), zero external Swift dependencies (links system `sqlite3`).
+  - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`)
+  - Test targets: `GotooAITests` (`Tests/GotooAITests/`), `GotooTests` (`Tests/GotooTests/`)
+- **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.24+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
 - **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
 
-## Local Verification Commands
+## Local Build & Verification Commands
 
 Run the relevant checks below before committing or opening a pull request.
 
@@ -22,27 +58,34 @@ Run the relevant checks below before committing or opening a pull request.
 Prerequisites: macOS with Xcode or Apple Command Line Tools providing the Swift 6 toolchain (`swift --version`).
 
 ```bash
-# Build all Swift targets (GotooAI, GotooCore, Gotoo)
+# Build all Swift targets (GotooAI, GotooCore, Gotoo) or just GotooAI
 swift build
+swift build --product GotooAI
 
 # Run Swift unit tests (GotooAITests, GotooTests) with full Xcode
 swift test
+swift test --filter GotooAITests
+swift test --filter GotooTests
 
 # Run Swift unit tests under macOS Command Line Tools (loads TestingMacros plugin)
 swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
 
-- **Command Line Tools note**: If you use standalone macOS Command Line Tools without full Xcode, pass the `-plugin-path` flag above so Swift Testing resolves `TestingMacros`. If `/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing` does not exist in your environment, use full Xcode with plain `swift test` or point `-plugin-path` to your toolchain's `testing` host plugin directory.
+- **Command Line Tools note**: If you use standalone macOS Command Line Tools without full Xcode, pass the `-plugin-path` flag above so Swift Testing resolves `TestingMacros` (combine with `--filter GotooAITests` or `--filter GotooTests` to run a single suite).
 
 ### 2. Go (`Tools/gotoo-tsnet/`)
 
 Prerequisites: Go 1.24+ (`go version`).
 
 ```bash
-cd Tools/gotoo-tsnet && go test ./... && go vet ./... && gofmt -l .
+cd Tools/gotoo-tsnet
+go test -race -v ./...
+go vet ./...
+gofmt -l .
+GOOS=darwin go build ./...
 ```
 
-- **Formatting check**: `gofmt -l .` prints paths of any unformatted `.go` files. Empty output means formatting is clean; non-empty output indicates unformatted files that should be formatted with `gofmt -w .`.
+- **Formatting check**: `gofmt -l .` prints paths of any unformatted `.go` files. Empty output means formatting is clean; format with `gofmt -w .` if needed.
 
 ### 3. Shell Scripts (`scripts/build-app.sh`)
 
@@ -54,17 +97,16 @@ bash -n scripts/build-app.sh
 shellcheck scripts/build-app.sh
 ```
 
-- **`shellcheck` prerequisite**: `shellcheck` is not pre-installed on macOS or minimal Linux environments. Install it (for example, `brew install shellcheck` on macOS or via your system package manager) before running `shellcheck`.
-
 ### 4. App Bundle Build (macOS)
 
 ```bash
-# Build release .app bundle into dist/Gotoo.app
+# Build release .app bundle into dist/Gotoo.app (manual/local workflow, not run in CI)
 ./scripts/build-app.sh release
 ```
 
 ## Guidelines
 
-- Keep the macOS app pure Swift 6 / AppKit with minimal external dependencies.
-- Never commit secrets, API keys, certificates, personal home paths (`/Users/<name>/...`), or private host/IP credentials.
+- Keep `Package.swift` free of third-party SwiftPM runtime dependencies (system `sqlite3` only) and keep code pure Swift 6 / AppKit.
+- Do not modify or weaken existing tests in `Tests/GotooAITests/`, `Tests/GotooTests/`, or `Tools/gotoo-tsnet/main_test.go` to mask failures.
+- Never commit secrets, API keys, certificates, personal home paths (`/Users/<name>/...`), or real host/IP credentials.
 - Security-sensitive changes (file operations, archive extraction, shell/PTY invocation, network redirects, MCP root containment) must include unit tests.
