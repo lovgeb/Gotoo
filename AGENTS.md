@@ -46,7 +46,7 @@ Shared instructions and local verification commands for contributors and coding 
 - **Swift Package (`Package.swift`)**: Swift 6.0 / AppKit (macOS 14.0+), zero external Swift dependencies (links system `sqlite3`).
   - Products: `GotooAI` (`Sources/GotooAI`), `GotooCore` (`Sources/GotooCore`), `Gotoo` (`Sources/GotooApp`)
   - Test targets: `GotooAITests` (`Tests/GotooAITests/`), `GotooTests` (`Tests/GotooTests/`)
-- **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.24+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
+- **Go Helper (`Tools/gotoo-tsnet/`)**: Go 1.27.4+ module (`gotoo-tsnet`) providing the bundled Tailscale `tsnet` helper binary and unit tests (`Tools/gotoo-tsnet/main_test.go`).
 - **Packaging Script (`scripts/build-app.sh`)**: Bash script that builds Swift targets, builds/bundles `gotoo-tsnet`, generates/copies icons, and signs `dist/Gotoo.app`.
 
 ## Local Build & Verification Commands
@@ -75,7 +75,7 @@ swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/us
 
 ### 2. Go (`Tools/gotoo-tsnet/`)
 
-Prerequisites: Go 1.24+ (`go version`).
+Prerequisites: Go 1.27.4+ (`go version`).
 
 ```bash
 cd Tools/gotoo-tsnet

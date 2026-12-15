@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import GotooCore
 
-@Suite("Focus and Escape Accessibility Fixes")
+@Suite("Focus and Escape Accessibility Fixes", .serialized)
 struct FocusAndEscapeAccessibilityTests {
 
     @MainActor
@@ -150,8 +150,11 @@ struct FocusAndEscapeAccessibilityTests {
         let panel = try #require(popover.panelForTesting)
 
         // Move focus away from searchField onto the panel itself and verify arrow keys still move selection
+        #expect(popover.highlightedIndexForTesting == nil)
         panel.makeFirstResponder(panel)
         let downEvent = try makeKeyEvent(characters: "\u{F701}", modifiers: [], keyCode: 125)
+        panel.keyDown(with: downEvent)
+        #expect(popover.highlightedIndexForTesting == 0)
         panel.keyDown(with: downEvent)
         #expect(popover.highlightedIndexForTesting == 1)
 
