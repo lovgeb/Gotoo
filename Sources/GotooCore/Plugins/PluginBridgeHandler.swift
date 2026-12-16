@@ -1,0 +1,1324 @@
+import AppKit
+import Darwin
+import Foundation
+import GotooAI
+import WebKit
+
+/// 宿主窗口向插件桥接暴露的受控能力协议。
+@MainActor
+public protocol PluginHostContext: AnyObject {
+    func activeLocalDirectory() -> URL?
+    func activeSelectedEntries() -> [FileEntry]
+    func chooseFolder(defaultDirectory: URL?, title: String?) -> URL?
+    func revealFileInMiddlePane(at fileURL: URL)
+    func showStatus(message: String, severity: StatusSeverity)
+    func writeClipboardText(_ text: String)
+    func notifyPluginReminder(
+        pluginID: String,
+        pluginName: String,
+        title: String,
+        body: String,
+        revealURL: URL?,
+        urgent: Bool
+    ) -> PluginReminderDeliveryResult
+    func pluginReminderPolicy() -> PluginReminderPolicySnapshot
+}
+
+/// 插件桥接调用结构化错误。
+public struct PluginBridgeError: Error, LocalizedError, Equatable, Sendable {
+    public let code: String
+    public let message: String
+
+    public init(code: String, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// `window.gotoo` 强类型权限门控桥接处理器（通道名 `gotooBridge`）。
+@MainActor
+public final class PluginBridgeHandler: NSObject, WKScriptMessageHandlerWithReply {
+    public static let channelName = "gotooBridge"
+    public static let maxStorageBytes = 4 * 1024 * 1024
+    public static let maxOpenFileBytes = 2 * 1024 * 1024
+    public static let maxSaveFileBytes = 10 * 1024 * 1024
+    public static let maxClipboardBytes = 2 * 1024 * 1024
+    public static let maxStatusMessageChars = 300
+    public static let allowedSaveExtensions: Set<String> = [
+        "md",
+        "txt",
+        "csv",
+        "tsv",
+        "json",
+        "soulver",
+    ]
+    public static let preferredCompoundSaveSuffixes: [String] = [".calc.md"]
+
+    internal struct OpenedFileEntry {
+        let canonicalURL: URL
+        let payload: [String: Any]
+    }
+
+    private static let blockedSystemDirectoryPrefixes: [String] = [
+        "/system",
+        "/usr",
+        "/library",
+        "/applications",
+        "/etc",
+        "/private/etc",
+        "/var",
+        "/private/var",
+        "/bin",
+        "/sbin",
+        "/dev",
+        "/cores",
+    ]
+
+    public private(set) var plugin: LoadedPlugin
+    public weak var hostContext: (any PluginHostContext)?
+    public let pluginDataDirectory: URL
+
+    private let fileManager: FileManager
+    private var currentTheme: ResolvedTheme
+    private var currentSettings: UserSettings
+    private let reduceMotionProvider: @MainActor () -> Bool
+    private var authorizedDirectories: Set<String> = []
+    private var authorizedEditableFilePaths: Set<String> = []
+    private var openedFilePayload: [String: Any]?
+
+    public init(
+        plugin: LoadedPlugin,
+        hostContext: (any PluginHostContext)?,
+        pluginDataDirectory: URL,
+        theme: ResolvedTheme? = nil,
+        settings: UserSettings? = nil,
+        fileManager: FileManager = .default,
+        reduceMotionProvider: @escaping @MainActor () -> Bool = {
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
+    ) {
+        self.plugin = plugin
+        self.hostContext = hostContext
+        self.pluginDataDirectory = pluginDataDirectory
+        self.currentTheme = theme ?? AppState.shared.resolvedTheme
+        self.currentSettings = settings ?? AppState.shared.settings
+        self.fileManager = fileManager
+        self.reduceMotionProvider = reduceMotionProvider
+        super.init()
+    }
+
+    public func updatePlugin(_ updated: LoadedPlugin) {
+        plugin = updated
+    }
+
+    public func updateTheme(_ theme: ResolvedTheme, settings: UserSettings) {
+        currentTheme = theme
+        currentSettings = settings
+    }
+
+    public func updatePluginSystemSettings(_ pluginSettings: PluginSystemSettings) {
+        currentSettings.pluginSystem = pluginSettings
+    }
+
+    /// 登记宿主推送打开的单个安全文件并授予本次会话原地覆写资格（仅限该 canonical 路径）。
+    public func registerHostOpenedFile(canonicalURL: URL, payload: [String: Any]) {
+        let canonical = PrivacyGuard.canonicalFileURL(canonicalURL) ?? canonicalURL.standardizedFileURL
+        guard !Self.isBlockedSystemDirectory(canonical), !PrivacyGuard.isSensitive(url: canonical) else {
+            return
+        }
+        authorizedEditableFilePaths.insert(canonical.path)
+        openedFilePayload = payload
+    }
+
+    /// 返回当前由宿主推送或本插件最近保存/更新的文件载荷。
+    public func currentOpenedFilePayload() -> [String: Any]? {
+        openedFilePayload
+    }
+
+    // MARK: - 主题快照与 CSS 变量
+
+    public func currentThemePayload() -> [String: Any] {
+        let reduceMotion = reduceMotionProvider() || currentSettings.motionSpeed == .off
+        return Self.makeThemePayload(
+            theme: currentTheme,
+            settings: currentSettings,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    public static func makeThemePayload(
+        theme: ResolvedTheme,
+        settings: UserSettings,
+        reduceMotion: Bool
+    ) -> [String: Any] {
+        let accentHex = cssHexString(from: theme.accent, appearance: theme.appearance)
+        let surfaceHex = cssHexString(from: theme.surfaceBackground, appearance: theme.appearance)
+        let surfaceRaisedHex = cssHexString(from: theme.surfaceRaised, appearance: theme.appearance)
+        let canvasHex = cssHexString(from: theme.canvasBackground, appearance: theme.appearance)
+        let inkPrimaryHex = cssHexString(from: theme.inkPrimary, appearance: theme.appearance)
+        let inkSecondaryHex = cssHexString(from: theme.inkSecondary, appearance: theme.appearance)
+        let inkTertiaryHex = cssHexString(from: theme.inkTertiary, appearance: theme.appearance)
+        let borderHex = cssHexString(from: theme.hairline, appearance: theme.appearance)
+        let dangerHex = cssHexString(from: theme.danger, appearance: theme.appearance)
+        let successHex = cssHexString(from: theme.success, appearance: theme.appearance)
+
+        let colors: [String: String] = [
+            "windowBackground": cssHexString(from: theme.windowBackground, appearance: theme.appearance),
+            "canvas": canvasHex,
+            "surface": surfaceHex,
+            "surfaceRaised": surfaceRaisedHex,
+            "inputBackground": cssHexString(from: theme.inputBackground, appearance: theme.appearance),
+            "hairline": borderHex,
+            "border": borderHex,
+            "strokeStrong": cssHexString(from: theme.strokeStrong, appearance: theme.appearance),
+            "paneBorderOuter": cssHexString(from: theme.paneBorderOuter, appearance: theme.appearance),
+            "paneInnerRim": cssHexString(from: theme.paneInnerRim, appearance: theme.appearance),
+            "inkPrimary": inkPrimaryHex,
+            "inkSecondary": inkSecondaryHex,
+            "inkTertiary": inkTertiaryHex,
+            "accent": accentHex,
+            "accentSoft": cssHexString(from: theme.accentSoft, appearance: theme.appearance),
+            "accentForeground": cssHexString(from: theme.accentForeground, appearance: theme.appearance),
+            "controlBg": cssHexString(from: theme.controlBg, appearance: theme.appearance),
+            "controlHover": cssHexString(from: theme.controlHover, appearance: theme.appearance),
+            "controlPressed": cssHexString(from: theme.controlPressed, appearance: theme.appearance),
+            "controlBorder": cssHexString(from: theme.controlBorder, appearance: theme.appearance),
+            "rowHover": cssHexString(from: theme.rowHover, appearance: theme.appearance),
+            "rowSelected": cssHexString(from: theme.rowSelected, appearance: theme.appearance),
+            "danger": dangerHex,
+            "dangerForeground": cssHexString(from: theme.dangerForeground, appearance: theme.appearance),
+            "success": successHex,
+            "warning": cssHexString(from: theme.warning, appearance: theme.appearance),
+            "searchHit": cssHexString(from: theme.searchHit, appearance: theme.appearance),
+        ]
+
+        let uiFontFamily = buildCSSFontStack(
+            preferred: settings.uiFontFamily,
+            fallback: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif"
+        )
+        let monoFontFamily = buildCSSFontStack(
+            preferred: settings.terminalFontFamily,
+            fallback: "'SF Mono', ui-monospace, Menlo, Monaco, monospace"
+        )
+
+        return [
+            "preset": theme.preset.rawValue,
+            "isDark": theme.isDark,
+            "isIncreasedContrast": theme.isIncreasedContrast,
+            "differentiateWithoutColor": theme.differentiateWithoutColor,
+            "textScale": UserSettings.clampTextScale(settings.textScale),
+            "motionSpeed": settings.motionSpeed.rawValue,
+            "reduceMotion": reduceMotion,
+            "uiFontFamily": uiFontFamily,
+            "monoFontFamily": monoFontFamily,
+            "accentHex": accentHex,
+            "surfaceHex": surfaceHex,
+            "surfaceRaisedHex": surfaceRaisedHex,
+            "canvasHex": canvasHex,
+            "inkPrimaryHex": inkPrimaryHex,
+            "inkSecondaryHex": inkSecondaryHex,
+            "inkTertiaryHex": inkTertiaryHex,
+            "borderHex": borderHex,
+            "dangerHex": dangerHex,
+            "successHex": successHex,
+            "colors": colors,
+        ]
+    }
+
+    public static func cssHexString(from color: NSColor, appearance: NSAppearance? = nil) -> String {
+        var resolved: NSColor?
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = color.usingColorSpace(.sRGB)
+            }
+        } else {
+            resolved = color.usingColorSpace(.sRGB)
+        }
+        let srgb = resolved ?? color.usingColorSpace(.sRGB) ?? color
+        let r = Int(round(max(0, min(1, srgb.redComponent)) * 255.0))
+        let g = Int(round(max(0, min(1, srgb.greenComponent)) * 255.0))
+        let b = Int(round(max(0, min(1, srgb.blueComponent)) * 255.0))
+        let a = Int(round(max(0, min(1, srgb.alphaComponent)) * 255.0))
+        if a >= 255 {
+            return String(format: "#%02X%02X%02X", r, g, b)
+        }
+        return String(format: "#%02X%02X%02X%02X", r, g, b, a)
+    }
+
+    private static func buildCSSFontStack(preferred: String, fallback: String) -> String {
+        let cleaned =
+            preferred
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\"", with: "")
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: ";", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+        guard !cleaned.isEmpty else { return fallback }
+        return "\"\(cleaned)\", \(fallback)"
+    }
+
+    /// 构造注入 `.atDocumentStart` 的冻结 `window.gotoo` Bridge 与初始 `--gotoo-*` CSS 变量脚本。
+    public func makeBootstrapScriptSource() -> String {
+        let pluginIDLiteral = Self.jsonLiteral(plugin.id)
+        let versionLiteral = Self.jsonLiteral(plugin.manifest.version)
+        let channelLiteral = Self.jsonLiteral(Self.channelName)
+        let initialThemeLiteral: String
+        if plugin.manifest.hasPermission(.themeRead) {
+            initialThemeLiteral = Self.jsonObjectLiteral(currentThemePayload()) ?? "null"
+        } else {
+            initialThemeLiteral = "null"
+        }
+        let hasThemePermission = plugin.manifest.hasPermission(.themeRead) ? "true" : "false"
+        let hasWorkspaceMetaPermission = plugin.manifest.hasPermission(.workspaceReadMetadata) ? "true" : "false"
+
+        return """
+            (function() {
+              if (window.gotoo) { return; }
+              const CHANNEL = \(channelLiteral);
+              const CAN_READ_THEME = \(hasThemePermission);
+              const CAN_READ_WORKSPACE = \(hasWorkspaceMetaPermission);
+              const themeListeners = new Set();
+              const selectionListeners = new Set();
+              const openFileListeners = new Set();
+              let lastOpenedFile = null;
+
+              function applyThemeCSS(theme) {
+                if (!theme || typeof theme !== "object") { return; }
+                const root = document.documentElement;
+                if (!root) { return; }
+                const style = root.style;
+                const colors = theme.colors || {};
+                const vars = {
+                  "--gotoo-preset": theme.preset || "",
+                  "--gotoo-canvas": theme.canvasHex || colors.canvas || "",
+                  "--gotoo-surface": theme.surfaceHex || colors.surface || "",
+                  "--gotoo-surface-raised": theme.surfaceRaisedHex || colors.surfaceRaised || "",
+                  "--gotoo-input-bg": colors.inputBackground || theme.surfaceRaisedHex || "",
+                  "--gotoo-window-bg": colors.windowBackground || theme.surfaceHex || "",
+                  "--gotoo-ink-primary": theme.inkPrimaryHex || colors.inkPrimary || "",
+                  "--gotoo-ink-secondary": theme.inkSecondaryHex || colors.inkSecondary || "",
+                  "--gotoo-ink-tertiary": theme.inkTertiaryHex || colors.inkTertiary || "",
+                  "--gotoo-accent": theme.accentHex || colors.accent || "",
+                  "--gotoo-accent-soft": colors.accentSoft || "",
+                  "--gotoo-accent-foreground": colors.accentForeground || "",
+                  "--gotoo-border": theme.borderHex || colors.border || "",
+                  "--gotoo-hairline": theme.borderHex || colors.hairline || "",
+                  "--gotoo-stroke-strong": colors.strokeStrong || "",
+                  "--gotoo-control-bg": colors.controlBg || "",
+                  "--gotoo-control-hover": colors.controlHover || "",
+                  "--gotoo-control-pressed": colors.controlPressed || "",
+                  "--gotoo-control-border": colors.controlBorder || "",
+                  "--gotoo-row-hover": colors.rowHover || "",
+                  "--gotoo-row-selected": colors.rowSelected || "",
+                  "--gotoo-danger": theme.dangerHex || colors.danger || "",
+                  "--gotoo-danger-foreground": colors.dangerForeground || "",
+                  "--gotoo-success": theme.successHex || colors.success || "",
+                  "--gotoo-warning": colors.warning || "",
+                  "--gotoo-font-ui": theme.uiFontFamily || "",
+                  "--gotoo-font-mono": theme.monoFontFamily || "",
+                  "--gotoo-text-scale": String(theme.textScale || 1)
+                };
+                for (const key in vars) {
+                  if (Object.prototype.hasOwnProperty.call(vars, key) && vars[key] !== "") {
+                    style.setProperty(key, vars[key]);
+                  }
+                }
+                style.colorScheme = theme.isDark ? "dark" : "light";
+                if (root.dataset) {
+                  root.dataset.gotooTheme = theme.isDark ? "dark" : "light";
+                  root.dataset.gotooPreset = theme.preset || "";
+                  root.dataset.gotooContrast = theme.isIncreasedContrast ? "high" : "normal";
+                  root.dataset.gotooReduceMotion = theme.reduceMotion ? "true" : "false";
+                }
+              }
+
+              function invoke(method, params) {
+                const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[CHANNEL];
+                if (!handler || typeof handler.postMessage !== "function") {
+                  return Promise.reject(new Error("Gotoo bridge unavailable"));
+                }
+                return handler.postMessage({ method: method, params: params || {} });
+              }
+
+              const initialTheme = \(initialThemeLiteral);
+              if (initialTheme) {
+                applyThemeCSS(initialTheme);
+              }
+
+              const hostDispatch = Object.freeze({
+                theme: function(payload) {
+                  if (!CAN_READ_THEME) { return; }
+                  applyThemeCSS(payload);
+                  themeListeners.forEach(function(cb) {
+                    try { cb(payload); } catch (_) {}
+                  });
+                },
+                selection: function(payload) {
+                  if (!CAN_READ_WORKSPACE) { return; }
+                  selectionListeners.forEach(function(cb) {
+                    try { cb(payload); } catch (_) {}
+                  });
+                },
+                openFile: function(payload) {
+                  lastOpenedFile = (payload && typeof payload === "object") ? payload : null;
+                  if (lastOpenedFile === null) { return; }
+                  openFileListeners.forEach(function(cb) {
+                    try { cb(lastOpenedFile); } catch (_) {}
+                  });
+                },
+                visibility: function(visible) {
+                  try {
+                    window.dispatchEvent(new CustomEvent("gotoo-visibility", { detail: { visible: Boolean(visible) } }));
+                  } catch (_) {}
+                },
+                shortcut: function(detail) {
+                  try {
+                    window.dispatchEvent(new CustomEvent("gotoo-shortcut", { detail: detail, cancelable: true }));
+                  } catch (_) {}
+                }
+              });
+
+              Object.defineProperty(window, "__gotooHostDispatch", {
+                value: hostDispatch,
+                enumerable: false,
+                writable: false,
+                configurable: false
+              });
+
+              const api = Object.freeze({
+                pluginId: \(pluginIDLiteral),
+                version: \(versionLiteral),
+                theme: Object.freeze({
+                  getCurrent: function() {
+                    return invoke("theme.getCurrent", {}).then(function(theme) {
+                      if (theme) { applyThemeCSS(theme); }
+                      return theme;
+                    });
+                  },
+                  onChange: function(cb) {
+                    if (!CAN_READ_THEME || typeof cb !== "function") {
+                      return function() {};
+                    }
+                    themeListeners.add(cb);
+                    return function() { themeListeners.delete(cb); };
+                  }
+                }),
+                storage: Object.freeze({
+                  get: function(key) {
+                    return invoke("storage.get", { key: key }).then(function(res) {
+                      if (res && Object.prototype.hasOwnProperty.call(res, "value")) {
+                        return res.value;
+                      }
+                      return null;
+                    });
+                  },
+                  set: function(key, value) {
+                    return invoke("storage.set", { key: key, value: value === undefined ? null : value });
+                  },
+                  remove: function(key) {
+                    return invoke("storage.remove", { key: key });
+                  }
+                }),
+                workspace: Object.freeze({
+                  getActiveDirectory: function() {
+                    return invoke("workspace.getActiveDirectory", {});
+                  },
+                  getActiveSelection: function() {
+                    return invoke("workspace.getActiveSelection", {});
+                  },
+                  onSelectionChange: function(cb) {
+                    if (!CAN_READ_WORKSPACE || typeof cb !== "function") {
+                      return function() {};
+                    }
+                    selectionListeners.add(cb);
+                    return function() { selectionListeners.delete(cb); };
+                  },
+                  getOpenedFile: function() {
+                    return invoke("workspace.getOpenedFile", {}).then(function(res) {
+                      if (res && Object.prototype.hasOwnProperty.call(res, "file")) {
+                        return res.file;
+                      }
+                      return (res && typeof res.path === "string") ? res : null;
+                    });
+                  },
+                  onOpenFile: function(cb) {
+                    if (typeof cb !== "function") {
+                      return function() {};
+                    }
+                    openFileListeners.add(cb);
+                    if (lastOpenedFile !== null) {
+                      const snapshot = lastOpenedFile;
+                      Promise.resolve().then(function() {
+                        if (openFileListeners.has(cb) && lastOpenedFile === snapshot) {
+                          try { cb(snapshot); } catch (_) {}
+                        }
+                      });
+                    }
+                    return function() { openFileListeners.delete(cb); };
+                  },
+                  chooseFolder: function(options) {
+                    const normalized = typeof options === "string" ? { defaultPath: options } : (options || {});
+                    return invoke("workspace.chooseFolder", normalized);
+                  },
+                  saveFile: function(options) {
+                    return invoke("workspace.saveFile", options || {});
+                  },
+                  revealInGotoo: function(pathOrOptions) {
+                    const normalized = typeof pathOrOptions === "string" ? { path: pathOrOptions } : (pathOrOptions || {});
+                    return invoke("workspace.revealInGotoo", normalized);
+                  }
+                }),
+                clipboard: Object.freeze({
+                  writeText: function(text) {
+                    return invoke("clipboard.writeText", { text: String(text === undefined || text === null ? "" : text) });
+                  }
+                }),
+                ui: Object.freeze({
+                  showStatus: function(messageOrOptions, severity) {
+                    if (messageOrOptions && typeof messageOrOptions === "object") {
+                      return invoke("ui.showStatus", messageOrOptions);
+                    }
+                    const payload = { message: String(messageOrOptions === undefined || messageOrOptions === null ? "" : messageOrOptions) };
+                    if (severity !== undefined) {
+                      payload.severity = String(severity);
+                    }
+                    return invoke("ui.showStatus", payload);
+                  }
+                }),
+                reminders: Object.freeze({
+                  getPolicy: function() {
+                    return invoke("reminders.getPolicy", {});
+                  },
+                  notify: function(options) {
+                    return invoke("reminders.notify", options || {});
+                  }
+                })
+              });
+
+              Object.defineProperty(window, "gotoo", {
+                value: api,
+                enumerable: true,
+                writable: false,
+                configurable: false
+              });
+            })();
+            """
+    }
+
+    public static func jsonLiteral(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value], options: []),
+            let text = String(data: data, encoding: .utf8),
+            text.count >= 2
+        else {
+            return "\"\""
+        }
+        return String(text.dropFirst().dropLast())
+    }
+
+    public static func jsonObjectLiteral(_ object: Any) -> String? {
+        guard JSONSerialization.isValidJSONObject(object),
+            let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+            let text = String(data: data, encoding: .utf8)
+        else {
+            return nil
+        }
+        return text
+    }
+
+    // MARK: - 选区序列化（经 PrivacyGuard 敏感路径过滤）
+
+    public static func makeDirectoryPayload(for directoryURL: URL?, fileManager: FileManager = .default) -> [String: Any]? {
+        guard let directoryURL, directoryURL.isFileURL else { return nil }
+        guard let canonical = PrivacyGuard.canonicalFileURL(directoryURL) else { return nil }
+        guard !PrivacyGuard.isSensitive(url: canonical) else { return nil }
+        let isWritable = fileManager.isWritableFile(atPath: canonical.path)
+        return [
+            "path": canonical.path,
+            "name": canonical.lastPathComponent,
+            "isWritable": isWritable,
+        ]
+    }
+
+    public static func makeSelectionPayload(
+        activeDirectory: URL?,
+        selectedEntries: [FileEntry],
+        fileManager: FileManager = .default
+    ) -> [String: Any] {
+        let dirPayload: Any = makeDirectoryPayload(for: activeDirectory, fileManager: fileManager) ?? NSNull()
+        var filteredFiles: [[String: Any]] = []
+        for entry in selectedEntries {
+            if entry.url.isFileURL {
+                guard let canonical = PrivacyGuard.canonicalFileURL(entry.url),
+                    !PrivacyGuard.isSensitive(url: entry.url),
+                    !PrivacyGuard.isSensitive(url: canonical)
+                else {
+                    continue
+                }
+                filteredFiles.append([
+                    "name": entry.name,
+                    "path": canonical.path,
+                    "isDirectory": entry.isDirectory,
+                    "kind": entry.localizedKind,
+                ])
+            } else {
+                filteredFiles.append([
+                    "name": entry.name,
+                    "path": entry.url.absoluteString,
+                    "isDirectory": entry.isDirectory,
+                    "kind": entry.localizedKind,
+                ])
+            }
+        }
+        return [
+            "activeDirectory": dirPayload,
+            "selectedFiles": filteredFiles,
+        ]
+    }
+
+    // MARK: - 受控文件读取载荷（仅限宿主推送关联文件）
+
+    internal static func makeOpenedFileEntry(
+        for fileURL: URL,
+        fileManager: FileManager = .default
+    ) -> OpenedFileEntry? {
+        guard fileURL.isFileURL else { return nil }
+        guard let canonicalURL = PrivacyGuard.canonicalFileURL(fileURL) else { return nil }
+        guard !PrivacyGuard.isSensitive(url: fileURL), !PrivacyGuard.isSensitive(url: canonicalURL) else { return nil }
+        guard !isBlockedSystemDirectory(fileURL), !isBlockedSystemDirectory(canonicalURL) else { return nil }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: canonicalURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard let attrs = try? fileManager.attributesOfItem(atPath: canonicalURL.path) else {
+            return nil
+        }
+        if let fileType = attrs[.type] as? FileAttributeType, fileType != .typeRegular {
+            return nil
+        }
+        if let fileSize = attrs[.size] as? NSNumber, fileSize.int64Value > Int64(maxOpenFileBytes) {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: canonicalURL), data.count <= maxOpenFileBytes else {
+            return nil
+        }
+        guard let content = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        let parentURL = canonicalURL.deletingLastPathComponent()
+        let canonicalParent = PrivacyGuard.canonicalFileURL(parentURL) ?? parentURL
+        guard !isBlockedSystemDirectory(canonicalParent) else { return nil }
+
+        let readOnly = !fileManager.isWritableFile(atPath: canonicalURL.path)
+        let modifiedAt: Any
+        if let modDate = attrs[.modificationDate] as? Date {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            modifiedAt = formatter.string(from: modDate)
+        } else {
+            modifiedAt = NSNull()
+        }
+
+        let payload: [String: Any] = [
+            "path": canonicalURL.path,
+            "fileName": canonicalURL.lastPathComponent,
+            "directory": canonicalParent.path,
+            "content": content,
+            "readOnly": readOnly,
+            "modifiedAt": modifiedAt,
+        ]
+        return OpenedFileEntry(canonicalURL: canonicalURL, payload: payload)
+    }
+
+    public static func makeOpenedFilePayload(
+        for fileURL: URL,
+        fileManager: FileManager = .default
+    ) -> [String: Any]? {
+        makeOpenedFileEntry(for: fileURL, fileManager: fileManager)?.payload
+    }
+
+    // MARK: - 文件名与目录安全护栏
+
+    /// 规范化 macOS APFS Data 卷前缀 `/System/Volumes/Data/...`，避免前缀绕过或误伤用户目录。
+    public static func normalizedSystemBoundaryPath(for path: String) -> String {
+        let lower = path.lowercased()
+        let dataPrefix = "/system/volumes/data"
+        if lower == dataPrefix {
+            return "/"
+        }
+        if lower.hasPrefix(dataPrefix + "/") {
+            return String(path.dropFirst(dataPrefix.count))
+        }
+        return path
+    }
+
+    /// 拒绝写入系统敏感目录（`/System`、`/usr`、`/Library`、`/Applications`、`/etc`、`/private/var` 等）及 `PrivacyGuard` 敏感路径。
+    public static func isBlockedSystemDirectory(_ url: URL) -> Bool {
+        guard url.isFileURL else { return true }
+        guard let canonical = PrivacyGuard.canonicalFileURL(url) else { return true }
+        if PrivacyGuard.isSensitive(url: url) || PrivacyGuard.isSensitive(url: canonical) {
+            return true
+        }
+
+        let candidatePaths = [
+            normalizedSystemBoundaryPath(for: url.standardizedFileURL.path),
+            normalizedSystemBoundaryPath(for: canonical.path),
+        ]
+
+        for candidate in candidatePaths {
+            let trimmed = candidate.hasSuffix("/") && candidate.count > 1 ? String(candidate.dropLast()) : candidate
+            let lower = trimmed.lowercased()
+            if lower.isEmpty || lower == "/" {
+                return true
+            }
+            for blocked in blockedSystemDirectoryPrefixes {
+                if lower == blocked || lower.hasPrefix(blocked + "/") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// 严格校验单文件名：拒绝路径分隔符、`..`、NUL、控制字符、隐藏点文件与非白名单扩展名。
+    public static func validateSafeFileName(_ rawName: String) -> Result<(fileName: String, stem: String, ext: String), PluginBridgeError> {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "文件名不能为空"))
+        }
+        if trimmed.contains("/")
+            || trimmed.contains("\\")
+            || trimmed.contains(":")
+            || trimmed.contains("\0")
+            || trimmed.contains("..")
+        {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "文件名包含非法路径字符：\(trimmed)"))
+        }
+        for scalar in trimmed.unicodeScalars where scalar.value < 0x20 || scalar.value == 0x7F {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "文件名包含非法控制字符"))
+        }
+        if trimmed.hasPrefix(".") {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "禁止保存隐藏点文件：\(trimmed)"))
+        }
+        if trimmed.utf8.count > 200 {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "文件名过长（上限 200 字节）"))
+        }
+
+        let ext = (trimmed as NSString).pathExtension.lowercased()
+        let stem = (trimmed as NSString).deletingPathExtension
+        guard !stem.isEmpty, !ext.isEmpty else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "文件名必须包含主名称与有效扩展名"))
+        }
+        guard allowedSaveExtensions.contains(ext) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "unsafe_path",
+                    message: "不允许保存 .\(ext) 文件（仅允许 .md/.txt/.csv/.tsv/.json/.soulver）"
+                )
+            )
+        }
+        return .success((fileName: trimmed, stem: stem, ext: ext))
+    }
+
+    // MARK: - 统一请求分发（直接供 WKScriptMessageHandlerWithReply 与单元测试复用）
+
+    public func handleRequest(method: String, params: [String: Any]) async -> Result<[String: Any], PluginBridgeError> {
+        DiagnosticsService.logPluginDebug(
+            "Bridge request plugin=\(plugin.id) method=\(method)",
+            settings: currentSettings.pluginSystem
+        )
+
+        switch method {
+        case "theme.getCurrent":
+            return requirePermission(.themeRead).map { currentThemePayload() }
+
+        case "storage.get":
+            return requirePermission(.storageLocal).flatMap { handleStorageGet(params: params) }
+
+        case "storage.set":
+            return requirePermission(.storageLocal).flatMap { handleStorageSet(params: params) }
+
+        case "storage.remove":
+            return requirePermission(.storageLocal).flatMap { handleStorageRemove(params: params) }
+
+        case "workspace.getActiveDirectory":
+            return requirePermission(.workspaceReadMetadata).map { handleGetActiveDirectory() }
+
+        case "workspace.getActiveSelection":
+            return requirePermission(.workspaceReadMetadata).map { handleGetActiveSelection() }
+
+        case "workspace.getOpenedFile":
+            return .success(handleGetOpenedFile())
+
+        case "workspace.chooseFolder":
+            return requirePermission(.workspaceChooseFolder).flatMap { handleChooseFolder(params: params) }
+
+        case "workspace.saveFile":
+            return requirePermission(.workspaceSaveFile).flatMap { handleSaveFile(params: params) }
+
+        case "workspace.revealInGotoo":
+            return requireAnyPermission([.workspaceReadMetadata, .workspaceSaveFile]).flatMap {
+                handleRevealInGotoo(params: params)
+            }
+
+        case "clipboard.writeText":
+            return requirePermission(.clipboardWrite).flatMap { handleClipboardWrite(params: params) }
+
+        case "ui.showStatus":
+            return requirePermission(.uiStatus).flatMap { handleShowStatus(params: params) }
+
+        case "reminders.getPolicy":
+            return requirePermission(.remindersSchedule).flatMap { handleRemindersGetPolicy() }
+
+        case "reminders.notify":
+            return requirePermission(.remindersSchedule).flatMap { handleRemindersNotify(params: params) }
+
+        default:
+            return .failure(PluginBridgeError(code: "unsupported_method", message: "不支持的桥接方法：\(method)"))
+        }
+    }
+
+    private func requirePermission(_ permission: PluginPermission) -> Result<Void, PluginBridgeError> {
+        guard plugin.manifest.hasPermission(permission) else {
+            return .failure(
+                PluginBridgeError(
+                    code: "permission_denied",
+                    message: "插件「\(plugin.id)」未声明权限：\(permission.rawValue)"
+                )
+            )
+        }
+        return .success(())
+    }
+
+    private func requireAnyPermission(_ permissions: [PluginPermission]) -> Result<Void, PluginBridgeError> {
+        if permissions.contains(where: { plugin.manifest.hasPermission($0) }) {
+            return .success(())
+        }
+        let joined = permissions.map(\.rawValue).joined(separator: " / ")
+        return .failure(
+            PluginBridgeError(
+                code: "permission_denied",
+                message: "插件「\(plugin.id)」缺少所需权限（需具备其一：\(joined)）"
+            )
+        )
+    }
+
+    // MARK: - Storage 实现
+
+    private func resolveStorageFileURL() -> Result<URL, PluginBridgeError> {
+        do {
+            try fileManager.createDirectory(at: pluginDataDirectory, withIntermediateDirectories: true)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: error.localizedDescription))
+        }
+        guard let canonicalDir = PrivacyGuard.canonicalFileURL(pluginDataDirectory) else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "无法解析插件数据目录"))
+        }
+        let kvURL = canonicalDir.appendingPathComponent("kv.json", isDirectory: false)
+        guard let canonicalKV = PrivacyGuard.canonicalFileURL(kvURL),
+            PluginManifest.isPath(canonicalKV, containedWithin: canonicalDir)
+        else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "插件存储路径越界"))
+        }
+        return .success(canonicalKV)
+    }
+
+    private func readStorageDictionary(from kvURL: URL) -> Result<[String: Any], PluginBridgeError> {
+        guard fileManager.fileExists(atPath: kvURL.path) else {
+            return .success([:])
+        }
+        do {
+            let data = try Data(contentsOf: kvURL)
+            guard !data.isEmpty else { return .success([:]) }
+            let obj = try JSONSerialization.jsonObject(with: data, options: [])
+            guard let dict = obj as? [String: Any] else {
+                return .success([:])
+            }
+            return .success(dict)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: "读取插件存储失败：\(error.localizedDescription)"))
+        }
+    }
+
+    private func writeStorageDictionary(_ dict: [String: Any], to kvURL: URL) -> Result<Void, PluginBridgeError> {
+        guard JSONSerialization.isValidJSONObject(dict) else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "存储值包含不支持的 JSON 类型"))
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
+            guard data.count <= Self.maxStorageBytes else {
+                return .failure(PluginBridgeError(code: "storage_limit_exceeded", message: "插件本地存储已超过 4 MB 上限"))
+            }
+            try data.write(to: kvURL, options: .atomic)
+            return .success(())
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: "写入插件存储失败：\(error.localizedDescription)"))
+        }
+    }
+
+    private func validatedStorageKey(from params: [String: Any]) -> Result<String, PluginBridgeError> {
+        guard let rawKey = params["key"] as? String else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少存储键 key"))
+        }
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key.count <= 256 else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "存储键长度无效（需 1-256 字符）"))
+        }
+        return .success(key)
+    }
+
+    private func handleStorageGet(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        validatedStorageKey(from: params).flatMap { key in
+            resolveStorageFileURL().flatMap { kvURL in
+                readStorageDictionary(from: kvURL).map { dict in
+                    ["value": dict[key] ?? NSNull()]
+                }
+            }
+        }
+    }
+
+    private func handleStorageSet(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        validatedStorageKey(from: params).flatMap { key in
+            resolveStorageFileURL().flatMap { kvURL in
+                readStorageDictionary(from: kvURL).flatMap { existing in
+                    var updated = existing
+                    let value = params["value"] ?? NSNull()
+                    if value is NSNull {
+                        updated.removeValue(forKey: key)
+                    } else {
+                        guard JSONSerialization.isValidJSONObject(["v": value]) else {
+                            return .failure(PluginBridgeError(code: "invalid_params", message: "存储值必须为有效 JSON 类型"))
+                        }
+                        updated[key] = value
+                    }
+                    return writeStorageDictionary(updated, to: kvURL).map { ["ok": true] }
+                }
+            }
+        }
+    }
+
+    private func handleStorageRemove(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        validatedStorageKey(from: params).flatMap { key in
+            resolveStorageFileURL().flatMap { kvURL in
+                readStorageDictionary(from: kvURL).flatMap { existing in
+                    var updated = existing
+                    updated.removeValue(forKey: key)
+                    return writeStorageDictionary(updated, to: kvURL).map { ["ok": true] }
+                }
+            }
+        }
+    }
+
+    // MARK: - Workspace 实现
+
+    private func handleGetActiveDirectory() -> [String: Any] {
+        let activeDir = hostContext?.activeLocalDirectory()
+        if let payload = Self.makeDirectoryPayload(for: activeDir, fileManager: fileManager) {
+            return payload
+        }
+        return [
+            "path": NSNull(),
+            "name": NSNull(),
+            "isWritable": false,
+        ]
+    }
+
+    private func handleGetActiveSelection() -> [String: Any] {
+        let activeDir = hostContext?.activeLocalDirectory()
+        let selected = hostContext?.activeSelectedEntries() ?? []
+        return Self.makeSelectionPayload(activeDirectory: activeDir, selectedEntries: selected, fileManager: fileManager)
+    }
+
+    private func handleGetOpenedFile() -> [String: Any] {
+        ["file": openedFilePayload ?? NSNull()]
+    }
+
+    private func handleChooseFolder(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        guard let hostContext else {
+            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+        }
+
+        var defaultURL: URL?
+        if let rawDefault = params["defaultPath"] as? String {
+            let trimmed = rawDefault.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let expanded = (trimmed as NSString).expandingTildeInPath
+                let candidate = URL(fileURLWithPath: expanded, isDirectory: true)
+                var isDir: ObjCBool = false
+                if fileManager.fileExists(atPath: candidate.path, isDirectory: &isDir),
+                    isDir.boolValue,
+                    !Self.isBlockedSystemDirectory(candidate)
+                {
+                    defaultURL = candidate
+                }
+            }
+        }
+
+        let title = (params["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let chosen = hostContext.chooseFolder(defaultDirectory: defaultURL, title: title?.isEmpty == true ? nil : title) else {
+            return .success([
+                "path": NSNull(),
+                "cancelled": true,
+            ])
+        }
+
+        guard let canonical = PrivacyGuard.canonicalFileURL(chosen), !Self.isBlockedSystemDirectory(canonical) else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "不允许选择系统或敏感目录作为保存路径"))
+        }
+
+        authorizedDirectories.insert(canonical.path)
+        return .success([
+            "path": canonical.path,
+            "cancelled": false,
+        ])
+    }
+
+    private func handleSaveFile(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        guard let suggestedRaw = params["suggestedFileName"] as? String else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 suggestedFileName"))
+        }
+        guard let content = params["content"] as? String else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 content"))
+        }
+
+        let contentData = Data(content.utf8)
+        guard contentData.count <= Self.maxSaveFileBytes else {
+            return .failure(PluginBridgeError(code: "file_too_large", message: "保存内容超过 10 MB 上限"))
+        }
+
+        let validatedName: (fileName: String, stem: String, ext: String)
+        switch Self.validateSafeFileName(suggestedRaw) {
+        case .success(let ok):
+            validatedName = ok
+        case .failure(let err):
+            return .failure(err)
+        }
+
+        let conflictPolicy = ((params["conflictPolicy"] as? String) ?? "rename")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard conflictPolicy == "rename" || conflictPolicy == "overwrite" || conflictPolicy == "fail" else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "不支持的 conflictPolicy：\(conflictPolicy)"))
+        }
+
+        let rawDirectoryURL: URL
+        if let rawDir = params["directory"] as? String, !rawDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let expanded = (rawDir.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            rawDirectoryURL = URL(fileURLWithPath: expanded, isDirectory: true)
+        } else if let activeDir = hostContext?.activeLocalDirectory() {
+            rawDirectoryURL = activeDir
+        } else {
+            rawDirectoryURL =
+                fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
+                ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+        }
+
+        guard let canonicalDir = PrivacyGuard.canonicalFileURL(rawDirectoryURL) else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "无法规范化目标保存目录"))
+        }
+        guard !Self.isBlockedSystemDirectory(rawDirectoryURL), !Self.isBlockedSystemDirectory(canonicalDir) else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "拒绝向系统或敏感目录保存文件"))
+        }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: canonicalDir.path, isDirectory: &isDir), isDir.boolValue else {
+            return .failure(PluginBridgeError(code: "io_error", message: "目标保存目录不存在：\(canonicalDir.path)"))
+        }
+        guard fileManager.isWritableFile(atPath: canonicalDir.path) else {
+            return .failure(PluginBridgeError(code: "io_error", message: "目标保存目录不可写：\(canonicalDir.path)"))
+        }
+
+        var finalFileName = validatedName.fileName
+        var finalURL = canonicalDir.appendingPathComponent(finalFileName, isDirectory: false)
+        var renamedFromConflict = false
+        var overwritten = false
+
+        if nodeExists(at: finalURL) {
+            if conflictPolicy == "fail" {
+                return .failure(PluginBridgeError(code: "file_exists", message: "目标文件已存在：\(finalFileName)"))
+            }
+            if conflictPolicy == "overwrite" {
+                var targetIsDir: ObjCBool = false
+                if fileManager.fileExists(atPath: finalURL.path, isDirectory: &targetIsDir), targetIsDir.boolValue {
+                    return .failure(PluginBridgeError(code: "unsafe_path", message: "无法覆盖同名目录：\(finalFileName)"))
+                }
+                guard let canonicalExistingURL = PrivacyGuard.canonicalFileURL(finalURL),
+                    PluginManifest.isPath(canonicalExistingURL, containedWithin: canonicalDir),
+                    !PrivacyGuard.isSensitive(url: canonicalExistingURL),
+                    !Self.isBlockedSystemDirectory(canonicalExistingURL)
+                else {
+                    return .failure(PluginBridgeError(code: "unsafe_path", message: "目标文件路径越界或命中隐私保护规则"))
+                }
+                guard authorizedEditableFilePaths.contains(canonicalExistingURL.path) else {
+                    return .failure(
+                        PluginBridgeError(
+                            code: "overwrite_not_authorized",
+                            message: "未获原地覆写授权，仅允许更新本次打开或创建的文件：\(finalFileName)"
+                        )
+                    )
+                }
+                guard fileManager.isWritableFile(atPath: canonicalExistingURL.path) else {
+                    return .failure(PluginBridgeError(code: "io_error", message: "目标文件为只读，无法原地保存：\(finalFileName)"))
+                }
+                overwritten = true
+            } else {
+                let renameParts = splitForConflictRename(validated: validatedName)
+                var foundFreeSlot = false
+                for suffix in 2...9999 {
+                    let nextName = "\(renameParts.stem) (\(suffix))\(renameParts.suffixWithDot)"
+                    let nextURL = canonicalDir.appendingPathComponent(nextName, isDirectory: false)
+                    if !nodeExists(at: nextURL) {
+                        finalFileName = nextName
+                        finalURL = nextURL
+                        renamedFromConflict = true
+                        foundFreeSlot = true
+                        break
+                    }
+                }
+                guard foundFreeSlot else {
+                    return .failure(PluginBridgeError(code: "file_exists", message: "同名冲突过多，无法自动重命名保存"))
+                }
+            }
+        }
+
+        guard let canonicalFinalURL = PrivacyGuard.canonicalFileURL(finalURL),
+            PluginManifest.isPath(canonicalFinalURL, containedWithin: canonicalDir),
+            !PrivacyGuard.isSensitive(url: canonicalFinalURL)
+        else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "目标文件路径越界或命中隐私保护规则"))
+        }
+
+        do {
+            try contentData.write(to: canonicalFinalURL, options: .atomic)
+        } catch {
+            return .failure(PluginBridgeError(code: "io_error", message: "写入文件失败：\(error.localizedDescription)"))
+        }
+
+        authorizedEditableFilePaths.insert(canonicalFinalURL.path)
+        if let refreshedPayload = Self.makeOpenedFilePayload(for: canonicalFinalURL, fileManager: fileManager) {
+            openedFilePayload = refreshedPayload
+        } else {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            openedFilePayload = [
+                "path": canonicalFinalURL.path,
+                "fileName": finalFileName,
+                "directory": canonicalDir.path,
+                "content": content,
+                "readOnly": false,
+                "modifiedAt": formatter.string(from: Date()),
+            ]
+        }
+
+        let shouldReveal = (params["revealInMiddlePane"] as? Bool) ?? true
+        var revealed = false
+        if shouldReveal, let hostContext {
+            hostContext.revealFileInMiddlePane(at: canonicalFinalURL)
+            revealed = true
+        }
+
+        return .success([
+            "saved": true,
+            "path": canonicalFinalURL.path,
+            "fileName": finalFileName,
+            "directory": canonicalDir.path,
+            "renamedFromConflict": renamedFromConflict,
+            "overwritten": overwritten,
+            "revealed": revealed,
+        ])
+    }
+
+    private func splitForConflictRename(
+        validated: (fileName: String, stem: String, ext: String)
+    ) -> (stem: String, suffixWithDot: String) {
+        var compoundCandidates = Set(Self.preferredCompoundSaveSuffixes)
+        for association in plugin.manifest.fileAssociations {
+            for suffix in association.suffixes where suffix.filter({ $0 == "." }).count >= 2 {
+                compoundCandidates.insert(suffix)
+            }
+        }
+        let sortedCandidates = compoundCandidates.sorted {
+            if $0.count != $1.count {
+                return $0.count > $1.count
+            }
+            return $0 < $1
+        }
+        let lowerName = validated.fileName.lowercased()
+        for candidate in sortedCandidates {
+            if lowerName.hasSuffix(candidate), validated.fileName.count > candidate.count {
+                let splitIndex = validated.fileName.index(validated.fileName.endIndex, offsetBy: -candidate.count)
+                let compoundStem = String(validated.fileName[..<splitIndex])
+                let compoundSuffix = String(validated.fileName[splitIndex...])
+                if !compoundStem.isEmpty {
+                    return (stem: compoundStem, suffixWithDot: compoundSuffix)
+                }
+            }
+        }
+        return (stem: validated.stem, suffixWithDot: ".\(validated.ext)")
+    }
+
+    private func handleRevealInGotoo(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        guard let hostContext else {
+            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+        }
+        guard let rawPath = params["path"] as? String else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 path"))
+        }
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "path 不能为空"))
+        }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let rawURL = URL(fileURLWithPath: expanded)
+        guard let canonical = PrivacyGuard.canonicalFileURL(rawURL),
+            !PrivacyGuard.isSensitive(url: rawURL),
+            !PrivacyGuard.isSensitive(url: canonical)
+        else {
+            return .failure(PluginBridgeError(code: "unsafe_path", message: "拒绝定位受保护的敏感路径"))
+        }
+        guard fileManager.fileExists(atPath: canonical.path) else {
+            return .failure(PluginBridgeError(code: "io_error", message: "目标文件或目录不存在"))
+        }
+        hostContext.revealFileInMiddlePane(at: canonical)
+        return .success(["ok": true])
+    }
+
+    private func nodeExists(at url: URL) -> Bool {
+        var st = stat()
+        if lstat(url.path, &st) == 0 {
+            return true
+        }
+        return fileManager.fileExists(atPath: url.path)
+    }
+
+    // MARK: - Clipboard / UI / Reminders 实现
+
+    private func handleClipboardWrite(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        guard let hostContext else {
+            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+        }
+        guard let text = params["text"] as? String else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 text"))
+        }
+        guard text.utf8.count <= Self.maxClipboardBytes else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "剪贴板文本超过 2 MB 上限"))
+        }
+        hostContext.writeClipboardText(text)
+        return .success(["ok": true])
+    }
+
+    private func handleShowStatus(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        guard let hostContext else {
+            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+        }
+        guard let rawMessage = params["message"] as? String else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "缺少 message"))
+        }
+        let cleaned = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            return .failure(PluginBridgeError(code: "invalid_params", message: "状态栏消息不能为空"))
+        }
+        let clamped = String(cleaned.prefix(Self.maxStatusMessageChars))
+        let severityRaw = ((params["severity"] as? String) ?? "info").lowercased()
+        let severity: StatusSeverity
+        switch severityRaw {
+        case "success":
+            severity = .success
+        case "error":
+            severity = .error
+        default:
+            severity = .info
+        }
+        hostContext.showStatus(message: clamped, severity: severity)
+        return .success(["ok": true])
+    }
+
+    private func handleRemindersGetPolicy() -> Result<[String: Any], PluginBridgeError> {
+        guard let hostContext else {
+            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+        }
+        let policy = hostContext.pluginReminderPolicy()
+        return .success([
+            "allowPluginReminders": policy.allowPluginReminders,
+            "style": policy.style.rawValue,
+            "inQuietHours": policy.inQuietHours,
+        ])
+    }
+
+    private func handleRemindersNotify(params: [String: Any]) -> Result<[String: Any], PluginBridgeError> {
+        guard let hostContext else {
+            return .failure(PluginBridgeError(code: "host_unavailable", message: "宿主窗口不可用"))
+        }
+        let title = (params["title"] as? String) ?? ""
+        let body = (params["body"] as? String) ?? ""
+        let urgent = (params["urgent"] as? Bool) ?? false
+
+        var revealURL: URL?
+        if let rawReveal = params["revealPath"] as? String, !rawReveal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let expanded = (rawReveal.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+            let candidate = URL(fileURLWithPath: expanded)
+            guard let canonical = PrivacyGuard.canonicalFileURL(candidate),
+                !PrivacyGuard.isSensitive(url: candidate),
+                !PrivacyGuard.isSensitive(url: canonical)
+            else {
+                return .failure(PluginBridgeError(code: "unsafe_path", message: "提醒定位路径命中隐私保护规则"))
+            }
+            revealURL = canonical
+        }
+
+        let result = hostContext.notifyPluginReminder(
+            pluginID: plugin.id,
+            pluginName: plugin.manifest.name,
+            title: title,
+            body: body,
+            revealURL: revealURL,
+            urgent: urgent
+        )
+        return .success([
+            "delivered": result.delivered,
+            "reason": result.reason ?? NSNull(),
+        ])
+    }
+
+    // MARK: - WKScriptMessageHandlerWithReply
+
+    public func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping @MainActor (Any?, String?) -> Void
+    ) {
+        guard message.name == Self.channelName else {
+            replyHandler(nil, "Unknown bridge channel")
+            return
+        }
+        guard message.frameInfo.isMainFrame,
+            let sourceURL = message.frameInfo.request.url,
+            sourceURL.scheme?.lowercased() == PluginSchemeHandler.scheme,
+            sourceURL.host?.lowercased() == plugin.id.lowercased()
+        else {
+            replyHandler(nil, "Unauthorized frame origin")
+            return
+        }
+        guard let body = message.body as? [String: Any],
+            let method = body["method"] as? String,
+            !method.isEmpty
+        else {
+            replyHandler(nil, "Invalid bridge request payload")
+            return
+        }
+        let params = (body["params"] as? [String: Any]) ?? [:]
+        Task { @MainActor in
+            let result = await self.handleRequest(method: method, params: params)
+            switch result {
+            case .success(let payload):
+                replyHandler(payload, nil)
+            case .failure(let error):
+                replyHandler(nil, "\(error.code): \(error.message)")
+            }
+        }
+    }
+}

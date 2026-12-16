@@ -68,7 +68,7 @@ pre-commit run --all-files
 - `Sources/GotooCore/`：AppKit 桌面界面核心（设计令牌、主窗口与多窗格控制器、工作区切换器、文件/网络/云盘服务与各类视图窗口）
 - `Sources/GotooApp/`：应用入口（支持 `--mcp-stdio` 无窗口模式）
 - `Tests/`：`GotooTests` 与 `GotooAITests` 单元测试套件
-- `Tools/gotoo-tsnet/`：内置 Tailscale (`tsnet`) 辅助服务（Go 1.24 模块与单元测试）
+- `Tools/gotoo-tsnet/`：内置 Tailscale (`tsnet`) 辅助服务（Go 1.27.4+ 模块与单元测试）
 - `scripts/`：[build-app.sh](scripts/build-app.sh)、[generate-icon.swift](scripts/generate-icon.swift)
 - `docs/`：[AI 演进规划 (M0–M5)](docs/ai-future-roadmap.md)
 

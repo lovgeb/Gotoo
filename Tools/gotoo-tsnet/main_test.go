@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"tailscale.com/ipn"
 )
 
 func TestValidateDNSLabel(t *testing.T) {
@@ -528,5 +530,14 @@ func TestDaemonProxyCredentialLifecycleAndRotation(t *testing.T) {
 	}
 	if st2.ProxyUsername == st1.ProxyUsername || st2.ProxyPassword == st1.ProxyPassword {
 		t.Fatalf("expected proxy credentials to rotate across proxy restarts")
+	}
+}
+
+func TestDaemonWatchOptValid(t *testing.T) {
+	if err := ipn.ValidateNotifyWatchOpt(daemonWatchOpt); err != nil {
+		t.Fatalf("expected daemonWatchOpt to be valid, got %v", err)
+	}
+	if daemonWatchOpt&ipn.NotifyInitialState == 0 {
+		t.Fatalf("expected daemonWatchOpt to include NotifyInitialState")
 	}
 }
