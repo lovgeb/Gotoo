@@ -26,7 +26,8 @@ let package = Package(
             dependencies: ["GotooAI"],
             path: "Sources/GotooCore",
             resources: [
-                .process("Resources")
+                .process("Resources"),
+                .copy("BuiltInPlugins"),
             ]
         ),
         .executableTarget(
