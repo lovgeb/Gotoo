@@ -2,7 +2,7 @@ import AppKit
 
 /// 增强归档浏览器窗口：免全盘解压即浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 虚拟目录树，实时预览文本与图像并支持单选/按需提取。
 @MainActor
-public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class ArchiveInspectorWindowController: GotooAccessibleWindowController, NSWindowDelegate, GotooThemeable {
 
     public var onExtracted: ((String) -> Void)?
 
@@ -60,6 +60,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         registerForThemeUpdates()
         applyTheme()
         loadArchive()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

@@ -2,7 +2,7 @@ import AppKit
 
 /// 首次启动完全磁盘访问权限引导 Sheet（非阻塞，可一键跳过）。
 @MainActor
-public final class PermissionOnboardingSheetController: NSWindowController {
+public final class PermissionOnboardingSheetController: GotooAccessibleWindowController {
     public var onOpenSystemSettings: (() -> Void)?
     public var onDismiss: (() -> Void)?
 
@@ -55,6 +55,7 @@ public final class PermissionOnboardingSheetController: NSWindowController {
         super.init(window: window)
         setupUI()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -145,6 +146,7 @@ public final class PermissionOnboardingSheetController: NSWindowController {
     public func present(asSheetOn parentWindow: NSWindow) {
         guard let sheetWindow = window else { return }
         applyTheme()
+        rebuildKeyViewLoop()
         parentWindow.beginSheet(sheetWindow) { [weak self] _ in
             Task { @MainActor in
                 self?.finishIfNeeded()

@@ -752,7 +752,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 pinAndFocusIfNeeded()
                 return
             }
-            closePopover(restoreFocus: isPinned)
+            closePopover(reason: isPinned ? .userKeyboard : .outsideClick)
             return
         }
         if shouldSuppressImmediateReopen {
@@ -770,13 +770,18 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         isPinned = true
         isHoverPreview = false
         if let panel = panelHost.panel {
-            if !wasPinned {
-                panel.captureHostFocus(from: anchorView?.window)
-            }
             panel.hidesOnDeactivate = true
-            panel.makeKeyAndOrderFront(nil)
-            if !isFormVisible {
-                panel.makeFirstResponder(searchField)
+            if !wasPinned {
+                panelHost.present(
+                    from: anchorView?.window,
+                    stealFocus: true,
+                    initialFirstResponder: isFormVisible ? nil : searchField
+                )
+            } else {
+                panel.makeKeyAndOrderFront(nil)
+                if !isFormVisible {
+                    panel.makeFirstResponder(searchField)
+                }
             }
         }
     }
@@ -787,7 +792,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     public func present(from positioningView: NSView, stealFocus: Bool) {
         if isShown {
-            closePopover()
+            closePopover(reason: .hostWindowEvent)
             return
         }
         openTask?.cancel()
@@ -797,7 +802,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         GotooTooltipController.shared.hide(for: positioningView)
         HoverMenuPresentationRegistry.shared.willPresent(id: ObjectIdentifier(self)) { [weak self] in
-            self?.closePopover(restoreFocus: false)
+            self?.closePopover(reason: .hostWindowEvent)
         }
 
         anchorView = positioningView
@@ -815,23 +820,28 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         positionPanel(p, relativeTo: positioningView, size: preferredContentSize)
 
         if stealFocus {
-            p.captureHostFocus(from: positioningView.window)
             isPinned = true
             isHoverPreview = false
-            p.makeKeyAndOrderFront(nil)
-            p.makeFirstResponder(searchField)
+            panelHost.present(
+                from: positioningView.window,
+                stealFocus: true,
+                initialFirstResponder: searchField
+            )
         } else {
-            p.clearSavedHostFocus()
             isPinned = false
             isHoverPreview = true
             hoverOpenedUptime = ProcessInfo.processInfo.systemUptime
-            p.orderFront(nil)
+            panelHost.present(from: positioningView.window, stealFocus: false)
         }
         installLocalEventMonitorIfNeeded()
         onPopoverOpened?()
     }
 
     public func closePopover(restoreFocus: Bool = false) {
+        closePopover(reason: restoreFocus ? .userKeyboard : .outsideClick)
+    }
+
+    internal func closePopover(reason: FloatingPopoverPanelHost.DismissReason) {
         openTask?.cancel()
         openTask = nil
         closeTask?.cancel()
@@ -848,10 +858,12 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         }
         panelHost.removeLocalEventMonitor()
         HoverMenuPresentationRegistry.shared.didDismiss(id: ObjectIdentifier(self))
+        let effectiveReason: FloatingPopoverPanelHost.DismissReason =
+            (reason.shouldRestoreFocus && !wasPinned) ? .outsideClick : reason
         guard
             panelHost.dismiss(
-                recordDismissal: true,
-                restoreFocus: restoreFocus && wasPinned
+                reason: effectiveReason,
+                recordDismissal: true
             )
         else {
             return
@@ -861,7 +873,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     public func windowDidResignKey(_ notification: Notification) {
         guard !isContextMenuOpen, isPinned else { return }
-        closePopover(restoreFocus: false)
+        closePopover(reason: .outsideClick)
     }
 
     private func canAutoOpenHover(for anchor: NSView) -> Bool {
@@ -917,7 +929,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 return
             }
         }
-        closePopover()
+        closePopover(reason: .outsideClick)
     }
 
     private func installLocalEventMonitorIfNeeded() {
@@ -936,12 +948,12 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                     return event
                 }
                 if !self.isContextMenuOpen {
-                    self.closePopover(restoreFocus: false)
+                    self.closePopover(reason: .outsideClick)
                 }
                 return event
             case .keyDown:
                 if event.keyCode == 53, !self.isPinned {
-                    self.closePopover()
+                    self.closePopover(reason: .outsideClick)
                     return nil
                 }
                 return event
@@ -1244,7 +1256,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
             restoreFocusToSearchField()
             return true
         }
-        closePopover(restoreFocus: true)
+        closePopover(reason: .userKeyboard)
         return true
     }
 
@@ -1317,7 +1329,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
     private func activateAndClose(id: UUID) {
         onActivateWorkspace?(id)
-        closePopover(restoreFocus: false)
+        closePopover(reason: .selectionMovedFocus)
     }
 
     private func activateAndUpdate(id: UUID) {

@@ -2310,6 +2310,39 @@ public enum GotooKeyViewLoop {
     }
 }
 
+/// 辅助窗口与 Sheet 统一无障碍基类：自动维护确定性 Key-View Loop 与初始焦点（WCAG 2.2 SC 2.4.3 / SC 2.1.1）。
+@MainActor
+open class GotooAccessibleWindowController: NSWindowController {
+
+    open func keyViewLoopRoots() -> [NSView] {
+        guard let contentView = window?.contentView else { return [] }
+        return [contentView]
+    }
+
+    open func preferredInitialFirstResponder() -> NSView? {
+        nil
+    }
+
+    @discardableResult
+    open func rebuildKeyViewLoop() -> [NSView] {
+        let roots = keyViewLoopRoots()
+        guard !roots.isEmpty else {
+            window?.autorecalculatesKeyViewLoop = false
+            return []
+        }
+        return GotooKeyViewLoop.rebuild(
+            in: window,
+            orderedRoots: roots,
+            preferredInitialFirstResponder: preferredInitialFirstResponder()
+        )
+    }
+
+    open override func showWindow(_ sender: Any?) {
+        rebuildKeyViewLoop()
+        super.showWindow(sender)
+    }
+}
+
 /// Gotoo 分段胶囊切换器（支持图标模式与文字标签模式）。
 @MainActor
 public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
@@ -6829,9 +6862,31 @@ internal enum FloatingPopoverPlacement: Sendable {
     }
 }
 
-/// 浮动弹出面板组合宿主：统一延迟创建 `FloatingPopoverPanel`、关闭防抖计时、宿主窗口监听及本地事件监控。
+/// 浮动弹出面板组合宿主：统一延迟创建 `FloatingPopoverPanel`、宿主焦点捕获与安全关闭、关闭防抖计时及本地事件监控。
 @MainActor
 internal final class FloatingPopoverPanelHost {
+    enum DismissReason: Equatable, Sendable {
+        /// 用户通过键盘（如 Esc / cancelOperation）主动关闭浮层，恢复宿主焦点。
+        case userKeyboard
+        /// 用户确认或提交选项（如 Return / 点击选项 / ⌘⌫）关闭浮层，恢复宿主焦点。
+        case selectionCommitted
+        /// 用户提交选项后宿主已将焦点迁移至新目标（如切换工作区或跳转节点），不回抢新焦点。
+        case selectionMovedFocus
+        /// 点击浮层外部、失去 key 状态（`windowDidResignKey`）或悬停离开导致的被动关闭，清空宿主焦点且不抢占应用激活态。
+        case outsideClick
+        /// 宿主窗口移动/缩放/关闭或其它浮层抢占导致的被动关闭，清空宿主焦点。
+        case hostWindowEvent
+
+        var shouldRestoreFocus: Bool {
+            switch self {
+            case .userKeyboard, .selectionCommitted:
+                return true
+            case .selectionMovedFocus, .outsideClick, .hostWindowEvent:
+                return false
+            }
+        }
+    }
+
     private(set) var panel: FloatingPopoverPanel?
     private(set) weak var observedParentWindow: NSWindow?
     private(set) var lastDismissUptime: TimeInterval = 0
@@ -6903,10 +6958,28 @@ internal final class FloatingPopoverPanelHost {
         (surfaceView as? FloatingPopoverSurfaceView)?.needsDisplay = true
     }
 
+    func present(
+        from hostWindow: NSWindow?,
+        stealFocus: Bool = true,
+        initialFirstResponder: NSResponder? = nil
+    ) {
+        guard let panel else { return }
+        if stealFocus {
+            panel.captureHostFocus(from: hostWindow)
+            panel.makeKeyAndOrderFront(nil)
+            if let initialFirstResponder {
+                panel.makeFirstResponder(initialFirstResponder)
+            }
+        } else {
+            panel.clearSavedHostFocus()
+            panel.orderFront(nil)
+        }
+    }
+
     @discardableResult
     func dismiss(
+        reason: DismissReason,
         recordDismissal: Bool = false,
-        restoreFocus: Bool = false,
         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
         removeParentWindowObservers()
@@ -6917,7 +6990,7 @@ internal final class FloatingPopoverPanelHost {
             if recordDismissal {
                 lastDismissUptime = uptime
             }
-            if restoreFocus {
+            if reason.shouldRestoreFocus {
                 panel.dismissRestoringFocus()
             } else {
                 panel.clearSavedHostFocus()

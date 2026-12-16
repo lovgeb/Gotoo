@@ -4,7 +4,7 @@ import Foundation
 // MARK: - 1. 增强版文件简介窗口 (⌘I)
 
 @MainActor
-public final class FileInfoWindowController: NSWindowController, GotooThemeable {
+public final class FileInfoWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private var entries: [FileEntry]
     private var entry: FileEntry {
@@ -101,6 +101,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
             applyTheme()
             loadDetailsAsync()
         }
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -825,7 +826,7 @@ public enum ConflictDecision: Sendable {
 }
 
 @MainActor
-public final class ConflictResolutionWindowController: NSWindowController, GotooThemeable {
+public final class ConflictResolutionWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private var decision: ConflictDecision = .skip
     private var didFinish = false
@@ -907,6 +908,7 @@ public final class ConflictResolutionWindowController: NSWindowController, Gotoo
         buildUI(sourceEntry: sourceEntry, existingEntry: existingEntry, remainingCount: remainingCount, allowMerge: allowMerge)
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1053,7 +1055,7 @@ public final class ConflictResolutionWindowController: NSWindowController, Gotoo
 // MARK: - 3. 图像格式转换与缩放窗口
 
 @MainActor
-public final class ConvertImageWindowController: NSWindowController, GotooThemeable {
+public final class ConvertImageWindowController: GotooAccessibleWindowController, GotooThemeable {
 
     private let entries: [FileEntry]
     public var onFinished: ((Int, [String]) -> Void)?
@@ -1089,6 +1091,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         buildUI()
         registerForThemeUpdates()
         applyTheme()
+        rebuildKeyViewLoop()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1191,6 +1194,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
             self?.maxDimField.isEnabled = on
             let theme = AppState.shared.resolvedTheme
             self?.maxDimLbl.textColor = on ? theme.inkPrimary : theme.inkTertiary
+            self?.rebuildKeyViewLoop()
         }
         content.addSubview(resizeSwitch)
 
@@ -1244,6 +1248,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         qualityTitleLabel.textColor = enabled ? theme.inkSecondary : theme.inkTertiary
         qualityValueLabel.isHidden = !enabled
         qualityHintLabel.isHidden = enabled
+        rebuildKeyViewLoop()
     }
 
     @objc private func sliderChanged() {

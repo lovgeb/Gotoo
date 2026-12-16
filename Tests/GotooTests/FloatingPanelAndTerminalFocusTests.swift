@@ -285,4 +285,142 @@ struct FloatingPanelAndTerminalFocusTests {
         #expect(controller.isRightTerminalVisibleForTesting == true)
         #expect(controller.window?.firstResponder !== controller.terminalPanel.canvasView)
     }
+
+    // MARK: - 5. FontPickerPopoverController & SidebarCompactFilterPopoverController focus capture and restoration
+
+    @MainActor
+    @Test("FontPickerPopoverController captures host focus, restores on Escape/cancel/Return/Cmd-Delete, and clears on resignKey")
+    func fontPickerPopoverFocusLifecycle() throws {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let priorControl = NSTextField(frame: NSRect(x: 20, y: 560, width: 180, height: 24))
+        let secondaryControl = NSTextField(frame: NSRect(x: 20, y: 520, width: 180, height: 24))
+        let anchorBtn = GotooFontPickerButton(mode: .ui, frame: NSRect(x: 220, y: 560, width: 180, height: 26))
+        hostWindow.contentView?.addSubview(priorControl)
+        hostWindow.contentView?.addSubview(secondaryControl)
+        hostWindow.contentView?.addSubview(anchorBtn)
+
+        let popover = FontPickerPopoverController(mode: .ui, selectedFamily: "")
+        defer { popover.closePopover() }
+
+        // 1. Escape / cancelOperation restores prior host responder
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(from: anchorBtn)
+        #expect(popover.isShown == true)
+        let panel = try #require(popover.panelForTesting as? AccessibleFloatingPanel)
+        #expect(panel.savedHostWindowForTesting === hostWindow)
+        #expect(panel.savedFirstResponderForTesting === priorControl)
+
+        hostWindow.makeFirstResponder(secondaryControl)
+        panel.cancelOperation(nil)
+        #expect(popover.isShown == false)
+        let restoredAfterCancel =
+            (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(restoredAfterCancel == true)
+
+        // 2. Return (confirming selection) restores prior host responder
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(from: anchorBtn)
+        hostWindow.makeFirstResponder(secondaryControl)
+        let returnEvent = try makeKeyEvent(keyCode: 36, characters: "\r")
+        panel.sendEvent(returnEvent)
+        #expect(popover.isShown == false)
+        let restoredAfterReturn =
+            (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(restoredAfterReturn == true)
+
+        // 3. Command-Delete (reset to system default) restores prior host responder
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(from: anchorBtn)
+        hostWindow.makeFirstResponder(secondaryControl)
+        let cmdDeleteEvent = try makeKeyEvent(keyCode: 51, characters: "\u{7f}", modifiers: [.command])
+        panel.sendEvent(cmdDeleteEvent)
+        #expect(popover.isShown == false)
+        let restoredAfterCmdDelete =
+            (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(restoredAfterCmdDelete == true)
+
+        // 4. Escape keyDown restores prior host responder
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(from: anchorBtn)
+        hostWindow.makeFirstResponder(secondaryControl)
+        let escEvent = try makeKeyEvent(keyCode: 53, characters: "\u{1b}")
+        panel.sendEvent(escEvent)
+        #expect(popover.isShown == false)
+        let restoredAfterEsc =
+            (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(restoredAfterEsc == true)
+
+        // 5. Passive dismissal via windowDidResignKey clears saved host focus without restoring prior responder
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(from: anchorBtn)
+        hostWindow.makeFirstResponder(secondaryControl)
+        popover.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        #expect(popover.isShown == false)
+        #expect(panel.savedHostWindowForTesting == nil)
+        let keptSecondary =
+            (hostWindow.firstResponder === secondaryControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === secondaryControl)
+        #expect(keptSecondary == true)
+    }
+
+    @MainActor
+    @Test("SidebarCompactFilterPopoverController captures host focus, restores on cancelOperation, and clears on resignKey")
+    func sidebarFilterPopoverFocusLifecycle() throws {
+        let hostWindow = makeHostWindow()
+        defer { hostWindow.orderOut(nil) }
+
+        let priorControl = NSTextField(frame: NSRect(x: 20, y: 560, width: 180, height: 24))
+        let secondaryControl = NSTextField(frame: NSRect(x: 20, y: 520, width: 180, height: 24))
+        let anchorView = NSView(frame: NSRect(x: 16, y: 590, width: 160, height: 26))
+        hostWindow.contentView?.addSubview(priorControl)
+        hostWindow.contentView?.addSubview(secondaryControl)
+        hostWindow.contentView?.addSubview(anchorView)
+
+        let popover = SidebarCompactFilterPopoverController()
+        defer { popover.closePopover(reason: .hostWindowEvent) }
+
+        // 1. Interactive cancelOperation restores prior host responder
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(
+            from: anchorView,
+            sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 220, height: 640),
+            sections: [],
+            query: ""
+        )
+        #expect(popover.isShown == true)
+        let panel = try #require(popover.panelForTesting as? AccessibleFloatingPanel)
+        #expect(panel.savedHostWindowForTesting === hostWindow)
+        #expect(panel.savedFirstResponderForTesting === priorControl)
+
+        hostWindow.makeFirstResponder(secondaryControl)
+        panel.cancelOperation(nil)
+        #expect(popover.isShown == false)
+        let restoredAfterCancel =
+            (hostWindow.firstResponder === priorControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === priorControl)
+        #expect(restoredAfterCancel == true)
+
+        // 2. Passive windowDidResignKey clears saved host focus without stealing activation
+        hostWindow.makeFirstResponder(priorControl)
+        popover.present(
+            from: anchorView,
+            sidebarFrameInWindow: NSRect(x: 0, y: 0, width: 220, height: 640),
+            sections: [],
+            query: ""
+        )
+        hostWindow.makeFirstResponder(secondaryControl)
+        popover.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        #expect(popover.isShown == false)
+        #expect(panel.savedHostWindowForTesting == nil)
+        let keptSecondary =
+            (hostWindow.firstResponder === secondaryControl)
+            || ((hostWindow.firstResponder as? NSTextView)?.delegate as? NSView === secondaryControl)
+        #expect(keptSecondary == true)
+    }
 }
