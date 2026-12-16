@@ -63,6 +63,18 @@ public actor SemanticIndexStore {
         }
     }
 
+    private final class CachedEmbeddingNode {
+        let fileID: Int64
+        var entry: CachedEmbeddingEntry
+        weak var prev: CachedEmbeddingNode?
+        var next: CachedEmbeddingNode?
+
+        init(fileID: Int64, entry: CachedEmbeddingEntry) {
+            self.fileID = fileID
+            self.entry = entry
+        }
+    }
+
     private final class VisualPrintCacheNode {
         let fileID: Int64
         var observation: VNFeaturePrintObservation
@@ -83,8 +95,9 @@ public actor SemanticIndexStore {
     private let maxCachedEmbeddings: Int
     private var hasHydratedEmbeddings = false
     private var embeddingCacheIsComplete = false
-    private var embeddingCache: [Int64: CachedEmbeddingEntry] = [:]
-    private var embeddingCacheOrder: [Int64] = []
+    private var embeddingCache: [Int64: CachedEmbeddingNode] = [:]
+    private var embeddingCacheHead: CachedEmbeddingNode?
+    private var embeddingCacheTail: CachedEmbeddingNode?
 
     private let maxVisualPrintCacheCount: Int
     private var visualPrintCache: [Int64: VisualPrintCacheNode] = [:]
@@ -117,6 +130,18 @@ public actor SemanticIndexStore {
         self.db = database
         self.maxCachedEmbeddings = max(1, maxCachedEmbeddings)
         self.maxVisualPrintCacheCount = max(1, maxCachedVisualPrints)
+    }
+
+    deinit {
+        var cur = embeddingCacheHead
+        while let node = cur {
+            cur = node.next
+            node.prev = nil
+            node.next = nil
+        }
+        embeddingCacheHead = nil
+        embeddingCacheTail = nil
+        embeddingCache.removeAll()
     }
 
     private struct PreparedIndexPayload: Sendable {
@@ -420,13 +445,9 @@ public actor SemanticIndexStore {
                     try db.execute("DELETE FROM indexed_files WHERE file_id IN (\(placeholders));", bindings: bindings)
                 }
             }
-            let removedSet = Set(missingIDs)
             for id in missingIDs {
-                embeddingCache.removeValue(forKey: id)
+                removeCachedEmbedding(for: id)
                 invalidateVisualPrint(for: id)
-            }
-            if !removedSet.isEmpty {
-                embeddingCacheOrder.removeAll { removedSet.contains($0) }
             }
         } catch {}
     }
@@ -715,14 +736,15 @@ public actor SemanticIndexStore {
                     summaryBrief: payload.briefText,
                     vector: payload.vec
                 )
-                if embeddingCache[persistedFileID] != nil {
-                    embeddingCacheOrder.removeAll { $0 == persistedFileID }
+                if let existing = embeddingCache[persistedFileID] {
+                    existing.entry = entry
+                    moveEmbeddingNodeToHead(existing)
+                } else {
+                    let node = CachedEmbeddingNode(fileID: persistedFileID, entry: entry)
+                    embeddingCache[persistedFileID] = node
+                    insertEmbeddingNodeAtHead(node)
                 }
-                embeddingCache[persistedFileID] = entry
-                embeddingCacheOrder.append(persistedFileID)
-                while embeddingCache.count > maxCachedEmbeddings, !embeddingCacheOrder.isEmpty {
-                    let oldest = embeddingCacheOrder.removeFirst()
-                    embeddingCache.removeValue(forKey: oldest)
+                while embeddingCache.count > maxCachedEmbeddings, evictEmbeddingTail() != nil {
                     embeddingCacheIsComplete = false
                 }
             }
@@ -778,18 +800,17 @@ public actor SemanticIndexStore {
                 )
             }) ?? []
 
-        var next: [Int64: CachedEmbeddingEntry] = [:]
-        var order: [Int64] = []
-        next.reserveCapacity(rows.count)
-        order.reserveCapacity(rows.count)
+        clearEmbeddingCache()
+        embeddingCache.reserveCapacity(rows.count)
         for entry in rows.reversed() {
-            if next[entry.fileID] == nil {
-                order.append(entry.fileID)
+            if let existing = embeddingCache[entry.fileID] {
+                existing.entry = entry
+            } else {
+                let node = CachedEmbeddingNode(fileID: entry.fileID, entry: entry)
+                embeddingCache[entry.fileID] = node
+                insertEmbeddingNodeAtHead(node)
             }
-            next[entry.fileID] = entry
         }
-        embeddingCache = next
-        embeddingCacheOrder = order
         embeddingCacheIsComplete = isComplete
         hasHydratedEmbeddings = true
     }
@@ -909,6 +930,86 @@ public actor SemanticIndexStore {
 
     public var cachedEmbeddingCount: Int {
         embeddingCache.count
+    }
+
+    internal var debugCachedEmbeddingFileNamesMostRecentFirst: [String] {
+        var names: [String] = []
+        names.reserveCapacity(embeddingCache.count)
+        var cur = embeddingCacheHead
+        while let node = cur {
+            names.append(node.entry.fileName)
+            cur = node.next
+        }
+        return names
+    }
+
+    internal var debugCachedEmbeddingFileNamesOldestFirst: [String] {
+        var names: [String] = []
+        names.reserveCapacity(embeddingCache.count)
+        var cur = embeddingCacheTail
+        while let node = cur {
+            names.append(node.entry.fileName)
+            cur = node.prev
+        }
+        return names
+    }
+
+    private func insertEmbeddingNodeAtHead(_ node: CachedEmbeddingNode) {
+        node.prev = nil
+        node.next = embeddingCacheHead
+        embeddingCacheHead?.prev = node
+        embeddingCacheHead = node
+        if embeddingCacheTail == nil {
+            embeddingCacheTail = node
+        }
+    }
+
+    private func unlinkEmbeddingNode(_ node: CachedEmbeddingNode) {
+        let prev = node.prev
+        let next = node.next
+        if let prev {
+            prev.next = next
+        } else {
+            embeddingCacheHead = next
+        }
+        if let next {
+            next.prev = prev
+        } else {
+            embeddingCacheTail = prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func moveEmbeddingNodeToHead(_ node: CachedEmbeddingNode) {
+        guard embeddingCacheHead !== node else { return }
+        unlinkEmbeddingNode(node)
+        insertEmbeddingNodeAtHead(node)
+    }
+
+    @discardableResult
+    private func evictEmbeddingTail() -> CachedEmbeddingNode? {
+        guard let tail = embeddingCacheTail else { return nil }
+        unlinkEmbeddingNode(tail)
+        embeddingCache.removeValue(forKey: tail.fileID)
+        return tail
+    }
+
+    private func removeCachedEmbedding(for fileID: Int64) {
+        guard let node = embeddingCache.removeValue(forKey: fileID) else { return }
+        unlinkEmbeddingNode(node)
+    }
+
+    private func clearEmbeddingCache() {
+        var cur = embeddingCacheHead
+        while let node = cur {
+            cur = node.next
+            node.prev = nil
+            node.next = nil
+        }
+        embeddingCacheHead = nil
+        embeddingCacheTail = nil
+        embeddingCache.removeAll()
     }
 
     public var cachedVisualPrintCount: Int {
@@ -1107,7 +1208,8 @@ public actor SemanticIndexStore {
 
         let fm = FileManager.default
         var vecScored: [ScoredVectorCandidate] = []
-        for entry in embeddingCache.values where inScope(entry.path) {
+        for node in embeddingCache.values where inScope(node.entry.path) {
+            let entry = node.entry
             vectorCachedScored += 1
             let sim = VectorMath.dotProductNormalized(qVec, entry.vector)
             let nameHit = entry.fileName.localizedCaseInsensitiveContains(trimmed)
@@ -1439,7 +1541,7 @@ public actor SemanticIndexStore {
         ensureEmbeddingsHydrated()
 
         let targetVec: [Float]
-        if let cachedTarget = embeddingCache.values.first(where: { $0.path == std.path }) {
+        if let cachedTarget = embeddingCache.values.first(where: { $0.entry.path == std.path })?.entry {
             targetVec = cachedTarget.vector
         } else if let dbBlob =
             (try? db.query(
@@ -1488,7 +1590,8 @@ public actor SemanticIndexStore {
         }
 
         vectorScanPasses += 1
-        for entry in embeddingCache.values where scope?.contains(entry.path) ?? true {
+        for node in embeddingCache.values where scope?.contains(node.entry.path) ?? true {
+            let entry = node.entry
             vectorCachedScored += 1
             guard entry.path != std.path else { continue }
             let sim = Double(VectorMath.dotProductNormalized(targetVec, entry.vector))
@@ -1552,8 +1655,7 @@ public actor SemanticIndexStore {
         clearGeneration &+= 1
         hasHydratedEmbeddings = false
         embeddingCacheIsComplete = false
-        embeddingCache.removeAll()
-        embeddingCacheOrder.removeAll()
+        clearEmbeddingCache()
         clearVisualPrintCache()
     }
 

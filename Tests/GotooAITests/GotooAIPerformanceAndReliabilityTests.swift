@@ -796,6 +796,358 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(cachedCount <= 3)
     }
 
+    @Test("SemanticIndexStore embedding cache maintains FIFO eviction, re-index promotion, pruneMissingFiles, clearAll, and single-slot consistency")
+    func semanticIndexEmbeddingCacheDoublyLinkedListOrderAndConsistency() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let docA = dir.appendingPathComponent("doc_a.txt")
+        let docB = dir.appendingPathComponent("doc_b.txt")
+        let docC = dir.appendingPathComponent("doc_c.txt")
+        let docD = dir.appendingPathComponent("doc_d.txt")
+        try Data("alpha unique_token_a".utf8).write(to: docA)
+        try Data("beta unique_token_b".utf8).write(to: docB)
+        try Data("gamma unique_token_c".utf8).write(to: docC)
+        try Data("delta unique_token_d".utf8).write(to: docD)
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("dll-order.sqlite"))
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+
+        // Hydrate empty cache so subsequent indexSingleFile calls exercise post-hydration persistPayload.
+        _ = await store.search(query: "warmup", scopeDirectory: dir, limit: 5)
+        #expect(await store.cachedEmbeddingCount == 0)
+
+        #expect(await store.indexSingleFile(url: docA, settings: settings))
+        #expect(await store.indexSingleFile(url: docB, settings: settings))
+        #expect(await store.indexSingleFile(url: docC, settings: settings))
+
+        #expect(await store.cachedEmbeddingCount == 3)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_c.txt", "doc_b.txt", "doc_a.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_a.txt", "doc_b.txt", "doc_c.txt"])
+
+        // Re-index oldest entry (doc_a.txt) with changed size so it is promoted to head.
+        try Data("alpha unique_token_a updated content for promotion".utf8).write(to: docA)
+        #expect(await store.indexSingleFile(url: docA, settings: settings))
+        #expect(await store.cachedEmbeddingCount == 3)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_a.txt", "doc_c.txt", "doc_b.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_b.txt", "doc_c.txt", "doc_a.txt"])
+
+        // Insert 4th file: must evict tail (doc_b.txt), keeping promoted doc_a.txt.
+        #expect(await store.indexSingleFile(url: docD, settings: settings))
+        #expect(await store.cachedEmbeddingCount == 3)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_d.txt", "doc_a.txt", "doc_c.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_c.txt", "doc_a.txt", "doc_d.txt"])
+
+        // SQLite fallback still recalls evicted doc_b.txt.
+        let evictedHits = await store.search(query: "unique_token_b", scopeDirectory: dir, limit: 5)
+        #expect(evictedHits.contains { $0.fileName == "doc_b.txt" })
+
+        // Prune middle node (doc_a.txt) and verify O(1) unlinking preserves head/tail pointers.
+        try FileManager.default.removeItem(at: docA)
+        await store.pruneMissingFiles(in: dir, recursive: false)
+        #expect(await store.cachedEmbeddingCount == 2)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst == ["doc_d.txt", "doc_c.txt"])
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst == ["doc_c.txt", "doc_d.txt"])
+
+        // Prune remaining head and tail nodes.
+        try FileManager.default.removeItem(at: docD)
+        try FileManager.default.removeItem(at: docC)
+        await store.pruneMissingFiles(in: dir, recursive: false)
+        #expect(await store.cachedEmbeddingCount == 0)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst.isEmpty)
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst.isEmpty)
+
+        // clearAll resets cache and both list pointers.
+        let docE = dir.appendingPathComponent("doc_e.txt")
+        let docF = dir.appendingPathComponent("doc_f.txt")
+        try Data("epsilon clear check".utf8).write(to: docE)
+        try Data("zeta clear check".utf8).write(to: docF)
+        #expect(await store.indexSingleFile(url: docE, settings: settings))
+        #expect(await store.indexSingleFile(url: docF, settings: settings))
+        #expect(await store.cachedEmbeddingCount == 2)
+        try await store.clearAll()
+        #expect(await store.cachedEmbeddingCount == 0)
+        #expect(await store.debugCachedEmbeddingFileNamesMostRecentFirst.isEmpty)
+        #expect(await store.debugCachedEmbeddingFileNamesOldestFirst.isEmpty)
+
+        // Edge case: maxCachedEmbeddings == 1 where head and tail point to the same node.
+        let singleDir = dir.appendingPathComponent("SingleSlot", isDirectory: true)
+        try FileManager.default.createDirectory(at: singleDir, withIntermediateDirectories: true)
+        let single1 = singleDir.appendingPathComponent("single_1.txt")
+        let single2 = singleDir.appendingPathComponent("single_2.txt")
+        try Data("single_one_token initial".utf8).write(to: single1)
+        try Data("single_two_token initial".utf8).write(to: single2)
+
+        let singleDB = try SQLiteDatabase(url: dir.appendingPathComponent("dll-single.sqlite"))
+        let singleStore = SemanticIndexStore(database: singleDB, maxCachedEmbeddings: 1)
+        var singleSettings = AISettings()
+        singleSettings.indexedRoots = [singleDir.path]
+
+        _ = await singleStore.search(query: "warmup", scopeDirectory: singleDir, limit: 5)
+        #expect(await singleStore.indexSingleFile(url: single1, settings: singleSettings))
+        #expect(await singleStore.cachedEmbeddingCount == 1)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst == ["single_1.txt"])
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst == ["single_1.txt"])
+
+        try Data("single_one_token updated longer body".utf8).write(to: single1)
+        #expect(await singleStore.indexSingleFile(url: single1, settings: singleSettings))
+        #expect(await singleStore.cachedEmbeddingCount == 1)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst == ["single_1.txt"])
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst == ["single_1.txt"])
+
+        #expect(await singleStore.indexSingleFile(url: single2, settings: singleSettings))
+        #expect(await singleStore.cachedEmbeddingCount == 1)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst == ["single_2.txt"])
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst == ["single_2.txt"])
+
+        let singleFallbackHits = await singleStore.search(query: "single_one_token", scopeDirectory: singleDir, limit: 5)
+        #expect(singleFallbackHits.contains { $0.fileName == "single_1.txt" })
+
+        try FileManager.default.removeItem(at: single2)
+        await singleStore.pruneMissingFiles(in: singleDir, recursive: false)
+        #expect(await singleStore.cachedEmbeddingCount == 0)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesMostRecentFirst.isEmpty)
+        #expect(await singleStore.debugCachedEmbeddingFileNamesOldestFirst.isEmpty)
+    }
+
+    @Test("Benchmark: 16,384 hydrated embeddings with 1,200-file re-index and eviction batch scales in O(1)")
+    func semanticIndexEmbeddingCacheEvictionBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let batchDir = dir.appendingPathComponent("Batch", isDirectory: true)
+        try FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
+
+        let totalHydrated = SemanticIndexStore.defaultMaxCachedEmbeddings
+        let reindexCount = 600
+        let newFileCount = 600
+        let syntheticCount = totalHydrated - reindexCount
+
+        let embedData = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: "benchmark semantic embedding"))
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bench-16384-embeddings.sqlite"))
+        let stdBatchDir = batchDir.standardizedFileURL
+        let baseTimestamp = 1_700_000_000.0
+
+        var reindexURLs: [URL] = []
+        reindexURLs.reserveCapacity(reindexCount)
+        for i in 0..<reindexCount {
+            let fileURL = stdBatchDir.appendingPathComponent(String(format: "reidx_%04d.txt", i)).standardizedFileURL
+            try Data("reindexed document \(i) updated semantic payload".utf8).write(to: fileURL)
+            reindexURLs.append(fileURL)
+        }
+
+        try db.inTransaction {
+            let insertFileSQL = """
+                INSERT INTO indexed_files
+                (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                VALUES (?, ?, ?, ?, 'txt', ?, ?, ?, NULL, 'text', NULL, 'benchmark', ?);
+                """
+            let insertEmbedSQL = """
+                INSERT OR REPLACE INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob)
+                VALUES (?, 0, ?, ?, ?);
+                """
+
+            for i in 0..<syntheticCount {
+                let fileName = String(format: "seed_%05d.txt", i)
+                let path = stdBatchDir.appendingPathComponent(fileName).path
+                let ts = baseTimestamp + Double(i)
+                let fileID = try db.execute(
+                    insertFileSQL,
+                    bindings: [
+                        .text(path),
+                        .int(Int64(100_000 + i)),
+                        .text(stdBatchDir.path),
+                        .text(fileName),
+                        .int(32),
+                        .double(ts),
+                        .double(ts),
+                        .double(ts),
+                    ]
+                )
+                try db.execute(
+                    insertEmbedSQL,
+                    bindings: [
+                        .int(fileID),
+                        .text(SemanticEmbedder.modelID),
+                        .int(Int64(SemanticEmbedder.dimension)),
+                        .blob(embedData),
+                    ]
+                )
+            }
+
+            // Seed the 600 real files with stale size_bytes = 0 so indexFiles re-indexes and promotes them.
+            for (i, fileURL) in reindexURLs.enumerated() {
+                let ts = baseTimestamp + Double(syntheticCount + i)
+                let fileID = try db.execute(
+                    insertFileSQL,
+                    bindings: [
+                        .text(fileURL.path),
+                        .int(Int64(200_000 + i)),
+                        .text(stdBatchDir.path),
+                        .text(fileURL.lastPathComponent),
+                        .int(0),
+                        .double(ts),
+                        .double(ts),
+                        .double(ts),
+                    ]
+                )
+                try db.execute(
+                    insertEmbedSQL,
+                    bindings: [
+                        .int(fileID),
+                        .text(SemanticEmbedder.modelID),
+                        .int(Int64(SemanticEmbedder.dimension)),
+                        .blob(embedData),
+                    ]
+                )
+            }
+        }
+
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: totalHydrated)
+        var settings = AISettings()
+        settings.indexedRoots = [stdBatchDir.path]
+
+        // Hydrate all 16,384 cached embeddings into the doubly-linked list.
+        _ = await store.search(query: "benchmark", scopeDirectory: stdBatchDir, limit: 5)
+        #expect(await store.cachedEmbeddingCount == totalHydrated)
+
+        var newURLs: [URL] = []
+        newURLs.reserveCapacity(newFileCount)
+        for i in 0..<newFileCount {
+            let fileURL = stdBatchDir.appendingPathComponent(String(format: "new_%04d.txt", i)).standardizedFileURL
+            try Data("new document \(i) eviction trigger payload".utf8).write(to: fileURL)
+            newURLs.append(fileURL)
+        }
+        let batchURLs = reindexURLs + newURLs
+
+        let clock = ContinuousClock()
+        var batchStats = SemanticIndexStore.IndexStats(scanned: 0, indexed: 0, skippedUnchanged: 0)
+        let storeBatchDuration = await clock.measure {
+            batchStats = await store.indexFiles(urls: batchURLs, settings: settings)
+        }
+
+        #expect(batchStats.indexed == reindexCount + newFileCount)
+        #expect(await store.cachedEmbeddingCount == totalHydrated)
+        let mostRecent = await store.debugCachedEmbeddingFileNamesMostRecentFirst
+        let oldest = await store.debugCachedEmbeddingFileNamesOldestFirst
+        #expect(mostRecent.count == totalHydrated)
+        #expect(oldest.count == totalHydrated)
+        #expect(mostRecent.first == oldest.last)
+        #expect(mostRecent.last == oldest.first)
+        #expect(storeBatchDuration < .seconds(15), "1,200-file hydrated batch took \(storeBatchDuration)")
+
+        // Before-and-after order-maintenance microbenchmark on the exact 16,384-entry + 1,200-op workload.
+        var legacyOrder = Array(Int64(1)...Int64(totalHydrated))
+        var legacyCache = Dictionary(uniqueKeysWithValues: legacyOrder.map { ($0, $0) })
+        let legacyDuration = clock.measure {
+            for idx in 0..<reindexCount {
+                let targetID = Int64(syntheticCount + 1 + idx)
+                if legacyCache[targetID] != nil {
+                    legacyOrder.removeAll { $0 == targetID }
+                }
+                legacyCache[targetID] = targetID
+                legacyOrder.append(targetID)
+            }
+            for idx in 0..<newFileCount {
+                let newID = Int64(totalHydrated + 1 + idx)
+                legacyCache[newID] = newID
+                legacyOrder.append(newID)
+                while legacyCache.count > totalHydrated, !legacyOrder.isEmpty {
+                    let evicted = legacyOrder.removeFirst()
+                    legacyCache.removeValue(forKey: evicted)
+                }
+            }
+        }
+
+        final class BenchNode {
+            let id: Int64
+            weak var prev: BenchNode?
+            var next: BenchNode?
+
+            init(id: Int64) {
+                self.id = id
+            }
+        }
+        var dllCache: [Int64: BenchNode] = [:]
+        dllCache.reserveCapacity(totalHydrated)
+        var head: BenchNode?
+        var tail: BenchNode?
+        for id in Int64(1)...Int64(totalHydrated) {
+            let node = BenchNode(id: id)
+            node.next = head
+            head?.prev = node
+            head = node
+            if tail == nil {
+                tail = node
+            }
+            dllCache[id] = node
+        }
+        let dllDuration = clock.measure {
+            for idx in 0..<reindexCount {
+                let targetID = Int64(syntheticCount + 1 + idx)
+                if let node = dllCache[targetID], head !== node {
+                    let prev = node.prev
+                    let next = node.next
+                    if let prev {
+                        prev.next = next
+                    } else {
+                        head = next
+                    }
+                    if let next {
+                        next.prev = prev
+                    } else {
+                        tail = prev
+                    }
+                    node.prev = nil
+                    node.next = head
+                    head?.prev = node
+                    head = node
+                    if tail == nil {
+                        tail = node
+                    }
+                }
+            }
+            for idx in 0..<newFileCount {
+                let newID = Int64(totalHydrated + 1 + idx)
+                let node = BenchNode(id: newID)
+                node.next = head
+                head?.prev = node
+                head = node
+                if tail == nil {
+                    tail = node
+                }
+                dllCache[newID] = node
+                while dllCache.count > totalHydrated, let evicted = tail {
+                    let prev = evicted.prev
+                    if let prev {
+                        prev.next = nil
+                    } else {
+                        head = nil
+                    }
+                    tail = prev
+                    evicted.prev = nil
+                    evicted.next = nil
+                    dllCache.removeValue(forKey: evicted.id)
+                }
+            }
+        }
+        var cur = head
+        while let node = cur {
+            cur = node.next
+            node.prev = nil
+            node.next = nil
+        }
+
+        #expect(legacyCache.count == totalHydrated)
+        #expect(dllCache.count == totalHydrated)
+        #expect(
+            dllDuration < legacyDuration,
+            "Expected O(1) doubly-linked list (\(dllDuration)) to beat legacy O(N) array (\(legacyDuration))"
+        )
+    }
+
     // MARK: - 10. SQLite created_at Index Query Plans
 
     @Test("SQLiteDatabase created_at indexes satisfy ORDER BY queries without temporary B-tree sorts")
