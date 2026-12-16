@@ -57,10 +57,251 @@ public final class ArchiveFilePromiseProviderDelegate: NSObject, NSFilePromisePr
     }
 }
 
-/// 统一文件（夹）拖拽策略与剪贴板解析辅助（支持同盘移动、跨盘复制、Option 强制复制、归档 FilePromise 解压与自身/子目录拦截）。
+public enum RemotePromiseSource: Sendable {
+    case sftp(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    )
+    case webdav(
+        config: ServerConnectionConfig,
+        remotePath: String,
+        password: String?,
+        tailscaleRoute: TailscaleDialRoute?
+    )
+    case cloud(account: CloudDriveAccount, entry: FileEntry)
+}
+
+public struct RemotePromisePayload: Sendable {
+    public let source: RemotePromiseSource
+    public let fileName: String
+    public let fileSize: Int64?
+
+    public init(source: RemotePromiseSource, fileName: String, fileSize: Int64? = nil) {
+        self.source = source
+        self.fileName = fileName
+        self.fileSize = fileSize
+    }
+}
+
+private final class PromiseCompletionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((Error?) -> Void)?
+
+    init(_ handler: @escaping (Error?) -> Void) {
+        self.handler = handler
+    }
+
+    func finish(_ error: Error?) {
+        let callback: ((Error?) -> Void)? = lock.withLock {
+            let current = handler
+            handler = nil
+            return current
+        }
+        callback?(error)
+    }
+}
+
+@MainActor
+private final class PromiseListenerHandle {
+    var id: UUID?
+
+    func clear() {
+        if let id {
+            TaskQueue.shared.removeChangeListener(id)
+            self.id = nil
+        }
+    }
+}
+
+/// 通过 `NSFilePromiseProvider` 与 `TaskQueue.shared` 异步下载拖拽出的远程/云端文件（支持拖入本地窗格或 Finder）。
+public final class RemoteFilePromiseProviderDelegate: NSObject, NSFilePromiseProviderDelegate, @unchecked Sendable {
+    public static let shared = RemoteFilePromiseProviderDelegate()
+
+    private let workQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.gotoo.remote.filepromise"
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 2
+        return q
+    }()
+
+    public func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        if let payload = filePromiseProvider.userInfo as? RemotePromisePayload, !payload.fileName.isEmpty {
+            return RemotePreviewCache.sanitizeFilename(payload.fileName)
+        }
+        return "remote-item"
+    }
+
+    public func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue {
+        workQueue
+    }
+
+    public func filePromiseProvider(
+        _ filePromiseProvider: NSFilePromiseProvider,
+        writePromiseTo url: URL,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        guard let payload = filePromiseProvider.userInfo as? RemotePromisePayload else {
+            completionHandler(FileOpError(message: "缺少远程文件拖拽元数据"))
+            return
+        }
+        let completionBox = PromiseCompletionBox(completionHandler)
+        Task { @MainActor in
+            Self.enqueuePromisedDownload(payload: payload, destination: url, completionBox: completionBox)
+        }
+    }
+
+    @MainActor
+    private static func enqueuePromisedDownload(
+        payload: RemotePromisePayload,
+        destination: URL,
+        completionBox: PromiseCompletionBox
+    ) {
+        let title = "拖出下载 \(payload.fileName)"
+        let listenerHandle = PromiseListenerHandle()
+
+        let taskItem: TaskQueue.TaskItem
+        switch payload.source {
+        case .sftp(let config, let remotePath, let password, let tailscaleRoute):
+            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { item, onProgress in
+                let res = NetworkService.downloadSFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: destination,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        item.bindSubprocess(proc)
+                    }
+                )
+                Task { @MainActor in
+                    listenerHandle.clear()
+                    Self.completePromisedDownload(
+                        result: res,
+                        isCancelled: item.isCancelled,
+                        fileName: payload.fileName,
+                        destination: destination,
+                        completionBox: completionBox
+                    )
+                }
+                return res
+            }
+        case .webdav(let config, let remotePath, let password, let tailscaleRoute):
+            taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { item, onProgress in
+                let res = NetworkService.downloadWebDAVStreaming(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    to: destination,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        item.bindURLSessionTask(urlTask)
+                    }
+                )
+                Task { @MainActor in
+                    listenerHandle.clear()
+                    Self.completePromisedDownload(
+                        result: res,
+                        isCancelled: item.isCancelled,
+                        fileName: payload.fileName,
+                        destination: destination,
+                        completionBox: completionBox
+                    )
+                }
+                return res
+            }
+        case .cloud(let account, let entry):
+            let service = AppState.shared.cloudDriveService
+            let remoteID = entry.remoteID ?? entry.url.lastPathComponent
+            taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .download,
+                title: title,
+                destination: destination
+            ) { item, onProgress in
+                let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                    item.bindURLSessionTask(urlTask)
+                }
+                let res = await service.downloadFile(
+                    account: account,
+                    fileID: remoteID,
+                    filename: entry.name,
+                    mimeType: entry.mimeType,
+                    to: destination,
+                    onProgress: onProgress,
+                    onTaskCreated: onTask
+                )
+                await MainActor.run {
+                    listenerHandle.clear()
+                    Self.completePromisedDownload(
+                        result: res,
+                        isCancelled: item.isCancelled,
+                        fileName: payload.fileName,
+                        destination: destination,
+                        completionBox: completionBox
+                    )
+                }
+                return res
+            }
+        }
+
+        listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+            guard let taskItem else {
+                listenerHandle.clear()
+                return
+            }
+            if case .cancelled = taskItem.state {
+                listenerHandle.clear()
+                try? FileManager.default.removeItem(at: destination)
+                completionBox.finish(CocoaError(.userCancelled))
+            }
+        }
+    }
+
+    @MainActor
+    private static func completePromisedDownload(
+        result: OpResult,
+        isCancelled: Bool,
+        fileName: String,
+        destination: URL,
+        completionBox: PromiseCompletionBox
+    ) {
+        if isCancelled {
+            try? FileManager.default.removeItem(at: destination)
+            AppState.shared.setStatus("已取消拖出下载：\(fileName)", severity: .info)
+            completionBox.finish(CocoaError(.userCancelled))
+            return
+        }
+        switch result {
+        case .success:
+            completionBox.finish(nil)
+        case .failure(let err):
+            try? FileManager.default.removeItem(at: destination)
+            AppState.shared.setStatus("远程拖出下载失败（\(fileName)）：\(err.message)", severity: .error)
+            completionBox.finish(err)
+        }
+    }
+}
+
+/// 统一文件（夹）拖拽策略与剪贴板解析辅助（支持同盘移动、跨盘复制、Option 强制复制、归档与远程 FilePromise 及自身/子目录拦截）。
 public enum FileDragDrop {
 
     public static let filePromiseDidCompleteNotification = Notification.Name("GotooArchiveFilePromiseDidComplete")
+
+    /// 可选的瞬态远程服务器解析器（由主窗口控制器注入以支持临时 SFTP/WebDAV 连接）。
+    @MainActor
+    public static var transientServerResolver: (@MainActor (FileEntry) -> ServerConnectionConfig?)?
 
     private static let promiseReceiveQueue: OperationQueue = {
         let q = OperationQueue()
@@ -81,20 +322,151 @@ public enum FileDragDrop {
     /// 跨应用（如 Finder）拖拽支持的源操作掩码。
     nonisolated public static let externalSourceOperationMask: NSDragOperation = [.copy, .move, .link, .generic]
 
-    /// 为文件条目构建拖拽写入器：归档虚拟条目返回 `NSFilePromiseProvider`，本地条目返回 `NSURL`，远程条目返回 `nil`。
+    /// 远程、云端与归档目录拖拽源操作掩码：始终限制为复制，避免拖出到 Finder 时删除远程或缓存源文件。
+    nonisolated public static let remoteSourceOperationMask: NSDragOperation = [.copy]
+
+    /// 判断目录 URL 是否属于远程、云端或归档虚拟位置。
+    nonisolated public static func isRemoteOrArchiveDirectory(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if ArchiveLocationURL.isArchiveURL(url)
+            || CloudLocationURL.parse(url) != nil
+            || RemoteLocationURL.parse(url) != nil
+        {
+            return true
+        }
+        return !url.isFileURL
+    }
+
+    @MainActor
+    public static func resolveServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
+        if let transient = transientServerResolver?(entry) {
+            return transient
+        }
+        let saved = AppState.shared.settings.savedServers
+        if let parsedRemote = RemoteLocationURL.parse(entry.url) {
+            return saved.first(where: { $0.id == parsedRemote.serverID })
+        }
+        guard let scheme = entry.url.scheme?.lowercased(),
+            let host = entry.url.host?.lowercased(),
+            !host.isEmpty
+        else {
+            return nil
+        }
+        let targetKind: ServerProtocolKind
+        let expectedTLS: Bool?
+        switch scheme {
+        case "sftp":
+            targetKind = .sftp
+            expectedTLS = nil
+        case "https":
+            targetKind = .webdav
+            expectedTLS = true
+        case "http":
+            targetKind = .webdav
+            expectedTLS = false
+        default:
+            return nil
+        }
+        let defaultPort: Int = {
+            if targetKind == .sftp { return ServerProtocolKind.sftp.defaultPort }
+            return (expectedTLS == false) ? 80 : 443
+        }()
+        let entryPort = entry.url.port ?? defaultPort
+        let entryUser = entry.url.user ?? ""
+
+        return saved.first { cfg in
+            guard cfg.kind == targetKind else { return false }
+            guard cfg.host.lowercased() == host else { return false }
+            if let expectedTLS, cfg.useTLS != expectedTLS { return false }
+            if cfg.port != entryPort { return false }
+            if !entryUser.isEmpty, !cfg.username.isEmpty, cfg.username != entryUser { return false }
+            return true
+        }
+    }
+
+    private static func resolvedUTTypeIdentifier(for entry: FileEntry) -> String {
+        if entry.isDirectory {
+            return UTType.folder.identifier
+        }
+        if !entry.fileExtension.isEmpty, let ut = UTType(filenameExtension: entry.fileExtension) {
+            return ut.identifier
+        }
+        return UTType.data.identifier
+    }
+
+    /// 为文件条目构建拖拽写入器：归档虚拟条目与未缓存远程/云端文件返回 `NSFilePromiseProvider`，
+    /// 已缓存云端文件返回本地缓存 `NSURL`（配合视图 `.copy` 源掩码以复制方式拖出），本地条目返回 `NSURL`。
     @MainActor
     public static func pasteboardWriter(for entry: FileEntry) -> (any NSPasteboardWriting)? {
-        guard !entry.isRemote else { return nil }
-        if let parsed = ArchiveLocationURL.parse(entry.url) {
-            let fileType: String
-            if entry.isDirectory {
-                fileType = UTType.folder.identifier
-            } else if !entry.fileExtension.isEmpty, let ut = UTType(filenameExtension: entry.fileExtension) {
-                fileType = ut.identifier
-            } else {
-                fileType = UTType.data.identifier
+        if entry.isRemote {
+            guard !entry.isDirectory else { return nil }
+            if let parsedCloud = CloudLocationURL.parse(entry.url),
+                let account = AppState.shared.cloudAccount(id: parsedCloud.accountID)
+            {
+                let service = AppState.shared.cloudDriveService
+                if service.isMaterialized(account: account, entry: entry) {
+                    let cachedURL = service.cachedFileURL(account: account, entry: entry)
+                    if FileManager.default.fileExists(atPath: cachedURL.path) {
+                        return cachedURL as NSURL
+                    }
+                }
+                let fileName = service.resolvedDownloadFilename(account: account, entry: entry)
+                let provider = NSFilePromiseProvider(
+                    fileType: resolvedUTTypeIdentifier(for: entry),
+                    delegate: RemoteFilePromiseProviderDelegate.shared
+                )
+                provider.userInfo = RemotePromisePayload(
+                    source: .cloud(account: account, entry: entry),
+                    fileName: fileName,
+                    fileSize: entry.fileSize
+                )
+                return provider
             }
-            let provider = NSFilePromiseProvider(fileType: fileType, delegate: ArchiveFilePromiseProviderDelegate.shared)
+
+            guard let config = resolveServerConfig(for: entry) else { return nil }
+            let remotePath =
+                RemoteLocationURL.parse(entry.url)?.remotePath
+                ?? (entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path)
+            let password = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(
+                forHost: config.host,
+                snapshot: AppState.shared.tailscaleStatus
+            )
+            let source: RemotePromiseSource
+            switch config.kind {
+            case .sftp:
+                source = .sftp(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            case .webdav:
+                source = .webdav(
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute
+                )
+            default:
+                return nil
+            }
+            let provider = NSFilePromiseProvider(
+                fileType: resolvedUTTypeIdentifier(for: entry),
+                delegate: RemoteFilePromiseProviderDelegate.shared
+            )
+            provider.userInfo = RemotePromisePayload(
+                source: source,
+                fileName: entry.name,
+                fileSize: entry.fileSize
+            )
+            return provider
+        }
+        if let parsed = ArchiveLocationURL.parse(entry.url) {
+            let provider = NSFilePromiseProvider(
+                fileType: resolvedUTTypeIdentifier(for: entry),
+                delegate: ArchiveFilePromiseProviderDelegate.shared
+            )
             provider.userInfo = ArchivePromisePayload(
                 archiveURL: parsed.archiveURL,
                 internalPath: parsed.internalPath,
