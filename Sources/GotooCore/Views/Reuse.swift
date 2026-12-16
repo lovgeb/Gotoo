@@ -6364,7 +6364,7 @@ public final class TypeAheadMatcher {
         lastTimestamp = .distantPast
     }
 
-    public func feed(event: NSEvent, entries: [FileEntry], currentIndex: Int?) -> Int? {
+    public static func extractCharacter(from event: NSEvent) -> String? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let disallowed = flags.subtracting([.shift, .capsLock])
         guard disallowed.isEmpty,
@@ -6375,7 +6375,14 @@ public final class TypeAheadMatcher {
         else {
             return nil
         }
-        return feed(character: String(ch), entries: entries, currentIndex: currentIndex)
+        return String(ch)
+    }
+
+    public func feed(event: NSEvent, entries: [FileEntry], currentIndex: Int?) -> Int? {
+        guard let character = Self.extractCharacter(from: event) else {
+            return nil
+        }
+        return feed(character: character, entries: entries, currentIndex: currentIndex)
     }
 
     public func feed(

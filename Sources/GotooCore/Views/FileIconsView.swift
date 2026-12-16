@@ -381,6 +381,34 @@ public final class FileIconsView: NSView {
         collection.keyDown(with: event)
     }
 
+    internal func handleKeyEventForTesting(_ event: NSEvent) -> Bool {
+        handleKey(event)
+    }
+
+    private func flatEntryIndex(for indexPath: IndexPath) -> Int? {
+        guard indexPath.section >= 0, indexPath.section < groups.count else { return nil }
+        let group = groups[indexPath.section]
+        guard indexPath.item >= 0, indexPath.item < group.entries.count else { return nil }
+        var offset = 0
+        for section in 0..<indexPath.section {
+            offset += groups[section].entries.count
+        }
+        return offset + indexPath.item
+    }
+
+    private func indexPath(forFlatEntryIndex flatIndex: Int) -> IndexPath? {
+        guard flatIndex >= 0 else { return nil }
+        var remaining = flatIndex
+        for (section, grp) in groups.enumerated() {
+            let count = grp.entries.count
+            if remaining < count {
+                return IndexPath(item: remaining, section: section)
+            }
+            remaining -= count
+        }
+        return nil
+    }
+
     private func isSelectionAtLeadingEdge() -> Bool {
         if collection.selectionIndexPaths.isEmpty {
             return true
@@ -511,17 +539,12 @@ public final class FileIconsView: NSView {
                 }
             }
         }
-        var flatIndexPaths: [IndexPath] = []
-        var flatEntries: [FileEntry] = []
-        for (sec, grp) in groups.enumerated() {
-            for (idx, e) in grp.entries.enumerated() {
-                flatIndexPaths.append(IndexPath(item: idx, section: sec))
-                flatEntries.append(e)
-            }
+        guard let character = TypeAheadMatcher.extractCharacter(from: event) else {
+            return false
         }
-        let curIdx = collection.selectionIndexPaths.first.flatMap { flatIndexPaths.firstIndex(of: $0) }
-        if let matched = typeAheadMatcher.feed(event: event, entries: flatEntries, currentIndex: curIdx),
-            let ip = flatIndexPaths[safe: matched]
+        let curIdx = collection.selectionIndexPaths.first.flatMap { flatEntryIndex(for: $0) }
+        if let matched = typeAheadMatcher.feed(character: character, entries: entries, currentIndex: curIdx),
+            let ip = indexPath(forFlatEntryIndex: matched)
         {
             collection.selectionIndexPaths = [ip]
             collection.scrollToItems(at: [ip], scrollPosition: .nearestHorizontalEdge)
