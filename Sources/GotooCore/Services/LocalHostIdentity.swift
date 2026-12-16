@@ -319,33 +319,84 @@ public struct LocalMachineIdentitySnapshot: Equatable, Sendable {
 
 public enum LocalHostIdentity {
 
+    public static let didUpdateNotification = Notification.Name("Gotoo.LocalHostIdentityDidUpdate")
+
+    internal struct ResolvedBaseValues: Sendable {
+        let hostNames: Set<String>
+        let localDNSLabel: String
+        let interfaceIPs: Set<String>
+    }
+
     private struct BaseSystemIdentity: Sendable {
         let hostNames: Set<String>
         let localDNSLabel: String
         let interfaceIPs: Set<String>
         let fetchedAt: Date
+
+        func hasSameIdentity(as other: BaseSystemIdentity) -> Bool {
+            hostNames == other.hostNames
+                && localDNSLabel == other.localDNSLabel
+                && interfaceIPs == other.interfaceIPs
+        }
     }
 
     private static let baseCacheLock = NSLock()
     private static let baseCacheTTL: TimeInterval = 30.0
     private nonisolated(unsafe) static var cachedBaseIdentity: BaseSystemIdentity?
+    private nonisolated(unsafe) static var isRefreshingBaseIdentity = false
+    private nonisolated(unsafe) static var cacheGeneration: UInt64 = 0
+    private nonisolated(unsafe) static var baseIdentityResolverForTesting: (@Sendable () -> ResolvedBaseValues)?
 
     /// 清除本机主机名与网卡 IP 的短时缓存（用于网络或系统主机名变更后强制刷新）。
     public static func invalidateCache() {
         baseCacheLock.lock()
         cachedBaseIdentity = nil
+        isRefreshingBaseIdentity = false
+        cacheGeneration &+= 1
         baseCacheLock.unlock()
     }
 
-    private static func resolveBaseSystemIdentity() -> BaseSystemIdentity {
-        let now = Date()
+    internal static func setBaseIdentityResolverForTesting(_ resolver: (@Sendable () -> ResolvedBaseValues)?) {
         baseCacheLock.lock()
-        if let cached = cachedBaseIdentity, now.timeIntervalSince(cached.fetchedAt) < baseCacheTTL {
-            baseCacheLock.unlock()
-            return cached
+        baseIdentityResolverForTesting = resolver
+        baseCacheLock.unlock()
+    }
+
+    internal static func expireCacheForTesting() {
+        baseCacheLock.lock()
+        if let cached = cachedBaseIdentity {
+            cachedBaseIdentity = BaseSystemIdentity(
+                hostNames: cached.hostNames,
+                localDNSLabel: cached.localDNSLabel,
+                interfaceIPs: cached.interfaceIPs,
+                fetchedAt: .distantPast
+            )
         }
         baseCacheLock.unlock()
+    }
 
+    private static func makeFallbackBaseIdentity() -> BaseSystemIdentity {
+        var hostNames = Set<String>(["localhost", "localhost.localdomain"])
+        var localDNSLabel = ""
+        let rawHost = ProcessInfo.processInfo.hostName
+        let norm = LocalMachineIdentitySnapshot.normalizeHostToken(rawHost)
+        if !norm.isEmpty {
+            hostNames.insert(norm)
+            if let short = norm.split(separator: ".").first.map(String.init), !short.isEmpty {
+                hostNames.insert(short)
+                hostNames.insert("\(short).local")
+                localDNSLabel = LocalMachineIdentitySnapshot.sanitizeDNSLabel(short)
+            }
+        }
+        return BaseSystemIdentity(
+            hostNames: hostNames,
+            localDNSLabel: localDNSLabel,
+            interfaceIPs: ["127.0.0.1", "::1"],
+            fetchedAt: .distantPast
+        )
+    }
+
+    private static func resolveBaseSystemIdentityUncached() -> ResolvedBaseValues {
         var hostNames = Set<String>(["localhost", "localhost.localdomain"])
         var primaryLabels: [String] = []
 
@@ -388,17 +439,71 @@ public enum LocalHostIdentity {
 
         let localDNSLabel = primaryLabels.map(LocalMachineIdentitySnapshot.sanitizeDNSLabel).first(where: { !$0.isEmpty }) ?? ""
         let interfaceIPs = collectLocalInterfaceIPs()
-
-        let resolved = BaseSystemIdentity(
+        return ResolvedBaseValues(
             hostNames: hostNames,
             localDNSLabel: localDNSLabel,
-            interfaceIPs: interfaceIPs,
-            fetchedAt: Date()
+            interfaceIPs: interfaceIPs
         )
+    }
+
+    private static func resolveBaseSystemIdentity() -> BaseSystemIdentity {
+        let now = Date()
+        var shouldStartRefresh = false
+        var generation: UInt64 = 0
+        var customResolver: (@Sendable () -> ResolvedBaseValues)?
+        let result: BaseSystemIdentity
+
         baseCacheLock.lock()
-        cachedBaseIdentity = resolved
+        if let cached = cachedBaseIdentity {
+            result = cached
+            if now.timeIntervalSince(cached.fetchedAt) >= baseCacheTTL && !isRefreshingBaseIdentity {
+                isRefreshingBaseIdentity = true
+                generation = cacheGeneration
+                customResolver = baseIdentityResolverForTesting
+                shouldStartRefresh = true
+            }
+        } else {
+            result = makeFallbackBaseIdentity()
+            if !isRefreshingBaseIdentity {
+                isRefreshingBaseIdentity = true
+                generation = cacheGeneration
+                customResolver = baseIdentityResolverForTesting
+                shouldStartRefresh = true
+            }
+        }
         baseCacheLock.unlock()
-        return resolved
+
+        if shouldStartRefresh {
+            let baseline = result
+            let capturedGeneration = generation
+            let capturedResolver = customResolver
+            DispatchQueue.global(qos: .utility).async {
+                let values = capturedResolver?() ?? resolveBaseSystemIdentityUncached()
+                let resolved = BaseSystemIdentity(
+                    hostNames: values.hostNames,
+                    localDNSLabel: values.localDNSLabel,
+                    interfaceIPs: values.interfaceIPs,
+                    fetchedAt: Date()
+                )
+                var didChange = false
+                baseCacheLock.lock()
+                if capturedGeneration == cacheGeneration {
+                    let previous = cachedBaseIdentity ?? baseline
+                    didChange = !previous.hasSameIdentity(as: resolved)
+                    cachedBaseIdentity = resolved
+                    isRefreshingBaseIdentity = false
+                }
+                baseCacheLock.unlock()
+
+                if didChange {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: didUpdateNotification, object: nil)
+                    }
+                }
+            }
+        }
+
+        return result
     }
 
     public static func current(

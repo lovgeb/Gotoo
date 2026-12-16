@@ -104,6 +104,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     private var pendingHoverExpandSectionID: String?
     private var hoverExpandTask: Task<Void, Never>?
     private var hoverCollapseTask: Task<Void, Never>?
+    private var filterDebounceWorkItem: DispatchWorkItem?
+    private var pendingDebouncedFilterQuery: String?
+    internal var filterDebounceInterval: TimeInterval = AppState.isRunningUnitTests ? 0 : 0.05
     private var isContextMenuOpen = false
     private var pendingContextMenuRow: Int?
     public private(set) var isCompactRail: Bool = false
@@ -501,9 +504,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         pop.onQueryChanged = { [weak self] q in
             guard let self else { return }
             self.filterField.stringValue = q
-            AppState.shared.sidebarFilter = q
-            self.refreshFilterUIState()
-            self.needsLayout = true
+            self.scheduleDebouncedSidebarFilter(q)
         }
         pop.onSelectNode = { [weak self] node in
             guard let self else { return }
@@ -550,8 +551,55 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    private func scheduleDebouncedSidebarFilter(_ query: String) {
+        filterDebounceWorkItem?.cancel()
+        filterDebounceWorkItem = nil
+        pendingDebouncedFilterQuery = nil
+        if filterDebounceInterval <= 0 {
+            AppState.shared.sidebarFilter = query
+            refreshFilterUIState()
+            needsLayout = true
+            return
+        }
+        pendingDebouncedFilterQuery = query
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.filterDebounceWorkItem = nil
+                let pending = self.pendingDebouncedFilterQuery ?? query
+                self.pendingDebouncedFilterQuery = nil
+                if AppState.shared.sidebarFilter != pending {
+                    AppState.shared.sidebarFilter = pending
+                }
+                self.refreshFilterUIState()
+                self.needsLayout = true
+            }
+        }
+        filterDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + filterDebounceInterval, execute: work)
+        refreshFilterUIState()
+        needsLayout = true
+    }
+
+    private func cancelPendingFilterDebounce() {
+        filterDebounceWorkItem?.cancel()
+        filterDebounceWorkItem = nil
+        pendingDebouncedFilterQuery = nil
+    }
+
+    private func flushPendingFilterDebounce() {
+        guard let pending = pendingDebouncedFilterQuery else { return }
+        cancelPendingFilterDebounce()
+        if AppState.shared.sidebarFilter != pending {
+            AppState.shared.sidebarFilter = pending
+        }
+        refreshFilterUIState()
+        needsLayout = true
+    }
+
     private func handleInlineFilterClearClicked() {
         if hasActiveFilter && isFilterFocused {
+            cancelPendingFilterDebounce()
             filterField.stringValue = ""
             AppState.shared.sidebarFilter = ""
             refreshFilterUIState()
@@ -567,6 +615,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private func clearCompactFilter(closePopover: Bool = true) {
+        cancelPendingFilterDebounce()
         if !filterField.stringValue.isEmpty {
             filterField.stringValue = ""
         }
@@ -581,6 +630,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private func clearAndCollapseFilter() {
+        cancelPendingFilterDebounce()
         if !filterField.stringValue.isEmpty {
             filterField.stringValue = ""
         }
@@ -600,6 +650,9 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     }
 
     private func handleFilterFieldFocusChanged(_ focused: Bool) {
+        if !focused {
+            flushPendingFilterDebounce()
+        }
         isFilterFocused = focused
         if !focused && !usesCompactFilterChrome && isFilterVisible && !hasActiveFilter {
             isFilterVisible = false
@@ -1468,9 +1521,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
 
     public func controlTextDidChange(_ obj: Notification) {
         let q = filterField.stringValue
-        AppState.shared.sidebarFilter = q
-        refreshFilterUIState()
-        needsLayout = true
+        scheduleDebouncedSidebarFilter(q)
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -1479,6 +1530,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             return true
         }
         if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            flushPendingFilterDebounce()
             if let firstRow = firstSelectableRow() {
                 isSuppressingSelectionCallback = true
                 outline.selectRowIndexes(IndexSet(integer: firstRow), byExtendingSelection: false)
@@ -1491,6 +1543,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             return true
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            flushPendingFilterDebounce()
             if let row = firstSelectableRow(),
                 let node = outline.item(atRow: row) as? SidebarNode,
                 node.isSelectable
