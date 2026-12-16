@@ -3559,9 +3559,18 @@ public enum FileService {
     }
 
     public static func ejectVolume(at url: URL) async throws {
-        try await MainActor.run {
-            try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+        try await ejectVolume(at: url) { targetURL in
+            try NSWorkspace.shared.unmountAndEjectDevice(at: targetURL)
         }
+    }
+
+    internal static func ejectVolume(
+        at url: URL,
+        unmountHandler: @escaping @Sendable (URL) throws -> Void
+    ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try unmountHandler(url)
+        }.value
     }
 
     /// 仅探测单个 URL 的 FileProvider / iCloud 同步状态，不递归遍历目录。
