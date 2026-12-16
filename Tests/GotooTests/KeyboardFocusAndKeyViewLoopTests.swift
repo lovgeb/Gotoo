@@ -632,4 +632,187 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(timelineLoop.closed)
         #expect(!timelineLoop.visited.isEmpty)
     }
+
+    // MARK: - 7. Focus-Aware Text Fields, Mouse-Click Guard & Pill Button
+
+    @MainActor
+    private func makeOtherEvent(type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+            NSEvent.otherEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 0,
+                data1: 0,
+                data2: 0
+            ))
+    }
+
+    @MainActor
+    private func makeMouseEvent(type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1.0
+            ))
+    }
+
+    @MainActor
+    @Test("All five borderless search and filter text fields activate focus border immediately on first responder")
+    func borderlessTextFieldsImmediateFocusBorder() {
+        let theme = AppState.shared.resolvedTheme
+        let expectedAccentBorder = theme.accent.withAlphaComponent(0.85)
+        let expectedHairlineWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+        let expectedToolbarUnfocusedWidth: CGFloat = theme.isIncreasedContrast ? 1.0 : 0.5
+        let expectedQuickFilterAccentBorder = theme.accent.withAlphaComponent(0.75)
+
+        // 1. GotooCapsuleSearchField
+        let capsule = GotooCapsuleSearchField(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+        let capsuleWin = makeTestWindow(contentView: capsule)
+        #expect(capsuleWin.makeFirstResponder(capsule.textField))
+        #expect(capsule.bgView.borderWidth == 1.5)
+        #expect(capsule.bgView.borderColor == expectedAccentBorder)
+        #expect(capsuleWin.makeFirstResponder(nil))
+        #expect(capsule.bgView.borderWidth == expectedHairlineWidth)
+
+        // 2. ToolbarView.searchField
+        let toolbar = ToolbarView(frame: NSRect(x: 0, y: 0, width: 800, height: 38))
+        let toolbarWin = makeTestWindow(contentView: toolbar)
+        var toolbarFocusStates: [Bool] = []
+        toolbar.onSearchFocusChanged = { toolbarFocusStates.append($0) }
+        #expect(toolbarWin.makeFirstResponder(toolbar.searchFieldForTesting))
+        #expect(toolbar.searchContainerForTesting.borderWidth == 1.5)
+        #expect(toolbar.searchContainerForTesting.borderColor == expectedAccentBorder)
+        #expect(toolbarFocusStates == [true])
+        #expect(toolbarWin.makeFirstResponder(nil))
+        #expect(toolbar.searchContainerForTesting.borderWidth == expectedToolbarUnfocusedWidth)
+        #expect(toolbarFocusStates == [true, false])
+
+        // 3. CommandPaletteView.searchField
+        let palette = CommandPaletteView()
+        #expect(palette.makeFirstResponder(palette.searchField))
+        #expect(palette.searchContainer.borderWidth == 1.5)
+        #expect(palette.searchContainer.borderColor == expectedAccentBorder)
+        #expect(palette.makeFirstResponder(nil))
+        #expect(palette.searchContainer.borderWidth == expectedToolbarUnfocusedWidth)
+
+        // 4. WorkspacePopoverController.searchField and nameField
+        let popover = WorkspacePopoverController()
+        _ = popover.view
+        let popoverWin = makeTestWindow(contentView: popover.view)
+        #expect(popoverWin.makeFirstResponder(popover.searchField))
+        #expect(popover.searchContainer.borderWidth == 1.5)
+        #expect(popover.searchContainer.borderColor == expectedAccentBorder)
+        #expect(popoverWin.makeFirstResponder(popover.nameField))
+        #expect(popover.searchContainer.borderWidth == expectedHairlineWidth)
+        #expect(popover.nameFieldBg.borderWidth == 1.5)
+        #expect(popover.nameFieldBg.borderColor == expectedAccentBorder)
+        #expect(popoverWin.makeFirstResponder(nil))
+        #expect(popover.nameFieldBg.borderWidth == expectedHairlineWidth)
+
+        // 5. FileBrowserView.quickFilterField
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 520, height: 320))
+        let browserWin = makeTestWindow(contentView: browser)
+        browser.openQuickFilter()
+        #expect(browser.quickFilterBarForTesting.borderWidth == 1.0)
+        #expect(browser.quickFilterBarForTesting.borderColor == expectedQuickFilterAccentBorder)
+        #expect(browserWin.makeFirstResponder(nil))
+        #expect(browser.quickFilterBarForTesting.borderWidth == DesignTokens.strokeHairline)
+
+        // Placeholder updates during active editing must not spuriously clear focus state
+        var focusEvents: [Bool] = []
+        let standalone = GotooFocusAwareTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        standalone.onFocusChanged = { focusEvents.append($0) }
+        let standaloneWin = makeTestWindow(contentView: standalone)
+        #expect(standaloneWin.makeFirstResponder(standalone))
+        standalone.placeholderAttributedString = NSAttributedString(string: "Updated")
+        #expect(focusEvents == [true])
+        #expect(standaloneWin.makeFirstResponder(nil))
+        #expect(focusEvents == [true, false])
+    }
+
+    @MainActor
+    @Test("isCurrentEventMouseClick allows non-mouse system events and suppresses mouse click focus rings")
+    func mouseClickGuardEventTypes() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        }
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 100))
+        let btn = IconToolButton(symbol: "sidebar.left", tooltip: "侧栏")
+        btn.frame = NSRect(x: 10, y: 10, width: 28, height: 28)
+        let pill = GotooPillButton(title: "确定", style: .neutral)
+        pill.frame = NSRect(x: 50, y: 10, width: 72, height: 26)
+        root.addSubview(btn)
+        root.addSubview(pill)
+        let win = makeTestWindow(contentView: root)
+
+        let nonMouseTypes: [NSEvent.EventType] = [
+            .appKitDefined,
+            .systemDefined,
+            .applicationDefined,
+        ]
+        for eventType in nonMouseTypes {
+            GotooKeyboardNavigation.currentEventOverrideForTesting = try makeOtherEvent(type: eventType)
+            #expect(!isCurrentEventMouseClick())
+            #expect(btn.acceptsFirstResponder)
+            #expect(win.makeFirstResponder(btn))
+            #expect(btn.showsKeyboardFocusRing)
+            #expect(win.makeFirstResponder(nil))
+        }
+
+        let mouseTypes: [NSEvent.EventType] = [
+            .leftMouseDown,
+            .rightMouseDown,
+            .otherMouseDown,
+            .leftMouseUp,
+            .rightMouseUp,
+            .otherMouseUp,
+        ]
+        for eventType in mouseTypes {
+            GotooKeyboardNavigation.currentEventOverrideForTesting = try makeMouseEvent(type: eventType)
+            #expect(isCurrentEventMouseClick())
+            #expect(!btn.acceptsFirstResponder)
+            #expect(win.makeFirstResponder(pill))
+            #expect(!pill.showsKeyboardFocusRing)
+            #expect(win.makeFirstResponder(nil))
+        }
+    }
+
+    @MainActor
+    @Test("GotooPillButton reads GotooKeyboardNavigation.isFullKeyboardAccessEnabled on focus")
+    func pillButtonUsesSharedFullKeyboardAccessFlag() {
+        defer {
+            GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil
+            GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        }
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
+        let pill = GotooPillButton(title: "保存", style: .accent)
+        pill.frame = NSRect(x: 16, y: 16, width: 80, height: 26)
+        root.addSubview(pill)
+        let win = makeTestWindow(contentView: root)
+
+        GotooKeyboardNavigation.currentEventOverrideForTesting = nil
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        #expect(win.makeFirstResponder(pill))
+        #expect(pill.showsKeyboardFocusRing)
+
+        #expect(win.makeFirstResponder(nil))
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = false
+        #expect(win.makeFirstResponder(pill))
+        #expect(!pill.showsKeyboardFocusRing)
+    }
 }

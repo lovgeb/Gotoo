@@ -88,7 +88,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 10.5, weight: .medium, accessibilityLabel: "搜索")
     private let searchScopeBtn = GotooPillButton(title: "当前", style: .neutral, tooltip: "搜索范围：当前")
-    private let searchField = NSTextField(frame: .zero)
+    private let searchField = GotooFocusAwareTextField(frame: .zero)
     private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除")
     private let neuralPulse = NeuralHairlinePulseView(frame: .zero)
     private var currentScope: SearchScope = .currentFolder
@@ -362,17 +362,20 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchScopeBtn.action = #selector(toggleSearchScope)
         searchScopeBtn.setAccessibilityLabel("切换搜索范围")
 
-        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        searchField.isEditable = true
-        searchField.isSelectable = true
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.font = DesignTokens.fontSmall(12)
         searchField.placeholderString = "搜索…"
         searchField.toolTip = "支持 ext: kind: -排除"
         searchField.delegate = self
+        searchField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            let changed = self.isSearchFocused != focused
+            self.isSearchFocused = focused
+            self.updateSearchContainerAppearance()
+            if changed {
+                self.onSearchFocusChanged?(focused)
+            }
+        }
         searchField.setAccessibilityLabel("搜索文件")
 
         searchClearBtn.isHidden = true
@@ -882,6 +885,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     internal var searchClearButtonFrameForTesting: NSRect { searchClearBtn.frame }
     internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
     internal var searchFieldFrameForTesting: NSRect { searchField.frame }
+    internal var searchFieldForTesting: GotooFocusAwareTextField { searchField }
+    internal var searchContainerForTesting: BackgroundView { searchContainer }
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
     internal var pluginButtonForTesting: IconToolButton { pluginBtn }
 
@@ -1011,17 +1016,24 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     public func controlTextDidBeginEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
+            let changed = !isSearchFocused
             isSearchFocused = true
             updateSearchContainerAppearance()
-            onSearchFocusChanged?(true)
+            if changed {
+                onSearchFocusChanged?(true)
+            }
         }
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
+            if searchField.isUpdatingPlaceholder { return }
+            let changed = isSearchFocused
             isSearchFocused = false
             updateSearchContainerAppearance()
-            onSearchFocusChanged?(false)
+            if changed {
+                onSearchFocusChanged?(false)
+            }
         }
     }
 

@@ -396,7 +396,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     // 1. 顶部一体化搜索栏
     let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 12, weight: .medium, accessibilityLabel: "搜索工作区")
-    let searchField = NSTextField(frame: .zero)
+    let searchField = GotooFocusAwareTextField(frame: .zero)
     private let searchClearBtn = IconToolButton(symbol: "xmark.circle.fill", tooltip: "清除搜索")
     private let searchDivider = HairlineView(frame: .zero)
 
@@ -417,7 +417,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private let formHintLabel = NSTextField(labelWithString: "")
     private var iconChoiceButtons: [WorkspaceIconChoiceButton] = []
     let nameFieldBg = BackgroundView(frame: .zero)
-    let nameField = NSTextField(frame: .zero)
+    let nameField = GotooFocusAwareTextField(frame: .zero)
     private let formConfirmBtn = GotooPillButton(title: "保存", style: .accent)
     private let formCancelBtn = GotooPillButton(title: "取消", style: .ghost)
 
@@ -480,17 +480,15 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         searchContainer.cornerRadius = DesignTokens.radiusControl
         searchContainer.borderWidth = DesignTokens.strokeHairline
 
-        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        searchField.isEditable = true
-        searchField.isSelectable = true
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
-        searchField.cell?.usesSingleLineMode = true
         searchField.cell?.lineBreakMode = .byTruncatingTail
         searchField.font = DesignTokens.fontBody(12.5)
         searchField.placeholderString = "搜索工作区…"
         searchField.delegate = self
+        searchField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isSearchFocused = focused
+            self.updateFieldFocusAppearances()
+        }
 
         searchClearBtn.symbolPointSize = 11.5
         searchClearBtn.isHidden = true
@@ -562,17 +560,15 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
 
         nameFieldBg.cornerRadius = DesignTokens.radiusControl
         nameFieldBg.borderWidth = DesignTokens.strokeHairline
-        nameField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        nameField.isEditable = true
-        nameField.isSelectable = true
-        nameField.isBordered = false
-        nameField.drawsBackground = false
-        nameField.focusRingType = .none
-        nameField.cell?.usesSingleLineMode = true
         nameField.cell?.lineBreakMode = .byTruncatingTail
         nameField.font = DesignTokens.fontSmall(12)
         nameField.placeholderString = "输入工作区名称…"
         nameField.delegate = self
+        nameField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isNameFieldFocused = focused
+            self.updateFieldFocusAppearances()
+        }
         nameFieldBg.addSubview(nameField)
 
         formConfirmBtn.font = DesignTokens.fontMedium(11)
@@ -1491,9 +1487,11 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public func controlTextDidEndEditing(_ obj: Notification) {
         guard let field = obj.object as? NSTextField else { return }
         if field === searchField {
+            if searchField.isUpdatingPlaceholder { return }
             isSearchFocused = false
             updateFieldFocusAppearances()
         } else if field === nameField {
+            if nameField.isUpdatingPlaceholder { return }
             isNameFieldFocused = false
             updateFieldFocusAppearances()
         }
