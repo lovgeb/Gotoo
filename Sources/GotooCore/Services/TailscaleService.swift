@@ -441,7 +441,13 @@ public enum TailscaleService {
                 peers: []
             )
         }
+        return await fetchStatus(cliPath: cliPath, timeoutSeconds: timeoutSeconds)
+    }
 
+    internal static func fetchStatus(
+        cliPath: String,
+        timeoutSeconds: TimeInterval = 5.0
+    ) async -> TailscaleStatusSnapshot {
         let result = await AsyncProcessRunner.run(
             executableURL: URL(fileURLWithPath: cliPath),
             arguments: ["status", "--json"],

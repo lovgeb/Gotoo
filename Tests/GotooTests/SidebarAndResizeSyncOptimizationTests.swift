@@ -150,8 +150,10 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.toolTip == "Design · 已同步")
 
         // Clear dirty flags and re-apply identical inputs -> must be a no-op.
-        button.needsLayout = false
-        button.needsDisplay = false
+        button.layoutSubtreeIfNeeded()
+        button.layer?.displayIfNeeded()
+        #expect(button.needsLayout == false)
+        #expect(button.layer?.needsDisplay() == false)
         button.configure(
             title: "Design",
             iconName: "sparkles",
@@ -161,7 +163,7 @@ struct SidebarAndResizeSyncOptimizationTests {
         )
         #expect(button.configureApplyCountForTesting == 1)
         #expect(button.needsLayout == false)
-        #expect(button.needsDisplay == false)
+        #expect(button.layer?.needsDisplay() == false)
 
         // Changing isModified / changeHint triggers update.
         button.configure(
@@ -174,11 +176,11 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.configureApplyCountForTesting == 2)
         #expect(button.toolTip == "Design · 1 项变动")
         #expect(button.needsLayout == true)
-        #expect(button.needsDisplay == true)
+        #expect(button.layer?.needsDisplay() == true)
 
         // Changing only changeHint (tooltip) triggers update.
-        button.needsLayout = false
-        button.needsDisplay = false
+        button.layoutSubtreeIfNeeded()
+        button.layer?.displayIfNeeded()
         button.configure(
             title: "Design",
             iconName: "sparkles",
@@ -190,8 +192,10 @@ struct SidebarAndResizeSyncOptimizationTests {
         #expect(button.toolTip == "Design · 2 项变动")
 
         // Identical call with same changeHint is a no-op again.
-        button.needsLayout = false
-        button.needsDisplay = false
+        button.layoutSubtreeIfNeeded()
+        button.layer?.displayIfNeeded()
+        #expect(button.needsLayout == false)
+        #expect(button.layer?.needsDisplay() == false)
         button.configure(
             title: "Design",
             iconName: "sparkles",
@@ -201,7 +205,7 @@ struct SidebarAndResizeSyncOptimizationTests {
         )
         #expect(button.configureApplyCountForTesting == 3)
         #expect(button.needsLayout == false)
-        #expect(button.needsDisplay == false)
+        #expect(button.layer?.needsDisplay() == false)
 
         // Changing iconName triggers update.
         button.configure(
