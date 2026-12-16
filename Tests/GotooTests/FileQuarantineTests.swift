@@ -320,4 +320,237 @@ struct FileQuarantineTests {
         let attr = FileQuarantine.readQuarantineAttribute(at: dest) ?? ""
         #expect(attr.contains(FileQuarantine.agentName))
     }
+
+    private func makeCanaryZip(in dir: URL, name: String = "canary.zip") throws -> URL {
+        let fm = FileManager.default
+        let srcDir = dir.appendingPathComponent("src-\(UUID().uuidString)", isDirectory: true)
+        let subDir = srcDir.appendingPathComponent("payload", isDirectory: true)
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let canaryFile = subDir.appendingPathComponent("canary.txt")
+        try Data("inert-canary-payload".utf8).write(to: canaryFile)
+
+        let zipURL = dir.appendingPathComponent(name)
+        let zipProc = Process()
+        zipProc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zipProc.currentDirectoryURL = srcDir
+        zipProc.arguments = ["-q", "-r", zipURL.path, "payload"]
+        try zipProc.run()
+        zipProc.waitUntilExit()
+        #expect(zipProc.terminationStatus == 0)
+        return zipURL
+    }
+
+    private func setRawQuarantineAttribute(_ value: String, at url: URL) {
+        let data = Data(value.utf8)
+        let rc = data.withUnsafeBytes { ptr -> Int32 in
+            guard let base = ptr.baseAddress else { return -1 }
+            return setxattr(url.path, FileQuarantine.attributeName, base, data.count, 0, XATTR_NOFOLLOW)
+        }
+        #expect(rc == 0)
+    }
+
+    @Test("Extracting a quarantined zip propagates com.apple.quarantine across all extraction paths")
+    func quarantinedArchiveExtractionPropagatesQuarantine() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeCanaryZip(in: dir, name: "quarantined.zip")
+        let originalQuarantine = "0081;65a1b2c3;Safari;12345678-1234-1234-1234-1234567890AB"
+        setRawQuarantineAttribute(originalQuarantine, at: zipURL)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: zipURL))
+
+        // 1. FileService.extract
+        let fileServiceDest = dir.appendingPathComponent("out-fileservice", isDirectory: true)
+        let fsResult = FileService.extract(FileService.makeEntry(for: zipURL), to: fileServiceDest)
+        guard case .success = fsResult else {
+            Issue.record("Expected FileService.extract to succeed")
+            return
+        }
+        let fsDir = fileServiceDest.appendingPathComponent("payload", isDirectory: true)
+        let fsFile = fsDir.appendingPathComponent("canary.txt")
+        #expect(FileQuarantine.hasQuarantineAttribute(at: fsDir))
+        #expect(FileQuarantine.readQuarantineAttribute(at: fsDir) == originalQuarantine)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: fsFile))
+        #expect(FileQuarantine.readQuarantineAttribute(at: fsFile) == originalQuarantine)
+
+        // 2. ArchiveBrowseService.extractSelected
+        let selectedDest = dir.appendingPathComponent("out-selected", isDirectory: true)
+        let selResult = ArchiveBrowseService.extractSelected(["payload/canary.txt"], from: zipURL, to: selectedDest)
+        guard case .success = selResult else {
+            Issue.record("Expected ArchiveBrowseService.extractSelected to succeed")
+            return
+        }
+        let selDir = selectedDest.appendingPathComponent("payload", isDirectory: true)
+        let selFile = selDir.appendingPathComponent("canary.txt")
+        #expect(FileQuarantine.hasQuarantineAttribute(at: selDir))
+        #expect(FileQuarantine.readQuarantineAttribute(at: selDir) == originalQuarantine)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: selFile))
+        #expect(FileQuarantine.readQuarantineAttribute(at: selFile) == originalQuarantine)
+
+        // 3. ArchiveBrowseService.extractMember
+        let memberDest = dir.appendingPathComponent("out-member/canary.txt")
+        let memberResult = ArchiveBrowseService.extractMember("payload/canary.txt", from: zipURL, toExactURL: memberDest)
+        guard case .success(let extractedMemberURL) = memberResult else {
+            Issue.record("Expected ArchiveBrowseService.extractMember to succeed")
+            return
+        }
+        #expect(FileQuarantine.hasQuarantineAttribute(at: extractedMemberURL))
+        #expect(FileQuarantine.readQuarantineAttribute(at: extractedMemberURL) == originalQuarantine)
+
+        // 4. ArchivePreviewCache.materializeAsync
+        let cacheDir = dir.appendingPathComponent("preview-cache", isDirectory: true)
+        let cache = ArchivePreviewCache(rootDirectory: cacheDir, maxCacheBytes: 4 * 1024 * 1024)
+        let previewResult = await cache.materializeAsync(entryPath: "payload/canary.txt", in: zipURL, sessionID: UUID())
+        guard case .success(let previewFileURL) = previewResult else {
+            Issue.record("Expected ArchivePreviewCache.materializeAsync to succeed")
+            return
+        }
+        #expect(FileQuarantine.hasQuarantineAttribute(at: previewFileURL))
+        #expect(FileQuarantine.readQuarantineAttribute(at: previewFileURL) == originalQuarantine)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: previewFileURL.deletingLastPathComponent()))
+
+        // 5. SystemAppInstallerBackend.extractZipArchive
+        let installerDest = dir.appendingPathComponent("out-installer", isDirectory: true)
+        try FileManager.default.createDirectory(at: installerDest, withIntermediateDirectories: true)
+        let backend = SystemAppInstallerBackend()
+        try await backend.extractZipArchive(at: zipURL, to: installerDest)
+        let installerDir = installerDest.appendingPathComponent("payload", isDirectory: true)
+        let installerFile = installerDir.appendingPathComponent("canary.txt")
+        #expect(FileQuarantine.hasQuarantineAttribute(at: installerDir))
+        #expect(FileQuarantine.readQuarantineAttribute(at: installerDir) == originalQuarantine)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: installerFile))
+        #expect(FileQuarantine.readQuarantineAttribute(at: installerFile) == originalQuarantine)
+    }
+
+    @Test("Extracting an unquarantined zip leaves extracted files unquarantined and retroactive quarantine applies on cache hit")
+    func unquarantinedArchiveStaysUnquarantinedAndCacheHitPropagatesLaterQuarantine() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let zipURL = try makeCanaryZip(in: dir, name: "local.zip")
+        #expect(rawQuarantineAttributeLength(at: zipURL) == -1)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: zipURL) == false)
+
+        // FileService.extract
+        let fileServiceDest = dir.appendingPathComponent("out-fileservice", isDirectory: true)
+        guard case .success = FileService.extract(FileService.makeEntry(for: zipURL), to: fileServiceDest) else {
+            Issue.record("Expected FileService.extract to succeed for local zip")
+            return
+        }
+        #expect(rawQuarantineAttributeLength(at: fileServiceDest.appendingPathComponent("payload/canary.txt")) == -1)
+        #expect(rawQuarantineAttributeLength(at: fileServiceDest.appendingPathComponent("payload")) == -1)
+
+        // ArchiveBrowseService.extractSelected
+        let selectedDest = dir.appendingPathComponent("out-selected", isDirectory: true)
+        guard case .success = ArchiveBrowseService.extractSelected(["payload/canary.txt"], from: zipURL, to: selectedDest) else {
+            Issue.record("Expected ArchiveBrowseService.extractSelected to succeed for local zip")
+            return
+        }
+        #expect(rawQuarantineAttributeLength(at: selectedDest.appendingPathComponent("payload/canary.txt")) == -1)
+
+        // ArchiveBrowseService.extractMember
+        let memberDest = dir.appendingPathComponent("out-member/canary.txt")
+        guard case .success(let extractedMemberURL) = ArchiveBrowseService.extractMember("payload/canary.txt", from: zipURL, toExactURL: memberDest)
+        else {
+            Issue.record("Expected ArchiveBrowseService.extractMember to succeed for local zip")
+            return
+        }
+        #expect(rawQuarantineAttributeLength(at: extractedMemberURL) == -1)
+
+        // SystemAppInstallerBackend.extractZipArchive
+        let installerDest = dir.appendingPathComponent("out-installer", isDirectory: true)
+        try FileManager.default.createDirectory(at: installerDest, withIntermediateDirectories: true)
+        try await SystemAppInstallerBackend().extractZipArchive(at: zipURL, to: installerDest)
+        #expect(rawQuarantineAttributeLength(at: installerDest.appendingPathComponent("payload/canary.txt")) == -1)
+
+        // ArchivePreviewCache.materializeAsync (initial cache fill unquarantined)
+        let cacheDir = dir.appendingPathComponent("preview-cache", isDirectory: true)
+        let cache = ArchivePreviewCache(rootDirectory: cacheDir, maxCacheBytes: 4 * 1024 * 1024)
+        let sessionID = UUID()
+        guard case .success(let cachedFile) = await cache.materializeAsync(entryPath: "payload/canary.txt", in: zipURL, sessionID: sessionID) else {
+            Issue.record("Expected ArchivePreviewCache.materializeAsync to succeed for local zip")
+            return
+        }
+        #expect(rawQuarantineAttributeLength(at: cachedFile) == -1)
+
+        // Archive gains quarantine after caching; cache hit must propagate quarantine retroactively
+        let lateQuarantine = "0081;65a1b2c3;Chrome;87654321-4321-4321-4321-210987654321"
+        setRawQuarantineAttribute(lateQuarantine, at: zipURL)
+        guard case .success(let recheckedFile) = await cache.materializeAsync(entryPath: "payload/canary.txt", in: zipURL, sessionID: sessionID) else {
+            Issue.record("Expected ArchivePreviewCache.materializeAsync cache hit to propagate quarantine")
+            return
+        }
+        #expect(recheckedFile == cachedFile)
+        #expect(FileQuarantine.hasQuarantineAttribute(at: recheckedFile))
+        #expect(FileQuarantine.readQuarantineAttribute(at: recheckedFile) == lateQuarantine)
+    }
+
+    @Test("FileQuarantine.propagate skips symlinks safely, handles malformed attributes, and fails closed on missing targets")
+    func propagateSkipsSymlinksAndHandlesEdgeCases() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sourceArchive = dir.appendingPathComponent("downloaded.zip")
+        try Data("zip-bytes".utf8).write(to: sourceArchive)
+        let originalQuarantine = "0081;65a1b2c3;Safari;12345678-1234-1234-1234-1234567890AB"
+        setRawQuarantineAttribute(originalQuarantine, at: sourceArchive)
+
+        let stagingDir = dir.appendingPathComponent("staging", isDirectory: true)
+        let nestedDir = stagingDir.appendingPathComponent("Sample.app/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+
+        let topFile = stagingDir.appendingPathComponent("canary.txt")
+        let nestedFile = nestedDir.appendingPathComponent("Sample")
+        try Data("canary".utf8).write(to: topFile)
+        try Data("#!/bin/sh\n".utf8).write(to: nestedFile)
+
+        // Outside targets that must NEVER be tagged via symlinks
+        let outsideDir = dir.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let outsideFile = dir.appendingPathComponent("outside-file.txt")
+        let outsideNestedFile = outsideDir.appendingPathComponent("outside-nested.txt")
+        try Data("outside".utf8).write(to: outsideFile)
+        try Data("outside-nested".utf8).write(to: outsideNestedFile)
+
+        let fileSymlink = stagingDir.appendingPathComponent("link-to-file")
+        let dirSymlink = stagingDir.appendingPathComponent("link-to-dir")
+        try FileManager.default.createSymbolicLink(at: fileSymlink, withDestinationURL: outsideFile)
+        try FileManager.default.createSymbolicLink(at: dirSymlink, withDestinationURL: outsideDir)
+
+        let propagateResult = FileQuarantine.propagate(from: sourceArchive, to: stagingDir)
+        guard case .success = propagateResult else {
+            Issue.record("Expected FileQuarantine.propagate to succeed while skipping symlinks")
+            return
+        }
+
+        #expect(FileQuarantine.readQuarantineAttribute(at: stagingDir) == originalQuarantine)
+        #expect(FileQuarantine.readQuarantineAttribute(at: stagingDir.appendingPathComponent("Sample.app")) == originalQuarantine)
+        #expect(FileQuarantine.readQuarantineAttribute(at: topFile) == originalQuarantine)
+        #expect(FileQuarantine.readQuarantineAttribute(at: nestedFile) == originalQuarantine)
+        #expect(rawQuarantineAttributeLength(at: outsideFile) == -1)
+        #expect(rawQuarantineAttributeLength(at: outsideDir) == -1)
+        #expect(rawQuarantineAttributeLength(at: outsideNestedFile) == -1)
+        #expect(rawQuarantineAttributeLength(at: fileSymlink) == -1)
+        #expect(rawQuarantineAttributeLength(at: dirSymlink) == -1)
+
+        // Malformed source quarantine attribute must fall back cleanly instead of dropping quarantine
+        let malformedArchive = dir.appendingPathComponent("malformed.zip")
+        try Data("zip-bytes".utf8).write(to: malformedArchive)
+        setRawQuarantineAttribute("malformed-quarantine-value", at: malformedArchive)
+
+        let fallbackFile = dir.appendingPathComponent("fallback.txt")
+        try Data("fallback".utf8).write(to: fallbackFile)
+        guard case .success = FileQuarantine.propagate(from: malformedArchive, to: fallbackFile) else {
+            Issue.record("Expected FileQuarantine.propagate to fall back cleanly on malformed source attribute")
+            return
+        }
+        #expect(FileQuarantine.hasQuarantineAttribute(at: fallbackFile))
+        #expect((FileQuarantine.readQuarantineAttribute(at: fallbackFile) ?? "").contains(FileQuarantine.agentName))
+
+        // Missing extracted target must fail closed
+        let missingTarget = dir.appendingPathComponent("does-not-exist")
+        if case .success = FileQuarantine.propagate(from: sourceArchive, to: missingTarget) {
+            Issue.record("Expected FileQuarantine.propagate to fail closed on missing target")
+        }
+    }
 }

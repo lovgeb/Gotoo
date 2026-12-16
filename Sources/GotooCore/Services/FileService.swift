@@ -3050,6 +3050,10 @@ public enum FileService {
                 return .failure(containmentErr)
             }
 
+            if case .failure(let quarantineErr) = FileQuarantine.propagate(from: archive.url, to: stagingDir) {
+                return .failure(quarantineErr)
+            }
+
             try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destination)
             return .success(())
         } catch {

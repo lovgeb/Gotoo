@@ -6329,6 +6329,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             switch result {
             case .success(let localURL):
+                if FileQuarantine.hasQuarantineAttribute(at: parsed.archiveURL) {
+                    if case .failure(let err) = FileQuarantine.propagate(from: parsed.archiveURL, to: localURL) {
+                        self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                        return
+                    }
+                    if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL) {
+                        self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
+                        return
+                    }
+                }
                 NSWorkspace.shared.open(localURL)
                 self.state.setStatus("已打开归档文件：\(entry.name)", severity: .info)
             case .failure(let err):

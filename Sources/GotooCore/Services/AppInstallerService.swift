@@ -139,6 +139,19 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
             }
             throw AppInstallerError.unsafeArchive(err.message)
         }
+
+        let quarantineResult = await Task.detached(priority: .userInitiated) {
+            FileQuarantine.propagate(from: zipURL, to: destinationDirectory)
+        }.value
+        if case .failure(let err) = quarantineResult {
+            let fm = FileManager.default
+            if let children = try? fm.contentsOfDirectory(at: destinationDirectory, includingPropertiesForKeys: nil, options: []) {
+                for child in children {
+                    try? fm.removeItem(at: child)
+                }
+            }
+            throw AppInstallerError.fileSystemError(err.message)
+        }
     }
 
     public func copyAppBundle(from sourceAppURL: URL, to destinationAppURL: URL) async throws {
