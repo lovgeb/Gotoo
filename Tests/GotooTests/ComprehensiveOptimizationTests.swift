@@ -4343,4 +4343,171 @@ struct ComprehensiveOptimizationTests {
         #expect(activePV.browserView.spatialView.submode == .relationMap)
         #expect(activePV.browserView.spatialView.focusEntryForTesting?.url.standardizedFileURL == targetEntry.url.standardizedFileURL)
     }
+
+    @MainActor
+    @Test("RightPanelTabBarView Retina 2x offscreen rasterization enforces icon-text and cross-tab optical centering")
+    func rightPanelTabBarRetina2xOpticalCentering() throws {
+        let state = AppState.shared
+        let origPreset = state.settings.themePreset
+        let origAppearance = state.settings.appearanceMode
+        defer {
+            state.applyTheme(preset: origPreset, appearance: origAppearance)
+        }
+
+        let tempRoot = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        var isolatedSettings = PluginSystemSettings(enabled: true)
+        let manager = PluginManager(
+            builtInDirectory: PluginManager.resolveDefaultBuiltInDirectory(),
+            installedDirectory: tempRoot.appendingPathComponent("Installed", isDirectory: true),
+            pluginDataDirectory: tempRoot.appendingPathComponent("PluginData", isDirectory: true),
+            settingsProvider: { isolatedSettings },
+            settingsUpdater: { mutate in mutate(&isolatedSettings) }
+        )
+        manager.reloadAll()
+        let calcPlugin = try #require(manager.plugin(id: "com.gotoo.calculator"))
+
+        func rasterize2x(_ view: NSView) throws -> NSBitmapImageRep {
+            let size = view.bounds.size
+            let pw = max(2, Int(ceil(size.width * 2)))
+            let ph = max(2, Int(ceil(size.height * 2)))
+            let rep = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pw,
+                    pixelsHigh: ph,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                )
+            )
+            rep.size = size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return rep
+        }
+
+        func measureTabIconAndText2x(
+            in rep: NSBitmapImageRep,
+            tabRect: NSRect,
+            viewHeight: CGFloat,
+            bgPt: NSPoint,
+            threshold: Int = 55
+        ) throws -> (iconMidY: Double, textMidY: Double, leftMarginPx: Double, rightMarginPx: Double) {
+            let data = try #require(rep.bitmapData)
+            let bpr = rep.bytesPerRow
+            let spp = rep.samplesPerPixel
+            let bx = min(rep.pixelsWide - 1, max(0, Int(round(bgPt.x * 2))))
+            let by = min(rep.pixelsHigh - 1, max(0, Int(round(bgPt.y * 2))))
+            let bgOff = by * bpr + bx * spp
+            let bgR = Int(data[bgOff])
+            let bgG = Int(data[bgOff + 1])
+            let bgB = Int(data[bgOff + 2])
+
+            let xStart = max(0, Int(ceil((tabRect.minX + 3) * 2)))
+            let xEnd = min(rep.pixelsWide - 1, Int(floor((tabRect.maxX - 3) * 2)))
+            let topPt = viewHeight - tabRect.maxY
+            let botPt = viewHeight - tabRect.minY
+            let yStart = max(0, Int(ceil((topPt + 3) * 2)))
+            let yEnd = min(rep.pixelsHigh - 1, Int(floor((botPt - 3) * 2)))
+
+            var colMinY: [Int: Int] = [:]
+            var colMaxY: [Int: Int] = [:]
+            for x in xStart...xEnd {
+                var loY = Int.max
+                var hiY = Int.min
+                for y in yStart...yEnd {
+                    let off = y * bpr + x * spp
+                    let diff = abs(Int(data[off]) - bgR) + abs(Int(data[off + 1]) - bgG) + abs(Int(data[off + 2]) - bgB)
+                    if diff > threshold && data[off + 3] > 60 {
+                        loY = min(loY, y)
+                        hiY = max(hiY, y)
+                    }
+                }
+                if loY <= hiY {
+                    colMinY[x] = loY
+                    colMaxY[x] = hiY
+                }
+            }
+
+            let inkCols = colMinY.keys.sorted()
+            let firstInkX = try #require(inkCols.first)
+            let lastInkX = try #require(inkCols.last)
+
+            // Separate icon ink cluster from title ink cluster via the >= 5px (2.5pt) gap between icon & text
+            var splitGapEndX: Int?
+            for idx in 1..<inkCols.count {
+                if inkCols[idx] - inkCols[idx - 1] >= 6 {
+                    splitGapEndX = inkCols[idx]
+                    break
+                }
+            }
+            let textStartX = try #require(splitGapEndX)
+
+            var iconLoY = Int.max
+            var iconHiY = Int.min
+            var textLoY = Int.max
+            var textHiY = Int.min
+            for x in inkCols {
+                let lo = colMinY[x]!
+                let hi = colMaxY[x]!
+                if x < textStartX {
+                    iconLoY = min(iconLoY, lo)
+                    iconHiY = max(iconHiY, hi)
+                } else {
+                    textLoY = min(textLoY, lo)
+                    textHiY = max(textHiY, hi)
+                }
+            }
+            #expect(iconLoY <= iconHiY)
+            #expect(textLoY <= textHiY)
+
+            let iconMidY = Double(iconLoY + iconHiY) / 2.0
+            let textMidY = Double(textLoY + textHiY) / 2.0
+            let leftMarginPx = Double(firstInkX) - Double(tabRect.minX * 2)
+            let rightMarginPx = Double(tabRect.maxX * 2) - Double(lastInkX)
+            return (iconMidY, textMidY, leftMarginPx, rightMarginPx)
+        }
+
+        for appearance: AppearanceMode in [.light, .dark] {
+            state.applyTheme(preset: .classic, appearance: appearance)
+            let bar = RightPanelTabBarView(frame: NSRect(x: 0, y: 0, width: 320, height: RightPanelTabBarView.barHeight))
+            bar.configure(plugins: [calcPlugin], selectedTarget: .plugin(calcPlugin.id), developerModeEnabled: false)
+            bar.applyTheme()
+            bar.layoutSubtreeIfNeeded()
+
+            let win = NSWindow(contentRect: bar.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            win.appearance = state.resolvedTheme.appearance
+            win.contentView = bar
+            bar.layoutSubtreeIfNeeded()
+
+            let rep = try rasterize2x(bar)
+            let rect0 = bar.tabRectForTesting(at: 0)
+            let rect1 = bar.tabRectForTesting(at: 1)
+
+            let tab0 = try measureTabIconAndText2x(
+                in: rep,
+                tabRect: rect0,
+                viewHeight: bar.bounds.height,
+                bgPt: NSPoint(x: rect0.minX + 6, y: bar.bounds.height / 2)
+            )
+            let tab1 = try measureTabIconAndText2x(
+                in: rep,
+                tabRect: rect1,
+                viewHeight: bar.bounds.height,
+                bgPt: NSPoint(x: rect1.minX + 6, y: bar.bounds.height / 2)
+            )
+
+            // AGENTS.md redline: abs(iconMidY - textMidY) <= 0.5px, horizontal symmetry <= 2px, cross-tab <= 1.0px
+            #expect(abs(tab0.iconMidY - tab0.textMidY) <= 0.5)
+            #expect(abs(tab1.iconMidY - tab1.textMidY) <= 0.5)
+            #expect(abs(tab0.leftMarginPx - tab0.rightMarginPx) <= 2.0)
+            #expect(abs(tab1.leftMarginPx - tab1.rightMarginPx) <= 2.0)
+            #expect(abs(tab0.textMidY - tab1.textMidY) <= 1.0)
+            #expect(abs(tab0.iconMidY - tab1.iconMidY) <= 1.0)
+        }
+    }
 }

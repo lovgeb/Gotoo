@@ -6,6 +6,7 @@ public enum ToolbarHoverTrigger: Equatable, Hashable, Sendable {
     case layout
     case appearance
     case overflow
+    case plugin
     case terminal
 }
 
@@ -40,6 +41,10 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
     public var onTogglePreview: (() -> Void)?
+    public var onToggleRightPlugin: (() -> Void)?
+    public var onSelectRightPlugin: ((String) -> Void)?
+    public var onOpenPluginPreferences: (() -> Void)?
+    public var onReloadPlugins: (() -> Void)?
     public var onOpenTerminal: (() -> Void)?
     public var onOpenEmbeddedTerminal: (() -> Void)?
     public var onOpenExternalTerminal: ((String?) -> Void)?
@@ -76,6 +81,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private let overflowBtn = IconToolButton(symbol: "ellipsis", tooltip: "更多工具")
     private let groupSep2 = HairlineView(frame: .zero)
     private let groupSep3 = HairlineView(frame: .zero)
+    private let pluginBtn = IconToolButton(symbol: "puzzlepiece.extension", tooltip: "右栏插件 (⌥⌘P)")
     private let terminalBtn = IconToolButton(symbol: "terminal", tooltip: "内置终端 (⌃`)")
     private let previewBtn = IconToolButton(symbol: "sidebar.right", tooltip: "检查器 (⇧⌘P)")
 
@@ -90,6 +96,11 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     private var currentLayoutTier: Int = 1
     private var isSidebarVisible: Bool = true
     private var isSyncButtonVisible: Bool = false
+    private var currentPreviewVisible: Bool = false
+    private var currentRightPanelMode: RightPanelMode = .preview
+    private var enabledRightPanelPlugins: [LoadedPlugin] = []
+    private var activeRightPanelPluginID: String?
+    private var isPluginButtonVisible: Bool { !enabledRightPanelPlugins.isEmpty }
     private var currentStashVisible: Bool = false
     private var currentStashCount: Int = 0
     private var currentSyncBrowsing: Bool = false
@@ -216,6 +227,31 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         syncBtn.isHidden = true
         stashBtn.onClick = { [weak self] in self?.onToggleStash?() }
 
+        pluginBtn.isHidden = true
+        pluginBtn.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverCoordinator.handleDualModePrimaryClick { [weak self] in
+                self?.onToggleRightPlugin?()
+            }
+        }
+        pluginBtn.onRightClick = { [weak self] _ in
+            guard let self else { return }
+            let vc = self.makePluginMenuController()
+            self.hoverCoordinator.presentPinned(vc, for: .plugin, anchor: self.pluginBtn, alignment: .trailing)
+        }
+        pluginBtn.onHoverChanged = { [weak self] hovered in
+            guard let self, self.hoverMenusEnabled, self.isPluginButtonVisible else { return }
+            self.hoverCoordinator.handleTriggerHoverChanged(
+                trigger: .plugin,
+                anchor: self.pluginBtn,
+                alignment: .trailing,
+                isHovered: hovered,
+                customOpenDelay: Self.dualModeOpenDelay
+            ) { [weak self] in
+                self?.makePluginMenuController()
+            }
+        }
+
         terminalBtn.onClick = { [weak self] in
             guard let self else { return }
             self.hoverCoordinator.handleDualModePrimaryClick { [weak self] in
@@ -295,7 +331,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 btn?.onClick?()
             }
         }
-        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, appearanceBtn, overflowBtn, terminalBtn] {
+        for btn in [viewModeCompactBtn, sortBtn, layoutBtn, appearanceBtn, overflowBtn, pluginBtn, terminalBtn] {
             btn.tracksHoverWhenInactive = true
             hoverCoordinator.registerTriggerView(btn)
         }
@@ -308,6 +344,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             self.layoutBtn.isHoverMenuOpen = (active == .layout)
             self.appearanceBtn.isHoverMenuOpen = (active == .appearance)
             self.overflowBtn.isHoverMenuOpen = (active == .overflow)
+            self.pluginBtn.isHoverMenuOpen = (active == .plugin)
             self.terminalBtn.isHoverMenuOpen = (active == .terminal)
         }
         syncHoverMenuMode()
@@ -358,7 +395,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             viewModeSeg, viewModeCompactBtn, sortBtn, groupSep1,
             layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, groupSep2,
             searchContainer, groupSep3,
-            terminalBtn, previewBtn,
+            pluginBtn, terminalBtn, previewBtn,
             neuralPulse,
         ] {
             addSubview(v)
@@ -386,7 +423,23 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         searchField.toolTip = focusSC.isEmpty ? "支持 ext: kind: -排除" : "支持 ext: kind: -排除 (\(focusSC))"
         searchClearBtn.toolTip = "清除搜索 (Esc)"
         updateAppearanceButton()
+        updatePluginButtonPresentation()
         updateTerminalTooltip()
+    }
+
+    private func updatePluginButtonPresentation() {
+        let primary =
+            enabledRightPanelPlugins.first(where: { $0.id == activeRightPanelPluginID })
+            ?? enabledRightPanelPlugins.first
+        if let primary {
+            pluginBtn.symbolName = primary.resolvedSymbolName
+            pluginBtn.toolTip = GotooTooltipController.tooltipText(primary.manifest.name, action: .toggleRightPlugin)
+            pluginBtn.setAccessibilityLabel(primary.manifest.name)
+        } else {
+            pluginBtn.symbolName = PluginManifest.defaultSymbolName
+            pluginBtn.toolTip = GotooTooltipController.tooltipText("右栏插件", action: .toggleRightPlugin)
+            pluginBtn.setAccessibilityLabel("右栏插件")
+        }
     }
 
     private func updateTerminalTooltip() {
@@ -456,8 +509,8 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         viewModeSeg.needsDisplay = true
         updateAppearanceButton()
         for b in [
-            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, terminalBtn, previewBtn,
-            searchClearBtn,
+            backBtn, forwardBtn, upBtn, viewModeCompactBtn, sortBtn, layoutBtn, syncBtn, stashBtn, appearanceBtn, overflowBtn, pluginBtn, terminalBtn,
+            previewBtn, searchClearBtn,
         ] {
             b.needsDisplay = true
         }
@@ -544,6 +597,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         case .layout: return layoutBtn
         case .appearance: return appearanceBtn
         case .overflow: return overflowBtn
+        case .plugin: return pluginBtn
         case .terminal: return terminalBtn
         }
     }
@@ -555,6 +609,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         case .layout: return (layoutBtn, .center, Self.pureMenuOpenDelay)
         case .appearance: return (appearanceBtn, .trailing, Self.dualModeOpenDelay)
         case .overflow: return (overflowBtn, .trailing, Self.pureMenuOpenDelay)
+        case .plugin: return (pluginBtn, .trailing, Self.dualModeOpenDelay)
         case .terminal: return (terminalBtn, .trailing, Self.dualModeOpenDelay)
         }
     }
@@ -566,6 +621,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         case .layout: return makeLayoutMenuController()
         case .appearance: return makeAppearanceMenuController()
         case .overflow: return makeOverflowMenuController()
+        case .plugin: return makePluginMenuController()
         case .terminal: return makeTerminalMenuController()
         }
     }
@@ -677,10 +733,20 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
             previewBtn.frame = NSRect(x: rightEndX - 26, y: midY, width: 26, height: 26)
             terminalBtn.frame = NSRect(x: previewBtn.frame.minX - 3 - 26, y: midY, width: 26, height: 26)
+            let rightGroupLeadingX: CGFloat
+            if isPluginButtonVisible {
+                pluginBtn.isHidden = false
+                pluginBtn.frame = NSRect(x: terminalBtn.frame.minX - 3 - 26, y: midY, width: 26, height: 26)
+                rightGroupLeadingX = pluginBtn.frame.minX
+            } else {
+                pluginBtn.isHidden = true
+                pluginBtn.frame = .zero
+                rightGroupLeadingX = terminalBtn.frame.minX
+            }
 
             groupSep3.isHidden = false
             let sepMargin: CGFloat = rightW >= 200 ? 6 : 4
-            let sepX = terminalBtn.frame.minX - sepMargin - 1
+            let sepX = rightGroupLeadingX - sepMargin - 1
             groupSep3.frame = NSRect(x: sepX, y: midY + 6, width: 1, height: 14)
 
             let searchW = max(72, (sepX - sepMargin) - rightStartX)
@@ -706,7 +772,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
         let trailingStartMinX = navGroupBg.frame.maxX + 8
 
         let rightEdge = floor(columnSplitMetrics?.centerMaxX ?? (bounds.width - DesignTokens.windowEdgeMargin))
-        let groupCWidth: CGFloat = 55  // terminalBtn(26) + 3 + previewBtn(26)
+        let groupCWidth: CGFloat = isPluginButtonVisible ? 84 : 55  // [pluginBtn(26) + 3 +] terminalBtn(26) + 3 + previewBtn(26)
 
         let searchW1: CGFloat = min(210, max(148, floor(bounds.width * 0.19)))
         let searchW2: CGFloat = min(168, max(128, floor(bounds.width * 0.18)))
@@ -747,11 +813,19 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
         var rx = rightEdge
 
-        // Group C: 右侧栏控制（紧邻右侧检查器/终端上方）
+        // Group C: 右侧栏控制（紧邻右侧检查器/终端/插件上方）
         rx -= 26
         previewBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
         rx -= 3 + 26
         terminalBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
+        if isPluginButtonVisible {
+            pluginBtn.isHidden = false
+            rx -= 3 + 26
+            pluginBtn.frame = NSRect(x: rx, y: midY, width: 26, height: 26)
+        } else {
+            pluginBtn.isHidden = true
+            pluginBtn.frame = .zero
+        }
 
         // groupSep3
         rx -= 6 + 1
@@ -809,6 +883,7 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     internal var searchScopeButtonFrameForTesting: NSRect { searchScopeBtn.frame }
     internal var searchFieldFrameForTesting: NSRect { searchField.frame }
     internal var navButtonFramesForTesting: [NSRect] { [backBtn.frame, forwardBtn.frame, upBtn.frame] }
+    internal var pluginButtonForTesting: IconToolButton { pluginBtn }
 
     private func layoutSearchContainerSubviews(searchW: CGFloat) {
         let target = DesignTokens.minPointerTarget
@@ -832,7 +907,9 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
 
     public func sync(
         pane: PaneState?, tab: WindowTab?, sidebarVisible: Bool, previewVisible: Bool, stashVisible: Bool, stashCount: Int,
-        rightPanelMode: RightPanelMode = .preview
+        rightPanelMode: RightPanelMode = .preview,
+        rightPanelPlugins: [LoadedPlugin] = [],
+        activeRightPanelPluginID: String? = nil
     ) {
         if let pane {
             viewModeSeg.selectedIndex = ViewMode.allCases.firstIndex(of: pane.viewMode) ?? 0
@@ -864,8 +941,15 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
             sortBtn.isToggledOn = (pane.groupBy != .none)
         }
         isSidebarVisible = sidebarVisible
+        currentPreviewVisible = previewVisible
+        currentRightPanelMode = rightPanelMode
+        enabledRightPanelPlugins = rightPanelPlugins
+        self.activeRightPanelPluginID = activeRightPanelPluginID
         previewBtn.isToggledOn = previewVisible && (rightPanelMode == .preview)
+        pluginBtn.isToggledOn = previewVisible && (rightPanelMode == .plugin)
+        pluginBtn.isHidden = !isPluginButtonVisible
         terminalBtn.isToggledOn = previewVisible && (rightPanelMode == .terminal)
+        updatePluginButtonPresentation()
         updateTerminalTooltip()
         currentStashVisible = stashVisible
         currentStashCount = stashCount
@@ -1205,6 +1289,69 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 HoverMenuActionSection(items: quickToggle),
                 HoverMenuActionSection(title: "外观模式", items: modeItems),
                 HoverMenuActionSection(title: "主题预设", items: presetItems),
+            ],
+            width: 248,
+            onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }
+        )
+    }
+
+    private func makePluginMenuController() -> HoverActionMenuController {
+        let primaryID =
+            enabledRightPanelPlugins.first(where: { $0.id == activeRightPanelPluginID })?.id
+            ?? enabledRightPanelPlugins.first?.id
+        let toggleShortcut = shortcutDisplay(.toggleRightPlugin)
+
+        var pluginItems: [HoverMenuActionItem] = enabledRightPanelPlugins.map { plugin in
+            let isSelected = currentPreviewVisible && currentRightPanelMode == .plugin && plugin.id == primaryID
+            return HoverMenuActionItem(
+                id: "plugin-\(plugin.id)",
+                title: plugin.manifest.name,
+                symbol: plugin.resolvedSymbolName,
+                shortcut: plugin.id == primaryID ? toggleShortcut : nil,
+                isToggledOn: isSelected,
+                showsCheckmark: true
+            ) { [weak self] in
+                self?.onSelectRightPlugin?(plugin.id)
+            }
+        }
+        if pluginItems.isEmpty {
+            pluginItems.append(
+                HoverMenuActionItem(
+                    id: "plugin-empty",
+                    title: "暂无已启用的右栏插件",
+                    symbol: PluginManifest.defaultSymbolName,
+                    isEnabled: false
+                ) {}
+            )
+        }
+
+        var manageItems: [HoverMenuActionItem] = []
+        if AppState.shared.settings.pluginSystem.developerModeEnabled {
+            manageItems.append(
+                HoverMenuActionItem(
+                    id: "plugin-reload",
+                    title: "重载全部插件",
+                    symbol: "arrow.clockwise"
+                ) { [weak self] in
+                    self?.onReloadPlugins?()
+                }
+            )
+        }
+        manageItems.append(
+            HoverMenuActionItem(
+                id: "plugin-manage",
+                title: "管理插件…",
+                symbol: "puzzlepiece.extension",
+                shortcut: shortcutDisplay(.openPreferences)
+            ) { [weak self] in
+                self?.onOpenPluginPreferences?()
+            }
+        )
+
+        return HoverActionMenuController(
+            sections: [
+                HoverMenuActionSection(title: "右栏插件", items: pluginItems),
+                HoverMenuActionSection(items: manageItems),
             ],
             width: 248,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }

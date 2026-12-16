@@ -11,13 +11,16 @@ public enum PreferencesPageID: String, CaseIterable, Sendable {
     case terminal
     case shortcuts
     case ai
+    case plugins
     case notifications
+    case developer
 
-    /// 侧栏 3 大视觉分区（`.serviceHub` 独立呈现在顶部状态卡）。
+    /// 侧栏 4 大视觉分区（`.serviceHub` 独立呈现在顶部状态卡）。
     public static let sidebarGroups: [[PreferencesPageID]] = [
         [.general, .locations, .remoteHosts],
         [.interface, .themes],
-        [.terminal, .shortcuts, .ai, .notifications],
+        [.terminal, .shortcuts, .ai, .plugins, .notifications],
+        [.developer],
     ]
 
     public var descriptor: PreferencesPageDescriptor {
@@ -39,7 +42,7 @@ public struct PreferencesPageDescriptor: Sendable {
         .serviceHub: PreferencesPageDescriptor(
             id: .serviceHub,
             title: "服务中枢",
-            subtitle: "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP 与本地数据诊断",
+            subtitle: "总览本地 AI 语义索引、内置 Tailscale、Gotoo MCP、插件运行时与本地数据诊断",
             symbolName: "server.rack"
         ),
         .general: PreferencesPageDescriptor(
@@ -90,11 +93,23 @@ public struct PreferencesPageDescriptor: Sendable {
             subtitle: "控制隐私边界、本机或云端智能引擎、文件语义索引与外部助手接入",
             symbolName: "sparkles"
         ),
+        .plugins: PreferencesPageDescriptor(
+            id: .plugins,
+            title: "插件与社区",
+            subtitle: "管理内置与本地安装插件、启停策略、权限声明与 GitHub 开放社区注册表",
+            symbolName: "puzzlepiece.extension"
+        ),
         .notifications: PreferencesPageDescriptor(
             id: .notifications,
             title: "通知与提醒",
-            subtitle: "配置任务完成提示、安装包自动安装提醒与免打扰时段",
+            subtitle: "配置任务完成提示、安装包自动安装、插件智能提醒呈现方式与免打扰时段",
             symbolName: "bell"
+        ),
+        .developer: PreferencesPageDescriptor(
+            id: .developer,
+            title: "开发者",
+            subtitle: "启用插件热重载开发模式、本地未打包目录调试、WebView 审查器与 MCP 诊断",
+            symbolName: "hammer"
         ),
     ]
 }
@@ -130,8 +145,8 @@ public enum PreferenceSearchIndex {
             pageID: .serviceHub,
             sectionTitle: "运行总览",
             itemTitle: "本地核心服务状态总览",
-            subtitle: "实时查看 AI 语义索引、内置 Tailscale 与 Gotoo MCP 运行状态",
-            keywords: ["server", "service", "status", "服务", "中枢", "运行状态", "诊断"]
+            subtitle: "实时查看 AI 语义索引、内置 Tailscale、Gotoo MCP 与插件运行时状态",
+            keywords: ["server", "service", "status", "服务", "中枢", "运行状态", "诊断", "插件状态"]
         ),
         PreferenceSearchEntry(
             pageID: .serviceHub,
@@ -402,6 +417,29 @@ public enum PreferenceSearchIndex {
             keywords: ["mcp", "stdio", "agent", "claude", "codex", "antigravity", "json", "oauth"]
         ),
 
+        // 分区 3：插件与社区
+        PreferenceSearchEntry(
+            pageID: .plugins,
+            sectionTitle: "插件系统与本地目录",
+            itemTitle: "启用 Gotoo 插件系统与安装本地插件",
+            subtitle: "管理插件总开关、社区源策略、本地插件安装与已加载插件启停",
+            keywords: ["plugin", "extension", "calculator", "soulver", "插件", "扩展", "计算器", "灵算", "社区", "安装"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .plugins,
+            sectionTitle: "已加载插件",
+            itemTitle: "已加载插件列表与权限管理",
+            subtitle: "查看内置、已安装与本地开发插件的版本、槽位与权限声明，并控制启停或卸载",
+            keywords: ["plugin", "installed", "builtin", "permission", "calculator", "插件列表", "内置", "权限", "卸载", "计算器"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .plugins,
+            sectionTitle: "GitHub 开放社区源",
+            itemTitle: "社区注册表 URL (registry.json)",
+            subtitle: "配置社区插件索引来源，支持一键恢复 Gotoo 官方开放社区源",
+            keywords: ["github", "registry", "community", "store", "市场", "注册表", "社区源"]
+        ),
+
         // 分区 3：通知与提醒
         PreferenceSearchEntry(
             pageID: .notifications,
@@ -412,10 +450,40 @@ public enum PreferenceSearchIndex {
         ),
         PreferenceSearchEntry(
             pageID: .notifications,
+            sectionTitle: "插件智能提醒路由",
+            itemTitle: "允许插件发送定时与智能提醒及呈现方式",
+            subtitle: "控制插件提醒通道（角色气泡、系统通知中心或静默角标）",
+            keywords: ["reminder", "plugin", "bubble", "water", "stand", "todo", "插件提醒", "气泡", "喝水", "起身", "待办"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .notifications,
             sectionTitle: "免打扰时段",
             itemTitle: "免打扰开启与起止时间",
             subtitle: "在指定夜间或专注时段自动静音非紧急提醒",
             keywords: ["quiet", "dnd", "focus", "免打扰", "静音"]
+        ),
+
+        // 分区 4：开发者
+        PreferenceSearchEntry(
+            pageID: .developer,
+            sectionTitle: "插件开发与调试",
+            itemTitle: "开发者模式、WebView 审查器与详细日志",
+            subtitle: "启用本地未打包插件热重载、Inspect Element 与运行时日志诊断",
+            keywords: ["developer", "debug", "webview", "inspect", "hot reload", "开发者", "调试", "热重载", "审查器"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .developer,
+            sectionTitle: "本地开发插件目录（热重载调试）",
+            itemTitle: "挂载本地插件工程目录与立即重载",
+            subtitle: "添加或移除本地未打包插件目录并在文件变更时热重载",
+            keywords: ["dev plugin", "local plugin", "开发目录", "本地插件", "热重载"]
+        ),
+        PreferenceSearchEntry(
+            pageID: .developer,
+            sectionTitle: "数据目录与 MCP 诊断",
+            itemTitle: "配置、插件数据、索引与 MCP 诊断",
+            subtitle: "一键在访达打开配置/插件/插件数据/索引/MCP 待审目录并复制 MCP stdio 配置",
+            keywords: ["application support", "mcp", "stdio", "data", "插件目录", "插件数据", "数据目录", "诊断"]
         ),
     ]
 
@@ -467,7 +535,7 @@ public final class PrefsServiceStatusCard: GotooFocusableView {
     public var statusSummaryText: String = "本地服务就绪" {
         didSet {
             statusLabel.stringValue = statusSummaryText
-            toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP 与本地数据诊断"
+            toolTip = "服务中枢 · \(statusSummaryText)\n点击查看 AI 索引、Tailscale、MCP、插件运行时与本地数据诊断"
             if statusSummaryText != oldValue {
                 NSAccessibility.post(element: self, notification: .valueChanged)
             }

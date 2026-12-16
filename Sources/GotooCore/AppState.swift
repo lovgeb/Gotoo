@@ -137,6 +137,7 @@ public final class AppState {
         case automationSettings
         case interactionSettings
         case tailscale
+        case pluginSettings
     }
 
     public private(set) var settings: UserSettings
@@ -1111,6 +1112,10 @@ public final class AppState {
 
     public func notifyTerminalSettingsChanged() {
         emit(.terminalSettings)
+    }
+
+    public func notifyPluginSettingsChanged() {
+        emit(.pluginSettings)
     }
 
     public func applyGlobalSortDefaults(applyToActivePane: Bool = false) {
