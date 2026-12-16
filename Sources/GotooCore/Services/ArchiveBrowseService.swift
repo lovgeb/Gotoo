@@ -1296,74 +1296,22 @@ public enum ArchiveBrowseService {
         if processBox?.isCancelled == true {
             return (-1, Data(), Data("任务已取消".utf8))
         }
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-        let outHandle = outPipe.fileHandleForReading
-        let errHandle = errPipe.fileHandleForReading
-        let drainGroup = DispatchGroup()
-
-        drainGroup.enter()
-        outHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if outBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                outBox.append(chunk)
-            }
-        }
-
-        drainGroup.enter()
-        errHandle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                if errBox.finishOnce() {
-                    drainGroup.leave()
-                }
-            } else {
-                errBox.append(chunk)
-            }
-        }
+        defer { processBox?.clear() }
 
         do {
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    afterRun: { runningProcess in
+                        processBox?.attach(runningProcess)
+                    }
+                )
+            )
             if processBox?.isCancelled == true {
-                outHandle.readabilityHandler = nil
-                errHandle.readabilityHandler = nil
-                if outBox.finishOnce() { drainGroup.leave() }
-                if errBox.finishOnce() { drainGroup.leave() }
                 return (-1, Data(), Data("任务已取消".utf8))
             }
-            try process.run()
-            processBox?.attach(process)
-            process.waitUntilExit()
-            processBox?.clear()
-            if processBox?.isCancelled == true {
-                outHandle.readabilityHandler = nil
-                errHandle.readabilityHandler = nil
-                if outBox.finishOnce() { drainGroup.leave() }
-                if errBox.finishOnce() { drainGroup.leave() }
-                return (-1, Data(), Data("任务已取消".utf8))
-            }
-            _ = drainGroup.wait(timeout: .now() + 2.0)
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
-            return (process.terminationStatus, outBox.snapshot(), errBox.snapshot())
+            return (result.terminationStatus, result.stdout, result.stderr)
         } catch {
-            processBox?.clear()
-            outHandle.readabilityHandler = nil
-            errHandle.readabilityHandler = nil
-            if outBox.finishOnce() { drainGroup.leave() }
-            if errBox.finishOnce() { drainGroup.leave() }
             return (-1, Data(), Data(error.localizedDescription.utf8))
         }
     }

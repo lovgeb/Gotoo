@@ -2949,36 +2949,25 @@ public enum FileService {
             process.arguments = args
         }
 
-        let errPipe = Pipe()
-        process.standardError = errPipe
-        let errBox = LockedDataBuffer()
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                errBox.append(chunk)
-            }
-        }
         do {
-            processHandler?(process)
-            try process.run()
-            process.waitUntilExit()
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
-            let fullErrData = errBox.snapshot()
-            if process.terminationReason == .uncaughtSignal {
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    captureStandardOutput: false,
+                    beforeRun: processHandler
+                )
+            )
+            if result.terminationReason == .uncaughtSignal {
                 try? fm.removeItem(at: normalizedArchiveURL)
                 return .failure(FileOpError(message: "压缩已取消"))
             }
-            if process.terminationStatus != 0 {
-                let err = String(data: fullErrData, encoding: .utf8) ?? ""
+            if result.terminationStatus != 0 {
+                let err = String(data: result.stderr, encoding: .utf8) ?? ""
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "压缩失败 (exit \(process.terminationStatus))" : msg))
+                return .failure(FileOpError(message: msg.isEmpty ? "压缩失败 (exit \(result.terminationStatus))" : msg))
             }
             return .success(())
         } catch {
-            errPipe.fileHandleForReading.readabilityHandler = nil
             return .failure(FileOpError.from(error))
         }
     }
@@ -3019,31 +3008,21 @@ public enum FileService {
             process.arguments = ["-o", "-q", "-d", stagingDir.path, archive.url.path]
         }
 
-        let errPipe = Pipe()
-        process.standardError = errPipe
-        let errBox = LockedDataBuffer()
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
-                errBox.append(chunk)
-            }
-        }
         do {
-            processHandler?(process)
-            try process.run()
-            process.waitUntilExit()
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
-            let fullErrData = errBox.snapshot()
-            if process.terminationReason == .uncaughtSignal {
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    captureStandardOutput: false,
+                    beforeRun: processHandler
+                )
+            )
+            if result.terminationReason == .uncaughtSignal {
                 return .failure(FileOpError(message: "解压已取消"))
             }
-            if process.terminationStatus != 0 {
-                let err = String(data: fullErrData, encoding: .utf8) ?? ""
+            if result.terminationStatus != 0 {
+                let err = String(data: result.stderr, encoding: .utf8) ?? ""
                 let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
-                return .failure(FileOpError(message: msg.isEmpty ? "解压失败 (exit \(process.terminationStatus))" : msg))
+                return .failure(FileOpError(message: msg.isEmpty ? "解压失败 (exit \(result.terminationStatus))" : msg))
             }
 
             if case .failure(let containmentErr) = ArchiveBrowseService.verifyExtractedContainment(in: stagingDir) {
@@ -3053,7 +3032,6 @@ public enum FileService {
             try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destination)
             return .success(())
         } catch {
-            errPipe.fileHandleForReading.readabilityHandler = nil
             return .failure(FileOpError.from(error))
         }
     }

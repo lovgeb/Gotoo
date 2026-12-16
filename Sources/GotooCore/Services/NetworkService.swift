@@ -604,76 +604,38 @@ public enum NetworkService {
             }
         }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
-        process.arguments = args
-        process.environment = env
-        let inPipe = Pipe()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardInput = inPipe
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-
-        let outBox = LockedDataBuffer()
-        let errBox = LockedDataBuffer()
-
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { outBox.append(chunk) }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { errBox.append(chunk) }
-        }
-
-        let finishSem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in
-            finishSem.signal()
-        }
-
         defer {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
-            try? inPipe.fileHandleForWriting.close()
             if let askpassDir {
                 try? FileManager.default.removeItem(at: askpassDir)
             }
         }
-        do {
-            onProcessCreated?(process)
-            try process.run()
-            let script = (commands + ["bye", ""]).joined(separator: "\n")
-            try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
-            try? inPipe.fileHandleForWriting.close()
 
-            if finishSem.wait(timeout: .now() + max(5.0, timeoutSeconds)) == .timedOut {
-                let pid = process.processIdentifier
-                if pid > 0 {
-                    _ = kill(pid, SIGCONT)
-                }
-                process.terminate()
-                if finishSem.wait(timeout: .now() + 0.8) == .timedOut {
-                    if pid > 0 {
-                        _ = kill(pid, SIGKILL)
-                        _ = finishSem.wait(timeout: .now() + 0.5)
-                    }
-                }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
+        process.arguments = args
+        process.environment = env
+        let script = (commands + ["bye", ""]).joined(separator: "\n")
+
+        do {
+            let result = try SubprocessRunner.run(
+                process,
+                options: SubprocessRunner.Options(
+                    standardInput: .data(Data(script.utf8)),
+                    timeout: SubprocessRunner.Timeout(
+                        duration: max(5.0, timeoutSeconds),
+                        terminateGracePeriod: 0.8,
+                        killGracePeriod: 0.5
+                    ),
+                    beforeRun: onProcessCreated
+                )
+            )
+            if result.timedOut {
                 return .failure(FileOpError(message: "SFTP 操作超时，请检查网络连接或服务器响应"))
             }
 
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            outBox.append((try? outPipe.fileHandleForReading.readToEnd()) ?? Data())
-            errBox.append((try? errPipe.fileHandleForReading.readToEnd()) ?? Data())
-            let fullOut = outBox.snapshot()
-            let fullErr = errBox.snapshot()
-
-            let output = String(data: fullOut, encoding: .utf8) ?? ""
-            let errOut = String(data: fullErr, encoding: .utf8) ?? ""
-            if process.terminationStatus != 0 {
+            let output = String(data: result.stdout, encoding: .utf8) ?? ""
+            let errOut = String(data: result.stderr, encoding: .utf8) ?? ""
+            if result.terminationStatus != 0 {
                 return .failure(
                     FileOpError(
                         message: friendlySSHErrorMessage(
@@ -684,8 +646,6 @@ public enum NetworkService {
             }
             return .success(output)
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
             return .failure(FileOpError.from(error, action: "执行远程命令"))
         }
     }
