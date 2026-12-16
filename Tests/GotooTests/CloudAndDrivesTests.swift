@@ -4284,6 +4284,192 @@ struct CloudAndDrivesTests {
         #expect(chunkPuts.current == 4)
     }
 
+    @Test("GoogleDriveClient bundled OAuth config drives default-account token exchange, refresh, and 401 retry while custom accounts stay isolated")
+    func googleDriveBundledOAuthAndDefaultAccountRefresh() async throws {
+        let bundled = GoogleDriveClient.BundledOAuthConfiguration(
+            clientID: "registered-desktop.apps.googleusercontent.com",
+            clientSecret: "bundled-desktop-secret"
+        )
+        let unconfigured = GoogleDriveClient.BundledOAuthConfiguration(clientID: nil, clientSecret: nil)
+        let defaultAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "Default GDrive",
+            customClientID: nil
+        )
+        let customAccount = CloudDriveAccount(
+            provider: .googleDrive,
+            displayName: "Custom GDrive",
+            customClientID: "custom-account.apps.googleusercontent.com"
+        )
+
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil, bundledConfig: unconfigured) == nil)
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: defaultAccount, bundledConfig: bundled) == bundled.clientID)
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: customAccount, bundledConfig: bundled) == customAccount.customClientID)
+        #expect(
+            GoogleDriveClient.resolvedClientID(
+                override: "override.apps.googleusercontent.com",
+                account: customAccount,
+                bundledConfig: bundled
+            ) == "override.apps.googleusercontent.com"
+        )
+
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 2, baseDelay: 0),
+            authEndpoint: "https://auth.mock.test/oauth2/v2/auth",
+            tokenEndpoint: "https://token.mock.test/token",
+            bundledOAuthConfig: bundled
+        )
+
+        let capturedTokenParams = LockedBox<[[String: String]]>([])
+        let quotaAttempts = LockedBox<Int>(0)
+        transport.sendHandler = { request, _ in
+            let url = request.url!
+            if url.absoluteString == "https://token.mock.test/token" {
+                let parsed = formParams(from: request.httpBody)
+                capturedTokenParams.withLock { $0.append(parsed) }
+                let count = capturedTokenParams.current.count
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    object: [
+                        "access_token": "ya29.bundled-\(count)",
+                        "refresh_token": "1//refresh-bundled",
+                        "expires_in": 3600,
+                        "token_type": "Bearer",
+                    ]
+                )
+            }
+            let attempt = quotaAttempts.withLock { val -> Int in
+                val += 1
+                return val
+            }
+            if attempt == 2 {
+                return try MockCloudTransport.jsonResponse(
+                    url: url,
+                    statusCode: 401,
+                    object: ["error": ["code": 401, "message": "Invalid Credentials"]]
+                )
+            }
+            return try MockCloudTransport.jsonResponse(
+                url: url,
+                object: [
+                    "user": ["displayName": "Alice", "emailAddress": "alice@example.com"],
+                    "storageQuota": ["limit": "1000", "usage": "250"],
+                ]
+            )
+        }
+
+        // 1. Code exchange with bundled client ID sends bundled client_secret without saving it into Keychain
+        _ = try await client.exchangeAuthorizationCode(
+            account: defaultAccount,
+            code: "code-bundled",
+            clientID: bundled.clientID!,
+            redirectURI: "http://127.0.0.1:54321/oauth2callback",
+            codeVerifier: "verifier-bundled",
+            clientSecret: nil
+        )
+        #expect(capturedTokenParams.current.last?["client_id"] == bundled.clientID)
+        #expect(capturedTokenParams.current.last?["client_secret"] == bundled.clientSecret)
+        #expect(client.loadClientSecret(accountID: defaultAccount.id) == nil)
+
+        // 2. Code exchange with a different custom client ID must NOT leak bundled client_secret
+        _ = try await client.exchangeAuthorizationCode(
+            account: customAccount,
+            code: "code-custom",
+            clientID: customAccount.customClientID!,
+            redirectURI: "http://127.0.0.1:54321/oauth2callback",
+            codeVerifier: "verifier-custom",
+            clientSecret: nil
+        )
+        #expect(capturedTokenParams.current.last?["client_id"] == customAccount.customClientID)
+        #expect(capturedTokenParams.current.last?["client_secret"] == nil)
+
+        // 3. Pre-expiry refresh for defaultAccount (customClientID == nil) succeeds with bundled secret
+        client.saveToken(
+            CloudOAuthToken(
+                accessToken: "ya29.expiring",
+                refreshToken: "1//refresh-bundled",
+                expiresAt: Date().addingTimeInterval(15),
+                tokenType: "Bearer"
+            ),
+            accountID: defaultAccount.id
+        )
+        let quotaAfterPreExpiry = try await client.fetchQuota(account: defaultAccount)
+        #expect(quotaAfterPreExpiry.usedBytes == 250)
+        #expect(capturedTokenParams.current.last?["grant_type"] == "refresh_token")
+        #expect(capturedTokenParams.current.last?["client_id"] == bundled.clientID)
+        #expect(capturedTokenParams.current.last?["client_secret"] == bundled.clientSecret)
+
+        // 4. 401 refresh and retry for defaultAccount (customClientID == nil)
+        let quotaAfter401 = try await client.fetchQuota(account: defaultAccount)
+        #expect(quotaAfter401.usedBytes == 250)
+        #expect(quotaAttempts.current == 3)
+        #expect(capturedTokenParams.current.count == 4)
+
+        // 5. downloadFile 401 refresh and retry for defaultAccount
+        let downloadAttempts = LockedBox<Int>(0)
+        transport.downloadHandler = { _, destination, _ in
+            let attempt = downloadAttempts.withLock { val -> Int in
+                val += 1
+                return val
+            }
+            if attempt == 1 {
+                return .failure(FileOpError(message: "下载失败：HTTP 401"))
+            }
+            try? Data("ok".utf8).write(to: destination)
+            return .success(())
+        }
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let dlDest = tempDir.appendingPathComponent("dl.txt")
+        let dlResult = await client.downloadFile(
+            account: defaultAccount,
+            fileID: "f-1",
+            filename: "dl.txt",
+            to: dlDest
+        )
+        if case .failure(let err) = dlResult {
+            Issue.record("Expected downloadFile to refresh on 401 for default account, got: \(err.message)")
+        }
+        #expect(downloadAttempts.current == 2)
+        #expect(capturedTokenParams.current.count == 5)
+
+        // 6. performAuthorizedUpload 401 refresh and retry for defaultAccount
+        let uploadAttempts = LockedBox<Int>(0)
+        transport.uploadHandler = { request, _, _, _, _ in
+            let attempt = uploadAttempts.withLock { val -> Int in
+                val += 1
+                return val
+            }
+            if attempt == 1 {
+                return MockCloudTransport.jsonResult(
+                    url: request.url!,
+                    statusCode: 401,
+                    object: ["error": ["code": 401, "message": "Expired"]]
+                )
+            }
+            return MockCloudTransport.jsonResult(
+                url: request.url!,
+                object: ["id": "up-1", "name": "small.txt", "mimeType": "text/plain", "size": "5"]
+            )
+        }
+        let uploadFileURL = tempDir.appendingPathComponent("small.txt")
+        try Data("hello".utf8).write(to: uploadFileURL)
+        let upResult = await client.uploadFile(
+            account: defaultAccount,
+            localURL: uploadFileURL,
+            parentFolderID: "root"
+        )
+        if case .failure(let err) = upResult {
+            Issue.record("Expected uploadFile to refresh on 401 for default account, got: \(err.message)")
+        }
+        #expect(uploadAttempts.current == 2)
+        #expect(capturedTokenParams.current.count == 6)
+    }
+
     @MainActor
     @Test("Google Drive move propagates FileEntry.remoteParentIDs for 20 items with 0 GET parents and preserves nil fallback")
     func googleDriveMovePropagatesRemoteParentIDsAndPreservesNilFallback() async throws {
@@ -4666,6 +4852,148 @@ struct CloudAndDrivesTests {
         }
         #expect(cyclicPages == 3)
         #expect(cyclicCalls.current == 3)
+    }
+
+    @Test("GoogleDriveClient uploadMultipart and uploadResumable send PATCH without parents when existingFileID is set and POST with parents when nil")
+    func googleDriveUploadPatchVsPost() async throws {
+        let transport = MockCloudTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let client = GoogleDriveClient(
+            transport: transport,
+            secretStore: secrets,
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(provider: .googleDrive, displayName: "GDrive Patch")
+        client.saveToken(
+            CloudOAuthToken(
+                accessToken: "ya29.valid",
+                refreshToken: nil,
+                expiresAt: Date().addingTimeInterval(3600),
+                tokenType: "Bearer"
+            ),
+            accountID: account.id
+        )
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let smallFile = tempDir.appendingPathComponent("doc.txt")
+        try Data("updated-body".utf8).write(to: smallFile)
+
+        let recordedMultipart = LockedBox<[(method: String, path: String, metadata: [String: Any])]>(
+            []
+        )
+        transport.uploadHandler = { request, bodyData, _, _, _ in
+            if request.httpMethod == "PUT" {
+                return MockCloudTransport.jsonResult(
+                    url: request.url!,
+                    statusCode: 200,
+                    object: ["id": "resumable-id", "name": "big.bin", "mimeType": "application/octet-stream", "size": "5242881"]
+                )
+            }
+            var parsedMeta: [String: Any] = [:]
+            if let bodyData, let raw = String(data: bodyData, encoding: .utf8),
+                let jsonStart = raw.range(of: "Content-Type: application/json; charset=UTF-8\r\n\r\n")?.upperBound,
+                let jsonEnd = raw[jsonStart...].range(of: "\r\n--")?.lowerBound
+            {
+                let jsonStr = String(raw[jsonStart..<jsonEnd])
+                if let obj = try? JSONSerialization.jsonObject(with: Data(jsonStr.utf8)) as? [String: Any] {
+                    parsedMeta = obj
+                }
+            }
+            recordedMultipart.withLock {
+                $0.append((request.httpMethod ?? "", request.url?.path ?? "", parsedMeta))
+            }
+            return MockCloudTransport.jsonResult(
+                url: request.url!,
+                object: ["id": "file-existing-1", "name": "doc.txt", "mimeType": "text/plain", "size": "12"]
+            )
+        }
+
+        // Multipart POST (existingFileID == nil)
+        let createRes = await client.uploadFile(
+            account: account,
+            localURL: smallFile,
+            parentFolderID: "folder-parent",
+            filename: "doc.txt",
+            existingFileID: nil
+        )
+        if case .failure(let err) = createRes {
+            Issue.record("Multipart create failed: \(err.message)")
+        }
+
+        // Multipart PATCH (existingFileID set)
+        let patchRes = await client.uploadFile(
+            account: account,
+            localURL: smallFile,
+            parentFolderID: "folder-parent",
+            filename: "doc.txt",
+            existingFileID: "file-existing-1"
+        )
+        if case .failure(let err) = patchRes {
+            Issue.record("Multipart patch failed: \(err.message)")
+        }
+
+        let mpCalls = recordedMultipart.current
+        #expect(mpCalls.count == 2)
+        #expect(mpCalls[0].method == "POST")
+        #expect(mpCalls[0].path == "/upload/drive/v3/files")
+        #expect((mpCalls[0].metadata["parents"] as? [String]) == ["folder-parent"])
+        #expect(mpCalls[1].method == "PATCH")
+        #expect(mpCalls[1].path == "/upload/drive/v3/files/file-existing-1")
+        #expect(mpCalls[1].metadata["parents"] == nil)
+        #expect((mpCalls[1].metadata["name"] as? String) == "doc.txt")
+
+        // Resumable (> 5 MiB) POST vs PATCH
+        let bigFile = tempDir.appendingPathComponent("big.bin")
+        try Data(repeating: 0x41, count: Int(GoogleDriveClient.resumableThresholdBytes) + 1).write(to: bigFile)
+
+        let recordedResumableInits = LockedBox<[(method: String, path: String, metadata: [String: Any])]>(
+            []
+        )
+        transport.sendHandler = { request, _ in
+            let meta = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+            recordedResumableInits.withLock {
+                $0.append((request.httpMethod ?? "", request.url?.path ?? "", meta))
+            }
+            let headers = [
+                "Content-Type": "application/json",
+                "Location": "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=sess-1",
+            ]
+            return (Data(), MockCloudTransport.httpResponse(url: request.url!, statusCode: 200, headers: headers))
+        }
+
+        let resCreate = await client.uploadFile(
+            account: account,
+            localURL: bigFile,
+            parentFolderID: "folder-parent",
+            filename: "big.bin",
+            existingFileID: nil
+        )
+        if case .failure(let err) = resCreate {
+            Issue.record("Resumable create failed: \(err.message)")
+        }
+
+        let resPatch = await client.uploadFile(
+            account: account,
+            localURL: bigFile,
+            parentFolderID: "folder-parent",
+            filename: "big.bin",
+            existingFileID: "file-existing-2"
+        )
+        if case .failure(let err) = resPatch {
+            Issue.record("Resumable patch failed: \(err.message)")
+        }
+
+        let initCalls = recordedResumableInits.current
+        #expect(initCalls.count == 2)
+        #expect(initCalls[0].method == "POST")
+        #expect(initCalls[0].path == "/upload/drive/v3/files")
+        #expect((initCalls[0].metadata["parents"] as? [String]) == ["folder-parent"])
+        #expect(initCalls[1].method == "PATCH")
+        #expect(initCalls[1].path == "/upload/drive/v3/files/file-existing-2")
+        #expect(initCalls[1].metadata["parents"] == nil)
+        #expect((initCalls[1].metadata["name"] as? String) == "big.bin")
     }
 }
 
