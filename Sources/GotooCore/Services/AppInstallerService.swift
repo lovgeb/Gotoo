@@ -118,9 +118,26 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
             throw AppInstallerError.unsafeArchive(err.message)
         }
 
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        } catch {
+            let mapped = UserFacingErrorMapper.map(error, action: "创建解压目录「\(destinationDirectory.lastPathComponent)」")
+            throw AppInstallerError.fileSystemError(mapped.message)
+        }
+
+        let stagingDir: URL
+        do {
+            stagingDir = try ArchiveBrowseService.makeStagingDirectory(appropriateFor: destinationDirectory)
+        } catch {
+            let mapped = UserFacingErrorMapper.map(error, action: "创建临时暂存目录")
+            throw AppInstallerError.fileSystemError(mapped.message)
+        }
+        defer { try? fm.removeItem(at: stagingDir) }
+
         let output = await Self.runProcess(
             executablePath: "/usr/bin/ditto",
-            arguments: ["-x", "-k", zipURL.path, destinationDirectory.path]
+            arguments: ["-x", "-k", zipURL.path, stagingDir.path]
         )
         guard output.status == 0 else {
             let detail = String(decoding: output.stderr, as: UTF8.self)
@@ -128,16 +145,17 @@ public struct SystemAppInstallerBackend: AppInstallerBackend, Sendable {
         }
 
         let containmentResult = await Task.detached(priority: .userInitiated) {
-            ArchiveBrowseService.verifyExtractedContainment(in: destinationDirectory)
+            ArchiveBrowseService.verifyExtractedContainment(in: stagingDir)
         }.value
         if case .failure(let err) = containmentResult {
-            let fm = FileManager.default
-            if let children = try? fm.contentsOfDirectory(at: destinationDirectory, includingPropertiesForKeys: nil, options: []) {
-                for child in children {
-                    try? fm.removeItem(at: child)
-                }
-            }
             throw AppInstallerError.unsafeArchive(err.message)
+        }
+
+        do {
+            try ArchiveBrowseService.moveVerifiedContents(from: stagingDir, to: destinationDirectory)
+        } catch {
+            let mapped = UserFacingErrorMapper.map(error, action: "移动已解压文件")
+            throw AppInstallerError.fileSystemError(mapped.message)
         }
     }
 

@@ -259,6 +259,226 @@ struct ComprehensiveOptimizationTests {
         #expect(try String(contentsOf: extractedBinary, encoding: .utf8) == "framework-binary")
     }
 
+    private func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >>= 1
+                }
+            }
+        }
+        return ~crc
+    }
+
+    private func appendLE16(_ value: UInt16, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func appendLE32(_ value: UInt32, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private func writeMinimalZip(
+        entries: [(name: String, payload: Data, isSymlink: Bool)],
+        to url: URL
+    ) throws {
+        var localParts = Data()
+        var centralParts = Data()
+        let utf8Flag: UInt16 = 0x0800
+        let dosDate2024Jan1: UInt16 = 0x5821
+
+        for entry in entries {
+            let nameData = Data(entry.name.utf8)
+            let offset = UInt32(localParts.count)
+            let checksum = crc32(entry.payload)
+            let size = UInt32(entry.payload.count)
+
+            appendLE32(0x0403_4B50, to: &localParts)
+            appendLE16(20, to: &localParts)
+            appendLE16(utf8Flag, to: &localParts)
+            appendLE16(0, to: &localParts)
+            appendLE16(0, to: &localParts)
+            appendLE16(dosDate2024Jan1, to: &localParts)
+            appendLE32(checksum, to: &localParts)
+            appendLE32(size, to: &localParts)
+            appendLE32(size, to: &localParts)
+            appendLE16(UInt16(nameData.count), to: &localParts)
+            appendLE16(0, to: &localParts)
+            localParts.append(nameData)
+            localParts.append(entry.payload)
+
+            let unixMode: UInt32 = entry.isSymlink ? 0o120777 : 0o100644
+            let externalAttrs: UInt32 = unixMode << 16
+
+            appendLE32(0x0201_4B50, to: &centralParts)
+            appendLE16((3 << 8) | 20, to: &centralParts)
+            appendLE16(20, to: &centralParts)
+            appendLE16(utf8Flag, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(dosDate2024Jan1, to: &centralParts)
+            appendLE32(checksum, to: &centralParts)
+            appendLE32(size, to: &centralParts)
+            appendLE32(size, to: &centralParts)
+            appendLE16(UInt16(nameData.count), to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE16(0, to: &centralParts)
+            appendLE32(externalAttrs, to: &centralParts)
+            appendLE32(offset, to: &centralParts)
+            centralParts.append(nameData)
+        }
+
+        let cdOffset = UInt32(localParts.count)
+        let cdSize = UInt32(centralParts.count)
+        var archive = localParts
+        archive.append(centralParts)
+        appendLE32(0x0605_4B50, to: &archive)
+        appendLE16(0, to: &archive)
+        appendLE16(0, to: &archive)
+        appendLE16(UInt16(entries.count), to: &archive)
+        appendLE16(UInt16(entries.count), to: &archive)
+        appendLE32(cdSize, to: &archive)
+        appendLE32(cdOffset, to: &archive)
+        appendLE16(0, to: &archive)
+
+        try archive.write(to: url)
+    }
+
+    @Test("All extraction paths reject mixed-case symlink chains without writing canary outside destination")
+    func archiveExtractionRejectsMixedCaseSymlinkChains() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let mixedCaseZip = dir.appendingPathComponent("mixed-case.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: "d/l1", payload: Data("..".utf8), isSymlink: true),
+                (name: "D/L1/l2", payload: Data("..".utf8), isSymlink: true),
+                (name: "d/l1/l2/canary.txt", payload: Data("canary".utf8), isSymlink: false),
+            ],
+            to: mixedCaseZip
+        )
+
+        let nestedParent = dir.appendingPathComponent("nested", isDirectory: true)
+        let dest = nestedParent.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let outerCanary1 = nestedParent.appendingPathComponent("canary.txt")
+        let outerCanary2 = dir.appendingPathComponent("canary.txt")
+
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: mixedCaseZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject mixed-case symlink chain")
+        }
+
+        if case .success = FileService.extract(FileService.makeEntry(for: mixedCaseZip), to: dest) {
+            Issue.record("Expected FileService.extract to reject mixed-case symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        if case .success = ArchiveBrowseService.extractSelected(
+            ["d/l1", "D/L1/l2", "d/l1/l2/canary.txt"],
+            from: mixedCaseZip,
+            to: dest
+        ) {
+            Issue.record("Expected extractSelected to reject mixed-case symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        let backend = SystemAppInstallerBackend()
+        do {
+            try await backend.extractZipArchive(at: mixedCaseZip, to: dest)
+            Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject mixed-case symlink chain")
+        } catch is AppInstallerError {
+            // Expected
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+        #expect(try fm.contentsOfDirectory(atPath: dest.path).isEmpty)
+    }
+
+    @Test("All extraction paths reject Unicode NFC/NFD-colliding symlink chains and symlink collisions")
+    func archiveExtractionRejectsUnicodeCollidingSymlinkChains() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fm = FileManager.default
+        let nfcCafe = "caf\u{00E9}"
+        let nfdCafe = "cafe\u{0301}"
+
+        let unicodeChainZip = dir.appendingPathComponent("unicode-chain.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: "d/\(nfcCafe)", payload: Data("..".utf8), isSymlink: true),
+                (name: "d/\(nfdCafe)/l2", payload: Data("..".utf8), isSymlink: true),
+                (name: "d/\(nfcCafe)/l2/canary.txt", payload: Data("canary".utf8), isSymlink: false),
+            ],
+            to: unicodeChainZip
+        )
+
+        let nestedParent = dir.appendingPathComponent("nested-unicode", isDirectory: true)
+        let dest = nestedParent.appendingPathComponent("dest", isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let outerCanary1 = nestedParent.appendingPathComponent("canary.txt")
+        let outerCanary2 = dir.appendingPathComponent("canary.txt")
+
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: unicodeChainZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject NFC/NFD symlink chain")
+        }
+
+        if case .success = FileService.extract(FileService.makeEntry(for: unicodeChainZip), to: dest) {
+            Issue.record("Expected FileService.extract to reject NFC/NFD symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        if case .success = ArchiveBrowseService.extractSelected(
+            ["d/\(nfcCafe)", "d/\(nfdCafe)/l2", "d/\(nfcCafe)/l2/canary.txt"],
+            from: unicodeChainZip,
+            to: dest
+        ) {
+            Issue.record("Expected extractSelected to reject NFC/NFD symlink chain")
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+
+        let backend = SystemAppInstallerBackend()
+        do {
+            try await backend.extractZipArchive(at: unicodeChainZip, to: dest)
+            Issue.record("Expected SystemAppInstallerBackend.extractZipArchive to reject NFC/NFD symlink chain")
+        } catch is AppInstallerError {
+            // Expected
+        }
+        #expect(!fm.fileExists(atPath: outerCanary1.path))
+        #expect(!fm.fileExists(atPath: outerCanary2.path))
+        #expect(try fm.contentsOfDirectory(atPath: dest.path).isEmpty)
+
+        // Also reject NFC/NFD collision where one entry is a symlink and another is a regular file
+        let collisionZip = dir.appendingPathComponent("unicode-collision.zip")
+        try writeMinimalZip(
+            entries: [
+                (name: nfcCafe, payload: Data("safe.txt".utf8), isSymlink: true),
+                (name: nfdCafe, payload: Data("overwrite".utf8), isSymlink: false),
+                (name: "safe.txt", payload: Data("ok".utf8), isSymlink: false),
+            ],
+            to: collisionZip
+        )
+        if case .success = ArchiveBrowseService.validateSafeExtraction(of: collisionZip, to: dest) {
+            Issue.record("Expected validateSafeExtraction to reject NFC/NFD symlink-file collision")
+        }
+    }
+
     @Test("SearchService.searchDirectory prevents symlink loops and matches ext filters")
     func searchDirectorySymlinkLoopAndExtFilter() throws {
         let dir = try makeTempDir()

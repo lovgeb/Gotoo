@@ -3007,17 +3007,12 @@ public enum FileService {
         }
         defer { try? fm.removeItem(at: stagingDir) }
 
-        let nameLower = archive.name.lowercased()
         let process = Process()
-        if nameLower.hasSuffix(".tar.gz") || nameLower.hasSuffix(".tgz") || nameLower.hasSuffix(".tar") || nameLower.hasSuffix(".tar.bz2")
-            || nameLower.hasSuffix(".tar.xz")
-        {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-            process.arguments = ["-xf", archive.url.path, "-C", stagingDir.path]
-        } else {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = ["-o", "-q", "-d", stagingDir.path, archive.url.path]
-        }
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-xf", archive.url.path, "-C", stagingDir.path]
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        process.environment = env
 
         let errPipe = Pipe()
         process.standardError = errPipe
