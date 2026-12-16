@@ -4540,12 +4540,7 @@ public final class GotooCheckBox: NSControl, TextScaleResponsive {
             GotooTextMetrics.drawOpticallyCenteredText(
                 title,
                 attributes: attrs,
-                in: NSRect(
-                    x: boxRect.maxX + 6,
-                    y: boxRect.midY - bounds.height / 2,
-                    width: max(12, bounds.width - boxRect.maxX - 7),
-                    height: bounds.height
-                ),
+                in: NSRect(x: boxRect.maxX + 6, y: boxRect.minY, width: max(12, bounds.width - boxRect.maxX - 7), height: boxRect.height),
                 isFlipped: false,
                 backingScale: max(1.0, window?.backingScaleFactor ?? 2.0)
             )
