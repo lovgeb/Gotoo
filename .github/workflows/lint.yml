@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: lint-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   hygiene-and-shell:
@@ -25,6 +25,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: 'pip'
+          cache-dependency-path: .pre-commit-config.yaml
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: ${{ runner.os }}-pre-commit-py3.12-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Install pre-commit
         run: python -m pip install --upgrade pip pre-commit
@@ -33,19 +41,9 @@ jobs:
         run: pre-commit validate-config .pre-commit-config.yaml
 
       - name: Run file hygiene pre-commit hooks
-        run: |
-          for hook in \
-            trailing-whitespace \
-            end-of-file-fixer \
-            check-yaml \
-            check-json \
-            check-merge-conflict \
-            check-added-large-files \
-            check-executables-have-shebangs \
-            check-shebang-scripts-are-executable \
-            mixed-line-ending; do
-            pre-commit run "$hook" --all-files
-          done
+        env:
+          SKIP: swiftlint,swift-format-lint,gofmt,go-vet,golangci-lint,shellcheck
+        run: pre-commit run --all-files
 
       - name: Run ShellCheck
         run: |
@@ -96,12 +94,31 @@ jobs:
   swift-lint:
     name: Swift Lint & Format
     runs-on: macos-15
+    env:
+      SWIFTLINT_VERSION: "0.65.1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache SwiftLint
+        id: swiftlint-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/swiftlint
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftlint-${{ env.SWIFTLINT_VERSION }}
+
       - name: Install SwiftLint
-        run: brew install swiftlint
+        if: steps.swiftlint-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/swiftlint"
+          tmp_zip="$(mktemp)"
+          trap 'rm -f "$tmp_zip"' EXIT
+          curl -fsSL "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/portable_swiftlint.zip" -o "$tmp_zip"
+          unzip -qo "$tmp_zip" -d "$HOME/.local/swiftlint"
+          chmod +x "$HOME/.local/swiftlint/swiftlint"
+
+      - name: Add SwiftLint to PATH
+        run: echo "$HOME/.local/swiftlint" >> "$GITHUB_PATH"
 
       - name: Run SwiftLint (strict)
         run: swiftlint lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift

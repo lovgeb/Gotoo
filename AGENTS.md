@@ -130,6 +130,8 @@ pre-commit run --all-files
 
 ### Swift (macOS / Swift 6 toolchain + SwiftLint)
 
+CI pins SwiftLint `0.65.1` (`.github/workflows/lint.yml`); match this version locally to avoid rule drift.
+
 ```bash
 swiftlint lint --strict --config .swiftlint.yml Package.swift Sources Tests scripts/generate-icon.swift
 swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests scripts/generate-icon.swift
