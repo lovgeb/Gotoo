@@ -167,11 +167,11 @@ public final class PathBarView: GotooFocusableView, NSTextFieldDelegate {
         path.fill()
         if isEditing {
             theme.accent.setStroke()
-            path.lineWidth = 1.2
+            path.lineWidth = 1.5
             path.stroke()
         } else {
-            theme.hairline.scalingAlpha(by: 0.55).setStroke()
-            path.lineWidth = DesignTokens.strokeHairline
+            theme.controlBorder.setStroke()
+            path.lineWidth = DesignTokens.strokeRegular
             path.stroke()
         }
         if !isEditing {
