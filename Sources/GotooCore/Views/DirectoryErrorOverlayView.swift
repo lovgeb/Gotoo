@@ -141,6 +141,11 @@ public final class DirectoryErrorOverlayView: NSView {
         [openSettingsButton, retryButton].filter { !$0.isHidden }
     }
 
+    public func focusPrimaryAction() {
+        guard let primary = visibleActionButtons.first else { return }
+        window?.makeFirstResponder(primary)
+    }
+
     private func updateKeyViewChain() {
         let buttons = visibleActionButtons
         for idx in buttons.indices {
