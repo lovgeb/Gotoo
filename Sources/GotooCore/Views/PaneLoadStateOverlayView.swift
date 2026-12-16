@@ -23,6 +23,14 @@ public final class PaneLoadStateOverlayView: NSView {
     public private(set) var presentationStyle: PresentationStyle = .hidden
     public private(set) var typographyTier: TypographyTier = .standard
 
+    public var isFullPaneOverlay: Bool {
+        presentationStyle == .fullPaneLoading || presentationStyle == .fullPaneError
+    }
+
+    private var hasFocusableActionButton: Bool {
+        actionButtons.contains(where: { !$0.isHidden && $0.isEnabled })
+    }
+
     private let backdropView = BackgroundView(frame: .zero)
     private let cardView = BackgroundView(frame: .zero)
     private let spinner = NSProgressIndicator(frame: .zero)
@@ -76,12 +84,15 @@ public final class PaneLoadStateOverlayView: NSView {
         return actionButtons[idx]
     }
 
-    public func focusPrimaryAction() {
-        guard let primary = visibleActionButtons.first else { return }
-        window?.makeFirstResponder(primary)
+    public override var isFlipped: Bool { true }
+
+    public override var acceptsFirstResponder: Bool {
+        isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && !hasFocusableActionButton
     }
 
-    public override var isFlipped: Bool { true }
+    public override var canBecomeKeyView: Bool {
+        isFullPaneOverlay && !isHiddenOrHasHiddenAncestor && alphaValue > 0.01 && !hasFocusableActionButton
+    }
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -152,8 +163,7 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     public func update(state: PaneLoadState, hasEntries: Bool) {
-        let wasHidden = isHidden
-        let previousStyle = presentationStyle
+        let wasFullPaneOverlay = isFullPaneOverlay
         let nextStyle = Self.resolvePresentationStyle(state: state, hasEntries: hasEntries)
         let actionsChanged: Bool
         let nextActions: [PaneLoadAction]
@@ -249,7 +259,7 @@ public final class PaneLoadStateOverlayView: NSView {
         applyTheme()
         needsLayout = true
 
-        if wasHidden != isHidden || previousStyle != nextStyle || actionsChanged {
+        if wasFullPaneOverlay != isFullPaneOverlay || actionsChanged {
             onKeyViewLoopNeedsRebuild?()
         }
     }
@@ -341,6 +351,18 @@ public final class PaneLoadStateOverlayView: NSView {
         for btn in actionButtons {
             btn.font = scale.controlMediumFont
         }
+    }
+
+    @discardableResult
+    public func focusPrimaryAction() -> Bool {
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        if let primaryButton = actionButtons.first(where: { !$0.isHidden && $0.isEnabled }) {
+            return window?.makeFirstResponder(primaryButton) ?? false
+        }
+        if isFullPaneOverlay {
+            return window?.makeFirstResponder(self) ?? false
+        }
+        return false
     }
 
     private func rebuildActionButtons(_ actions: [PaneLoadAction]) {

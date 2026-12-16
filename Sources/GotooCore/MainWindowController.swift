@@ -428,11 +428,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView {
-            if !activeBrowser.loadStateOverlay.isHidden,
-                activeBrowser.loadStateOverlay.presentationStyle == .fullPaneError,
-                let primary = activeBrowser.loadStateOverlay.visibleActionButtons.first
-            {
-                return primary
+            if activeBrowser.loadStateOverlay.isFullPaneOverlay {
+                return activeBrowser.loadStateOverlay.visibleActionButtons.first(where: \.isEnabled)
+                    ?? activeBrowser.loadStateOverlay
             }
             if let content = firstContentKeyView(in: activeBrowser) {
                 return content
@@ -1470,6 +1468,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         paneProxy.onRetryRemoteLoad = { [weak self] pid in self?.retryRemoteLoad(inPane: pid) }
         paneProxy.onReconnectRemote = { [weak self] pid in self?.reconnectRemote(inPane: pid) }
         paneProxy.onLoadStateAction = { [weak self] pid, action in self?.handlePaneLoadAction(action, inPane: pid) }
+        paneProxy.onKeyViewLoopNeedsRebuild = { [weak self] in self?.rebuildKeyViewLoop() }
         workspaceGrid.paneActionProxy = paneProxy
 
         previewPanel.onCalculateHash = { [weak self] entry in self?.showHashWindow(for: entry) }
