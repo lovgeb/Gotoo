@@ -554,20 +554,20 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         let fieldW: CGFloat = W - fieldX - 32
 
         let showGoogleGuide = !hasBundledGoogleOAuth && showGoogleCustomOAuthSection
-        let googleGuideH: CGFloat = showGoogleGuide ? 62 : 0
-        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? 72 : 0
-        let googleManualH: CGFloat = showGoogleManualSection ? 72 : 0
+        let googleGuideH: CGFloat = showGoogleGuide ? 46 : 0
+        let googleCustomOAuthH: CGFloat = showGoogleCustomOAuthSection ? 58 : 0
+        let googleManualH: CGFloat = showGoogleManualSection ? 58 : 0
         let panManualH: CGFloat = showPanManualSection ? 38 : 0
-        let advH: CGFloat = showAdvancedSection ? 40 : 0
+        let advH: CGFloat = showAdvancedSection ? 38 : 0
         let hasQuota = !quotaLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let statusCardH: CGFloat = hasQuota ? 52 : 36
+        let statusCardH: CGFloat = hasQuota ? 48 : 32
 
         let formH: CGFloat =
             (selectedProvider == .googleDrive)
-            ? (122 + googleGuideH + googleCustomOAuthH + googleManualH)
+            ? (102 + googleGuideH + googleCustomOAuthH + googleManualH)
             : (190 + panManualH)
-        let cardContentH: CGFloat = 12 + formH + 26 + advH + 30 + 12
-        let contentH: CGFloat = 52 + (statusCardH + 8) + cardContentH + 54
+        let cardContentH: CGFloat = 8 + formH + 24 + advH + 24 + 8
+        let contentH: CGFloat = 48 + (statusCardH + 6) + cardContentH + 48
         let targetFrameSize = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: W, height: contentH)).size
 
         var frame = win.frame
@@ -581,14 +581,14 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         }
 
         let ch = content.bounds.height
-        var y = ch - 40
+        var y = ch - 38
 
         providerSegmented.frame = NSRect(x: 16, y: y, width: W - 32, height: 28)
         y -= 10
 
         let cardBottom = y - cardContentH
         formCard.frame = NSRect(x: 16, y: cardBottom, width: W - 32, height: cardContentH)
-        y -= 12
+        y -= 8
 
         // 表单区域
         googleFormBox.isHidden = (selectedProvider != .googleDrive)
@@ -607,23 +607,23 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 fieldW: fieldW,
                 theme: theme
             )
-            var gy = formH - 60
+            var gy = formH - 58
             googleOAuthBtn.frame = NSRect(x: fieldX, y: gy, width: 226, height: 26)
-            gy -= 30
+            gy -= 24
 
             googleCustomOAuthToggleBtn.symbolName = showGoogleCustomOAuthSection ? "chevron.down" : "chevron.right"
             googleCustomOAuthToggleBtn.horizontalPadding = 4
             let gCustomW = min(fieldW, ceil(googleCustomOAuthToggleBtn.intrinsicContentSize.width))
-            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: 22)
+            googleCustomOAuthToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gCustomW, height: 20)
 
             googleOAuthGuideBox.isHidden = !showGoogleGuide
             if showGoogleGuide {
                 gy -= googleGuideH
                 googleOAuthGuideBox.frame = NSRect(x: 0, y: gy, width: W, height: googleGuideH)
-                googleOAuthGuideLabel.frame = NSRect(x: fieldX, y: 26, width: fieldW, height: 32)
+                googleOAuthGuideLabel.frame = NSRect(x: fieldX, y: 20, width: fieldW, height: 26)
                 googleOAuthGuideBtn.horizontalPadding = 4
                 let gGuideW = min(fieldW, ceil(googleOAuthGuideBtn.intrinsicContentSize.width))
-                googleOAuthGuideBtn.frame = NSRect(x: fieldX - 4, y: 2, width: gGuideW, height: 22)
+                googleOAuthGuideBtn.frame = NSRect(x: fieldX - 4, y: 0, width: gGuideW, height: 20)
             }
 
             googleCustomOAuthBox.isHidden = !showGoogleCustomOAuthSection
@@ -632,7 +632,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                 googleCustomOAuthBox.frame = NSRect(x: 0, y: gy, width: W, height: googleCustomOAuthH)
                 layoutSubBoxRows(
                     in: googleCustomOAuthBox,
-                    fields: [(googleClientIDField, 38), (googleClientSecretField, 4)],
+                    fields: [(googleClientIDField, 30), (googleClientSecretField, 0)],
                     labelX: labelX,
                     labelW: labelW,
                     fieldX: fieldX,
@@ -640,19 +640,19 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
                     theme: theme
                 )
             }
-            gy -= 26
+            gy -= 20
 
             googleManualToggleBtn.symbolName = showGoogleManualSection ? "chevron.down" : "chevron.right"
             googleManualToggleBtn.horizontalPadding = 4
             let gManualW = ceil(googleManualToggleBtn.intrinsicContentSize.width)
-            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: 22)
+            googleManualToggleBtn.frame = NSRect(x: fieldX - 4, y: gy, width: gManualW, height: 20)
 
             googleManualBox.isHidden = !showGoogleManualSection
             if showGoogleManualSection {
                 googleManualBox.frame = NSRect(x: 0, y: 0, width: W, height: googleManualH)
                 layoutSubBoxRows(
                     in: googleManualBox,
-                    fields: [(googleAccessTokenField, 38), (googleRefreshTokenField, 4)],
+                    fields: [(googleAccessTokenField, 30), (googleRefreshTokenField, 0)],
                     labelX: labelX,
                     labelW: labelW,
                     fieldX: fieldX,
@@ -700,13 +700,13 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             }
         }
 
-        y -= (formH - 2)
+        y -= formH
 
         advancedToggleBtn.symbolName = showAdvancedSection ? "chevron.down" : "chevron.right"
         advancedToggleBtn.horizontalPadding = 4
         let advW = ceil(advancedToggleBtn.intrinsicContentSize.width)
         advancedToggleBtn.frame = NSRect(x: fieldX - 4, y: y - 22, width: advW, height: 22)
-        y -= 26
+        y -= 24
 
         advancedBox.isHidden = !showAdvancedSection
         if showAdvancedSection {
@@ -723,7 +723,7 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
             y -= advH
         }
 
-        y -= 8
+        y -= 4
         colorLabel.frame = NSRect(x: labelX, y: y - 18, width: labelW, height: 16)
         colorStack.frame = NSRect(x: fieldX, y: y - 19, width: fieldW, height: 18)
 
@@ -734,19 +734,19 @@ public final class CloudDriveWindowController: GotooAccessibleWindowController, 
         statusIcon.frame = NSRect(x: 6, y: indicatorY, width: 15, height: 15)
         let textX: CGFloat = 27
         if hasQuota {
-            statusLabel.frame = NSRect(x: textX, y: 22, width: statusCard.bounds.width - textX - 8, height: 22)
+            statusLabel.frame = NSRect(x: textX, y: 20, width: statusCard.bounds.width - textX - 8, height: 22)
             quotaLabel.isHidden = false
-            quotaLabel.frame = NSRect(x: textX, y: 6, width: statusCard.bounds.width - textX - 8, height: 15)
+            quotaLabel.frame = NSRect(x: textX, y: 4, width: statusCard.bounds.width - textX - 8, height: 15)
         } else {
             statusLabel.frame = NSRect(x: textX, y: 0, width: statusCard.bounds.width - textX - 8, height: statusCardH)
             quotaLabel.isHidden = true
             quotaLabel.frame = .zero
         }
 
-        footerDivider.frame = NSRect(x: 0, y: 50, width: W, height: 0.5)
-        testQuotaBtn.frame = NSRect(x: 16, y: 11, width: 170, height: 28)
-        cancelBtn.frame = NSRect(x: W - 196, y: 11, width: 76, height: 28)
-        saveBtn.frame = NSRect(x: W - 112, y: 11, width: 96, height: 28)
+        footerDivider.frame = NSRect(x: 0, y: 46, width: W, height: 0.5)
+        testQuotaBtn.frame = NSRect(x: 16, y: 9, width: 170, height: 28)
+        cancelBtn.frame = NSRect(x: W - 196, y: 9, width: 76, height: 28)
+        saveBtn.frame = NSRect(x: W - 112, y: 9, width: 96, height: 28)
         rebuildKeyViewLoop()
     }
 
