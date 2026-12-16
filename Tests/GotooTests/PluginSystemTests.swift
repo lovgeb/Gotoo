@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GotooAI
 import Testing
+import WebKit
 @testable import GotooCore
 
 @Suite("Plugin Runtime System Tests", .serialized)
@@ -1293,5 +1294,300 @@ struct PluginSystemTests {
         #expect(host.deliverOpenedFile(at: calcFile) == true)
         #expect(host.hasPendingOpenedFileForTesting == true)
         #expect((host.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "伯虎十二月.calc.md")
+    }
+
+    // MARK: - 10. 内置灵算计算器 fileAssociations 与真实 WKWebView 端到端闭环
+
+    @MainActor
+    @Test("Built-in calculator registers .calc.md association and completes real WKWebView cold-start open, edit, in-place save, and overwrite guard")
+    func builtInCalculatorFileAssociationAndRealWebViewEndToEnd() async throws {
+        _ = NSApplication.shared
+
+        let state = AppState.shared
+        let origPluginSettings = state.settings.pluginSystem
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-calc-e2e")
+        let fm = FileManager.default
+
+        defer {
+            state.updateSettings { $0.pluginSystem = origPluginSettings }
+            PluginManager.shared.reloadAll()
+            try? fm.removeItem(at: workspace)
+        }
+
+        // 1) 验证真实内置 com.gotoo.calculator 零诊断加载且仅关联 .calc.md（不误匹配普通 .md）
+        state.updateSettings {
+            $0.pluginSystem.enabled = true
+            $0.pluginSystem.disabledPluginIDs = []
+            $0.pluginSystem.developerModeEnabled = false
+            $0.pluginSystem.localDevPluginPaths = []
+        }
+        PluginManager.shared.reloadAll()
+
+        let builtInDiagnostics = PluginManager.shared.diagnostics.filter { $0.source == .builtIn }
+        #expect(builtInDiagnostics.isEmpty, "Unexpected built-in plugin diagnostics: \(builtInDiagnostics)")
+
+        let calcPlugin = try #require(PluginManager.shared.plugin(id: "com.gotoo.calculator"))
+        #expect(calcPlugin.source == .builtIn)
+        #expect(calcPlugin.manifest.fileAssociations.contains { $0.suffixes.contains(".calc.md") && $0.autoOpenOnSelect })
+        #expect(
+            PluginManager.shared.pluginForFile(at: URL(fileURLWithPath: "/tmp/伯虎十二月.calc.md"))?.id
+                == "com.gotoo.calculator"
+        )
+        #expect(PluginManager.shared.pluginForFile(at: URL(fileURLWithPath: "/tmp/notes.md")) == nil)
+
+        // 2) 准备真实磁盘 .calc.md 与同目录未打开对照文件
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("data/com.gotoo.calculator", isDirectory: true)
+        try fm.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let initialRaw = "伯虎十二月\n-36.78 智谱两日卡\n477.5 * 2 App Store"
+        let initialMarkdown = """
+            # 伯虎十二月
+
+            > 总计：**918.22**（2 项 · 均值 459.11） · 保存于 2026-12-16 18:00
+
+            | 行 | 表达式与说明 | 结果 |
+            |---:|---|---:|
+            | 1 | 伯虎十二月 |  |
+            | 2 | -36.78 智谱两日卡 | -36.78 |
+            | 3 | 477.5 * 2 App Store | 955 |
+            | **总计** | **共 2 项有效计算** | **918.22** |
+
+            <!-- gotoo-calculator-raw
+            \(initialRaw)
+            -->
+            """
+        let calcFile = docsDir.appendingPathComponent("伯虎十二月.calc.md")
+        let unopenedFile = docsDir.appendingPathComponent("unopened.calc.md")
+        try Data(initialMarkdown.utf8).write(to: calcFile)
+        try Data("DO NOT OVERWRITE\n".utf8).write(to: unopenedFile)
+
+        // 3) 冷启动创建真实 PluginWebViewHost（挂入离屏 NSWindow 驱动真实 WebContent），立即 deliverOpenedFile
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = docsDir
+        let host = PluginWebViewHost(
+            plugin: calcPlugin,
+            hostContext: hostContext,
+            pluginDataDirectory: dataDir,
+            theme: ResolvedTheme.resolve(preset: .classic, isDark: false),
+            settings: state.settings,
+            frame: NSRect(x: 0, y: 0, width: 340, height: 540)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 340, height: 540),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        window.layoutIfNeeded()
+        defer {
+            host.teardown()
+            window.orderOut(nil)
+        }
+
+        #expect(host.deliverOpenedFile(at: calcFile) == true)
+
+        func evalJS(_ script: String) async throws -> Any? {
+            try await host.webView.evaluateJavaScript(script)
+        }
+
+        @MainActor
+        func pumpRunLoop(_ seconds: TimeInterval) {
+            CFRunLoopRunInMode(.defaultMode, seconds, false)
+        }
+
+        func pumpUntil(timeout: TimeInterval = 8.0, condition: () async throws -> Bool) async throws -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                pumpRunLoop(0.02)
+                if try await condition() {
+                    return true
+                }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            return try await condition()
+        }
+
+        // 4) 等待真实 WebView 冷启动完成并无损载入算式、进入绑定文件模式
+        let loadedAndBound = try await pumpUntil {
+            guard
+                let ready = try? await evalJS(
+                    """
+                    (function() {
+                      const app = document.getElementById("app");
+                      const ed = document.getElementById("editor");
+                      const total = document.getElementById("total-value");
+                      const pill = document.getElementById("file-pill");
+                      return Boolean(
+                        app && app.classList.contains("is-bound-file") &&
+                        ed && ed.value.includes("477.5 * 2 App Store") &&
+                        total && total.textContent === "918.22" &&
+                        pill && !pill.hidden
+                      );
+                    })();
+                    """
+                ) as? Bool
+            else {
+                return false
+            }
+            return ready
+        }
+        #expect(loadedAndBound, "Real WKWebView should finish cold-start load and bind delivered .calc.md file")
+
+        let initialState = try #require(
+            try await evalJS(
+                """
+                ({
+                  editorValue: document.getElementById("editor").value,
+                  total: document.getElementById("total-value").textContent,
+                  filePillName: document.getElementById("file-pill-name").textContent,
+                  filePillHidden: document.getElementById("file-pill").hidden,
+                  folderPillHidden: document.getElementById("folder-pill").hidden,
+                  dirtyDotHidden: document.getElementById("file-dirty-dot").hidden,
+                  saveBtnDirty: document.getElementById("btn-save").classList.contains("is-dirty")
+                })
+                """
+            ) as? [String: Any]
+        )
+        #expect((initialState["editorValue"] as? String) == initialRaw)
+        #expect((initialState["total"] as? String) == "918.22")
+        #expect((initialState["filePillName"] as? String) == "伯虎十二月.calc.md")
+        #expect((initialState["filePillHidden"] as? Bool) == false)
+        #expect((initialState["folderPillHidden"] as? Bool) == true)
+        #expect((initialState["dirtyDotHidden"] as? Bool) == true)
+        #expect((initialState["saveBtnDirty"] as? Bool) == false)
+
+        // 5) 修改算式 -> 验证总计实时更新、未保存圆点与按钮高亮出现
+        let editedState = try #require(
+            try await evalJS(
+                """
+                (function() {
+                  const ed = document.getElementById("editor");
+                  ed.value = ed.value + "\\n-18.22 咖啡";
+                  ed.setSelectionRange(ed.value.length, ed.value.length);
+                  ed.dispatchEvent(new Event("input", { bubbles: true }));
+                  return {
+                    total: document.getElementById("total-value").textContent,
+                    dirtyDotHidden: document.getElementById("file-dirty-dot").hidden,
+                    saveBtnDirty: document.getElementById("btn-save").classList.contains("is-dirty"),
+                    caret: ed.selectionStart
+                  };
+                })();
+                """
+            ) as? [String: Any]
+        )
+        #expect((editedState["total"] as? String) == "900")
+        #expect((editedState["dirtyDotHidden"] as? Bool) == false)
+        #expect((editedState["saveBtnDirty"] as? Bool) == true)
+        let caretBeforeSave = try #require(editedState["caret"] as? Int)
+
+        // 6) 点击保存按钮触发 workspace.saveFile(conflictPolicy: "overwrite") -> 验证原地覆写、无 (2) 副本、未保存标记清除
+        _ = try await evalJS(#"document.getElementById("btn-save").click(); true;"#)
+
+        let savedCleanly = try await pumpUntil {
+            guard
+                let stateDict = try? await evalJS(
+                    """
+                    ({
+                      dirtyDotHidden: document.getElementById("file-dirty-dot").hidden,
+                      saveBtnDirty: document.getElementById("btn-save").classList.contains("is-dirty"),
+                      isSaving: document.getElementById("btn-save").classList.contains("is-saving")
+                    })
+                    """
+                ) as? [String: Any]
+            else {
+                return false
+            }
+            return (stateDict["dirtyDotHidden"] as? Bool) == true
+                && (stateDict["saveBtnDirty"] as? Bool) == false
+                && (stateDict["isSaving"] as? Bool) == false
+        }
+        #expect(savedCleanly, "In-place save should complete over WKWebView bridge and clear dirty state")
+
+        let diskContentAfterSave = try String(contentsOf: calcFile, encoding: .utf8)
+        #expect(diskContentAfterSave.contains("-18.22 咖啡"))
+        #expect(diskContentAfterSave.contains("**900**"))
+        #expect(diskContentAfterSave.contains("<!-- gotoo-calculator-raw\n\(initialRaw)\n-18.22 咖啡\n-->"))
+        #expect(!fm.fileExists(atPath: docsDir.appendingPathComponent("伯虎十二月 (2).calc.md").path))
+        let dirNames = try fm.contentsOfDirectory(atPath: docsDir.path).sorted()
+        #expect(dirNames == ["unopened.calc.md", "伯虎十二月.calc.md"])
+        #expect(hostContext.revealedURLs.isEmpty)
+
+        // 7) 幂等防丢光标校验：再次推送同路径同内容不重置编辑器或光标位置
+        #expect(host.deliverOpenedFile(at: calcFile) == true)
+        pumpRunLoop(0.08)
+        let caretAfterIdempotentPush = try await evalJS(#"document.getElementById("editor").selectionStart"#) as? Int
+        #expect(caretAfterIdempotentPush == caretBeforeSave)
+
+        // 8) 切文件未保存保护（dirtyBuffersByPath）+ 无隐藏注释块表格兜底回读
+        _ = try await evalJS(
+            """
+            (function() {
+              const ed = document.getElementById("editor");
+              ed.value = ed.value + "\\n100 未保存改动";
+              ed.dispatchEvent(new Event("input", { bubbles: true }));
+              return true;
+            })();
+            """
+        )
+        let externalFile = docsDir.appendingPathComponent("外部账单.calc.md")
+        let externalTableOnlyMarkdown = """
+            # 外部账单
+
+            | 行 | 表达式与说明 | 结果 |
+            |---:|---|---:|
+            | 1 | 250 + 50 交通 | 300 |
+            | **总计** | **共 1 项有效计算** | **300** |
+            """
+        try Data(externalTableOnlyMarkdown.utf8).write(to: externalFile)
+        #expect(host.deliverOpenedFile(at: externalFile) == true)
+
+        let switchedToExternal = try await pumpUntil {
+            guard let name = try? await evalJS(#"document.getElementById("file-pill-name").textContent"#) as? String,
+                let total = try? await evalJS(#"document.getElementById("total-value").textContent"#) as? String,
+                let dirtyHidden = try? await evalJS(#"document.getElementById("file-dirty-dot").hidden"#) as? Bool
+            else {
+                return false
+            }
+            return name == "外部账单.calc.md" && total == "300" && dirtyHidden
+        }
+        #expect(switchedToExternal, "Externally edited table-only .calc.md should recover cleanly")
+
+        #expect(host.deliverOpenedFile(at: calcFile) == true)
+        let restoredDirty = try await pumpUntil {
+            guard let name = try? await evalJS(#"document.getElementById("file-pill-name").textContent"#) as? String,
+                let total = try? await evalJS(#"document.getElementById("total-value").textContent"#) as? String,
+                let dirtyHidden = try? await evalJS(#"document.getElementById("file-dirty-dot").hidden"#) as? Bool
+            else {
+                return false
+            }
+            return name == "伯虎十二月.calc.md" && total == "1000" && !dirtyHidden
+        }
+        #expect(restoredDirty, "Switching back should restore cached unsaved edits and dirty indicator")
+
+        // 9) 真实 WebView 内尝试覆写同目录未打开文件 -> 被 overwrite_not_authorized 拦截且磁盘原样未改
+        let unauthorizedMessage =
+            try await host.webView.callAsyncJavaScript(
+                """
+                try {
+                  await window.gotoo.workspace.saveFile({
+                    directory: dirPath,
+                    suggestedFileName: "unopened.calc.md",
+                    content: "HACKED",
+                    conflictPolicy: "overwrite",
+                    revealInMiddlePane: false
+                  });
+                  return "UNEXPECTED_SUCCESS";
+                } catch (err) {
+                  return String(err && err.message ? err.message : err);
+                }
+                """,
+                arguments: ["dirPath": docsDir.path],
+                in: nil,
+                contentWorld: .page
+            ) as? String
+        #expect(unauthorizedMessage?.contains("overwrite_not_authorized") == true, "Got: \(String(describing: unauthorizedMessage))")
+        #expect(try String(contentsOf: unopenedFile, encoding: .utf8) == "DO NOT OVERWRITE\n")
     }
 }

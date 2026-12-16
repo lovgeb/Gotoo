@@ -1980,9 +1980,11 @@
 
     // 4. Connect host openFile push & initial pull (defends cold-start race)
     if (bridge && bridge.workspace) {
+      let receivedPushOpenFile = false;
       if (typeof bridge.workspace.onOpenFile === "function") {
         try {
           bridge.workspace.onOpenFile((payload) => {
+            receivedPushOpenFile = true;
             handleHostOpenFile(payload);
           });
         } catch (err) {
@@ -1992,7 +1994,7 @@
       if (typeof bridge.workspace.getOpenedFile === "function") {
         try {
           const initialOpened = await bridge.workspace.getOpenedFile();
-          if (initialOpened) {
+          if (initialOpened && !receivedPushOpenFile && !state.boundFile) {
             handleHostOpenFile(initialOpened);
           }
         } catch (err) {
