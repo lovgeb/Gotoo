@@ -284,6 +284,97 @@ struct KeyboardFocusAndKeyViewLoopTests {
     }
 
     @MainActor
+    @Test("SearchFilterBarView filter chips support keyboard focus, removal keys, VoiceOver press, focus handoff, and visual key-view loop order")
+    func searchFilterChipKeyboardNavigationAndKeyViewLoop() throws {
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let bar = SearchFilterBarView(frame: NSRect(x: 0, y: 0, width: 720, height: SearchFilterBarView.barHeight))
+        var emittedQueries: [String] = []
+        var emittedMatchContent: [Bool] = []
+        bar.onQueryChanged = { emittedQueries.append($0) }
+        bar.onMatchContentChanged = { emittedMatchContent.append($0) }
+        bar.update(
+            queryText: "ext:pdf modified:7d size:>1MB",
+            scope: .currentFolder,
+            matchContent: true,
+            isRemotePane: false,
+            isReadOnlySmartFolder: false
+        )
+        bar.layoutSubtreeIfNeeded()
+        let win = makeTestWindow(contentView: bar)
+        bar.layoutSubtreeIfNeeded()
+
+        let initialChips = bar.chipButtonsForTesting
+        #expect(initialChips.count == 4)
+        #expect(initialChips[0].acceptsFirstResponder)
+        #expect(initialChips[0].canBecomeKeyView)
+        #expect(initialChips[0].focusRingCornerRadius == initialChips[0].bounds.height / 2)
+
+        // Verify GotooKeyViewLoop includes chips in left-to-right order before addChipButton and saveButton
+        let rebuilt = GotooKeyViewLoop.rebuild(in: win, orderedRoots: [bar])
+        let loop = walkKeyViewLoop(in: win)
+        #expect(loop.closed)
+        let chipIndices = try initialChips.map { chip in
+            try #require(rebuilt.firstIndex(where: { $0 === chip }))
+        }
+        let addIdx = try #require(rebuilt.firstIndex(where: { $0 === bar.addChipButtonForTesting }))
+        let saveIdx = try #require(rebuilt.firstIndex(where: { $0 === bar.saveButtonForTesting }))
+        #expect(chipIndices == chipIndices.sorted())
+        #expect((chipIndices.last ?? -1) < addIdx)
+        #expect(addIdx < saveIdx)
+
+        // Space removes focused first chip and hands focus to the next remaining chip
+        #expect(win.makeFirstResponder(initialChips[0]))
+        #expect(initialChips[0].showsKeyboardFocusRing)
+        #expect(initialChips[0].isKeyboardFocused)
+        initialChips[0].keyDown(with: try makeKeyEvent(keyCode: 49, characters: " "))
+        #expect(bar.chipButtonsForTesting.count == 3)
+        #expect(emittedQueries.count == 1)
+        #expect(win.firstResponder === bar.chipButtonsForTesting[0])
+        #expect(bar.chipButtonsForTesting[0].isKeyboardFocused)
+        #expect(bar.chipButtonsForTesting[0].nextKeyView === bar.chipButtonsForTesting[1])
+        #expect(bar.chipButtonsForTesting[2].nextKeyView === bar.addChipButtonForTesting)
+        #expect(bar.addChipButtonForTesting.nextKeyView === bar.saveButtonForTesting)
+
+        // Return removes focused last chip ("名称与内容") and hands focus to the previous chip
+        let lastChip = bar.chipButtonsForTesting[2]
+        #expect(win.makeFirstResponder(lastChip))
+        lastChip.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        #expect(emittedMatchContent == [false])
+        #expect(bar.chipButtonsForTesting.count == 2)
+        #expect(win.firstResponder === bar.chipButtonsForTesting[1])
+        #expect(bar.chipButtonsForTesting[1].isKeyboardFocused)
+
+        // Delete removes focused chip and hands focus to the remaining chip
+        bar.chipButtonsForTesting[1].keyDown(with: try makeKeyEvent(keyCode: 51))
+        #expect(bar.chipButtonsForTesting.count == 1)
+        #expect(win.firstResponder === bar.chipButtonsForTesting[0])
+        #expect(bar.chipButtonsForTesting[0].isKeyboardFocused)
+
+        // Forward Delete removes the final chip and hands focus to addChipButton
+        bar.chipButtonsForTesting[0].keyDown(with: try makeKeyEvent(keyCode: 117))
+        #expect(bar.chipButtonsForTesting.isEmpty)
+        #expect(win.firstResponder === bar.addChipButtonForTesting)
+
+        // Full Keyboard Access off skips chips in Tab navigation, while VoiceOver accessibilityPerformPress still removes them
+        bar.update(
+            queryText: "ext:pdf",
+            scope: .currentFolder,
+            matchContent: false,
+            isRemotePane: false,
+            isReadOnlySmartFolder: false
+        )
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.chipButtonsForTesting.count == 1)
+        let voChip = bar.chipButtonsForTesting[0]
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = false
+        #expect(!voChip.canBecomeKeyView)
+        #expect(voChip.accessibilityPerformPress())
+        #expect(bar.chipButtonsForTesting.isEmpty)
+    }
+
+    @MainActor
     @Test("PathBarView and SegmentButton support keyboard navigation and editing")
     func pathBarAndSegmentKeyboardNavigation() throws {
         GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
