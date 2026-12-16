@@ -1465,7 +1465,8 @@ public struct ServerConnectionConfig: Codable, Identifiable, Hashable, Sendable 
         case .smb:
             return "smb://\(host)\(basePath)"
         case .ftp:
-            return "ftp://\(host):\(port)\(basePath)"
+            let scheme = useTLS ? "ftps" : "ftp"
+            return "\(scheme)://\(host):\(port)\(basePath)"
         }
     }
 }
@@ -1668,6 +1669,7 @@ public enum PaneLoadSource: Equatable, Sendable {
     case cloudSearch(accountID: UUID, query: String)
     case webdav(serverID: UUID, path: String)
     case sftp(serverID: UUID, path: String)
+    case ftp(serverID: UUID, path: String)
 }
 
 public enum PaneLoadAction: Equatable, Sendable {
@@ -1850,7 +1852,7 @@ public struct PaneState: Identifiable, Sendable {
                 return nil
             case .cloudDirectory, .cloudSearch:
                 return message
-            case .webdav, .sftp:
+            case .webdav, .sftp, .ftp:
                 return activeCloudAccountID != nil ? message : nil
             }
         }
@@ -1874,7 +1876,7 @@ public struct PaneState: Identifiable, Sendable {
         get {
             guard case .failed(let source, _, let message, _) = loadState else { return nil }
             switch source {
-            case .webdav, .sftp:
+            case .webdav, .sftp, .ftp:
                 return message
             case .localDirectory, .cloudDirectory, .cloudSearch:
                 return nil
@@ -1891,7 +1893,13 @@ public struct PaneState: Identifiable, Sendable {
                     actions: [.retry, .editServer(serverID: serverID)]
                 )
             } else if case .failed(let source, _, _, _) = loadState {
-                if case .webdav = source { loadState = .idle } else if case .sftp = source { loadState = .idle }
+                if case .webdav = source {
+                    loadState = .idle
+                } else if case .sftp = source {
+                    loadState = .idle
+                } else if case .ftp = source {
+                    loadState = .idle
+                }
             }
         }
     }

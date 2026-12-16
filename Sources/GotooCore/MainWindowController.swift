@@ -7378,12 +7378,122 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openEmbeddedSSHSession(target: .savedServer(config), initialRemotePath: path == "/" ? nil : path)
             return
 
-        case .smb, .ftp:
+        case .smb:
             let res = NetworkService.openNativeMount(config: config)
             if case .failure(let err) = res {
                 state.setStatus(err.message, severity: .error)
             } else {
                 state.setStatus("已通过系统挂载：\(config.name)", severity: .info)
+            }
+
+        case .ftp:
+            let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let effectivePath = path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : path
+            let targetURL = RemoteLocationURL.make(serverID: config.id, remotePath: effectivePath)
+            let source = PaneLoadSource.ftp(serverID: config.id, path: effectivePath)
+            state.updatePane(id: paneID) { p in
+                let isChangingFolder =
+                    p.currentURL.absoluteString != targetURL.absoluteString
+                    || p.activeServerID != config.id
+                    || p.remotePath != effectivePath
+                    || p.isSearching
+                if recordHistory && p.currentURL.absoluteString != targetURL.absoluteString {
+                    p.backStack.append(p.currentURL)
+                    p.forwardStack.removeAll()
+                }
+                p.currentURL = targetURL
+                p.isSearching = false
+                p.searchQuery = ""
+                p.selection = []
+                p.resolvedSelectedEntries = []
+                p.activeServerID = config.id
+                p.remotePath = effectivePath
+                p.activeCloudAccountID = nil
+                p.cloudFolderID = nil
+                p.cloudBreadcrumbs = []
+                if isChangingFolder {
+                    p.entries = []
+                }
+                p.loadState = .loading(source: source, message: "正在读取 FTP 目录：\(config.name)…")
+            }
+            syncTabBar()
+            syncWorkspace()
+            syncToolbarAndStatus()
+            state.setStatus("正在读取 FTP 目录…", severity: .info)
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.listFTP(
+                    config: config,
+                    remotePath: effectivePath,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.remoteLoadTokenByPane[paneID] == reqToken else { return }
+                    switch res {
+                    case .success(let items):
+                        var resultCount = 0
+                        self.state.updatePane(id: paneID) { p in
+                            p.currentURL = targetURL
+                            p.isSearching = false
+                            p.searchQuery = ""
+                            p.isSearchFilterBarVisible = false
+                            p.activeSmartFolderID = nil
+                            p.activeSmartFolderName = nil
+                            p.activeRawSpotlightPredicate = nil
+                            p.activeRawSpotlightScopes = []
+                            p.selection = []
+                            p.resolvedSelectedEntries = []
+                            p.activeServerID = config.id
+                            p.remotePath = effectivePath
+                            p.activeCloudAccountID = nil
+                            p.cloudFolderID = nil
+                            p.cloudBreadcrumbs = []
+                            p.localLoadError = nil
+                            if p.activeArchiveURL != nil {
+                                ArchivePreviewCache.shared.evictSession(paneID)
+                            }
+                            p.activeArchiveURL = nil
+                            p.archiveInternalPath = ""
+                            p.archiveAllEntries = []
+                            p.archiveErrorMessage = nil
+                            p.loadState = .idle
+                            if self.state.settings.rememberFolderSort {
+                                let pref = self.state.settings.resolvedSortPreference(for: targetURL)
+                                p.sortKey = pref.sortKey
+                                p.sortAscending = pref.sortAscending
+                                p.groupBy = pref.groupBy
+                            }
+                            let sorted = FileService.sortEntries(
+                                items,
+                                by: p.sortKey,
+                                ascending: p.sortAscending,
+                                folderPlacement: self.state.settings.folderPlacement
+                            )
+                            p.entries = sorted
+                            resultCount = sorted.count
+                        }
+                        self.syncTabBar()
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus("FTP 已连接 · \(resultCount) 项", severity: .success)
+                    case .failure(let err):
+                        self.state.updatePane(id: paneID) { p in
+                            var actions: [PaneLoadAction] = [.retry, .editServer(serverID: config.id)]
+                            if p.canGoBack {
+                                actions.append(.goBack)
+                            }
+                            p.loadState = .failed(
+                                source: source,
+                                title: "FTP 读取失败",
+                                message: err.message,
+                                actions: actions
+                            )
+                        }
+                        self.syncWorkspace()
+                        self.syncToolbarAndStatus()
+                        self.state.setStatus(err.message, severity: .error)
+                    }
+                }
             }
 
         case .webdav:
@@ -7616,7 +7726,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             openConnectCloudDrive(editing: account, autoStartOAuth: account?.provider == .googleDrive)
             return
         }
-        if pane.activeServerID != nil {
+        if let serverID = pane.activeServerID {
+            NetworkService.disconnectSFTP(serverID: serverID)
             showConnectServer()
         }
     }
@@ -7669,6 +7780,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     sourceURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath)
                 case .sftp:
                     sourceURL = NetworkService.buildSFTPURL(config: config, remotePath: remotePath)
+                case .ftp:
+                    sourceURL = NetworkService.buildFTPURL(config: config, remotePath: remotePath)
                 default:
                     sourceURL = entry.url
                 }
@@ -7811,6 +7924,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 enqueueRemoteDownload(
                     config: cfg,
                     remotePath: remotePath,
+                    isDirectory: entry.isDirectory,
                     password: pwd,
                     destination: localTarget,
                     title: "下载 \(entry.name)"
@@ -7925,6 +8039,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func enqueueRemoteDownload(
         config: ServerConnectionConfig,
         remotePath: String,
+        isDirectory: Bool = false,
         password: String?,
         destination: URL,
         title: String,
@@ -7955,11 +8070,30 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     config: config,
                     remotePath: remotePath,
                     to: destination,
+                    isDirectory: isDirectory,
                     password: password,
                     tailscaleRoute: tailscaleRoute,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
                     onProgress: onProgress,
                     onProcessCreated: { proc in
-                        taskItem.bindSubprocess(proc)
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                    }
+                )
+            case .ftp:
+                res = NetworkService.downloadFTP(
+                    config: config,
+                    remotePath: remotePath,
+                    to: destination,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    isCancelled: { taskItem.isCancelled },
+                    isPaused: { taskItem.isPaused },
+                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
                     }
                 )
             default:
@@ -7978,7 +8112,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard let (pane, cfg) = activeRemoteContext() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = cfg.kind == .sftp
+        panel.canChooseDirectories = (cfg.kind == .sftp || cfg.kind == .webdav || cfg.kind == .ftp)
         panel.allowsMultipleSelection = true
         panel.prompt = "上传"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
@@ -8004,6 +8138,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             } else if cfg.kind == .sftp {
                 let listRes = await Task.detached(priority: .userInitiated) {
                     NetworkService.listSFTP(
+                        config: cfg,
+                        remotePath: parentPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                }.value
+                existingEntries = (try? listRes.get()) ?? []
+            } else if cfg.kind == .ftp {
+                let listRes = await Task.detached(priority: .userInitiated) {
+                    NetworkService.listFTP(
                         config: cfg,
                         remotePath: parentPath,
                         password: pwd,
@@ -8038,14 +8182,64 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.setStatus("已加入任务队列上传 \(targets.count) 个项目…", severity: .info)
 
                 if cfg.kind == .webdav {
-                    let uploadItems = targets.map {
-                        NetworkService.WebDAVUploadItem(localURL: $0.0, remotePath: $0.1)
-                    }
                     _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
                         kind: .upload,
                         title: "上传 \(targets.count) 项 → \(cfg.name)",
                         destination: FileManager.default.temporaryDirectory
                     ) { [weak self] taskItem, onProgress in
+                        var directoriesToCreate: [String] = []
+                        var seenDirectories: Set<String> = []
+                        var uploadItems: [NetworkService.WebDAVUploadItem] = []
+
+                        for (localURL, remoteTarget) in targets {
+                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
+                                for dir in plan.directories where seenDirectories.insert(dir).inserted {
+                                    directoriesToCreate.append(dir)
+                                }
+                                for file in plan.files {
+                                    uploadItems.append(
+                                        NetworkService.WebDAVUploadItem(
+                                            localURL: file.localURL,
+                                            remotePath: file.remotePath,
+                                            byteSize: file.size
+                                        )
+                                    )
+                                }
+                            } else {
+                                uploadItems.append(
+                                    NetworkService.WebDAVUploadItem(localURL: localURL, remotePath: remoteTarget)
+                                )
+                            }
+                        }
+
+                        for remoteDir in directoriesToCreate {
+                            if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                return .failure(FileOpError(message: "任务已取消"))
+                            }
+                            let mkRes = await NetworkService.createWebDAVDirectory(
+                                config: cfg,
+                                remotePath: remoteDir,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute,
+                                allowExisting: true
+                            )
+                            if case .failure(let err) = mkRes {
+                                taskItem.stagedErrorEntries = [
+                                    TaskQueue.TaskErrorEntry(
+                                        itemName: (remoteDir as NSString).lastPathComponent,
+                                        sourcePath: nil,
+                                        message: err.message
+                                    )
+                                ]
+                                await MainActor.run { [weak self] in
+                                    if !taskItem.isCancelled {
+                                        self?.state.setStatus(err.message, severity: .error)
+                                    }
+                                }
+                                return .failure(err)
+                            }
+                        }
+
                         let res = await NetworkService.uploadWebDAVBatch(
                             items: uploadItems,
                             config: cfg,
@@ -8072,53 +8266,178 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                         return res
                     }
-                } else {
-                    let uploadItems = targets.map {
-                        NetworkService.SFTPUploadItem(localURL: $0.0, remotePath: $0.1)
+                    return
+                }
+
+                _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .upload,
+                    title: "上传 \(targets.count) 项 → \(cfg.name)",
+                    destination: FileManager.default.temporaryDirectory
+                ) { [weak self] taskItem, onProgress in
+                    var uploadPlans: [(localURL: URL, remoteTarget: String, plan: LocalDirectoryUploadPlanner.UploadPlan?)] = []
+                    var totalBytesAll: Int64 = 0
+                    for (localURL, remoteTarget) in targets {
+                        if cfg.kind == .ftp {
+                            if case .success(let plan) = LocalDirectoryUploadPlanner.plan(localURL: localURL, remoteRootPath: remoteTarget) {
+                                uploadPlans.append((localURL, remoteTarget, plan))
+                                totalBytesAll += plan.totalBytes
+                            } else {
+                                let sz = FileService.totalByteSize(of: [localURL])
+                                uploadPlans.append((localURL, remoteTarget, nil))
+                                totalBytesAll += max(0, sz)
+                            }
+                        } else {
+                            let sz = FileService.totalByteSize(of: [localURL])
+                            uploadPlans.append((localURL, remoteTarget, nil))
+                            totalBytesAll += max(0, sz)
+                        }
                     }
-                    _ = TaskQueue.shared.enqueueRemoteTransfer(
-                        kind: .upload,
-                        title: "上传 \(targets.count) 项 → \(cfg.name)",
-                        destination: FileManager.default.temporaryDirectory
-                    ) { [weak self] taskItem, onProgress in
-                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled {
+                    let effectiveTotalBytes = max(1, totalBytesAll)
+                    var completedBefore: Int64 = 0
+                    var failures: [String] = []
+                    var errorEntries: [TaskQueue.TaskErrorEntry] = []
+
+                    for (localURL, remoteTarget, maybePlan) in uploadPlans {
+                        if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
                             return .failure(FileOpError(message: "任务已取消"))
                         }
-                        let res = NetworkService.uploadSFTPBatch(
-                            items: uploadItems,
-                            config: cfg,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute,
-                            onProgress: onProgress,
-                            onProcessCreated: { proc in
-                                taskItem.bindSubprocess(proc)
-                            }
-                        )
-                        switch res {
-                        case .success:
-                            DispatchQueue.main.async {
-                                if !taskItem.isCancelled {
-                                    self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
-                                    self?.reloadPane(pid)
+
+                        if cfg.kind == .ftp, let plan = maybePlan {
+                            var dirFailed = false
+                            for remoteDir in plan.directories {
+                                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                    return .failure(FileOpError(message: "任务已取消"))
                                 }
-                            }
-                        case .failure(let err):
-                            if !taskItem.isCancelled {
-                                let label = targets.count == 1 ? targets[0].0.lastPathComponent : "SFTP 批量上传（\(targets.count) 项）"
-                                taskItem.stagedErrorEntries = [
-                                    TaskQueue.TaskErrorEntry(
-                                        itemName: label,
-                                        sourcePath: targets.first?.0.path,
-                                        message: err.message
+                                let mkRes = await Task.detached(priority: .userInitiated) {
+                                    NetworkService.createFTPDirectory(
+                                        config: cfg,
+                                        remotePath: remoteDir,
+                                        password: pwd,
+                                        tailscaleRoute: tailscaleRoute,
+                                        allowExisting: true
                                     )
-                                ]
-                                DispatchQueue.main.async {
-                                    self?.state.setStatus(err.message, severity: .error)
+                                }.value
+                                if case .failure(let err) = mkRes {
+                                    failures.append("\(localURL.lastPathComponent)：\(err.message)")
+                                    errorEntries.append(
+                                        TaskQueue.TaskErrorEntry(
+                                            itemName: localURL.lastPathComponent,
+                                            sourcePath: localURL.path,
+                                            message: err.message
+                                        )
+                                    )
+                                    dirFailed = true
+                                    break
                                 }
                             }
+                            if dirFailed { continue }
+                            for file in plan.files {
+                                if !taskItem.pauseGate.waitIfPaused() || taskItem.isCancelled || Task.isCancelled {
+                                    return .failure(FileOpError(message: "任务已取消"))
+                                }
+                                let baseBytes = completedBefore
+                                let fileSize = file.size
+                                let fileProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                                    let overallDone = baseBytes + min(fileSize, itemDone)
+                                    let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
+                                    onProgress(ratio, overallDone, effectiveTotalBytes)
+                                }
+                                let res = await Task.detached(priority: .userInitiated) {
+                                    NetworkService.uploadFTP(
+                                        localURL: file.localURL,
+                                        config: cfg,
+                                        remotePath: file.remotePath,
+                                        password: pwd,
+                                        tailscaleRoute: tailscaleRoute,
+                                        isCancelled: { taskItem.isCancelled },
+                                        isPaused: { taskItem.isPaused },
+                                        waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                        onProgress: fileProgress,
+                                        onProcessCreated: { proc in
+                                            taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                        }
+                                    )
+                                }.value
+                                if case .failure(let err) = res {
+                                    failures.append("\(file.localURL.lastPathComponent)：\(err.message)")
+                                    errorEntries.append(
+                                        TaskQueue.TaskErrorEntry(
+                                            itemName: file.localURL.lastPathComponent,
+                                            sourcePath: file.localURL.path,
+                                            message: err.message
+                                        )
+                                    )
+                                    continue
+                                }
+                                completedBefore += fileSize
+                            }
+                            continue
                         }
-                        return res
+
+                        let itemSize = max(0, FileService.totalByteSize(of: [localURL]))
+                        let baseBytes = completedBefore
+                        let itemProgress: @Sendable (Double, Int64, Int64) -> Void = { _, itemDone, _ in
+                            let overallDone = baseBytes + min(itemSize, itemDone)
+                            let ratio = min(0.99, Double(overallDone) / Double(effectiveTotalBytes))
+                            onProgress(ratio, overallDone, effectiveTotalBytes)
+                        }
+                        let res = await Task.detached(priority: .userInitiated) {
+                            if cfg.kind == .ftp {
+                                return NetworkService.uploadFTP(
+                                    localURL: localURL,
+                                    config: cfg,
+                                    remotePath: remoteTarget,
+                                    password: pwd,
+                                    tailscaleRoute: tailscaleRoute,
+                                    isCancelled: { taskItem.isCancelled },
+                                    isPaused: { taskItem.isPaused },
+                                    waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                    onProgress: itemProgress,
+                                    onProcessCreated: { proc in
+                                        taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                    }
+                                )
+                            }
+                            return NetworkService.uploadSFTP(
+                                localURL: localURL,
+                                config: cfg,
+                                remotePath: remoteTarget,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute,
+                                isCancelled: { taskItem.isCancelled },
+                                isPaused: { taskItem.isPaused },
+                                waitIfPaused: { taskItem.pauseGate.waitIfPaused() },
+                                onProgress: itemProgress,
+                                onProcessCreated: { proc in
+                                    taskItem.bindSubprocess(proc, pauseMode: .cancelAndResume)
+                                }
+                            )
+                        }.value
+                        if case .failure(let err) = res {
+                            failures.append("\(localURL.lastPathComponent)：\(err.message)")
+                            errorEntries.append(
+                                TaskQueue.TaskErrorEntry(
+                                    itemName: localURL.lastPathComponent,
+                                    sourcePath: localURL.path,
+                                    message: err.message
+                                )
+                            )
+                            continue
+                        }
+                        completedBefore += itemSize
                     }
+                    if !failures.isEmpty {
+                        taskItem.stagedErrorEntries = errorEntries
+                        return .failure(FileOpError(message: failures.joined(separator: "\n")))
+                    }
+                    onProgress(1.0, effectiveTotalBytes, effectiveTotalBytes)
+                    await MainActor.run {
+                        if !taskItem.isCancelled {
+                            self?.state.setStatus("\(cfg.kind.rawValue) 上传完成：\(targets.count) 项", severity: .success)
+                            self?.reloadPane(pid)
+                        }
+                    }
+                    return .success(())
                 }
             }.value
         }
@@ -8145,6 +8464,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         } else if config.kind == .sftp {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let res = NetworkService.createSFTPDirectory(
+                    config: config,
+                    remotePath: remoteTarget,
+                    password: pwd,
+                    tailscaleRoute: tailscaleRoute
+                )
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    switch res {
+                    case .success: self.state.setStatus("已创建远程文件夹：\(name)", severity: .success); self.reloadPane(paneID)
+                    case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                    }
+                }
+            }
+        } else if config.kind == .ftp {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let res = NetworkService.createFTPDirectory(
                     config: config,
                     remotePath: remoteTarget,
                     password: pwd,
@@ -8204,6 +8539,23 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         }
                     }
                 }
+            } else if cfg.kind == .ftp {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let res = NetworkService.renameFTP(
+                        config: cfg,
+                        fromPath: fromPath,
+                        toPath: toPath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        switch res {
+                        case .success: self.state.setStatus("已重命名：\(newName)", severity: .success); self.reloadPane(pid)
+                        case .failure(let err): self.state.setStatus(err.message, severity: .error)
+                        }
+                    }
+                }
             }
         }
     }
@@ -8239,7 +8591,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             (
                 name: entry.name,
                 path: entry.url.path.isEmpty ? joinedRemotePath(parent: parentPath, child: entry.name) : entry.url.path,
-                isDirectory: entry.isDirectory
+                isDirectory: entry.isDirectory,
+                isSymlink: entry.isSymlink
             )
         }
 
@@ -8285,18 +8638,31 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 if succeeded > 0 {
                     self.reloadPane(pid)
                 }
-            } else if cfg.kind == .sftp {
+            } else if cfg.kind == .sftp || cfg.kind == .ftp {
                 let resSummary: (succeeded: Int, lastError: FileOpError?) = await Task.detached(priority: .userInitiated) {
                     var succeeded = 0
                     var lastError: FileOpError?
                     for spec in itemSpecs {
-                        let res = NetworkService.deleteSFTP(
-                            config: cfg,
-                            remotePath: spec.path,
-                            isDirectory: spec.isDirectory,
-                            password: pwd,
-                            tailscaleRoute: tailscaleRoute
-                        )
+                        let res: OpResult
+                        if cfg.kind == .sftp {
+                            res = NetworkService.deleteSFTP(
+                                config: cfg,
+                                remotePath: spec.path,
+                                isDirectory: spec.isDirectory,
+                                isSymlink: spec.isSymlink,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        } else {
+                            res = NetworkService.deleteFTP(
+                                config: cfg,
+                                remotePath: spec.path,
+                                isDirectory: spec.isDirectory,
+                                isSymlink: spec.isSymlink,
+                                password: pwd,
+                                tailscaleRoute: tailscaleRoute
+                            )
+                        }
                         switch res {
                         case .success: succeeded += 1
                         case .failure(let err): lastError = err
