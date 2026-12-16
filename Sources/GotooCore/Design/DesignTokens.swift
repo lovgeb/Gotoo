@@ -444,12 +444,19 @@ public enum DesignTokens {
 
     public static func terminalStateCue(isRunning: Bool, isRemote: Bool = false) -> TerminalStateCue {
         if isRunning {
-            let desc = isRemote ? "远程终端会话运行中" : "终端会话运行中"
+            if isRemote {
+                return TerminalStateCue(
+                    symbolName: "network",
+                    shortLabel: "远程运行中",
+                    tooltip: "远程终端会话运行中",
+                    accessibilityLabel: "远程终端会话运行中"
+                )
+            }
             return TerminalStateCue(
                 symbolName: "play.circle.fill",
                 shortLabel: "运行中",
-                tooltip: desc,
-                accessibilityLabel: desc
+                tooltip: "终端会话运行中",
+                accessibilityLabel: "终端会话运行中"
             )
         }
         return TerminalStateCue(

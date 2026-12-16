@@ -1849,7 +1849,10 @@ public final class EmbeddedTerminalPanelView: NSView {
 
     private let headerBar = NSView(frame: .zero)
     private let headerHairline = HairlineView(frame: .zero)
-    private let statusDot = BackgroundView(frame: .zero)
+    private let statusIndicatorStack = NSStackView(frame: .zero)
+    private let statusIconView = NSImageView(frame: .zero)
+    private let statusStateLabel = NSTextField(labelWithString: "")
+    private var currentStatusSymbolName: String = ""
     private let folderLabel = NSTextField(labelWithString: "内置终端")
     private let shellBadge = GotooPillButton(title: "zsh", symbol: "chevron.down", style: .neutral, tooltip: "切换或新建本地 / SSH / Tailscale 会话")
 
@@ -1899,7 +1902,14 @@ public final class EmbeddedTerminalPanelView: NSView {
         activeSession?.isRunning == true
     }
 
-    public var statusIndicatorAccessibilityLabelForTesting: String? { statusDot.accessibilityLabel() }
+    public var statusSymbolNameForTesting: String { currentStatusSymbolName }
+    public var statusIndicatorAccessibilityLabelForTesting: String? { statusIconView.accessibilityLabel() }
+    public var isStatusStateLabelVisibleForTesting: Bool { !statusStateLabel.isHidden }
+    public var statusStateLabelTextForTesting: String { statusStateLabel.stringValue }
+    public var isStatusStateLabelAccessibilityElementForTesting: Bool {
+        statusStateLabel.isAccessibilityElement()
+            || (statusStateLabel.cell?.isAccessibilityElement() == true)
+    }
 
     public var currentDirectoryPath: String? {
         activeSession?.currentDirectory.standardizedFileURL.path
@@ -1910,6 +1920,7 @@ public final class EmbeddedTerminalPanelView: NSView {
         typographyTier = tier
         let scale = DesignTokens.typography(for: tier)
         folderLabel.font = DesignTokens.fontMedium(tier == .standard ? 12.0 : scale.sidebarItemSize)
+        statusStateLabel.font = scale.microFont
         shellBadge.font = scale.microFont
         exitedLabel.font = scale.metaFont
         exitedRestartBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.microSize)
@@ -1943,10 +1954,31 @@ public final class EmbeddedTerminalPanelView: NSView {
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         headerHairline.translatesAutoresizingMaskIntoConstraints = false
 
-        statusDot.cornerRadius = DesignTokens.radiusMicro
-        statusDot.translatesAutoresizingMaskIntoConstraints = false
-        statusDot.setAccessibilityElement(true)
-        statusDot.setAccessibilityRole(.staticText)
+        statusIndicatorStack.orientation = .horizontal
+        statusIndicatorStack.alignment = .centerY
+        statusIndicatorStack.spacing = 4
+        statusIndicatorStack.detachesHiddenViews = true
+        statusIndicatorStack.translatesAutoresizingMaskIntoConstraints = false
+        statusIndicatorStack.setHuggingPriority(.required, for: .horizontal)
+        statusIndicatorStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        statusIconView.imageScaling = .scaleProportionallyDown
+        statusIconView.translatesAutoresizingMaskIntoConstraints = false
+        statusIconView.setAccessibilityElement(true)
+
+        let stateCell = OpticallyCenteredTextFieldCell(textCell: "")
+        stateCell.lineBreakMode = .byClipping
+        stateCell.setAccessibilityElement(false)
+        statusStateLabel.cell = stateCell
+        statusStateLabel.font = DesignTokens.fontMicro(10)
+        statusStateLabel.isHidden = true
+        statusStateLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusStateLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusStateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusStateLabel.setAccessibilityElement(false)
+
+        statusIndicatorStack.addArrangedSubview(statusIconView)
+        statusIndicatorStack.addArrangedSubview(statusStateLabel)
 
         let folderCell = OpticallyCenteredTextFieldCell(textCell: "内置终端")
         folderCell.lineBreakMode = .byTruncatingMiddle
@@ -1985,7 +2017,19 @@ public final class EmbeddedTerminalPanelView: NSView {
 
         sftpJumpBtn.isHidden = true
 
-        for v: NSView in [statusDot, folderLabel, shellBadge, historyBtn, syncDirBtn, sftpJumpBtn, clearBtn, restartBtn, externalBtn, headerHairline] {
+        let headerSubviews: [NSView] = [
+            statusIndicatorStack,
+            folderLabel,
+            shellBadge,
+            historyBtn,
+            syncDirBtn,
+            sftpJumpBtn,
+            clearBtn,
+            restartBtn,
+            externalBtn,
+            headerHairline,
+        ]
+        for v in headerSubviews {
             v.translatesAutoresizingMaskIntoConstraints = false
             headerBar.addSubview(v)
         }
@@ -2074,12 +2118,12 @@ public final class EmbeddedTerminalPanelView: NSView {
             headerBar.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
             headerBar.heightAnchor.constraint(equalToConstant: 34),
 
-            statusDot.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 10),
-            statusDot.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            statusDot.widthAnchor.constraint(equalToConstant: 7),
-            statusDot.heightAnchor.constraint(equalToConstant: 7),
+            statusIndicatorStack.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 10),
+            statusIndicatorStack.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            statusIconView.widthAnchor.constraint(equalToConstant: 12),
+            statusIconView.heightAnchor.constraint(equalToConstant: 12),
 
-            folderLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
+            folderLabel.leadingAnchor.constraint(equalTo: statusIndicatorStack.trailingAnchor, constant: 6),
             folderLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             folderLabel.heightAnchor.constraint(equalToConstant: 22),
             folderLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
@@ -2902,10 +2946,26 @@ public final class EmbeddedTerminalPanelView: NSView {
         let theme = AppState.shared.resolvedTheme
         let active = activeSession
         let running = active?.isRunning == true
-        let cue = DesignTokens.terminalStateCue(isRunning: running, isRemote: active?.isRemote == true)
-        statusDot.backgroundColor = running ? (active?.isRemote == true ? theme.accent : theme.success) : theme.inkTertiary
-        statusDot.toolTip = cue.tooltip
-        statusDot.setAccessibilityLabel(cue.accessibilityLabel)
+        let isRemote = active?.isRemote == true
+        let cue = DesignTokens.terminalStateCue(isRunning: running, isRemote: isRemote)
+        let statusTint = running ? (isRemote ? theme.accent : theme.success) : theme.inkTertiary
+        currentStatusSymbolName = cue.symbolName
+        if let img = NSImage(systemSymbolName: cue.symbolName, accessibilityDescription: cue.accessibilityLabel) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+            let configured = img.withSymbolConfiguration(cfg) ?? img
+            configured.isTemplate = true
+            statusIconView.image = configured
+        } else {
+            statusIconView.image = nil
+        }
+        statusIconView.contentTintColor = statusTint
+        statusIconView.toolTip = cue.tooltip
+        statusIconView.setAccessibilityLabel(cue.accessibilityLabel)
+
+        statusStateLabel.stringValue = cue.shortLabel
+        statusStateLabel.textColor = running ? statusTint : theme.inkSecondary
+        statusStateLabel.toolTip = cue.tooltip
+        statusStateLabel.isHidden = !theme.differentiateWithoutColor
 
         if let active {
             switch active.kind {
