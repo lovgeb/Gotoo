@@ -56,7 +56,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     private let quickFilterBar = BackgroundView(frame: .zero)
     private let quickFilterIcon = GotooCenteredSymbolView(symbol: "line.3.horizontal.decrease.circle", pointSize: 13, weight: .medium, accessibilityLabel: "筛选")
-    private let quickFilterField = NSTextField(frame: .zero)
+    private let quickFilterField = GotooFocusAwareTextField(frame: .zero)
     private let quickFilterCount = NSTextField(labelWithString: "")
     private let quickFilterCloseBtn = GotooHoverButton(title: "", target: nil, action: nil)
 
@@ -126,16 +126,15 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
         quickFilterBar.cornerRadius = DesignTokens.radiusNone
         quickFilterBar.isHidden = true
 
-        quickFilterField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        quickFilterField.isEditable = true
-        quickFilterField.isSelectable = true
-        quickFilterField.isBordered = false
-        quickFilterField.drawsBackground = false
-        quickFilterField.focusRingType = .none
         quickFilterField.font = DesignTokens.fontSmall(12)
         quickFilterField.cell?.lineBreakMode = .byTruncatingTail
         quickFilterField.placeholderString = "快速筛选当前目录 (Esc 清除)…"
         quickFilterField.delegate = self
+        quickFilterField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isQuickFilterFocused = focused
+            self.applyQuickFilterTheme()
+        }
 
         let countCell = OpticallyCenteredTextFieldCell(textCell: "")
         countCell.alignment = .right
@@ -571,6 +570,7 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === quickFilterField {
+            if quickFilterField.isUpdatingPlaceholder { return }
             isQuickFilterFocused = false
             applyQuickFilterTheme()
         }
@@ -747,6 +747,9 @@ public final class FileBrowserView: NSView, NSTextFieldDelegate {
             loadStateOverlay.triggerActionForTesting(action)
         }
     }
+
+    internal var quickFilterFieldForTesting: GotooFocusAwareTextField { quickFilterField }
+    internal var quickFilterBarForTesting: BackgroundView { quickFilterBar }
 
     private func applyQuickFilterTheme() {
         let theme = AppState.shared.resolvedTheme

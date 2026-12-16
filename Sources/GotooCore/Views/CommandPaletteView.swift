@@ -55,7 +55,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
     private let container = FloatingSurfaceView(frame: .zero)
     let searchContainer = BackgroundView(frame: .zero)
     private let searchIcon = GotooCenteredSymbolView(symbol: "magnifyingglass", pointSize: 13.5, weight: .medium, accessibilityLabel: "搜索")
-    let searchField = NSTextField(frame: .zero)
+    let searchField = GotooFocusAwareTextField(frame: .zero)
     private let semanticSpinner = NSProgressIndicator(frame: .zero)
     private var isSearchFocused = false
     private let divider = HairlineView(frame: .zero)
@@ -103,14 +103,15 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         container.isInteractiveGlass = true
         container.autoresizingMask = [.width, .height]
 
-        searchField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        searchField.isBordered = false
-        searchField.drawsBackground = false
-        searchField.focusRingType = .none
         searchField.font = DesignTokens.fontBody(15)
         searchField.placeholderString = "输入命令、文件名、语义搜索，或「> 整理需求」…"
         searchField.setAccessibilityLabel("命令与文件搜索")
         searchField.delegate = self
+        searchField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isSearchFocused = focused
+            self.updateSearchContainerAppearance()
+        }
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("cmd"))
         col.width = 520
@@ -891,6 +892,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
 
     public func controlTextDidEndEditing(_ obj: Notification) {
         if obj.object as? NSTextField === searchField {
+            if searchField.isUpdatingPlaceholder { return }
             isSearchFocused = false
             updateSearchContainerAppearance()
         }

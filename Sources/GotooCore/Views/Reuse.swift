@@ -1703,7 +1703,7 @@ public final class GotooPillButton: NSButton {
     public var onRightClick: ((NSEvent) -> Void)?
 
     private var isHovered = false
-    private var showsKeyboardFocusRing = false
+    public private(set) var showsKeyboardFocusRing = false
     private var customTooltipText: String?
 
     public override var toolTip: String? {
@@ -1859,7 +1859,7 @@ public final class GotooPillButton: NSButton {
         let ok = super.becomeFirstResponder()
         guard ok else { return false }
         let isKeyboardFocus = !isCurrentEventMouseClick()
-        showsKeyboardFocusRing = isKeyboardFocus && (NSApp?.isFullKeyboardAccessEnabled ?? false)
+        showsKeyboardFocusRing = isKeyboardFocus && GotooKeyboardNavigation.isFullKeyboardAccessEnabled
         needsDisplay = true
         if isKeyboardFocus && !suppressesHoverTooltip {
             GotooTooltipController.shared.showForFocus(text: resolvedHoverTooltip, for: self, anchorRect: bounds)
@@ -2081,11 +2081,11 @@ public final class GotooPillButton: NSButton {
 
 @MainActor
 func isCurrentEventMouseClick() -> Bool {
-    guard let type = NSApp?.currentEvent?.type else { return false }
+    let event = GotooKeyboardNavigation.currentEventOverrideForTesting ?? NSApp?.currentEvent
+    guard let type = event?.type else { return false }
     switch type {
     case .leftMouseDown, .rightMouseDown, .otherMouseDown,
-        .leftMouseUp, .rightMouseUp, .otherMouseUp,
-        .appKitDefined, .systemDefined, .applicationDefined:
+        .leftMouseUp, .rightMouseUp, .otherMouseUp:
         return true
     default:
         return false
@@ -2097,6 +2097,8 @@ func isCurrentEventMouseClick() -> Bool {
 public enum GotooKeyboardNavigation {
     /// 供自动化测试覆盖系统「全键盘控制」状态，生产环境保持 `nil`。
     public static var fullKeyboardAccessOverrideForTesting: Bool?
+    /// 供自动化测试覆盖当前 `NSEvent`，生产环境保持 `nil`。
+    public static var currentEventOverrideForTesting: NSEvent?
 
     /// 当前是否允许非文本控件进入键盘 Tab 焦点环。
     public static var isFullKeyboardAccessEnabled: Bool {
@@ -2940,13 +2942,115 @@ public final class InnerRimCardView: NSView {
     }
 }
 
-/// Gotoo 胶囊搜索输入框（8pt 圆角胶囊底 + 放大镜图标 + NSTextField + 一键清除）。
+/// 焦点感知单行无边框输入框：
+/// 1. 保持 `isScrollable == true` 与单行配置，装配 `VerticallyCenteredTextFieldCell`。
+/// 2. 在 `becomeFirstResponder()` 即刻同步聚焦态（而非等输入首字符），在 `textDidEndEditing(_:)` 失焦并忽略占位符更新。
+/// 3. 在聚焦、字体或尺寸变化后自动重校准 active field editor。
+@MainActor
+public final class GotooFocusAwareTextField: NSTextField {
+
+    public var onFocusChanged: ((Bool) -> Void)?
+    public private(set) var isUpdatingPlaceholder = false
+
+    public override var font: NSFont? {
+        didSet {
+            if currentEditor() != nil {
+                recenterEditorIfNeeded()
+            }
+        }
+    }
+
+    public override var placeholderString: String? {
+        get { super.placeholderString }
+        set {
+            isUpdatingPlaceholder = true
+            defer { isUpdatingPlaceholder = false }
+            super.placeholderString = newValue
+            if currentEditor() != nil {
+                recenterEditorIfNeeded()
+            }
+        }
+    }
+
+    public override var placeholderAttributedString: NSAttributedString? {
+        get { super.placeholderAttributedString }
+        set {
+            isUpdatingPlaceholder = true
+            defer { isUpdatingPlaceholder = false }
+            super.placeholderAttributedString = newValue
+            if currentEditor() != nil {
+                recenterEditorIfNeeded()
+            }
+        }
+    }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureDefaults()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureDefaults()
+    }
+
+    private func configureDefaults() {
+        cell = VerticallyCenteredTextFieldCell(textCell: "")
+        isEditable = true
+        isSelectable = true
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        maximumNumberOfLines = 1
+        cell?.wraps = false
+        cell?.isScrollable = true
+    }
+
+    public func recenterEditorIfNeeded() {
+        VerticallyCenteredTextFieldCell.recenterActiveFieldEditor(in: self)
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            onFocusChanged?(true)
+            recenterEditorIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.recenterEditorIfNeeded()
+            }
+        }
+        return ok
+    }
+
+    public override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        if !isUpdatingPlaceholder {
+            onFocusChanged?(false)
+        }
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if currentEditor() != nil {
+            recenterEditorIfNeeded()
+        }
+    }
+
+    public override func layout() {
+        super.layout()
+        if currentEditor() != nil {
+            recenterEditorIfNeeded()
+        }
+    }
+}
+
+/// Gotoo 胶囊搜索输入框（8pt 圆角胶囊底 + 放大镜图标 + GotooFocusAwareTextField + 一键清除）。
 @MainActor
 public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextScaleResponsive {
 
     public var onTextChanged: ((String) -> Void)?
     public var onCommandSelector: ((Selector) -> Bool)?
-    public let textField = NSTextField(frame: .zero)
+    public let textField = GotooFocusAwareTextField(frame: .zero)
 
     public var stringValue: String {
         get { textField.stringValue }
@@ -2984,17 +3088,14 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
 
         bgView.addSubview(iconView)
 
-        textField.cell = VerticallyCenteredTextFieldCell(textCell: "")
-        textField.isEditable = true
-        textField.isSelectable = true
-        textField.isBordered = false
-        textField.drawsBackground = false
-        textField.focusRingType = .none
         textField.font = DesignTokens.fontSmall(12)
-        textField.maximumNumberOfLines = 1
-        textField.cell?.usesSingleLineMode = true
         textField.cell?.lineBreakMode = .byTruncatingTail
         textField.delegate = self
+        textField.onFocusChanged = { [weak self] focused in
+            guard let self else { return }
+            self.isFocusedField = focused
+            self.applyTheme()
+        }
         bgView.addSubview(textField)
 
         clearBtn.symbolPointSize = 11
@@ -3066,6 +3167,7 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate, TextSca
     }
 
     public func controlTextDidEndEditing(_ obj: Notification) {
+        if textField.isUpdatingPlaceholder { return }
         isFocusedField = false
         applyTheme()
     }
