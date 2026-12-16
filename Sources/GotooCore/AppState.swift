@@ -234,12 +234,6 @@ public final class AppState {
     nonisolated(unsafe) private var workspaceObservers: [any NSObjectProtocol] = []
     nonisolated(unsafe) private var appActiveObserver: (any NSObjectProtocol)?
 
-    private static let compactByteFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
-
     public init(
         settingsURL: URL = SettingsStore.defaultFileURL,
         initialSettings: UserSettings? = nil,
@@ -2363,14 +2357,14 @@ public final class AppState {
                 let quota = cloudQuotas[acc.id] ?? acc.lastQuota
                 let baseSub: String
                 if let quota {
-                    let usedStr = Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                    let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                         .replacingOccurrences(of: " GB", with: "")
                         .replacingOccurrences(of: " MB", with: "")
                     if let total = quota.totalBytes, total > 0 {
-                        let totalStr = Self.compactByteFormatter.string(fromByteCount: total)
+                        let totalStr = FileSizeFormatter.formatSystem(total)
                         baseSub = "已用 \(usedStr)/\(totalStr)"
                     } else {
-                        baseSub = "已用 " + Self.compactByteFormatter.string(fromByteCount: quota.usedBytes)
+                        baseSub = "已用 " + FileSizeFormatter.formatSystem(quota.usedBytes)
                     }
                 } else {
                     baseSub = acc.provider.rawValue
@@ -2430,7 +2424,7 @@ public final class AppState {
                 let colorHex: String? = locKey.flatMap { locationColorHex(forLocationKey: $0) }
                 let baseFreeText: String?
                 if let avail = vol.availableBytes, avail > 0 {
-                    baseFreeText = "可用 " + Self.compactByteFormatter.string(fromByteCount: avail)
+                    baseFreeText = "可用 " + FileSizeFormatter.formatSystem(avail)
                 } else if vol.isReadOnly {
                     baseFreeText = "只读"
                 } else {

@@ -776,19 +776,13 @@ public struct ColumnBarSplitMetrics: Equatable, Sendable {
 /// 窗格右下角与冗余状态过滤共享的项目计数格式化器。
 @MainActor
 public enum PaneItemCountFormatter {
-    private static let sizeFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
-
     public static func format(totalCount: Int, selectedEntries: [FileEntry]) -> String {
         if selectedEntries.isEmpty {
             return "\(totalCount) 项"
         }
         let bytes = selectedEntries.compactMap(\.fileSize).reduce(0, +)
         if bytes > 0 {
-            let sizeStr = bytes < 1000 ? "\(bytes) B" : sizeFormatter.string(fromByteCount: bytes)
+            let sizeStr = FileSizeFormatter.formatCompact(bytes)
             return "\(totalCount) 项 · 已选 \(selectedEntries.count) 项 · \(sizeStr)"
         }
         return "\(totalCount) 项 · 已选 \(selectedEntries.count) 项"

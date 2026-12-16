@@ -1109,7 +1109,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let descParts: [String] = [
                 rule.extensions.isEmpty ? nil : "扩展名: " + rule.extensions.joined(separator: ", "),
                 rule.namePattern.isEmpty ? nil : "名称: \(rule.namePattern)",
-                rule.minSizeBytes.map { "≥ \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" },
+                rule.minSizeBytes.map { "≥ \(FileSizeFormatter.formatSystem($0))" },
                 rule.maxModifiedAgeHours.map { "近 \(Int($0)) 小时内修改" },
             ].compactMap { $0 }
             let ruleSub = descParts.isEmpty ? rule.target.localizedTitle : "\(rule.target.localizedTitle) · \(descParts.joined(separator: " · "))"

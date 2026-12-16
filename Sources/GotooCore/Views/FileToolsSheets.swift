@@ -184,7 +184,7 @@ public final class FileHashWindowController: NSWindowController, GotooThemeable 
                 switch res {
                 case .success(let h):
                     self.result = h
-                    let sz = h.byteCount < 1000 ? "\(h.byteCount) B" : ByteCountFormatter.string(fromByteCount: h.byteCount, countStyle: .file)
+                    let sz = FileSizeFormatter.formatCompact(h.byteCount)
                     self.statusLabel.stringValue = "大小：\(sz) · 6 项算法已完成"
                     let map = [h.md5, h.sha1, h.sha256, h.sha384, h.sha512, h.crc32]
                     for (i, pair) in self.valueFields.enumerated() {

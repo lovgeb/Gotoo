@@ -925,7 +925,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         if isDirectory && !isPackage { return "—" }
         if let sizeOnDisk {
             if sizeOnDisk <= 0 { return "0 字节" }
-            return ByteCountFormatter.string(fromByteCount: sizeOnDisk, countStyle: .file)
+            return FileSizeFormatter.formatSystem(sizeOnDisk)
         }
         if case .cloudOnly = cloudSyncState { return "0 字节" }
         if isRemote { return "0 字节" }
@@ -964,8 +964,7 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
     public var formattedSize: String {
         if isDirectory && !isPackage { return "—" }
         guard let fileSize else { return "—" }
-        if fileSize < 1000 { return "\(fileSize) B" }
-        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+        return FileSizeFormatter.formatCompact(fileSize)
     }
 
     public var formattedDate: String {

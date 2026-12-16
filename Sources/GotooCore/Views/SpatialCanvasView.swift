@@ -761,7 +761,7 @@ private final class ClusterCardView: NSView {
 
         let sizeTxt =
             cluster.totalBytes > 0
-            ? " · " + ByteCountFormatter.string(fromByteCount: cluster.totalBytes, countStyle: .file)
+            ? " · " + FileSizeFormatter.formatSystem(cluster.totalBytes)
             : ""
         countLbl.stringValue = "\(cluster.urls.count) 项\(sizeTxt)"
         countLbl.font = DesignTokens.fontMonoDigits(10.5)

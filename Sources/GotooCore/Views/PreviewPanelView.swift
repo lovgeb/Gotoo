@@ -1132,7 +1132,7 @@ public final class PreviewPanelView: NSView {
             kindRow.setValue("多项选择")
             setMetaRow(kindRow, dataVisible: true)
             setMetaRow(tagsRow, dataVisible: false)
-            sizeRow.setValue(ByteCountFormatter.string(fromByteCount: knownBytes, countStyle: .file))
+            sizeRow.setValue(FileSizeFormatter.formatSystem(knownBytes))
             setMetaRow(sizeRow, dataVisible: true)
             setMetaRow(availabilityRow, dataVisible: false)
             setMetaRow(sizeOnDiskRow, dataVisible: false)
@@ -1286,7 +1286,7 @@ public final class PreviewPanelView: NSView {
                     self.refreshAdaptiveVerticalLayout()
                 }
                 if let dirStats {
-                    let sizeTxt = ByteCountFormatter.string(fromByteCount: dirStats.bytes, countStyle: .file)
+                    let sizeTxt = FileSizeFormatter.formatSystem(dirStats.bytes)
                     self.sizeRow.setValue("\(sizeTxt) (\(dirStats.itemCount) 项)")
                 }
                 if let snippet {

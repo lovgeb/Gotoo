@@ -132,12 +132,6 @@ public final class StatusBarView: NSView {
         needsLayout = true
     }
 
-    private static let sizeFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
-
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -631,9 +625,9 @@ public final class StatusBarView: NSView {
                 let state = AppState.shared
                 let quota = state.cloudQuotas[accountID] ?? state.cloudAccount(id: accountID)?.lastQuota
                 if let quota {
-                    let usedStr = Self.sizeFormatter.string(fromByteCount: quota.usedBytes)
+                    let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
                     if let total = quota.totalBytes, total > 0 {
-                        let totalStr = Self.sizeFormatter.string(fromByteCount: total)
+                        let totalStr = FileSizeFormatter.formatSystem(total)
                         freeSpaceLabel.stringValue = "云端已用 \(usedStr) / \(totalStr)"
                     } else {
                         freeSpaceLabel.stringValue = "云端已用 \(usedStr)"
@@ -646,7 +640,7 @@ public final class StatusBarView: NSView {
                 lastCapacityPath = pane.currentURL.absoluteString
                 let totalBytes = pane.entries.reduce(Int64(0)) { $0 + max(0, $1.fileSize ?? 0) }
                 if totalBytes > 0 {
-                    freeSpaceLabel.stringValue = "只读归档 · \(Self.sizeFormatter.string(fromByteCount: totalBytes))"
+                    freeSpaceLabel.stringValue = "只读归档 · \(FileSizeFormatter.formatSystem(totalBytes))"
                 } else {
                     freeSpaceLabel.stringValue = "只读归档"
                 }
@@ -666,7 +660,7 @@ public final class StatusBarView: NSView {
                         DispatchQueue.main.async {
                             guard let self, self.capacityGeneration == gen else { return }
                             if let cap {
-                                self.freeSpaceLabel.stringValue = "可用 \(Self.sizeFormatter.string(fromByteCount: cap.available))"
+                                self.freeSpaceLabel.stringValue = "可用 \(FileSizeFormatter.formatSystem(cap.available))"
                             } else {
                                 self.freeSpaceLabel.stringValue = ""
                             }

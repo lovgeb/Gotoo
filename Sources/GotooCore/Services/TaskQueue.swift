@@ -432,10 +432,10 @@ public final class TaskQueue {
 
         public var transferSummary: String {
             guard bytesTotal > 0 else { return detailText }
-            let doneStr = ByteCountFormatter.string(fromByteCount: bytesCompleted, countStyle: .file)
-            let totalStr = ByteCountFormatter.string(fromByteCount: bytesTotal, countStyle: .file)
+            let doneStr = FileSizeFormatter.formatSystem(bytesCompleted)
+            let totalStr = FileSizeFormatter.formatSystem(bytesTotal)
             if bytesPerSecond > 1024 {
-                let speedStr = ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file)
+                let speedStr = FileSizeFormatter.formatSystem(Int64(bytesPerSecond))
                 if let etaSeconds {
                     let eta = TransferAccumulator.formatETA(etaSeconds)
                     return "\(doneStr) / \(totalStr) · \(speedStr)/s · 剩余 \(eta)"

@@ -167,10 +167,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
 
         let fileCount = allEntries.filter { !$0.isDirectory }.count
         let totalBytes = allEntries.filter { !$0.isDirectory }.reduce(Int64(0)) { $0 + $1.uncompressedSize }
-        let formatted =
-            totalBytes < 1000
-            ? "\(totalBytes) B"
-            : ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+        let formatted = FileSizeFormatter.formatCompact(totalBytes)
         statsLabel.stringValue =
             trimmed.isEmpty
             ? "共 \(fileCount) 个文件 · 未压缩 \(formatted)"
@@ -450,7 +447,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
                 let truncated = data.count >= 512 * 1024 ? "\n\n…（仅显示前 512 KB 预览）" : ""
                 self.showPreviewMessage(txt + truncated)
             } else {
-                let sizeStr = ByteCountFormatter.string(fromByteCount: entrySize, countStyle: .file)
+                let sizeStr = FileSizeFormatter.formatSystem(entrySize)
                 self.showPreviewMessage("二进制文件（\(ext.isEmpty ? "未知类型" : ext.uppercased())）\n大小：\(sizeStr)\n修改时间：\(entryModifiedText)\n路径：\(entryPath)")
             }
         }
@@ -633,10 +630,7 @@ private final class ArchiveRowCell: NSTableCellView {
         if entry.isDirectory {
             metaLabel.stringValue = "文件夹"
         } else {
-            let sz =
-                entry.uncompressedSize < 1000
-                ? "\(entry.uncompressedSize) B"
-                : ByteCountFormatter.string(fromByteCount: entry.uncompressedSize, countStyle: .file)
+            let sz = FileSizeFormatter.formatCompact(entry.uncompressedSize)
             let dateTxt = Self.formatArchiveDate(entry.modifiedText)
             metaLabel.stringValue = dateTxt.isEmpty ? sz : "\(sz) · \(dateTxt)"
         }

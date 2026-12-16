@@ -420,7 +420,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         emptyStateBox.isHidden = isScanning || !groups.isEmpty
         let trashCount = groups.flatMap(\.items).filter(\.selectedForTrash).count
         let trashBytes = groups.flatMap(\.items).filter(\.selectedForTrash).reduce(0) { $0 + $1.sizeBytes }
-        let sizeStr = ByteCountFormatter.string(fromByteCount: trashBytes, countStyle: .file)
+        let sizeStr = FileSizeFormatter.formatSystem(trashBytes)
 
         sendToDiffBtn.isHidden = groups.isEmpty
         sendToDiffBtn.title = trashCount > 0 ? "清理 \(trashCount)" : "清理"
@@ -593,10 +593,7 @@ private final class DedupeItemCell: NSTableCellView {
             nameLbl.alphaValue = 1.0
         }
 
-        let sizeStr =
-            item.sizeBytes < 1000
-            ? "\(item.sizeBytes) B"
-            : ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)
+        let sizeStr = FileSizeFormatter.formatCompact(item.sizeBytes)
         let dims = item.pixelWidth > 0 ? " · \(item.pixelWidth)×\(item.pixelHeight)" : ""
         metaLbl.stringValue = "\(sizeStr)\(dims) · \(url.deletingLastPathComponent().lastPathComponent)/"
         metaLbl.textColor = theme.inkTertiary
