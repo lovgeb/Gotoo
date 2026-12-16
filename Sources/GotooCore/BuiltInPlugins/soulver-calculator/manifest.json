@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "com.gotoo.calculator",
+  "name": "灵算计算器",
+  "version": "1.0.0",
+  "minGotooVersion": "1.0.0",
+  "author": {
+    "name": "Gotoo Official",
+    "url": "https://github.com/gotoo-app/gotoo"
+  },
+  "description": "Soulver 风格的右栏自然语言计算笔记本：支持自动汇总、中文备注混排、百分比/变量/行引用/小计，并可智能命名保存为 Markdown 立即在 Gotoo 中栏定位。",
+  "symbolName": "plus.forwardslash.minus",
+  "kind": [
+    "widget"
+  ],
+  "slots": [
+    "slot.rightPanel.tab",
+    "slot.commandPalette.actions"
+  ],
+  "widget": {
+    "entry": "ui/index.html",
+    "tabTitle": "计算器",
+    "symbolName": "plus.forwardslash.minus",
+    "preferredMinWidth": 220
+  },
+  "permissions": [
+    "theme.read",
+    "workspace.read.metadata",
+    "workspace.chooseFolder",
+    "workspace.saveFile",
+    "storage.local",
+    "clipboard.write",
+    "ui.status"
+  ],
+  "settingsSchema": []
+}
