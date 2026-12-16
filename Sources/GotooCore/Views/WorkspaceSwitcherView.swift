@@ -812,7 +812,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         p.appearance = AppState.shared.resolvedTheme.appearance
         p.hidesOnDeactivate = stealFocus
         applyTheme()
-        positionPanel(p, relativeTo: positioningView, size: preferredContentSize)
+        panelHost.positionBelowAnchor(positioningView, size: preferredContentSize, alignment: .leading)
 
         if stealFocus {
             p.captureHostFocus(from: positioningView.window)
@@ -949,23 +949,6 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 return event
             }
         }
-    }
-
-    private func positionPanel(_ panel: NSPanel, relativeTo anchor: NSView, size: NSSize) {
-        guard let hostWin = anchor.window else {
-            panel.setContentSize(size)
-            panel.center()
-            return
-        }
-        let anchorInWin = anchor.convert(anchor.bounds, to: nil)
-        let anchorOnScreen = hostWin.convertToScreen(anchorInWin)
-        let frame = FloatingPopoverPlacement.frameBelowAnchor(
-            anchorOnScreen: anchorOnScreen,
-            size: size,
-            visibleFrame: (hostWin.screen ?? NSScreen.main)?.visibleFrame,
-            alignment: .leading
-        )
-        panel.setFrame(frame, display: true)
     }
 
     private func updateFieldFocusAppearances(theme: ResolvedTheme = AppState.shared.resolvedTheme) {
@@ -1362,19 +1345,8 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
         preferredContentSize = newSize
 
         if resizePanel {
-            if let p = panelHost.panel, p.isVisible {
-                if let anchor = anchorView, let hostWin = anchor.window {
-                    let anchorOnScreen = hostWin.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-                    let frame = FloatingPopoverPlacement.resizedFrameBelowAnchor(
-                        currentFrame: p.frame,
-                        anchorOnScreen: anchorOnScreen,
-                        newSize: newSize,
-                        visibleFrame: (hostWin.screen ?? NSScreen.main)?.visibleFrame
-                    )
-                    p.setFrame(frame, display: true)
-                } else {
-                    p.setContentSize(newSize)
-                }
+            if panelHost.isShown {
+                panelHost.resizeBelowAnchor(anchorView, newSize: newSize)
             } else {
                 view.frame = NSRect(origin: .zero, size: newSize)
             }

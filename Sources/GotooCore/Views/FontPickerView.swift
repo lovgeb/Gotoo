@@ -388,7 +388,11 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         let p = ensurePanel()
         p.appearance = AppState.shared.resolvedTheme.appearance
         applyTheme()
-        positionPanel(p, relativeTo: positioningView, size: NSSize(width: panelWidth, height: panelHeight))
+        panelHost.positionBelowAnchor(
+            positioningView,
+            size: NSSize(width: panelWidth, height: panelHeight),
+            alignment: .trailing
+        )
         p.makeKeyAndOrderFront(nil)
         p.makeFirstResponder(searchField.textField)
         scrollHighlightedIntoView()
@@ -416,23 +420,6 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
                 self?.handlePanelKeyDown(event) ?? false
             }
         }
-    }
-
-    private func positionPanel(_ panel: NSPanel, relativeTo anchor: NSView, size: NSSize) {
-        guard let hostWin = anchor.window else {
-            panel.setContentSize(size)
-            panel.center()
-            return
-        }
-        let anchorInWin = anchor.convert(anchor.bounds, to: nil)
-        let anchorOnScreen = hostWin.convertToScreen(anchorInWin)
-        let frame = FloatingPopoverPlacement.frameBelowAnchor(
-            anchorOnScreen: anchorOnScreen,
-            size: size,
-            visibleFrame: (hostWin.screen ?? NSScreen.main)?.visibleFrame,
-            alignment: .trailing
-        )
-        panel.setFrame(frame, display: true)
     }
 
     public func applyTheme() {
