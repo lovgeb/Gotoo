@@ -21,6 +21,10 @@
     folderPill: document.getElementById("folder-pill"),
     folderName: document.getElementById("folder-name"),
     filenamePreview: document.getElementById("filename-preview"),
+    filePill: document.getElementById("file-pill"),
+    filePillName: document.getElementById("file-pill-name"),
+    fileDirtyDot: document.getElementById("file-dirty-dot"),
+    fileReadonlyTag: document.getElementById("file-readonly-tag"),
     btnChooseFolder: document.getElementById("btn-choose-folder"),
     btnSave: document.getElementById("btn-save"),
     btnMore: document.getElementById("btn-more"),
@@ -47,6 +51,12 @@
     menuStatAvg: document.getElementById("menu-stat-avg"),
     menuStatCount: document.getElementById("menu-stat-count"),
     moreMenu: document.getElementById("more-menu"),
+    menuItemFollowDir: document.getElementById("menu-item-follow-dir"),
+    menuItemRevealFile: document.getElementById("menu-item-reveal-file"),
+    menuItemSaveAs: document.getElementById("menu-item-save-as"),
+    menuItemRestoreDraft: document.getElementById("menu-item-restore-draft"),
+    menuItemClearAll: document.getElementById("menu-item-clear-all"),
+    labelClearAll: document.getElementById("label-clear-all"),
     checkFollowDir: document.getElementById("check-follow-dir"),
     checkGutter: document.getElementById("check-gutter"),
     checkGrouping: document.getElementById("check-grouping"),
@@ -57,12 +67,20 @@
     activeLineIndex: 0,
     isComposing: false,
     isSaving: false,
+    pendingSave: null,
     widthTier: "medium",
     lastSaveDirectory: null,
     activeWorkspaceDir: null,
     activeWorkspaceName: null,
     followActiveDirectory: true,
-    lastClearedDraft: null,
+    boundFile: null, // null | { path, fileName, directory, readOnly, modifiedAt }
+    lastSavedContent: null,
+    lastSavedRawText: null,
+    isDirty: false,
+    dirtyBuffersByPath: new Map(),
+    hasStoredDraft: false,
+    lastDraftSnapshot: "",
+    lastClearedState: null,
     prefs: {
       showLineNumbers: "auto", // "auto" | "show" | "hide"
       useGrouping: false,
@@ -131,20 +149,32 @@
   }
 
   function scheduleDraftSave() {
+    if (state.boundFile) return;
     if (state.draftSaveTimer) {
       clearTimeout(state.draftSaveTimer);
     }
     state.draftSaveTimer = setTimeout(() => {
       state.draftSaveTimer = null;
-      storageSet(STORAGE_KEYS.draft, els.editor.value);
+      if (state.boundFile) return;
+      const draftVal = els.editor.value;
+      state.lastDraftSnapshot = draftVal;
+      state.hasStoredDraft = draftVal.trim().length > 0;
+      storageSet(STORAGE_KEYS.draft, draftVal);
     }, 220);
   }
 
-  function flushDraftSave() {
+  function flushDraftSave({ force = false } = {}) {
+    if (state.boundFile && !force) return;
+    const hadTimer = Boolean(state.draftSaveTimer);
     if (state.draftSaveTimer) {
       clearTimeout(state.draftSaveTimer);
       state.draftSaveTimer = null;
-      storageSet(STORAGE_KEYS.draft, els.editor.value);
+    }
+    if (hadTimer || force) {
+      const draftVal = els.editor.value;
+      state.lastDraftSnapshot = draftVal;
+      state.hasStoredDraft = draftVal.trim().length > 0;
+      storageSet(STORAGE_KEYS.draft, draftVal);
     }
   }
 
@@ -218,6 +248,7 @@
     const surfaceHex = pick(theme.surfaceHex, "surface");
     const surfaceRaisedHex = pick(theme.surfaceRaisedHex, "surfaceRaised");
     const accentHex = pick(theme.accentHex, "accent");
+    const accentForegroundHex = pick(theme.accentForegroundHex, "accentForeground");
     const inkPrimaryHex = pick(theme.inkPrimaryHex, "inkPrimary");
     const inkSecondaryHex = pick(theme.inkSecondaryHex, "inkSecondary");
     const inkTertiaryHex = pick(theme.inkTertiaryHex, "inkTertiary");
@@ -231,6 +262,9 @@
     if (accentHex) {
       root.style.setProperty("--gotoo-accent", accentHex);
       root.style.setProperty("--calc-caret", accentHex);
+    }
+    if (accentForegroundHex) {
+      root.style.setProperty("--gotoo-accent-foreground", accentForegroundHex);
     }
     if (inkPrimaryHex) root.style.setProperty("--gotoo-ink-primary", inkPrimaryHex);
     if (inkSecondaryHex) root.style.setProperty("--gotoo-ink-secondary", inkSecondaryHex);
@@ -263,12 +297,36 @@
     return idx === -1 ? trimmed : trimmed.slice(idx + 1);
   }
 
+  function dirnameOfPath(p) {
+    if (!p) return "";
+    const trimmed = String(p).replace(/\/+$/, "");
+    const idx = trimmed.lastIndexOf("/");
+    if (idx < 0) return "";
+    return idx === 0 ? "/" : trimmed.slice(0, idx);
+  }
+
   function middleTruncate(str, maxChars = 16) {
     const chars = Array.from(String(str || ""));
     if (chars.length <= maxChars) return str;
     const head = Math.ceil((maxChars - 1) * 0.58);
     const tail = Math.floor((maxChars - 1) * 0.42);
     return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`;
+  }
+
+  function middleTruncateFileName(fileName, maxChars = 20) {
+    const str = String(fileName || "");
+    const chars = Array.from(str);
+    if (chars.length <= maxChars) return str;
+    const suffixMatch = str.match(/(\.calc\.md|\.md)$/i);
+    if (suffixMatch && maxChars >= suffixMatch[1].length + 4) {
+      const suffix = suffixMatch[1];
+      const stemChars = Array.from(str.slice(0, str.length - suffix.length));
+      const budget = maxChars - suffix.length - 1;
+      if (budget >= 2) {
+        return `${stemChars.slice(0, budget).join("")}…${suffix}`;
+      }
+    }
+    return middleTruncate(str, maxChars);
   }
 
   function getResolvedTargetDirectory() {
@@ -329,14 +387,252 @@
   }
 
   function updateFilenamePreview() {
+    if (state.boundFile) {
+      els.filenamePreview.textContent = "";
+      return;
+    }
     if (!state.lastDoc || els.editor.value.trim() === "") {
       els.filenamePreview.textContent = "";
-      els.filenamePreview.title = "保存为 Markdown (⌘S)";
+      els.filenamePreview.title = "保存为 .calc.md (⌘S)";
       return;
     }
     const name = engine.suggestFileName(state.lastDoc);
     els.filenamePreview.textContent = name;
     els.filenamePreview.title = `智能文件名：${name} (⌘S 保存)`;
+  }
+
+  function updateDocumentModeUI() {
+    const isBound = Boolean(state.boundFile);
+    els.app.classList.toggle("is-bound-file", isBound);
+
+    els.folderPill.hidden = isBound;
+    els.filenamePreview.hidden = isBound;
+    els.filePill.hidden = !isBound;
+
+    if (isBound) {
+      const maxLen =
+        state.widthTier === "compact" ? 14 : state.widthTier === "medium" ? 20 : 28;
+      const displayFileName = middleTruncateFileName(state.boundFile.fileName, maxLen);
+      els.filePillName.textContent = displayFileName;
+      els.fileDirtyDot.hidden = !state.isDirty;
+      els.fileReadonlyTag.hidden = !state.boundFile.readOnly;
+      els.filePill.classList.toggle("is-dirty", state.isDirty);
+      els.filePill.classList.toggle("is-readonly", Boolean(state.boundFile.readOnly));
+
+      const statusText = state.boundFile.readOnly
+        ? "只读（请使用 ⇧⌘S 另存为）"
+        : state.isDirty
+          ? "有未保存更改"
+          : "已同步";
+      els.filePill.title = `${state.boundFile.path}\n状态：${statusText}\n⌘S 原地保存 · ⇧⌘S 另存为 · ⌘N 新建草稿`;
+      els.filePill.setAttribute(
+        "aria-label",
+        `当前文件 ${state.boundFile.fileName}${state.isDirty ? "（有未保存更改）" : ""}`
+      );
+
+      els.btnSave.classList.toggle("is-dirty", state.isDirty && !state.boundFile.readOnly);
+      els.btnSave.title = state.boundFile.readOnly
+        ? `「${state.boundFile.fileName}」为只读文件，请使用另存为 ⇧⌘S`
+        : `原地更新保存「${state.boundFile.fileName}」 ⌘S`;
+    } else {
+      els.btnSave.classList.remove("is-dirty");
+      els.btnSave.title = "保存为 .calc.md 并在中栏定位 ⌘S";
+      updateFolderPillUI();
+      updateFilenamePreview();
+    }
+
+    if (els.menuItemFollowDir) {
+      els.menuItemFollowDir.hidden = isBound;
+    }
+    if (els.menuItemRevealFile) {
+      els.menuItemRevealFile.hidden = !isBound;
+    }
+    if (els.menuItemRestoreDraft) {
+      const canRestoreDraft =
+        state.hasStoredDraft &&
+        (isBound || (els.editor.value.trim() === "" && state.lastDraftSnapshot.trim().length > 0));
+      els.menuItemRestoreDraft.hidden = !canRestoreDraft;
+    }
+    if (els.labelClearAll) {
+      els.labelClearAll.textContent = isBound ? "新建空白草稿" : "新建 / 清空";
+    }
+    if (els.menuItemClearAll) {
+      els.menuItemClearAll.classList.toggle("is-danger", !isBound);
+    }
+  }
+
+  function normalizeOpenedFilePayload(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const candidate =
+      typeof raw.path !== "string" && raw.file && typeof raw.file === "object"
+        ? raw.file
+        : raw;
+    if (!candidate || typeof candidate.path !== "string" || !candidate.path.trim()) {
+      return null;
+    }
+    if (typeof candidate.content !== "string") {
+      return null;
+    }
+    const filePath = candidate.path.trim();
+    const fileName =
+      typeof candidate.fileName === "string" && candidate.fileName.trim()
+        ? candidate.fileName.trim()
+        : basenameOfPath(filePath);
+    const directory =
+      typeof candidate.directory === "string" && candidate.directory.trim()
+        ? candidate.directory.trim()
+        : dirnameOfPath(filePath);
+    return {
+      path: filePath,
+      fileName,
+      directory,
+      content: candidate.content,
+      readOnly: Boolean(candidate.readOnly),
+      modifiedAt: typeof candidate.modifiedAt === "string" ? candidate.modifiedAt : null,
+    };
+  }
+
+  function handleHostOpenFile(rawPayload) {
+    const payload = normalizeOpenedFilePayload(rawPayload);
+    if (!payload) return;
+
+    // 1. Echo of our own in-flight saveFile -> bind silently without disturbing caret or undo stack
+    if (state.pendingSave && payload.content === state.pendingSave.content) {
+      state.boundFile = {
+        path: payload.path,
+        fileName: payload.fileName,
+        directory: payload.directory,
+        readOnly: payload.readOnly,
+        modifiedAt: payload.modifiedAt,
+      };
+      state.lastSavedContent = payload.content;
+      state.lastSavedRawText = state.pendingSave.rawText;
+      state.isDirty = els.editor.value !== state.lastSavedRawText;
+      if (!state.isDirty) {
+        state.dirtyBuffersByPath.delete(payload.path);
+      }
+      updateDocumentModeUI();
+      return;
+    }
+
+    // 2. Idempotent guard: same bound path & identical saved content -> preserve caret & undo stack
+    if (
+      state.boundFile &&
+      state.boundFile.path === payload.path &&
+      state.lastSavedContent === payload.content
+    ) {
+      state.boundFile.fileName = payload.fileName;
+      state.boundFile.directory = payload.directory;
+      state.boundFile.readOnly = payload.readOnly;
+      state.boundFile.modifiedAt = payload.modifiedAt;
+      updateDocumentModeUI();
+      return;
+    }
+
+    // 3. Protect current edits before switching files
+    if (!state.boundFile) {
+      // Leaving draft mode -> flush current draft immediately to storage (without clobbering stored draft from an untouched ⌘N blank sheet)
+      if (state.draftSaveTimer !== null || els.editor.value.length > 0) {
+        flushDraftSave({ force: true });
+      }
+    } else if (state.boundFile.path !== payload.path) {
+      // Leaving bound file A -> cache unsaved edits in memory map
+      if (state.isDirty || els.editor.value !== state.lastSavedRawText) {
+        state.dirtyBuffersByPath.set(state.boundFile.path, {
+          rawText: els.editor.value,
+          lastSavedContent: state.lastSavedContent,
+          lastSavedRawText: state.lastSavedRawText,
+        });
+      } else {
+        state.dirtyBuffersByPath.delete(state.boundFile.path);
+      }
+    } else if (state.isDirty) {
+      // Same path updated externally while user has local dirty edits -> keep local edits safe
+      state.dirtyBuffersByPath.set(state.boundFile.path, {
+        rawText: els.editor.value,
+        lastSavedContent: state.lastSavedContent,
+        lastSavedRawText: state.lastSavedRawText,
+      });
+    }
+
+    // 4. Extract source lines (lossless raw block -> table fallback -> raw text)
+    const diskRawText = engine.extractRawFromMarkdown(payload.content);
+    const cachedDirty = state.dirtyBuffersByPath.get(payload.path);
+    let nextEditorText = diskRawText;
+    let restoredFromDirty = false;
+
+    if (cachedDirty && typeof cachedDirty.rawText === "string") {
+      if (cachedDirty.rawText !== diskRawText) {
+        nextEditorText = cachedDirty.rawText;
+        restoredFromDirty = true;
+      } else {
+        state.dirtyBuffersByPath.delete(payload.path);
+      }
+    }
+
+    state.boundFile = {
+      path: payload.path,
+      fileName: payload.fileName,
+      directory: payload.directory,
+      readOnly: payload.readOnly,
+      modifiedAt: payload.modifiedAt,
+    };
+    state.lastSavedContent = payload.content;
+    state.lastSavedRawText = diskRawText;
+    state.isDirty = nextEditorText !== diskRawText;
+
+    if (els.editor.value !== nextEditorText) {
+      els.editor.value = nextEditorText;
+      els.canvasScroll.scrollTop = 0;
+    }
+
+    if (state.lastClearedState) {
+      state.lastClearedState = null;
+      hideToast();
+    }
+
+    closePopovers();
+    updateDocumentModeUI();
+    renderSheet();
+
+    if (restoredFromDirty) {
+      showToast(`已恢复「${payload.fileName}」未保存改动`, { duration: 3200 });
+    }
+  }
+
+  function handleEditorContentChanged() {
+    renderSheet();
+    if (state.boundFile) {
+      const nextDirty = els.editor.value !== state.lastSavedRawText;
+      state.isDirty = nextDirty;
+      if (nextDirty) {
+        state.dirtyBuffersByPath.set(state.boundFile.path, {
+          rawText: els.editor.value,
+          lastSavedContent: state.lastSavedContent,
+          lastSavedRawText: state.lastSavedRawText,
+        });
+      } else {
+        state.dirtyBuffersByPath.delete(state.boundFile.path);
+      }
+      updateDocumentModeUI();
+    } else {
+      state.lastDraftSnapshot = els.editor.value;
+      state.hasStoredDraft = els.editor.value.trim().length > 0;
+      scheduleDraftSave();
+    }
+  }
+
+  function revealFilePath(filePath) {
+    if (!filePath) return;
+    const bridge = getBridge();
+    if (bridge && bridge.workspace && typeof bridge.workspace.revealInGotoo === "function") {
+      Promise.resolve(bridge.workspace.revealInGotoo(filePath)).catch((err) => {
+        const msg = err && err.message ? err.message : "无法在中栏定位文件";
+        showToast(msg, { isError: true });
+      });
+    } else {
+      showToast(`当前文件：${filePath}`, { duration: 3000 });
+    }
   }
 
   async function refreshActiveWorkspaceDir() {
@@ -357,7 +653,7 @@
     } catch (err) {
       console.warn("[calc] getActiveDirectory failed:", err);
     }
-    updateFolderPillUI();
+    updateDocumentModeUI();
   }
 
   // ---- Responsive Tier & Gutter Visibility ----
@@ -398,7 +694,7 @@
       els.checkGrouping.textContent = state.prefs.useGrouping ? "✓" : "";
     }
 
-    updateFolderPillUI();
+    updateDocumentModeUI();
   }
 
   // ---- Toast Feedback ----
@@ -862,44 +1158,127 @@
   }
 
   function clearNotebook() {
+    if (state.boundFile) {
+      if (state.isDirty || els.editor.value !== state.lastSavedRawText) {
+        state.dirtyBuffersByPath.set(state.boundFile.path, {
+          rawText: els.editor.value,
+          lastSavedContent: state.lastSavedContent,
+          lastSavedRawText: state.lastSavedRawText,
+        });
+      }
+      state.lastClearedState = {
+        rawText: els.editor.value,
+        boundFile: { ...state.boundFile },
+        lastSavedContent: state.lastSavedContent,
+        lastSavedRawText: state.lastSavedRawText,
+        isDirty: state.isDirty,
+      };
+      state.boundFile = null;
+      state.lastSavedContent = null;
+      state.lastSavedRawText = null;
+      state.isDirty = false;
+      els.editor.value = "";
+      els.editor.focus();
+      updateDocumentModeUI();
+      renderSheet();
+
+      showToast("已新建空白草稿", {
+        actionLabel: "撤销",
+        duration: 6000,
+        onAction: () => {
+          if (!state.lastClearedState) return;
+          const restore = state.lastClearedState;
+          state.lastClearedState = null;
+          state.boundFile = restore.boundFile;
+          state.lastSavedContent = restore.lastSavedContent;
+          state.lastSavedRawText = restore.lastSavedRawText;
+          state.isDirty = restore.isDirty;
+          els.editor.value = restore.rawText;
+          els.editor.focus();
+          updateDocumentModeUI();
+          renderSheet();
+          hideToast();
+        },
+      });
+      return;
+    }
+
     const current = els.editor.value;
     if (!current) {
       els.editor.focus();
       return;
     }
-    state.lastClearedDraft = current;
+    state.lastClearedState = {
+      rawText: current,
+      boundFile: null,
+      lastSavedContent: null,
+      lastSavedRawText: null,
+      isDirty: false,
+    };
     els.editor.focus();
     els.editor.setSelectionRange(0, current.length);
     insertTextUndoFriendly("");
+    state.lastDraftSnapshot = "";
+    state.hasStoredDraft = false;
     storageSet(STORAGE_KEYS.draft, "");
 
     showToast("已清空计算笔记", {
       actionLabel: "撤销",
       duration: 6000,
       onAction: () => {
-        if (state.lastClearedDraft !== null) {
-          const restore = state.lastClearedDraft;
-          state.lastClearedDraft = null;
+        if (state.lastClearedState !== null) {
+          const restore = state.lastClearedState;
+          state.lastClearedState = null;
           els.editor.focus();
           els.editor.setSelectionRange(0, els.editor.value.length);
-          insertTextUndoFriendly(restore);
+          insertTextUndoFriendly(restore.rawText);
+          state.lastDraftSnapshot = restore.rawText;
+          state.hasStoredDraft = restore.rawText.trim().length > 0;
+          storageSet(STORAGE_KEYS.draft, restore.rawText);
           hideToast();
         }
       },
     });
   }
 
-  async function chooseFolder({ saveAfter = false } = {}) {
+  async function restoreSavedDraft() {
+    if (state.boundFile) {
+      if (state.isDirty || els.editor.value !== state.lastSavedRawText) {
+        state.dirtyBuffersByPath.set(state.boundFile.path, {
+          rawText: els.editor.value,
+          lastSavedContent: state.lastSavedContent,
+          lastSavedRawText: state.lastSavedRawText,
+        });
+      }
+    }
+    const stored = await storageGet(STORAGE_KEYS.draft);
+    const draftText = typeof stored === "string" ? stored : state.lastDraftSnapshot || "";
+    state.boundFile = null;
+    state.lastSavedContent = null;
+    state.lastSavedRawText = null;
+    state.isDirty = false;
+    els.editor.value = draftText;
+    state.lastDraftSnapshot = draftText;
+    state.hasStoredDraft = draftText.trim().length > 0;
+    els.editor.focus();
+    updateDocumentModeUI();
+    renderSheet();
+    showToast("已返回上次草稿", { duration: 2800 });
+  }
+
+  async function chooseFolder({ saveAfter = false, forceSaveAs = false } = {}) {
     const bridge = getBridge();
     if (!bridge || !bridge.workspace || typeof bridge.workspace.chooseFolder !== "function") {
       showToast("当前处于独立预览模式，请在 Gotoo 中选择保存目录", { isError: true });
       return false;
     }
     const target = getResolvedTargetDirectory();
+    const defaultPath =
+      (state.boundFile && state.boundFile.directory) || target.path || undefined;
     try {
       const res = await bridge.workspace.chooseFolder({
-        defaultPath: target.path || undefined,
-        title: saveAfter ? "选择计算记录保存文件夹" : "更改默认保存文件夹",
+        defaultPath,
+        title: saveAfter || forceSaveAs ? "选择另存为的目标文件夹" : "更改默认保存文件夹",
       });
       if (!res || res.cancelled || !res.path) {
         return false;
@@ -910,8 +1289,11 @@
       await storageSet(STORAGE_KEYS.followActiveDirectory, "false");
       updateFolderPillUI();
 
-      if (saveAfter) {
-        await saveCurrentDocument();
+      if (saveAfter || forceSaveAs) {
+        await saveCurrentDocument({
+          overrideDirectory: res.path,
+          forceNewFile: true,
+        });
       } else {
         showToast(`保存目录已设为「${basenameOfPath(res.path) || res.path}」`);
       }
@@ -924,7 +1306,19 @@
     }
   }
 
-  async function saveCurrentDocument() {
+  async function saveAsNewFile() {
+    if (els.editor.value.trim() === "") {
+      if (!state.boundFile) {
+        return chooseFolder({ saveAfter: false });
+      }
+      showToast("内容为空，请先输入计算内容");
+      els.editor.focus();
+      return false;
+    }
+    return chooseFolder({ saveAfter: true, forceSaveAs: true });
+  }
+
+  async function saveCurrentDocument({ overrideDirectory = null, forceNewFile = false } = {}) {
     if (state.isSaving) return;
     const rawText = els.editor.value;
     if (rawText.trim() === "") {
@@ -933,11 +1327,27 @@
       return;
     }
 
-    const doc =
-      state.lastDoc ||
-      engine.evaluateDocument(rawText, { useGrouping: state.prefs.useGrouping });
+    const isInPlaceUpdate = Boolean(state.boundFile) && !forceNewFile;
+    if (isInPlaceUpdate && state.boundFile.readOnly) {
+      const roMsg = `「${state.boundFile.fileName}」为只读文件，请另存为新文件 (⇧⌘S)`;
+      showToast(roMsg, {
+        isError: true,
+        actionLabel: "另存为 ⇧⌘S",
+        duration: 6500,
+        onAction: () => {
+          hideToast();
+          saveAsNewFile();
+        },
+      });
+      notifyHostStatus(roMsg, "warning");
+      return;
+    }
+
+    const doc = engine.evaluateDocument(rawText, { useGrouping: state.prefs.useGrouping });
     const now = new Date();
-    const suggestedFileName = engine.suggestFileName(doc, now);
+    const suggestedFileName = isInPlaceUpdate
+      ? state.boundFile.fileName
+      : engine.suggestFileName(doc, now);
     const content = engine.exportMarkdown(rawText, doc, {
       useGrouping: state.prefs.useGrouping,
       fileName: suggestedFileName,
@@ -946,7 +1356,7 @@
 
     const bridge = getBridge();
     if (!bridge || !bridge.workspace || typeof bridge.workspace.saveFile !== "function") {
-      // Graceful browser standalone fallback: download .md file
+      // Graceful browser standalone fallback: download .calc.md file
       const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -959,50 +1369,118 @@
     }
 
     state.isSaving = true;
+    state.pendingSave = { content, rawText };
     els.btnSave.classList.add("is-saving");
 
     try {
-      if (state.followActiveDirectory) {
-        await refreshActiveWorkspaceDir();
-      }
-      const target = getResolvedTargetDirectory();
-      const payload = {
-        suggestedFileName,
-        content,
-        conflictPolicy: "rename",
-        revealInMiddlePane: true,
-      };
-      if (target.path) {
-        payload.directory = target.path;
+      let payload;
+      if (isInPlaceUpdate) {
+        payload = {
+          directory: state.boundFile.directory,
+          suggestedFileName: state.boundFile.fileName,
+          content,
+          conflictPolicy: "overwrite",
+          revealInMiddlePane: false,
+        };
+      } else {
+        let targetDir = overrideDirectory;
+        if (!targetDir) {
+          if (state.followActiveDirectory) {
+            await refreshActiveWorkspaceDir();
+          }
+          targetDir = getResolvedTargetDirectory().path;
+        }
+        payload = {
+          suggestedFileName,
+          content,
+          conflictPolicy: "rename",
+          revealInMiddlePane: true,
+        };
+        if (targetDir) {
+          payload.directory = targetDir;
+        }
       }
 
       const res = await bridge.workspace.saveFile(payload);
       if (res && res.saved) {
+        const prevBoundPath = state.boundFile ? state.boundFile.path : null;
         const savedName = res.fileName || suggestedFileName;
-        const savedPath = res.path;
-        const renameNote = res.renamedFromConflict ? "（自动防重命名）" : "";
-        const msg = `已保存「${savedName}」${renameNote}`;
-        notifyHostStatus(`${msg}并在中栏定位`, "success");
-        showToast(msg, {
-          actionLabel: savedPath ? "在中栏定位" : undefined,
-          duration: 6000,
-          onAction: savedPath
-            ? () => {
-                if (bridge.workspace && typeof bridge.workspace.revealInGotoo === "function") {
-                  Promise.resolve(bridge.workspace.revealInGotoo(savedPath)).catch(() => {});
-                }
-              }
-            : undefined,
-        });
+        const savedPath = res.path || (isInPlaceUpdate ? state.boundFile.path : "");
+        const savedDir =
+          res.directory || dirnameOfPath(savedPath) || payload.directory || "";
+
+        state.boundFile = {
+          path: savedPath,
+          fileName: savedName,
+          directory: savedDir,
+          readOnly: false,
+          modifiedAt: new Date().toISOString(),
+        };
+        state.lastSavedContent = content;
+        state.lastSavedRawText = rawText;
+        state.isDirty = els.editor.value !== state.lastSavedRawText;
+
+        if (!state.isDirty && savedPath) {
+          state.dirtyBuffersByPath.delete(savedPath);
+        }
+        if (forceNewFile && prevBoundPath && prevBoundPath !== savedPath) {
+          state.dirtyBuffersByPath.delete(prevBoundPath);
+        }
+
+        updateDocumentModeUI();
+
+        if (isInPlaceUpdate) {
+          const msg = `已更新「${savedName}」`;
+          notifyHostStatus(msg, "success");
+          showToast(msg, {
+            actionLabel: savedPath ? "在中栏定位" : undefined,
+            duration: 4000,
+            onAction: savedPath ? () => revealFilePath(savedPath) : undefined,
+          });
+        } else {
+          const renameNote = res.renamedFromConflict ? "（自动防重命名）" : "";
+          const prefix = forceNewFile ? "已另存为" : "已保存";
+          const msg = `${prefix}「${savedName}」${renameNote}`;
+          notifyHostStatus(`${msg}并在中栏定位`, "success");
+          showToast(msg, {
+            actionLabel: savedPath ? "在中栏定位" : undefined,
+            duration: 6000,
+            onAction: savedPath ? () => revealFilePath(savedPath) : undefined,
+          });
+        }
       } else {
         showToast("保存未完成，请重试", { isError: true });
       }
     } catch (err) {
-      const msg = err && err.message ? err.message : "保存文件失败";
-      showToast(`保存失败：${msg}`, { isError: true });
-      notifyHostStatus(`保存失败：${msg}`, "error");
+      const rawErrMsg =
+        err && err.message ? String(err.message) : String(err || "保存文件失败");
+      const errCode = err && err.code ? String(err.code) : "";
+      const isOverwriteBlocked =
+        isInPlaceUpdate &&
+        (errCode === "overwrite_not_authorized" ||
+          rawErrMsg.includes("overwrite_not_authorized") ||
+          rawErrMsg.includes("不可写") ||
+          rawErrMsg.includes("只读"));
+
+      if (isOverwriteBlocked) {
+        const tip = `无法原地更新「${state.boundFile.fileName}」，请另存为新文件 (⇧⌘S)`;
+        showToast(tip, {
+          isError: true,
+          actionLabel: "另存为 ⇧⌘S",
+          duration: 7000,
+          onAction: () => {
+            hideToast();
+            saveAsNewFile();
+          },
+        });
+        notifyHostStatus(tip, "warning");
+      } else {
+        showToast(`保存失败：${rawErrMsg}`, { isError: true });
+        notifyHostStatus(`保存失败：${rawErrMsg}`, "error");
+      }
     } finally {
       state.isSaving = false;
+      state.pendingSave = null;
       els.btnSave.classList.remove("is-saving");
     }
   }
@@ -1038,7 +1516,7 @@
           ? els.totalModeMenu
           : null;
     if (!container) return [];
-    return Array.from(container.querySelectorAll(".menu-item"));
+    return Array.from(container.querySelectorAll(".menu-item:not([hidden])"));
   }
 
   function movePopoverFocus(delta) {
@@ -1087,8 +1565,16 @@
           updateFolderPillUI();
         }
         break;
+      case "reveal-bound-file":
+        if (state.boundFile && state.boundFile.path) {
+          revealFilePath(state.boundFile.path);
+        }
+        break;
+      case "restore-draft":
+        restoreSavedDraft();
+        break;
       case "choose-folder":
-        chooseFolder({ saveAfter: els.editor.value.trim().length > 0 });
+        saveAsNewFile();
         break;
       case "insert-subtotal":
         insertLineAtCursor("小计");
@@ -1142,7 +1628,7 @@
     } else if (key === "s" && !alt && shift) {
       matched = true;
       closePopovers();
-      chooseFolder({ saveAfter: els.editor.value.trim().length > 0 });
+      saveAsNewFile();
     } else if (key === "n" && !alt && !shift) {
       matched = true;
       closePopovers();
@@ -1174,13 +1660,11 @@
     });
     els.editor.addEventListener("compositionend", () => {
       state.isComposing = false;
-      renderSheet();
-      scheduleDraftSave();
+      handleEditorContentChanged();
     });
     els.editor.addEventListener("beforeinput", handleBeforeInput);
     els.editor.addEventListener("input", () => {
-      renderSheet();
-      scheduleDraftSave();
+      handleEditorContentChanged();
     });
 
     // Caret / active row tracking
@@ -1222,9 +1706,15 @@
       closePopovers();
       chooseFolder({ saveAfter: false });
     });
+    els.filePill.addEventListener("click", () => {
+      closePopovers();
+      if (state.boundFile && state.boundFile.path) {
+        revealFilePath(state.boundFile.path);
+      }
+    });
     els.btnChooseFolder.addEventListener("click", () => {
       closePopovers();
-      chooseFolder({ saveAfter: els.editor.value.trim().length > 0 });
+      saveAsNewFile();
     });
     els.btnSave.addEventListener("click", () => {
       closePopovers();
@@ -1341,7 +1831,7 @@
     });
 
     // Flush unsaved draft on hide/unload
-    window.addEventListener("pagehide", flushDraftSave);
+    window.addEventListener("pagehide", () => flushDraftSave());
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         flushDraftSave();
@@ -1419,7 +1909,11 @@
     ]);
 
     if (typeof savedDraft === "string") {
-      els.editor.value = savedDraft;
+      state.lastDraftSnapshot = savedDraft;
+      state.hasStoredDraft = savedDraft.trim().length > 0;
+      if (!state.boundFile) {
+        els.editor.value = savedDraft;
+      }
     }
 
     if (typeof savedDir === "string" && savedDir.trim()) {
@@ -1484,7 +1978,31 @@
       }
     }
 
+    // 4. Connect host openFile push & initial pull (defends cold-start race)
+    if (bridge && bridge.workspace) {
+      if (typeof bridge.workspace.onOpenFile === "function") {
+        try {
+          bridge.workspace.onOpenFile((payload) => {
+            handleHostOpenFile(payload);
+          });
+        } catch (err) {
+          console.warn("[calc] workspace.onOpenFile failed:", err);
+        }
+      }
+      if (typeof bridge.workspace.getOpenedFile === "function") {
+        try {
+          const initialOpened = await bridge.workspace.getOpenedFile();
+          if (initialOpened) {
+            handleHostOpenFile(initialOpened);
+          }
+        } catch (err) {
+          console.warn("[calc] workspace.getOpenedFile failed:", err);
+        }
+      }
+    }
+
     applyLayoutClasses();
+    updateDocumentModeUI();
     renderSheet();
   }
 

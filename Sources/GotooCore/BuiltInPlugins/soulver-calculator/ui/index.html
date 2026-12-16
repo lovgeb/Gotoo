@@ -23,6 +23,23 @@
           <span id="folder-name" class="folder-name">文稿</span>
         </button>
         <span id="filename-preview" class="filename-preview" title="智能建议文件名"></span>
+        <button
+          id="file-pill"
+          type="button"
+          class="file-pill"
+          hidden
+          title="当前打开的计算文件"
+          aria-label="当前打开的计算文件"
+        >
+          <svg class="toolbar-icon file-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 2.5h5.2L12.5 5.8V12.5c0 .55-.45 1-1 1H4c-.55 0-1-.45-1-1v-9c0-.55.45-1 1-1Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+            <path d="M9 2.5v3.5h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M5.5 8.6h5M5.5 10.85h3.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
+          </svg>
+          <span id="file-pill-name" class="file-pill-name"></span>
+          <span id="file-dirty-dot" class="file-dirty-dot" hidden aria-label="有未保存更改"></span>
+          <span id="file-readonly-tag" class="file-readonly-tag" hidden>只读</span>
+        </button>
       </div>
 
       <div class="toolbar-actions">
@@ -30,8 +47,8 @@
           id="btn-choose-folder"
           type="button"
           class="icon-btn"
-          title="另存到指定文件夹 ⇧⌘S"
-          aria-label="另存到指定文件夹"
+          title="另存为新文件… ⇧⌘S"
+          aria-label="另存为新文件"
         >
           <svg class="toolbar-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M2 4.5C2 3.67 2.67 3 3.5 3H6.1c.38 0 .74.16 1 .44l.65.72c.26.28.62.44 1 .44h3.75c.83 0 1.5.67 1.5 1.5v2.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
@@ -44,7 +61,7 @@
           id="btn-save"
           type="button"
           class="save-btn"
-          title="保存为 Markdown 并在中栏定位 ⌘S"
+          title="保存为 .calc.md 并在中栏定位 ⌘S"
           aria-label="保存计算记录"
         >
           <svg class="save-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -144,15 +161,25 @@
     </main>
 
     <div id="more-menu" class="popover-menu more-popover" hidden role="menu" aria-label="更多操作">
-      <button type="button" class="menu-item" role="menuitemcheckbox" data-action="follow-active-dir" aria-checked="true">
+      <button id="menu-item-follow-dir" type="button" class="menu-item" role="menuitemcheckbox" data-action="follow-active-dir" aria-checked="true">
         <span class="menu-check" id="check-follow-dir" aria-hidden="true">✓</span>
         <span class="menu-label">跟随当前中栏目录</span>
         <span class="menu-shortcut"></span>
       </button>
-      <button type="button" class="menu-item" role="menuitem" data-action="choose-folder">
+      <button id="menu-item-reveal-file" type="button" class="menu-item" role="menuitem" data-action="reveal-bound-file" hidden>
         <span class="menu-check" aria-hidden="true"></span>
-        <span class="menu-label">另存到指定文件夹…</span>
+        <span class="menu-label">在中栏定位当前文件</span>
+        <span class="menu-shortcut"></span>
+      </button>
+      <button id="menu-item-save-as" type="button" class="menu-item" role="menuitem" data-action="choose-folder">
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-label">另存为新文件…</span>
         <span class="menu-shortcut">⇧⌘S</span>
+      </button>
+      <button id="menu-item-restore-draft" type="button" class="menu-item" role="menuitem" data-action="restore-draft" hidden>
+        <span class="menu-check" aria-hidden="true"></span>
+        <span class="menu-label">返回上次草稿</span>
+        <span class="menu-shortcut"></span>
       </button>
       <div class="menu-sep" role="separator"></div>
       <button type="button" class="menu-item" role="menuitem" data-action="insert-subtotal">
@@ -187,9 +214,9 @@
         <span class="menu-shortcut"></span>
       </button>
       <div class="menu-sep" role="separator"></div>
-      <button type="button" class="menu-item is-danger" role="menuitem" data-action="clear-all">
+      <button id="menu-item-clear-all" type="button" class="menu-item is-danger" role="menuitem" data-action="clear-all">
         <span class="menu-check" aria-hidden="true"></span>
-        <span class="menu-label">新建 / 清空</span>
+        <span id="label-clear-all" class="menu-label">新建 / 清空</span>
         <span class="menu-shortcut">⌘N</span>
       </button>
       <div class="menu-footer" aria-hidden="true">↑↓ 选择 · ↵ 执行 · Esc 关闭</div>

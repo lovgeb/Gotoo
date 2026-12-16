@@ -1445,6 +1445,8 @@
 
   // ---- Smart File Naming ----
 
+  const CALC_FILE_SUFFIX = ".calc.md";
+
   function formatTimestampForName(date) {
     const d = date instanceof Date ? date : new Date();
     const pad = (n) => String(n).padStart(2, "0");
@@ -1455,6 +1457,17 @@
     const d = date instanceof Date ? date : new Date();
     const pad = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function stripCalcExtensions(raw) {
+    let s = String(raw ?? "");
+    let prev;
+    do {
+      prev = s;
+      s = s.replace(/[.\s]+$/, "").trim();
+      s = s.replace(/(?:\.calc\.md|\.md)$/i, "").trim();
+    } while (s !== prev);
+    return s;
   }
 
   function sanitizeFileStem(raw) {
@@ -1468,16 +1481,18 @@
     s = s.replace(/\.{2,}/g, ".");
     // Collapse consecutive whitespace
     s = s.replace(/\s+/g, " ").trim();
+    // Strip trailing `.calc.md` / `.md` suffixes and trailing dots/spaces to prevent double suffixes
+    s = stripCalcExtensions(s);
     // Strip leading dots and whitespace iteratively (prevent hidden dotfiles)
     while (s.startsWith(".") || s.startsWith(" ")) {
       s = s.replace(/^[.\s]+/, "");
     }
-    // Trim trailing dots/spaces
-    s = s.replace(/[.\s]+$/, "").trim();
+    // Trim trailing dots/spaces again
+    s = stripCalcExtensions(s);
     // Truncate by Unicode code points to <= 40 chars
     const chars = Array.from(s);
     if (chars.length > 40) {
-      s = chars.slice(0, 40).join("").trim().replace(/[.\s]+$/, "");
+      s = stripCalcExtensions(chars.slice(0, 40).join(""));
     }
     return s;
   }
@@ -1506,10 +1521,10 @@
       if (line.kind === "heading") {
         const stripped = line.raw.replace(/^\s*#{1,6}\s*/, "");
         const stem = sanitizeFileStem(stripped);
-        if (stem) return `${stem}.md`;
+        if (stem) return `${stem}${CALC_FILE_SUFFIX}`;
       } else if (line.kind === "text") {
         const stem = sanitizeFileStem(line.raw);
-        if (stem) return `${stem}.md`;
+        if (stem) return `${stem}${CALC_FILE_SUFFIX}`;
       }
     }
 
@@ -1518,15 +1533,15 @@
       const line = lines[i];
       if (line.kind === "calc" || line.kind === "variable") {
         const stem = extractRemarkFromLine(line);
-        if (stem) return `${stem}.md`;
+        if (stem) return `${stem}${CALC_FILE_SUFFIX}`;
       }
     }
 
     // 3. Fallback timestamp name
-    return `计算记录-${formatTimestampForName(now)}.md`;
+    return `计算记录-${formatTimestampForName(now)}${CALC_FILE_SUFFIX}`;
   }
 
-  // ---- Markdown Export ----
+  // ---- Markdown Export & Recovery ----
 
   function escapeMarkdownCell(str) {
     return String(str ?? "")
@@ -1542,7 +1557,7 @@
     const doc = docResult || evaluateDocument(rawText, { useGrouping });
 
     const suggested = options.fileName || suggestFileName(doc, now);
-    const title = suggested.replace(/\.md$/i, "");
+    const title = stripCalcExtensions(suggested) || suggested.replace(/(?:\.calc)?\.md$/i, "");
     const timestamp = formatTimestampForDoc(now);
     const { summary, lines } = doc;
 
@@ -1597,10 +1612,140 @@
     return out.join("\n");
   }
 
+  function parseMarkdownTableRow(line) {
+    const trimmed = String(line ?? "").trim();
+    if (!trimmed || !trimmed.includes("|")) return null;
+
+    const cells = [];
+    let current = "";
+    let unescapedPipeCount = 0;
+    let endedWithUnescapedPipe = false;
+
+    for (let i = 0; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (ch === "\\" && i + 1 < trimmed.length && trimmed[i + 1] === "|") {
+        current += "|";
+        i += 1;
+        endedWithUnescapedPipe = false;
+      } else if (ch === "|") {
+        cells.push(current);
+        current = "";
+        unescapedPipeCount += 1;
+        endedWithUnescapedPipe = i === trimmed.length - 1;
+      } else {
+        current += ch;
+        endedWithUnescapedPipe = false;
+      }
+    }
+    cells.push(current);
+
+    if (unescapedPipeCount === 0) return null;
+    if (trimmed.startsWith("|")) {
+      cells.shift();
+    }
+    if (endedWithUnescapedPipe) {
+      cells.pop();
+    }
+    if (cells.length < 2) return null;
+    return cells.map((cell) => cell.trim());
+  }
+
+  function isMarkdownTableSeparatorRow(line) {
+    const cells = parseMarkdownTableRow(line);
+    if (!cells || cells.length < 2) return false;
+    return cells.every((cell) => /^:?-{2,}:?$/.test(cell));
+  }
+
+  function isMarkdownSummaryRow(cells) {
+    if (!cells || cells.length < 2) return false;
+    const first = cells[0].replace(/^\*\*|\*\*$/g, "").replace(/^__|__$/g, "").trim();
+    if (/^(?:总计|Total)$/i.test(first)) {
+      return true;
+    }
+    return false;
+  }
+
+  function trimBlankEdgeLines(text) {
+    const lines = String(text ?? "").split("\n");
+    let start = 0;
+    let end = lines.length - 1;
+    while (start <= end && lines[start].trim() === "") start += 1;
+    while (end >= start && lines[end].trim() === "") end -= 1;
+    return start <= end ? lines.slice(start, end + 1).join("\n") : "";
+  }
+
   function extractRawFromMarkdown(markdown) {
-    const m = String(markdown ?? "").match(/<!--\s*gotoo-calculator-raw\n([\s\S]*?)\n-->/);
-    if (!m) return null;
-    return m[1].replace(/--\u200B>/g, "-->");
+    const normalized = String(markdown ?? "").replace(/\r\n?/g, "\n");
+
+    // 1. Lossless hidden raw comment block (highest priority)
+    const rawMatch = normalized.match(/<!--\s*gotoo-calculator-raw\n([\s\S]*?)\n-->/);
+    if (rawMatch) {
+      return rawMatch[1].replace(/--\u200B>/g, "-->");
+    }
+
+    // 2. Fallback Markdown table parser (for externally edited .calc.md without hidden block)
+    const lines = normalized.split("\n");
+    let firstHeadingLine = null;
+    let firstHeadingText = "";
+    const tableExprRows = [];
+    let foundTable = false;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+
+      if (!foundTable && firstHeadingLine === null) {
+        const headingMatch = line.match(/^\s*#\s+(.+?)\s*$/);
+        if (headingMatch) {
+          firstHeadingText = headingMatch[1].trim();
+          firstHeadingLine = `# ${firstHeadingText}`;
+          continue;
+        }
+      }
+
+      if (
+        i + 1 < lines.length &&
+        parseMarkdownTableRow(line) &&
+        isMarkdownTableSeparatorRow(lines[i + 1])
+      ) {
+        foundTable = true;
+        i += 2; // Skip header row and `|---:|---|---:|` separator row
+        while (i < lines.length) {
+          const rowCells = parseMarkdownTableRow(lines[i]);
+          if (!rowCells) {
+            i -= 1;
+            break;
+          }
+          if (!isMarkdownTableSeparatorRow(lines[i]) && !isMarkdownSummaryRow(rowCells)) {
+            const rawExpr = rowCells[1];
+            tableExprRows.push(rawExpr === "———" ? "---" : rawExpr);
+          }
+          i += 1;
+        }
+      }
+    }
+
+    if (foundTable && tableExprRows.length > 0) {
+      const out = [];
+      if (firstHeadingLine) {
+        const firstRowNormalized = (tableExprRows[0] || "").replace(/^#{1,6}\s*/, "").trim();
+        const headingStem = sanitizeFileStem(firstHeadingText);
+        const rowStem = sanitizeFileStem(firstRowNormalized);
+        const alreadyInFirstRow =
+          firstRowNormalized.length > 0 &&
+          (firstRowNormalized === firstHeadingText ||
+            (headingStem.length > 0 && headingStem === rowStem));
+        if (!alreadyInFirstRow) {
+          out.push(firstHeadingLine);
+        }
+      }
+      for (let j = 0; j < tableExprRows.length; j += 1) {
+        out.push(tableExprRows[j]);
+      }
+      return out.join("\n");
+    }
+
+    // 3. Final fallback: return raw text with leading/trailing blank lines trimmed (never blank if non-empty)
+    return trimBlankEdgeLines(normalized);
   }
 
   return {

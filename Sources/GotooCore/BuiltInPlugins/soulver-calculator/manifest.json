@@ -23,6 +23,15 @@
     "symbolName": "plus.forwardslash.minus",
     "preferredMinWidth": 220
   },
+  "fileAssociations": [
+    {
+      "suffixes": [
+        ".calc.md"
+      ],
+      "autoOpenOnSelect": true,
+      "displayName": "灵算计算表"
+    }
+  ],
   "permissions": [
     "theme.read",
     "workspace.read.metadata",

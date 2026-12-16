@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import engine from "../../Sources/GotooCore/BuiltInPlugins/soulver-calculator/ui/engine.js";
@@ -73,6 +74,13 @@ test("manifest.json matches exact P1 specification and UI files exist", () => {
     symbolName: "plus.forwardslash.minus",
     preferredMinWidth: 220,
   });
+  assert.deepEqual(manifest.fileAssociations, [
+    {
+      suffixes: [".calc.md"],
+      autoOpenOnSelect: true,
+      displayName: "灵算计算表",
+    },
+  ]);
   assert.deepEqual(manifest.permissions, [
     "theme.read",
     "workspace.read.metadata",
@@ -457,49 +465,59 @@ test("Graceful error handling: division by zero, syntax errors, and overflow", (
   assert.equal(doc.summary.totalFormatted, "42");
 });
 
-test("Smart file naming: heading, plain title, remark extraction, sanitization, and fallback", () => {
+test("Smart file naming (.calc.md): heading, plain title, suffix dedup, sanitization, and fallback", () => {
   const fixedDate = new Date(2026, 11, 16, 15, 30, 0);
 
   // 1. Plain title in first 3 lines (screenshot)
-  assert.equal(suggestFileName(SCREENSHOT_DOC, fixedDate), "伯虎十二月.md");
+  assert.equal(suggestFileName(SCREENSHOT_DOC, fixedDate), "伯虎十二月.calc.md");
 
   // 2. Markdown heading strips `# `
   assert.equal(
     suggestFileName("\n# 伯虎十二月账单\n-36.78 智谱两日卡", fixedDate),
-    "伯虎十二月账单.md"
+    "伯虎十二月账单.calc.md"
   );
 
   // 3. No title -> first annotated calc line remark
   assert.equal(
     suggestFileName("-36.78 智谱两日卡\n477.5 * 2 App Store", fixedDate),
-    "智谱两日卡.md"
+    "智谱两日卡.calc.md"
   );
 
-  // 4. Pure math -> fallback timestamp
+  // 4. Duplicate extension prevention (`.calc.md`, `.md`, uppercase, chained)
+  assert.equal(suggestFileName("伯虎十二月.calc.md\n100", fixedDate), "伯虎十二月.calc.md");
+  assert.equal(suggestFileName("伯虎十二月.md\n100", fixedDate), "伯虎十二月.calc.md");
+  assert.equal(suggestFileName("# 伯虎十二月.CALC.MD\n100", fixedDate), "伯虎十二月.calc.md");
+  assert.equal(suggestFileName("伯虎十二月.calc.md.md\n100", fixedDate), "伯虎十二月.calc.md");
+  assert.equal(
+    suggestFileName(".calc.md\n100 + 200", fixedDate),
+    "计算记录-2026-12-16-1530.calc.md"
+  );
+
+  // 5. Pure math -> fallback timestamp
   assert.equal(
     suggestFileName("100 + 200\n50 * 3", fixedDate),
-    "计算记录-2026-12-16-1530.md"
+    "计算记录-2026-12-16-1530.calc.md"
   );
 
-  // 5. Sanitization: `/ : \0`, control chars, leading dots, `..`, collapsing whitespace, <= 40 chars
+  // 6. Sanitization: `/ : \0`, control chars, leading dots, `..`, collapsing whitespace, stem <= 40 chars
   assert.equal(
     suggestFileName("# ...  2026/12:16\0  \t 费用..汇总  \n100", fixedDate),
-    "2026 12 16 费用.汇总.md"
+    "2026 12 16 费用.汇总.calc.md"
   );
   assert.equal(
     suggestFileName("...  伯虎/十二月:账单\0  \t 费用..汇总  \n100", fixedDate),
-    "伯虎 十二月 账单 费用.汇总.md"
+    "伯虎 十二月 账单 费用.汇总.calc.md"
   );
 
   const longTitle = "这是一段非常非常长用来验证截断长度绝不超过四十个字符的财务计算记录标题名称测试文本";
   const longName = suggestFileName(`${longTitle}\n100`, fixedDate);
-  assert.ok(longName.endsWith(".md"));
-  assert.ok(Array.from(longName.slice(0, -3)).length <= 40);
+  assert.ok(longName.endsWith(".calc.md"));
+  assert.ok(Array.from(longName.slice(0, -".calc.md".length)).length <= 40);
 
-  // 6. All-illegal characters fall back safely (never `.md`)
+  // 7. All-illegal characters fall back safely (never `.calc.md`)
   assert.equal(
     suggestFileName("///:::...\0\n100", fixedDate),
-    "计算记录-2026-12-16-1530.md"
+    "计算记录-2026-12-16-1530.calc.md"
   );
 });
 
@@ -508,6 +526,7 @@ test("Markdown export format & lossless gotoo-calculator-raw round-trip", () => 
   const md = exportMarkdown(SCREENSHOT_DOC, null, { now: fixedDate });
 
   assert.ok(md.startsWith("# 伯虎十二月\n\n"));
+  assert.ok(!md.startsWith("# 伯虎十二月.calc"));
   assert.ok(
     md.includes("> 总计：**700.11**（11 项 · 均值 63.65） · 保存于 2026-12-16 15:30")
   );
@@ -517,9 +536,17 @@ test("Markdown export format & lossless gotoo-calculator-raw round-trip", () => 
   assert.ok(md.includes("| **总计** | **共 11 项有效计算** | **700.11** |"));
   assert.ok(md.includes("<!-- gotoo-calculator-raw\n"));
 
-  // Round-trip raw block verbatim
+  // Explicit .calc.md fileName strips `.calc.md` cleanly for heading
+  const mdNamed = exportMarkdown("100 + 200", null, {
+    now: fixedDate,
+    fileName: "测试计算表.calc.md",
+  });
+  assert.ok(mdNamed.startsWith("# 测试计算表\n\n"));
+
+  // Round-trip raw block verbatim (including CRLF normalization)
   const extracted = extractRawFromMarkdown(md);
   assert.equal(extracted, SCREENSHOT_DOC);
+  assert.equal(extractRawFromMarkdown(md.replace(/\n/g, "\r\n")), SCREENSHOT_DOC);
 
   // Pipe character escaping in Markdown table cells
   const pipeDoc = "100 A | B 备注\n200 --> 箭头";
@@ -532,6 +559,52 @@ test("Markdown export format & lossless gotoo-calculator-raw round-trip", () => 
   assert.ok(emptyMd.startsWith("# 计算记录-2026-12-16-1530\n\n"));
   assert.ok(emptyMd.includes("> 暂无有效计算项 · 保存于 2026-12-16 15:30"));
   assert.ok(!emptyMd.includes("| **总计** |"));
+  assert.equal(extractRawFromMarkdown(emptyMd), "");
+});
+
+test("extractRawFromMarkdown fallback recovery when hidden raw block is absent", () => {
+  const fixedDate = new Date(2026, 11, 16, 15, 30, 0);
+
+  // 1. Exported screenshot doc with `<!-- gotoo-calculator-raw ... -->` deleted
+  const md = exportMarkdown(SCREENSHOT_DOC, null, { now: fixedDate });
+  const withoutHiddenBlock = md.replace(/\n<!-- gotoo-calculator-raw[\s\S]*?-->\s*/m, "\n");
+  const recoveredScreenshot = extractRawFromMarkdown(withoutHiddenBlock);
+  assert.ok(!recoveredScreenshot.includes("**总计**"));
+  assert.ok(!recoveredScreenshot.includes("表达式与说明"));
+  assert.ok(!recoveredScreenshot.startsWith("# 伯虎十二月\n伯虎十二月"), "Must not duplicate title already in table row 1");
+  assert.ok(recoveredScreenshot.startsWith("伯虎十二月\n-36.78 智谱两日卡"));
+  const reEvaluated = evaluateDocument(recoveredScreenshot);
+  assert.equal(reEvaluated.summary.count, 11);
+  assert.equal(reEvaluated.summary.totalFormatted, "700.11");
+
+  // 2. Externally edited Markdown table where `# 标题` is NOT in row 1, plus escaped pipes & divider
+  const externalTableMd = [
+    "# 外部编辑预算",
+    "",
+    "> 外部备注",
+    "",
+    "| 行 | 表达式与说明 | 结果 |",
+    "|---:|---|---:|",
+    "| 1 | 100 A \\| B 采购 | 100 |",
+    "| 2 | ——— |  |",
+    "| 3 | 250 + 50 交通 | 300 |",
+    "| **总计** | **共 2 项有效计算** | **400** |",
+    "",
+  ].join("\n");
+  const recoveredExternal = extractRawFromMarkdown(externalTableMd);
+  assert.equal(
+    recoveredExternal,
+    ["# 外部编辑预算", "100 A | B 采购", "---", "250 + 50 交通"].join("\n")
+  );
+  const externalDoc = evaluateDocument(recoveredExternal);
+  assert.equal(externalDoc.summary.count, 2);
+  assert.equal(externalDoc.summary.totalFormatted, "400");
+  assert.equal(externalDoc.lines[2].kind, "divider");
+
+  // 3. Plain text / non-table Markdown fallback (never opens blank)
+  const plainMd = "\n\n  \n咖啡 35 + 午餐 48\n打车 28.5\n\n  ";
+  assert.equal(extractRawFromMarkdown(plainMd), "咖啡 35 + 午餐 48\n打车 28.5");
+  assert.equal(extractRawFromMarkdown("   \n\n  "), "");
 });
 
 test("Additional edge cases: implicit paren mul, fullwidth assignment, case-insensitive pct, zero normalization", () => {
@@ -592,4 +665,379 @@ test("UI bridge contracts: popover arrow navigation state, gotoo-visibility list
   assert.ok(cssSource.includes(':root[data-gotoo-theme="dark"]'));
   assert.ok(cssSource.includes(':root[data-gotoo-contrast="high"]'));
   assert.ok(cssSource.includes(':root[data-gotoo-reduce-motion="true"] *'));
+});
+
+test("Document-bound mode static contracts: openFile bridge, in-place overwrite, dirty cache, and UI affordances", () => {
+  const appSource = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+  const htmlSource = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const cssSource = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/style.css"), "utf8");
+
+  // 1. Host openFile push + pull cold-start defense
+  assert.ok(appSource.includes("bridge.workspace.onOpenFile"), "app.js must subscribe to workspace.onOpenFile");
+  assert.ok(appSource.includes("bridge.workspace.getOpenedFile"), "app.js must pull workspace.getOpenedFile on bootstrap");
+
+  // 2. Dual-mode save: in-place overwrite vs rename
+  assert.ok(appSource.includes('conflictPolicy: "overwrite"'), 'app.js must support conflictPolicy: "overwrite" for in-place saves');
+  assert.ok(appSource.includes("revealInMiddlePane: false"), "in-place overwrite must avoid re-revealing middle pane");
+  assert.ok(appSource.includes('conflictPolicy: "rename"'), 'app.js must use conflictPolicy: "rename" for draft/save-as');
+  assert.ok(appSource.includes("overwrite_not_authorized"), "app.js must handle overwrite_not_authorized gracefully");
+
+  // 3. Idempotency and unsaved data protection
+  assert.ok(appSource.includes("dirtyBuffersByPath"), "app.js must preserve unsaved edits per bound file path");
+  assert.ok(
+    appSource.includes("state.boundFile.path === payload.path") &&
+      appSource.includes("state.lastSavedContent === payload.content"),
+    "app.js must guard idempotent openFile events without resetting caret/undo"
+  );
+  assert.ok(appSource.includes("engine.extractRawFromMarkdown"), "app.js must extract source via extractRawFromMarkdown");
+  assert.ok(appSource.includes('.menu-item:not([hidden])'), "popover arrow navigation must skip hidden menu items");
+
+  // 4. HTML & CSS affordances for bound-file pill, dirty dot, and contextual menu items
+  assert.ok(htmlSource.includes('id="file-pill"'));
+  assert.ok(htmlSource.includes('id="file-dirty-dot"'));
+  assert.ok(htmlSource.includes('data-action="reveal-bound-file"'));
+  assert.ok(htmlSource.includes('data-action="restore-draft"'));
+  assert.ok(cssSource.includes(".file-pill[hidden]"));
+  assert.ok(cssSource.includes(".menu-item[hidden]"));
+  assert.ok(cssSource.includes(".file-dirty-dot"));
+});
+
+test("Document-bound mode behavioral flow: draft protection, dirtyBuffersByPath, idempotency, in-place overwrite, readOnly, and undo", async () => {
+  const html = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/index.html"), "utf8");
+  const appCode = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+  const idMatches = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const elements = new Map();
+
+  function makeEl(id = "", tag = "div") {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      value: "",
+      textContent: "",
+      title: "",
+      clientWidth: 280,
+      clientHeight: 400,
+      offsetHeight: 400,
+      scrollWidth: 40,
+      scrollTop: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      children: [],
+      style: {},
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, f) => {
+          if (f === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (f) {
+            classes.add(c);
+          } else {
+            classes.delete(c);
+          }
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      focus: () => {},
+      click: () => {
+        for (const fn of listeners.get("click") || []) {
+          fn({ stopPropagation() {}, preventDefault() {}, target: el });
+        }
+      },
+      setSelectionRange: (s, e) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      },
+      setRangeText: (r, s, e) => {
+        el.value = el.value.slice(0, s) + r + el.value.slice(e);
+      },
+      replaceChildren: (frag) => {
+        el.children = frag.children || [];
+      },
+      appendChild: (c) => {
+        el.children.push(c);
+        return c;
+      },
+      getBoundingClientRect: () => ({ height: 26 }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => false,
+      closest: () => null,
+      get firstElementChild() {
+        return el.children[0] || null;
+      },
+    };
+    return el;
+  }
+
+  for (const id of idMatches) {
+    elements.set(id, makeEl(id));
+  }
+  for (const hid of [
+    "file-pill",
+    "file-dirty-dot",
+    "file-readonly-tag",
+    "toast-bar",
+    "toast-action",
+    "total-copied-badge",
+    "total-mode-menu",
+    "more-menu",
+    "menu-item-reveal-file",
+    "menu-item-restore-draft",
+  ]) {
+    elements.get(hid).hidden = true;
+  }
+
+  const storageMap = new Map([["draft", "我的草稿 10 + 20"]]);
+  const saveCalls = [];
+  const revealCalls = [];
+  let openFileCb = null;
+  let nextSaveError = null;
+  let echoOpenFileDuringSave = true;
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Error,
+    Event: class {
+      constructor(type) {
+        this.type = type;
+      }
+    },
+    document: {
+      readyState: "complete",
+      documentElement: { dataset: {}, style: { setProperty() {} } },
+      visibilityState: "visible",
+      getElementById: (id) => {
+        assert.ok(elements.has(id), `Expected element #${id} in index.html`);
+        return elements.get(id);
+      },
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(c) {
+          this.children.push(c);
+        },
+      }),
+      createElement: (tag) => makeEl("", tag),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      execCommand: () => false,
+    },
+    window: null,
+    navigator: {},
+  };
+
+  sandbox.window = {
+    GotooCalcEngine: engine,
+    innerWidth: 280,
+    requestAnimationFrame: (fn) => {
+      fn();
+      return 1;
+    },
+    addEventListener: () => {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    gotoo: {
+      theme: { getCurrent: async () => ({ isDark: false }), onChange: () => {} },
+      storage: {
+        get: async (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        set: async (k, v) => {
+          storageMap.set(k, v);
+        },
+      },
+      workspace: {
+        getActiveDirectory: async () => ({ path: "/tmp/work", name: "work" }),
+        onSelectionChange: () => {},
+        onOpenFile: (cb) => {
+          openFileCb = cb;
+        },
+        getOpenedFile: async () => null,
+        chooseFolder: async () => ({ path: "/tmp/other", cancelled: false }),
+        revealInGotoo: async (p) => {
+          revealCalls.push(p);
+          return { ok: true };
+        },
+        saveFile: async (opts) => {
+          saveCalls.push(opts);
+          if (nextSaveError) {
+            const err = nextSaveError;
+            nextSaveError = null;
+            throw err;
+          }
+          const savedPath = `${opts.directory || "/tmp/work"}/${opts.suggestedFileName}`;
+          const res = {
+            saved: true,
+            path: savedPath,
+            fileName: opts.suggestedFileName,
+            directory: opts.directory || "/tmp/work",
+            renamedFromConflict: false,
+            overwritten: opts.conflictPolicy === "overwrite",
+            revealed: Boolean(opts.revealInMiddlePane),
+          };
+          if (echoOpenFileDuringSave && openFileCb) {
+            openFileCb({
+              path: res.path,
+              fileName: res.fileName,
+              directory: res.directory,
+              content: opts.content,
+              readOnly: false,
+              modifiedAt: "2026-12-16T10:00:00Z",
+            });
+          }
+          return res;
+        },
+      },
+      clipboard: { writeText: async () => {} },
+      ui: { showStatus: async () => {} },
+    },
+  };
+
+  vm.runInNewContext(appCode, sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+
+  const editor = elements.get("editor");
+  const filePill = elements.get("file-pill");
+  const filePillName = elements.get("file-pill-name");
+  const dirtyDot = elements.get("file-dirty-dot");
+  const folderPill = elements.get("folder-pill");
+  const btnSave = elements.get("btn-save");
+  const btnChoose = elements.get("btn-choose-folder");
+  const toastMsg = elements.get("toast-message");
+  const toastAction = elements.get("toast-action");
+
+  // 1. Draft mode -> edit draft -> open File A flushes draft before binding
+  editor.value = "临时草稿 88 + 12";
+  editor.dispatchEvent({ type: "input" });
+  const fileARaw = "伯虎十二月\n-36.78 智谱两日卡\n100";
+  const fileAMd = exportMarkdown(fileARaw, null, { fileName: "伯虎十二月.calc.md" });
+  openFileCb({
+    path: "/tmp/work/伯虎十二月.calc.md",
+    fileName: "伯虎十二月.calc.md",
+    directory: "/tmp/work",
+    content: fileAMd,
+    readOnly: false,
+    modifiedAt: "2026-12-16T09:00:00Z",
+  });
+  assert.equal(storageMap.get("draft"), "临时草稿 88 + 12");
+  assert.equal(editor.value, fileARaw);
+  assert.equal(filePill.hidden, false);
+  assert.equal(folderPill.hidden, true);
+  assert.equal(dirtyDot.hidden, true);
+
+  // 2. Edit File A -> dirty dot shows, draft storage untouched, idempotent re-open keeps caret & edit
+  editor.value = `${fileARaw}\n25 咖啡`;
+  editor.selectionStart = 6;
+  editor.dispatchEvent({ type: "input" });
+  assert.equal(dirtyDot.hidden, false);
+  assert.equal(storageMap.get("draft"), "临时草稿 88 + 12");
+  openFileCb({
+    path: "/tmp/work/伯虎十二月.calc.md",
+    fileName: "伯虎十二月.calc.md",
+    directory: "/tmp/work",
+    content: fileAMd,
+    readOnly: false,
+    modifiedAt: "2026-12-16T09:00:00Z",
+  });
+  assert.equal(editor.value, `${fileARaw}\n25 咖啡`);
+  assert.equal(editor.selectionStart, 6);
+
+  // 3. Switch to File B and back to File A -> dirty buffer restored
+  const fileBRaw = "项目预算\n500 + 200";
+  const fileBMd = exportMarkdown(fileBRaw, null, { fileName: "项目预算.calc.md" });
+  openFileCb({
+    path: "/tmp/work/项目预算.calc.md",
+    fileName: "项目预算.calc.md",
+    directory: "/tmp/work",
+    content: fileBMd,
+    readOnly: false,
+  });
+  assert.equal(editor.value, fileBRaw);
+  assert.equal(dirtyDot.hidden, true);
+
+  openFileCb({
+    path: "/tmp/work/伯虎十二月.calc.md",
+    fileName: "伯虎十二月.calc.md",
+    directory: "/tmp/work",
+    content: fileAMd,
+    readOnly: false,
+  });
+  assert.equal(editor.value, `${fileARaw}\n25 咖啡`);
+  assert.equal(dirtyDot.hidden, false);
+
+  // 4. In-place save uses overwrite + revealInMiddlePane:false and clears dirty dot
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(saveCalls.at(-1).conflictPolicy, "overwrite");
+  assert.equal(saveCalls.at(-1).revealInMiddlePane, false);
+  assert.equal(dirtyDot.hidden, true);
+  assert.ok(toastMsg.textContent.includes("已更新「伯虎十二月.calc.md」"));
+
+  // 5. overwrite_not_authorized guides Save As
+  editor.value = `${fileARaw}\n99 测试`;
+  editor.dispatchEvent({ type: "input" });
+  nextSaveError = new Error("overwrite_not_authorized: 未授权覆写");
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(toastMsg.textContent.includes("另存为"));
+  assert.equal(dirtyDot.hidden, false);
+
+  // 6. Save As chooses folder + rename + revealInMiddlePane:true + switches bound file
+  btnChoose.click();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(saveCalls.at(-1).conflictPolicy, "rename");
+  assert.equal(saveCalls.at(-1).revealInMiddlePane, true);
+  assert.equal(saveCalls.at(-1).directory, "/tmp/other");
+  assert.equal(dirtyDot.hidden, true);
+
+  // 7. Read-only file warns and does NOT attempt overwrite
+  const roMd = exportMarkdown("只读账单\n123", null, { fileName: "只读账单.calc.md" });
+  openFileCb({
+    path: "/tmp/ro/只读账单.calc.md",
+    fileName: "只读账单.calc.md",
+    directory: "/tmp/ro",
+    content: roMd,
+    readOnly: true,
+  });
+  const countBeforeRoSave = saveCalls.length;
+  btnSave.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(saveCalls.length, countBeforeRoSave, "Read-only file must not invoke overwrite saveFile");
+  assert.ok(toastMsg.textContent.includes("只读"));
+
+  // 8. Clear to new blank draft supports 1-step Undo back to bound file
+  elements.get("more-menu").dispatchEvent({
+    type: "click",
+    target: { closest: () => ({ dataset: { action: "clear-all" } }) },
+  });
+  assert.equal(filePill.hidden, true);
+  assert.equal(editor.value, "");
+  toastAction.click();
+  assert.equal(filePill.hidden, false);
+  assert.equal(filePillName.textContent, "只读账单.calc.md");
+  assert.equal(editor.value, "只读账单\n123");
+
+  // 9. File pill click reveals bound file in Gotoo middle pane
+  filePill.click();
+  assert.equal(revealCalls.at(-1), "/tmp/ro/只读账单.calc.md");
 });
