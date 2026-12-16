@@ -19,6 +19,17 @@ public enum PluginSource: String, Codable, Hashable, Sendable {
             return "本地开发"
         }
     }
+
+    internal var matchPriority: Int {
+        switch self {
+        case .localDev:
+            return 3
+        case .installed:
+            return 2
+        case .builtIn:
+            return 1
+        }
+    }
 }
 
 /// 运行时已加载并校验通过的插件描述。
@@ -157,6 +168,45 @@ public final class PluginManager {
 
     public func plugin(id: String) -> LoadedPlugin? {
         plugins.first { $0.id == id }
+    }
+
+    /// 按声明式 `fileAssociations` 查找匹配目标文件的已启用右栏插件：
+    /// 优先最长命中后缀（如 `.calc.md` > `.md`），同长度按加载优先级（`localDev > installed > builtIn`）与列表顺序。
+    public func pluginForFile(at url: URL, requireAutoOpen: Bool = true) -> LoadedPlugin? {
+        guard url.isFileURL, !url.hasDirectoryPath else { return nil }
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            return nil
+        }
+        let fileName = url.lastPathComponent
+        guard !fileName.isEmpty else { return nil }
+
+        var bestMatch: (plugin: LoadedPlugin, suffixLength: Int, sourcePriority: Int)?
+        for candidate in enabledRightPanelPlugins {
+            var longestSuffixLength = 0
+            for association in candidate.manifest.fileAssociations {
+                if requireAutoOpen && !association.autoOpenOnSelect {
+                    continue
+                }
+                if let matched = association.matchedSuffix(forFileName: fileName),
+                    matched.count > longestSuffixLength
+                {
+                    longestSuffixLength = matched.count
+                }
+            }
+            guard longestSuffixLength > 0 else { continue }
+            let sourcePriority = candidate.source.matchPriority
+            if let current = bestMatch {
+                if longestSuffixLength > current.suffixLength
+                    || (longestSuffixLength == current.suffixLength && sourcePriority > current.sourcePriority)
+                {
+                    bestMatch = (candidate, longestSuffixLength, sourcePriority)
+                }
+            } else {
+                bestMatch = (candidate, longestSuffixLength, sourcePriority)
+            }
+        }
+        return bestMatch?.plugin
     }
 
     @discardableResult

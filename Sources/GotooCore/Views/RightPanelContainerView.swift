@@ -19,6 +19,7 @@ public final class RightPanelContainerView: NSView {
     public weak var pluginHostContext: (any PluginHostContext)?
     public var onModeChanged: ((RightPanelMode) -> Void)?
     public var onActivePluginChanged: ((String?) -> Void)?
+    public var onUserTabInteraction: (() -> Void)?
     public var onReloadPluginsRequested: (() -> Void)?
 
     public private(set) var mode: RightPanelMode = .preview
@@ -107,6 +108,7 @@ public final class RightPanelContainerView: NSView {
     }
 
     private func handleTabBarSelection(_ target: RightPanelTabBarView.Target) {
+        onUserTabInteraction?()
         switch target {
         case .preview:
             setMode(.preview, notify: true)
@@ -217,6 +219,19 @@ public final class RightPanelContainerView: NSView {
     public func setContainerVisible(_ visible: Bool) {
         isContainerVisible = visible
         syncPluginHostVisibility()
+    }
+
+    /// 确保懒创建目标插件宿主并受控推送单个关联文件内容。
+    @discardableResult
+    public func openFileInPlugin(at fileURL: URL, pluginID: String) -> Bool {
+        guard let plugin = pluginTabs.first(where: { $0.id == pluginID }) else {
+            return false
+        }
+        guard let entry = PluginBridgeHandler.makeOpenedFileEntry(for: fileURL) else {
+            return false
+        }
+        let host = ensureHost(for: plugin)
+        return host.deliverOpenedFileEntry(entry)
     }
 
     public func reloadActivePluginIfNeeded() {

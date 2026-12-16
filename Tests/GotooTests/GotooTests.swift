@@ -10620,4 +10620,198 @@ struct GotooTests {
             #expect(responderAfter !== activeWebHost.webView)
         }
     }
+
+    @MainActor
+    @Test("MainWindowController routes fileAssociations on select without stealing focus, restores inspector on leave, respects manual mode and terminal")
+    func mainWindowFileAssociationAutoOpenRestoreAndGuards() async throws {
+        let state = AppState.shared
+        let origPluginSettings = state.settings.pluginSystem
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+
+        let workspaceRoot = URL(fileURLWithPath: "/tmp/gotoo-file-assoc-host-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: workspaceRoot, withIntermediateDirectories: true)
+
+        defer {
+            state.updateSettings { $0.pluginSystem = origPluginSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+            PluginManager.shared.reloadAll()
+            try? fm.removeItem(at: workspaceRoot)
+        }
+
+        // 构造本地开发关联插件（localDev 优先级高于 builtIn，合并 calc-doc-mode 前后均稳定命中）
+        let devPluginDir = workspaceRoot.appendingPathComponent("dev-calc-assoc", isDirectory: true)
+        let uiDir = devPluginDir.appendingPathComponent("ui", isDirectory: true)
+        try fm.createDirectory(at: uiDir, withIntermediateDirectories: true)
+        try Data("<!doctype html><html><body>assoc-ok</body></html>".utf8)
+            .write(to: uiDir.appendingPathComponent("index.html"))
+        let manifestDict: [String: Any] = [
+            "schemaVersion": 1,
+            "id": "com.gotoo.test.calcassoc",
+            "name": "测试灵算",
+            "version": "1.0.0",
+            "kind": ["widget"],
+            "slots": ["slot.rightPanel.tab"],
+            "widget": [
+                "entry": "ui/index.html",
+                "tabTitle": "测试灵算",
+                "symbolName": "plus.forwardslash.minus",
+                "preferredMinWidth": 220,
+            ],
+            "permissions": [
+                "theme.read",
+                "workspace.read.metadata",
+                "workspace.saveFile",
+                "storage.local",
+            ],
+            "fileAssociations": [
+                [
+                    "suffixes": [".calc.md"],
+                    "autoOpenOnSelect": true,
+                    "displayName": "灵算计算表",
+                ]
+            ],
+            "settingsSchema": [],
+        ]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifestDict, options: [.prettyPrinted, .sortedKeys])
+        try manifestData.write(to: devPluginDir.appendingPathComponent("manifest.json"))
+
+        let docsDir = workspaceRoot.appendingPathComponent("docs", isDirectory: true)
+        let subFolder = docsDir.appendingPathComponent("subfolder", isDirectory: true)
+        try fm.createDirectory(at: subFolder, withIntermediateDirectories: true)
+        let calcFile = docsDir.appendingPathComponent("伯虎十二月.calc.md")
+        let plainMdFile = docsDir.appendingPathComponent("readme.md")
+        let imageFile = docsDir.appendingPathComponent("photo.png")
+        try Data("# 伯虎十二月\n477.5 * 2\n".utf8).write(to: calcFile)
+        try Data("# Plain\n".utf8).write(to: plainMdFile)
+        try Data("fake-png".utf8).write(to: imageFile)
+
+        state.updateSettings {
+            $0.pluginSystem.enabled = true
+            $0.pluginSystem.disabledPluginIDs = []
+            $0.pluginSystem.developerModeEnabled = true
+            $0.pluginSystem.localDevPluginPaths = [devPluginDir.path]
+        }
+        PluginManager.shared.reloadAll()
+        #expect(PluginManager.shared.pluginForFile(at: calcFile)?.id == "com.gotoo.test.calcassoc")
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.navigate(to: docsDir)
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneID = try #require(state.activePane?.id)
+        let calcEntry = FileService.makeEntry(for: calcFile)
+        let plainMdEntry = FileService.makeEntry(for: plainMdFile)
+        let imageEntry = FileService.makeEntry(for: imageFile)
+        let folderEntry = FileService.makeEntry(for: subFolder)
+
+        // 右栏可见且处于 .preview 模式
+        let previewLayout = WorkspaceWindowLayout(
+            windowFrame: nil,
+            showSidebar: true,
+            sidebarWidth: Double(DesignTokens.sidebarDefaultWidth),
+            sidebarCompactRail: false,
+            showPreview: true,
+            previewWidth: Double(DesignTokens.previewDefaultWidth),
+            rightPanelMode: .preview,
+            showStash: false,
+            activeTabIndex: 0
+        )
+        controller.applyWorkspaceWindowLayout(previewLayout)
+        controller.window?.makeKeyAndOrderFront(nil)
+        controller.focusActiveFileBrowserPane()
+        let responderBeforeSelect = controller.window?.firstResponder
+
+        // 1) 点选 .calc.md 自动切换至关联插件并推送文件内容，且严禁抢走中栏键盘焦点
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        #expect(controller.rightPanelContainer.activePluginID == "com.gotoo.test.calcassoc")
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == true)
+        let activeHost = try #require(controller.rightPanelContainer.activePluginWebViewHost)
+        #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "伯虎十二月.calc.md")
+        #expect((activeHost.bridgeHandler.currentOpenedFilePayload()?["content"] as? String)?.contains("477.5 * 2") == true)
+        if let responderAfter = controller.window?.firstResponder as? NSView {
+            #expect(AppDelegate.isResponderInsideVisiblePluginWebView(responderAfter) == false)
+        }
+        if let responderBeforeSelect {
+            #expect(controller.window?.firstResponder === responderBeforeSelect)
+        }
+
+        // 2) 离开关联文件（点选普通图片 / 普通 .md / 文件夹 / 清空选区）自动切回 .preview 检查器
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [imageEntry])
+        #expect(controller.rightPanelContainer.mode == .preview)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
+
+        // 再次点选 .calc.md -> 点选普通 .md 自动切回 .preview
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [plainMdEntry])
+        #expect(controller.rightPanelContainer.mode == .preview)
+
+        // 再次点选 .calc.md -> 点选目录自动切回 .preview
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [folderEntry])
+        #expect(controller.rightPanelContainer.mode == .preview)
+
+        // 3) 手动打开插件后，点选普通文件不被自动切回检查器
+        controller.openRightPanelPlugin(id: "com.gotoo.test.calcassoc")
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [imageEntry])
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
+
+        // 手动模式下 revealFileInMiddlePane(at: calcFile) 不触发自动打开标记翻转
+        controller.revealFileInMiddlePane(at: calcFile)
+        await controller.waitForPendingDirectoryLoads()
+        #expect(controller.rightPanelContainer.mode == .plugin)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
+
+        // 4) 自动打开后若用户手动点击右栏插件 Tab 固定，离开不再自动切回
+        controller.togglePreview()
+        #expect(controller.rightPanelContainer.mode == .preview)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == true)
+        if let tabIdx = controller.rightPanelContainer.pluginTabs.firstIndex(where: { $0.id == "com.gotoo.test.calcassoc" }) {
+            controller.rightPanelContainer.tabBar.clickTabForTesting(at: tabIdx + 1)
+        }
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [imageEntry])
+        #expect(controller.rightPanelContainer.mode == .plugin)
+
+        // 5) 处于 .terminal 模式时点选 .calc.md 绝不打断终端
+        controller.openEmbeddedTerminal(in: docsDir, toggleIfAlreadyActive: false)
+        #expect(controller.rightPanelContainer.mode == .terminal)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
+        #expect(controller.rightPanelContainer.mode == .terminal)
+        #expect(controller.rightPanelAutoOpenedFromFileSelectionForTesting == false)
+
+        // 6) 右栏隐藏时点选 .calc.md 不强行弹出右栏
+        let hiddenLayout = WorkspaceWindowLayout(
+            windowFrame: nil,
+            showSidebar: true,
+            sidebarWidth: Double(DesignTokens.sidebarDefaultWidth),
+            sidebarCompactRail: false,
+            showPreview: false,
+            previewWidth: Double(DesignTokens.previewDefaultWidth),
+            rightPanelMode: .preview,
+            showStash: false,
+            activeTabIndex: 0
+        )
+        controller.applyWorkspaceWindowLayout(hiddenLayout)
+        #expect(controller.rightPanelContainer.isHidden == true)
+        controller.handleSelectionChangedForTesting(paneID: paneID, entries: [calcEntry])
+        #expect(controller.rightPanelContainer.isHidden == true)
+        #expect(controller.rightPanelContainer.mode == .preview)
+    }
 }

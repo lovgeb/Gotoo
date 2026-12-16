@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GotooAI
 import Testing
 @testable import GotooCore
 
@@ -114,7 +115,8 @@ struct PluginSystemTests {
         symbolName: String? = "plus.forwardslash.minus",
         preferredMinWidth: Double? = 220,
         schemaVersion: Int = 1,
-        createEntryFile: Bool = true
+        createEntryFile: Bool = true,
+        fileAssociations: [[String: Any]]? = nil
     ) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -141,6 +143,9 @@ struct PluginSystemTests {
         ]
         if let symbolName {
             manifestDict["symbolName"] = symbolName
+        }
+        if let fileAssociations {
+            manifestDict["fileAssociations"] = fileAssociations
         }
 
         let data = try JSONSerialization.data(withJSONObject: manifestDict, options: [.prettyPrinted, .sortedKeys])
@@ -954,5 +959,339 @@ struct PluginSystemTests {
         settings.pluginSystem.enableWebViewInspector = false
         host.applyPluginSystemSettings(settings.pluginSystem)
         #expect(!host.webView.isInspectable)
+    }
+
+    // MARK: - 8. fileAssociations 解析、合法性拦截与最长后缀优先路由
+
+    @MainActor
+    @Test("PluginManifest validates fileAssociations suffixes and PluginManager matches longest suffix with source priority")
+    func fileAssociationsValidationAndLongestSuffixRouting() throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-fileassoc-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        // 1) 缺省向后兼容 & 正常大写规范化 + 最长后缀匹配
+        let validDir = workspace.appendingPathComponent("valid-assoc", isDirectory: true)
+        try Self.writePluginFixture(
+            at: validDir,
+            id: "com.gotoo.calcassoc",
+            name: "灵算",
+            fileAssociations: [
+                [
+                    "suffixes": [".MD", ".CALC.MD"],
+                    "displayName": "灵算计算表",
+                ]
+            ]
+        )
+        let validManifest = try PluginManifest.loadAndValidate(from: validDir).get()
+        #expect(validManifest.fileAssociations.count == 1)
+        let assoc = try #require(validManifest.fileAssociations.first)
+        #expect(assoc.suffixes == [".md", ".calc.md"])
+        #expect(assoc.autoOpenOnSelect == true)
+        #expect(assoc.displayName == "灵算计算表")
+        #expect(assoc.matchedSuffix(forFileName: "伯虎十二月.CALC.MD") == ".calc.md")
+        #expect(assoc.matchedSuffix(forFileName: "notes.MD") == ".md")
+        #expect(assoc.matchedSuffix(forFileName: "photo.png") == nil)
+
+        // 2) 非法后缀全部抛出 invalidSlotConfiguration
+        let invalidSuffixCases: [[String]] = [
+            [],
+            ["calc.md"],
+            ["."],
+            ["..md"],
+            [".a/b"],
+            [".a\\b"],
+            [".a\0b"],
+            [" .calc.md"],
+            [".calc .md"],
+            [".calc."],
+        ]
+        for (idx, badSuffixes) in invalidSuffixCases.enumerated() {
+            let badDir = workspace.appendingPathComponent("bad-suffix-\(idx)", isDirectory: true)
+            try Self.writePluginFixture(
+                at: badDir,
+                id: "com.gotoo.badsuffix\(idx)",
+                fileAssociations: [["suffixes": badSuffixes]]
+            )
+            if case .failure(.invalidSlotConfiguration) = PluginManifest.loadAndValidate(from: badDir) {
+                // expected
+            } else {
+                Issue.record("Expected invalidSlotConfiguration for suffixes \(badSuffixes)")
+            }
+        }
+
+        // 3) 声明 fileAssociations 但缺少 slot.rightPanel.tab 时拦截
+        let noRightSlotDir = workspace.appendingPathComponent("no-right-slot", isDirectory: true)
+        try Self.writePluginFixture(
+            at: noRightSlotDir,
+            id: "com.gotoo.norightslot",
+            slots: ["slot.commandPalette.actions"],
+            fileAssociations: [["suffixes": [".calc.md"]]]
+        )
+        if case .failure(.invalidSlotConfiguration) = PluginManifest.loadAndValidate(from: noRightSlotDir) {
+            // expected
+        } else {
+            Issue.record("Expected invalidSlotConfiguration when fileAssociations lacks slot.rightPanel.tab")
+        }
+
+        // 4) PluginManager.pluginForFile：最长后缀优先 + 同长度按 localDev > installed > builtIn 优先级 + 开关尊重
+        let builtInDir = workspace.appendingPathComponent("BuiltIn", isDirectory: true)
+        let installedDir = workspace.appendingPathComponent("Installed", isDirectory: true)
+        let dataDir = workspace.appendingPathComponent("PluginData", isDirectory: true)
+        let devDir = workspace.appendingPathComponent("DevPlugin", isDirectory: true)
+
+        try Self.writePluginFixture(
+            at: builtInDir.appendingPathComponent("md-viewer"),
+            id: "com.gotoo.mdviewer",
+            name: "Alpha Markdown",
+            fileAssociations: [["suffixes": [".md"], "autoOpenOnSelect": true]]
+        )
+        try Self.writePluginFixture(
+            at: builtInDir.appendingPathComponent("calc-builtin"),
+            id: "com.gotoo.calcbuiltin",
+            name: "Beta Calc",
+            fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
+        )
+        try Self.writePluginFixture(
+            at: builtInDir.appendingPathComponent("manual-only"),
+            id: "com.gotoo.manualonly",
+            name: "Manual Viewer",
+            fileAssociations: [["suffixes": [".manual.txt"], "autoOpenOnSelect": false]]
+        )
+        try Self.writePluginFixture(
+            at: installedDir.appendingPathComponent("com.gotoo.calcinstalled"),
+            id: "com.gotoo.calcinstalled",
+            name: "Zeta Installed Calc",
+            fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
+        )
+        try Self.writePluginFixture(
+            at: devDir,
+            id: "com.gotoo.calcdev",
+            name: "ZZ LocalDev Calc",
+            fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
+        )
+
+        let settingsBox = SettingsBox(
+            PluginSystemSettings(
+                enabled: true,
+                developerModeEnabled: true,
+                localDevPluginPaths: [devDir.path]
+            )
+        )
+        let manager = PluginManager(
+            builtInDirectory: builtInDir,
+            installedDirectory: installedDir,
+            pluginDataDirectory: dataDir,
+            settingsProvider: { settingsBox.value },
+            settingsUpdater: { mutate in mutate(&settingsBox.value) }
+        )
+        manager.reloadAll()
+
+        let sampleCalcFile = workspace.appendingPathComponent("伯虎十二月.calc.md")
+        let sampleMdFile = workspace.appendingPathComponent("readme.md")
+        let sampleManualFile = workspace.appendingPathComponent("sheet.manual.txt")
+        let folderNamedCalc = workspace.appendingPathComponent("dir.calc.md", isDirectory: true)
+        try Data("1 + 1\n".utf8).write(to: sampleCalcFile)
+        try Data("# hi\n".utf8).write(to: sampleMdFile)
+        try Data("x\n".utf8).write(to: sampleManualFile)
+        try FileManager.default.createDirectory(at: folderNamedCalc, withIntermediateDirectories: true)
+
+        // 同长度 .calc.md：localDev 优先于 installed 与 builtIn（即便名称排序靠后）
+        #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.gotoo.calcdev")
+        // 普通 .md 仍命中 .md 插件
+        #expect(manager.pluginForFile(at: sampleMdFile)?.id == "com.gotoo.mdviewer")
+        // 目录绝不命中
+        #expect(manager.pluginForFile(at: folderNamedCalc) == nil)
+        // autoOpenOnSelect == false 仅在 requireAutoOpen == false 时命中
+        #expect(manager.pluginForFile(at: sampleManualFile, requireAutoOpen: true) == nil)
+        #expect(manager.pluginForFile(at: sampleManualFile, requireAutoOpen: false)?.id == "com.gotoo.manualonly")
+
+        // 关闭开发者模式 -> installed 胜出 builtIn（即使 installed 名称排序在 builtIn 之后）
+        manager.setDeveloperModeEnabled(false)
+        #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.gotoo.calcinstalled")
+
+        // 禁用 installed 插件 -> builtIn .calc.md 胜出 .md（最长后缀优先）
+        manager.setPluginEnabled("com.gotoo.calcinstalled", enabled: false)
+        #expect(manager.pluginForFile(at: sampleCalcFile)?.id == "com.gotoo.calcbuiltin")
+
+        // 关闭插件总开关 -> 返回 nil
+        manager.setPluginSystemEnabled(false)
+        #expect(manager.pluginForFile(at: sampleCalcFile) == nil)
+    }
+
+    // MARK: - 9. 受控文件载荷、原地覆写授权门控、.calc.md 重名递增与冷启动推送
+
+    @MainActor
+    @Test("PluginBridgeHandler guards opened file payloads, enforces overwrite authorization, and increments compound .calc.md names")
+    func openedFileGuardsOverwriteAuthorizationAndCompoundRename() async throws {
+        let workspace = try Self.makeTempWorkspace(prefix: "gotoo-openfile-test")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let pluginDir = workspace.appendingPathComponent("calc", isDirectory: true)
+        try Self.writePluginFixture(
+            at: pluginDir,
+            id: "com.gotoo.calculator",
+            name: "灵算计算器",
+            permissions: [
+                "theme.read",
+                "workspace.read.metadata",
+                "workspace.chooseFolder",
+                "workspace.saveFile",
+                "storage.local",
+            ],
+            fileAssociations: [["suffixes": [".calc.md"], "autoOpenOnSelect": true]]
+        )
+        let manifest = try PluginManifest.loadAndValidate(from: pluginDir).get()
+        let loaded = LoadedPlugin(manifest: manifest, rootURL: pluginDir, source: .builtIn, isEnabled: true)
+
+        let docsDir = workspace.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        // 1) makeOpenedFilePayload 正常载荷与只读标识
+        let calcFile = docsDir.appendingPathComponent("伯虎十二月.calc.md")
+        try Data("# 伯虎十二月\n477.5 * 2\n".utf8).write(to: calcFile)
+        let payload = try #require(PluginBridgeHandler.makeOpenedFilePayload(for: calcFile))
+        #expect((payload["fileName"] as? String) == "伯虎十二月.calc.md")
+        #expect((payload["content"] as? String) == "# 伯虎十二月\n477.5 * 2\n")
+        #expect((payload["readOnly"] as? Bool) == false)
+        #expect((payload["path"] as? String)?.hasSuffix("/docs/伯虎十二月.calc.md") == true)
+        #expect((payload["directory"] as? String)?.hasSuffix("/docs") == true)
+        #expect((payload["modifiedAt"] as? String)?.isEmpty == false)
+
+        let readOnlyFile = docsDir.appendingPathComponent("readonly.calc.md")
+        try Data("1 + 1\n".utf8).write(to: readOnlyFile)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: readOnlyFile.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: readOnlyFile.path) }
+        let readOnlyPayload = try #require(PluginBridgeHandler.makeOpenedFilePayload(for: readOnlyFile))
+        #expect((readOnlyPayload["readOnly"] as? Bool) == true)
+
+        // 2) makeOpenedFilePayload 安全拦截：敏感文件、系统目录、超限体积、非 UTF-8、目录
+        let envFile = docsDir.appendingPathComponent(".env")
+        try Data("SECRET=1\n".utf8).write(to: envFile)
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: envFile) == nil)
+
+        let pemFile = docsDir.appendingPathComponent("cert.pem")
+        try Data("PRIVATE KEY".utf8).write(to: pemFile)
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: pemFile) == nil)
+
+        let symlinkToEnv = docsDir.appendingPathComponent("trick.calc.md")
+        try FileManager.default.createSymbolicLink(at: symlinkToEnv, withDestinationURL: envFile)
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: symlinkToEnv) == nil)
+
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: URL(fileURLWithPath: "/etc/hosts")) == nil)
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: docsDir) == nil)
+
+        let oversizedFile = docsDir.appendingPathComponent("huge.calc.md")
+        try Data(repeating: 0x41, count: PluginBridgeHandler.maxOpenFileBytes + 16).write(to: oversizedFile)
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: oversizedFile) == nil)
+
+        let binaryFile = docsDir.appendingPathComponent("binary.calc.md")
+        try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: binaryFile)
+        #expect(PluginBridgeHandler.makeOpenedFilePayload(for: binaryFile) == nil)
+
+        // 3) Bridge: getOpenedFile 初始为空；未授权 overwrite 被拒；宿主打开后授权原地覆写成功
+        let hostContext = MockPluginHostContext()
+        hostContext.activeDir = docsDir
+        let bridge = PluginBridgeHandler(
+            plugin: loaded,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/com.gotoo.calculator", isDirectory: true)
+        )
+
+        let bootstrapJS = bridge.makeBootstrapScriptSource()
+        #expect(bootstrapJS.contains("openFile:"))
+        #expect(bootstrapJS.contains("onOpenFile:"))
+        #expect(bootstrapJS.contains("getOpenedFile:"))
+        #expect(bootstrapJS.contains("lastOpenedFile"))
+
+        let initialOpened = try await bridge.handleRequest(method: "workspace.getOpenedFile", params: [:]).get()
+        #expect(initialOpened["file"] is NSNull)
+
+        let unauthorizedTarget = docsDir.appendingPathComponent("unopened.calc.md")
+        try Data("original content".utf8).write(to: unauthorizedTarget)
+        let deniedOverwrite = await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "unopened.calc.md",
+                "content": "hacked",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        )
+        if case .failure(let err) = deniedOverwrite {
+            #expect(err.code == "overwrite_not_authorized")
+        } else {
+            Issue.record("Expected overwrite_not_authorized for unopened file")
+        }
+        #expect(try String(contentsOf: unauthorizedTarget, encoding: .utf8) == "original content")
+
+        // 宿主登记打开 calcFile 后，getOpenedFile 返回内容且 overwrite 放行原地更新（不产生 (2) 副本）
+        let canonicalCalc = try #require(PrivacyGuard.canonicalFileURL(calcFile))
+        bridge.registerHostOpenedFile(canonicalURL: canonicalCalc, payload: payload)
+        let openedAfterRegister = try await bridge.handleRequest(method: "workspace.getOpenedFile", params: [:]).get()
+        let openedDict = try #require(openedAfterRegister["file"] as? [String: Any])
+        #expect((openedDict["fileName"] as? String) == "伯虎十二月.calc.md")
+
+        let overwriteRes = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "伯虎十二月.calc.md",
+                "content": "# 伯虎十二月\n955\n",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((overwriteRes["saved"] as? Bool) == true)
+        #expect((overwriteRes["overwritten"] as? Bool) == true)
+        #expect((overwriteRes["renamedFromConflict"] as? Bool) == false)
+        #expect((overwriteRes["revealed"] as? Bool) == false)
+        #expect((overwriteRes["fileName"] as? String) == "伯虎十二月.calc.md")
+        #expect(try String(contentsOf: calcFile, encoding: .utf8) == "# 伯虎十二月\n955\n")
+        #expect(!FileManager.default.fileExists(atPath: docsDir.appendingPathComponent("伯虎十二月 (2).calc.md").path))
+        #expect((bridge.currentOpenedFilePayload()?["content"] as? String) == "# 伯虎十二月\n955\n")
+
+        // 4) 复合后缀 .calc.md 冲突递增 -> `伯虎十二月 (2).calc.md`，且新建后自动获得原地覆写授权
+        let renameRes = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "伯虎十二月.calc.md",
+                "content": "# 第二份\n100\n",
+                "conflictPolicy": "rename",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((renameRes["fileName"] as? String) == "伯虎十二月 (2).calc.md")
+        #expect((renameRes["renamedFromConflict"] as? Bool) == true)
+        #expect((renameRes["overwritten"] as? Bool) == false)
+
+        let overwriteCreated = try await bridge.handleRequest(
+            method: "workspace.saveFile",
+            params: [
+                "directory": docsDir.path,
+                "suggestedFileName": "伯虎十二月 (2).calc.md",
+                "content": "# 第二份更新\n200\n",
+                "conflictPolicy": "overwrite",
+                "revealInMiddlePane": false,
+            ]
+        ).get()
+        #expect((overwriteCreated["overwritten"] as? Bool) == true)
+        #expect((overwriteCreated["fileName"] as? String) == "伯虎十二月 (2).calc.md")
+        #expect(try String(contentsOf: docsDir.appendingPathComponent("伯虎十二月 (2).calc.md"), encoding: .utf8) == "# 第二份更新\n200\n")
+
+        // 5) PluginWebViewHost.deliverOpenedFile 冷启动缓存待补发载荷并拦截敏感文件
+        let host = PluginWebViewHost(
+            plugin: loaded,
+            hostContext: hostContext,
+            pluginDataDirectory: workspace.appendingPathComponent("data/host-test", isDirectory: true),
+            frame: NSRect(x: 0, y: 0, width: 300, height: 500)
+        )
+        defer { host.teardown() }
+
+        #expect(host.deliverOpenedFile(at: envFile) == false)
+        #expect(host.deliverOpenedFile(at: calcFile) == true)
+        #expect(host.hasPendingOpenedFileForTesting == true)
+        #expect((host.bridgeHandler.currentOpenedFilePayload()?["fileName"] as? String) == "伯虎十二月.calc.md")
     }
 }

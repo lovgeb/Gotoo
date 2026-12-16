@@ -72,9 +72,11 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
     private var currentSettings: UserSettings
     private var isPanelVisible: Bool = true
     private var hasFinishedInitialLoad: Bool = false
+    private var pendingOpenedFilePayload: [String: Any]?
     private var crashReloadTimestamps: [Date] = []
 
     internal var onDispatchedShortcutForTesting: ((PluginShortcutPayload) -> Void)?
+    internal var hasPendingOpenedFileForTesting: Bool { pendingOpenedFilePayload != nil }
 
     public init(
         plugin: LoadedPlugin,
@@ -264,6 +266,31 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         )
     }
 
+    /// 受控推送单个关联文件到插件页面；若页面尚未完成首次加载则缓存并在 `didFinish` 时零竞态补发。
+    @discardableResult
+    public func deliverOpenedFile(at fileURL: URL) -> Bool {
+        guard let entry = PluginBridgeHandler.makeOpenedFileEntry(for: fileURL) else {
+            return false
+        }
+        return deliverOpenedFileEntry(entry)
+    }
+
+    @discardableResult
+    internal func deliverOpenedFileEntry(_ entry: PluginBridgeHandler.OpenedFileEntry) -> Bool {
+        bridgeHandler.registerHostOpenedFile(canonicalURL: entry.canonicalURL, payload: entry.payload)
+        guard let json = PluginBridgeHandler.jsonObjectLiteral(entry.payload) else {
+            return false
+        }
+        if hasFinishedInitialLoad {
+            pendingOpenedFilePayload = nil
+            let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.openFile(\(json));"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        } else {
+            pendingOpenedFilePayload = entry.payload
+        }
+        return true
+    }
+
     private func refreshBootstrapUserScript() {
         userContentController.removeAllUserScripts()
         let script = WKUserScript(
@@ -394,6 +421,13 @@ public final class PluginWebViewHost: NSView, WKNavigationDelegate {
         if !isPanelVisible {
             let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.visibility(false);"
             webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+        if let pendingPayload = pendingOpenedFilePayload {
+            pendingOpenedFilePayload = nil
+            if let json = PluginBridgeHandler.jsonObjectLiteral(pendingPayload) {
+                let js = "window.__gotooHostDispatch && window.__gotooHostDispatch.openFile(\(json));"
+                webView.evaluateJavaScript(js, completionHandler: nil)
+            }
         }
     }
 

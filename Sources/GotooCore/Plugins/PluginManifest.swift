@@ -129,6 +129,87 @@ public struct PluginWidgetConfig: Codable, Hashable, Sendable {
     }
 }
 
+/// 插件声明的文件后缀关联配置（如 `.calc.md` 点选自动在右栏插件打开）。
+public struct PluginFileAssociation: Codable, Hashable, Sendable {
+    public let suffixes: [String]
+    public let autoOpenOnSelect: Bool
+    public let displayName: String?
+
+    public init(
+        suffixes: [String],
+        autoOpenOnSelect: Bool = true,
+        displayName: String? = nil
+    ) {
+        self.suffixes = Self.normalizeSuffixes(suffixes)
+        self.autoOpenOnSelect = autoOpenOnSelect
+        self.displayName = displayName
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case suffixes
+        case autoOpenOnSelect
+        case displayName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawSuffixes = try container.decode([String].self, forKey: .suffixes)
+        suffixes = Self.normalizeSuffixes(rawSuffixes)
+        autoOpenOnSelect = try container.decodeIfPresent(Bool.self, forKey: .autoOpenOnSelect) ?? true
+        displayName = try container.decodeIfPresent(String.self, forKey: .displayName)
+    }
+
+    private static func normalizeSuffixes(_ rawSuffixes: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        result.reserveCapacity(rawSuffixes.count)
+        for raw in rawSuffixes {
+            let lowered = raw.lowercased()
+            if seen.insert(lowered).inserted {
+                result.append(lowered)
+            }
+        }
+        return result
+    }
+
+    public static func isValidSuffix(_ suffix: String) -> Bool {
+        guard suffix.hasPrefix("."), suffix.count >= 2 else { return false }
+        if suffix.hasSuffix(".")
+            || suffix.contains("/")
+            || suffix.contains("\\")
+            || suffix.contains("..")
+            || suffix.contains("\0")
+            || suffix.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+        {
+            return false
+        }
+        for scalar in suffix.unicodeScalars where scalar.value < 0x20 || scalar.value == 0x7F {
+            return false
+        }
+        return true
+    }
+
+    public func matchedSuffix(forFileName fileName: String) -> String? {
+        let lowerName = fileName.lowercased()
+        guard !lowerName.isEmpty else { return nil }
+        var bestMatch: String?
+        for rawSuffix in suffixes {
+            let suffix = rawSuffix.lowercased()
+            guard Self.isValidSuffix(suffix) else { continue }
+            if lowerName.hasSuffix(suffix) {
+                if let current = bestMatch {
+                    if suffix.count > current.count {
+                        bestMatch = suffix
+                    }
+                } else {
+                    bestMatch = suffix
+                }
+            }
+        }
+        return bestMatch
+    }
+}
+
 /// 插件可配置项声明。
 public struct PluginSettingDefinition: Codable, Hashable, Sendable {
     public let key: String
@@ -249,6 +330,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
     public let widget: PluginWidgetConfig?
     public let permissions: [PluginPermission]
     public let settingsSchema: [PluginSettingDefinition]
+    public let fileAssociations: [PluginFileAssociation]
 
     public init(
         schemaVersion: Int = PluginManifest.supportedSchemaVersion,
@@ -264,7 +346,8 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         slots: [PluginSlot],
         widget: PluginWidgetConfig? = nil,
         permissions: [PluginPermission] = [],
-        settingsSchema: [PluginSettingDefinition] = []
+        settingsSchema: [PluginSettingDefinition] = [],
+        fileAssociations: [PluginFileAssociation] = []
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -280,6 +363,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         self.widget = widget
         self.permissions = permissions
         self.settingsSchema = settingsSchema
+        self.fileAssociations = fileAssociations
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,6 +381,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         case widget
         case permissions
         case settingsSchema
+        case fileAssociations
     }
 
     public init(from decoder: Decoder) throws {
@@ -315,6 +400,7 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         widget = try c.decodeIfPresent(PluginWidgetConfig.self, forKey: .widget)
         permissions = try c.decodeIfPresent([PluginPermission].self, forKey: .permissions) ?? []
         settingsSchema = try c.decodeIfPresent([PluginSettingDefinition].self, forKey: .settingsSchema) ?? []
+        fileAssociations = try c.decodeIfPresent([PluginFileAssociation].self, forKey: .fileAssociations) ?? []
     }
 
     public func hasPermission(_ permission: PluginPermission) -> Bool {
@@ -499,6 +585,22 @@ public struct PluginManifest: Codable, Hashable, Sendable {
         if manifest.slots.contains(.rightPanelTab) {
             guard let widget = manifest.widget, !widget.entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return .failure(.invalidSlotConfiguration("声明 slot.rightPanel.tab 的插件必须提供 widget.entry"))
+            }
+        }
+
+        if !manifest.fileAssociations.isEmpty {
+            guard manifest.slots.contains(.rightPanelTab) else {
+                return .failure(.invalidSlotConfiguration("声明 fileAssociations 的插件必须包含 slot.rightPanel.tab"))
+            }
+            for association in manifest.fileAssociations {
+                guard !association.suffixes.isEmpty else {
+                    return .failure(.invalidSlotConfiguration("fileAssociations.suffixes 不能为空"))
+                }
+                for suffix in association.suffixes {
+                    guard PluginFileAssociation.isValidSuffix(suffix) else {
+                        return .failure(.invalidSlotConfiguration("无效的文件关联后缀：\(suffix)"))
+                    }
+                }
             }
         }
 
