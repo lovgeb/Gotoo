@@ -108,7 +108,9 @@ struct PillButtonToggleAccessibilityTests {
         let momentarySearchPills = searchPills.filter { !$0.isToggleable }
         #expect(toggleableSearchPills.count == 3)
         #expect(momentarySearchPills.count == 2)
-        #expect(toggleableSearchPills.allSatisfy { $0.accessibilitySubrole() == .toggle })
+        for pill in toggleableSearchPills {
+            #expect(pill.accessibilitySubrole() == .toggle)
+        }
         #expect(toggleableSearchPills.filter { ($0.accessibilityValue() as? Int) == 1 }.count == 1)
         #expect(toggleableSearchPills.filter { ($0.accessibilityValue() as? Int) == 0 }.count == 2)
         for pill in momentarySearchPills {
@@ -120,15 +122,17 @@ struct PillButtonToggleAccessibilityTests {
         let statusPills: [GotooPillButton] = findViews(in: statusBar)
         let toggleableStatusPills = statusPills.filter(\.isToggleable)
         #expect(toggleableStatusPills.count == 4)
-        #expect(toggleableStatusPills.allSatisfy { $0.accessibilitySubrole() == .toggle })
-        #expect(toggleableStatusPills.allSatisfy { ($0.accessibilityValue() as? Int) == 0 })
+        for pill in toggleableStatusPills {
+            #expect(pill.accessibilitySubrole() == .toggle)
+            #expect((pill.accessibilityValue() as? Int) == 0)
+        }
         let organizePill = try #require(statusPills.first { $0.title == "AI 整理" })
         #expect(organizePill.isToggleable == false)
         #expect(organizePill.accessibilitySubrole() == nil)
         #expect(organizePill.accessibilityValue() == nil)
 
         let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: DesignTokens.sidebarMinWidth, height: 480))
-        let filterTrigger = sidebar.filterTriggerButtonForTesting
+        let filterTrigger = try #require(sidebar.filterTriggerButtonForTesting as? GotooPillButton)
         #expect(filterTrigger.isToggleable == true)
         #expect(filterTrigger.accessibilitySubrole() == .toggle)
         #expect((filterTrigger.accessibilityValue() as? Int) == 0)
@@ -144,9 +148,11 @@ struct PillButtonToggleAccessibilityTests {
         let stashShelf = StashShelfView(frame: NSRect(x: 0, y: 0, width: 520, height: 44))
         let stashPills: [GotooPillButton] = findViews(in: stashShelf)
         #expect(stashPills.count == 3)
-        #expect(stashPills.allSatisfy(\.isToggleable))
-        #expect(stashPills.allSatisfy { $0.accessibilitySubrole() == .toggle })
-        #expect(stashPills.allSatisfy { ($0.accessibilityValue() as? Int) == 0 })
+        for pill in stashPills {
+            #expect(pill.isToggleable)
+            #expect(pill.accessibilitySubrole() == .toggle)
+            #expect((pill.accessibilityValue() as? Int) == 0)
+        }
 
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gotoo-pill-a11y-test-\(UUID().uuidString)", isDirectory: true)
