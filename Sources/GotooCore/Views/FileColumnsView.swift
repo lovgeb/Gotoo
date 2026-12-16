@@ -1100,7 +1100,20 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     var onDropURLs: (([URL], URL, Bool) -> Void)?
     var onOpenSystemSettings: (() -> Void)?
     var onRetryColumn: ((Int, URL) -> Void)?
-    var directoryURL: URL?
+    var directoryURL: URL? {
+        didSet {
+            updateDraggingSourceOperationMasks()
+        }
+    }
+    private func updateDraggingSourceOperationMasks() {
+        if FileDragDrop.isRemoteOrArchiveDirectory(directoryURL) {
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: false)
+        } else {
+            table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        }
+    }
     private(set) var loadError: DirectoryLoadError?
     var columnDepth: Int { depth }
     var cutPaths: Set<String> = [] {
@@ -1314,8 +1327,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         table.target = self
         table.doubleAction = #selector(actDouble)
         table.registerForDraggedTypes(FileDragDrop.acceptedDraggedTypes)
-        table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
-        table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        updateDraggingSourceOperationMasks()
         table.onKeyAction = { [weak self] ev in
             self?.handleKeyEvent(ev) ?? false
         }

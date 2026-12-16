@@ -20,7 +20,20 @@ public final class FileIconsView: NSView {
     public var onFocused: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
 
-    public var currentDirectory: URL?
+    public var currentDirectory: URL? {
+        didSet {
+            updateDraggingSourceOperationMasks()
+        }
+    }
+    private func updateDraggingSourceOperationMasks() {
+        if FileDragDrop.isRemoteOrArchiveDirectory(currentDirectory) {
+            collection.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: true)
+            collection.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: false)
+        } else {
+            collection.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
+            collection.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        }
+    }
     public var cutPaths: Set<String> = [] {
         didSet {
             if cutPaths != oldValue {

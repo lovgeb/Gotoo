@@ -156,6 +156,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     nonisolated(unsafe) private var appDidBecomeActiveObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var filePromiseObserver: (any NSObjectProtocol)?
     nonisolated(unsafe) private var archiveQuickLookTask: Task<Void, Never>?
+    nonisolated(unsafe) private var remoteQuickLookTask: Task<Void, Never>?
+    private var remoteQuickLookTaskItem: TaskQueue.TaskItem?
+    private var remoteQuickLookGeneration: UInt64 = 0
+    private var activeSaveBackUploadPaths: Set<String> = []
+    private var pendingSaveBackSessionsByPath: [String: RemoteEditSession] = [:]
 
     internal private(set) var syncWorkspaceCountForTesting: Int = 0
     internal private(set) var reloadAllVisiblePanesCountForTesting: Int = 0
@@ -243,6 +248,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             NotificationCenter.default.removeObserver(filePromiseObserver)
         }
         archiveQuickLookTask?.cancel()
+        remoteQuickLookTask?.cancel()
         let obs = observerIDs
         let tid = taskListenerID
         let pmid = pluginManagerObserverID
@@ -475,6 +481,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func windowWillClose(_ notification: Notification) {
         cancelSidebarSnapAnimation()
+        cancelRemoteQuickLookDownload()
+        archiveQuickLookTask?.cancel()
+        archiveQuickLookTask = nil
+        RemoteEditSessionWatcher.shared.stopAll()
+        RemotePreviewCache.shared.clearAll()
+        FileDragDrop.transientServerResolver = nil
         terminalPanel.terminateSession()
         stashExpiryTask?.cancel()
         stashExpiryTask = nil
@@ -1761,6 +1773,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self?.syncStatusBarOnly()
         }
 
+        FileDragDrop.transientServerResolver = { [weak self] entry in
+            self?.resolveTransientServerConfig(for: entry)
+        }
+
+        RemoteEditSessionWatcher.shared.onSaveDetected = { [weak self] session in
+            self?.handleRemoteEditSaved(session)
+        }
+
         filePromiseObserver = NotificationCenter.default.addObserver(
             forName: FileDragDrop.filePromiseDidCompleteNotification,
             object: nil,
@@ -1771,10 +1791,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if let errorMessage, !errorMessage.isEmpty {
-                    self.state.setStatus("从压缩包拖出解压失败：\(errorMessage)", severity: .error)
+                    self.state.setStatus("拖出传输失败：\(errorMessage)", severity: .error)
                 } else if let dest {
                     self.reloadVisiblePanesMatching(url: dest)
-                    self.state.setStatus("已从压缩包解压到 \(dest.lastPathComponent)", severity: .success)
+                    self.state.setStatus("已拖出保存到 \(dest.lastPathComponent)", severity: .success)
                 }
             }
         }
@@ -2012,6 +2032,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         updateEmbeddedTerminalDirectoryIfNeeded(pane: tab.activePane)
         refreshFolderBriefForVisiblePanes(tab: tab)
         refreshSpatialClustersIfNeeded(tab: tab)
+        pruneClosedRemoteSessions()
         publishExternalContext()
     }
 
@@ -2936,7 +2957,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let remotePath = entry.url.path.isEmpty ? "/" : entry.url.path
                 loadRemoteDirectory(config: cfg, path: remotePath, into: paneID)
             } else {
-                openRemoteFilePreview(entry: entry, config: cfg)
+                openRemoteFilePreview(entry: entry, config: cfg, paneID: paneID)
             }
             return
         }
@@ -4559,8 +4580,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 let panel = QLPreviewPanel.shared(),
                 panel.isVisible
             {
+                cancelRemoteQuickLookDownload()
                 if entries.contains(where: { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }) {
                     materializeArchiveSelectionForQuickLook(openPanelWhenReady: false)
+                } else if hasRemoteQuickLookCandidate(in: entries) {
+                    materializeRemoteSelectionForQuickLook(openPanelWhenReady: false)
                 } else if resolvedQuickLookURLs().isEmpty {
                     panel.orderOut(nil)
                 } else {
@@ -4659,12 +4683,18 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             let panel = QLPreviewPanel.shared(),
             panel.isVisible
         {
+            cancelRemoteQuickLookDownload()
+            archiveQuickLookTask?.cancel()
             panel.orderOut(nil)
             return
         }
         let hasArchiveFiles = activeSelection.contains { !$0.isDirectory && ArchiveLocationURL.isArchiveURL($0.url) }
         if hasArchiveFiles {
             materializeArchiveSelectionForQuickLook(openPanelWhenReady: true)
+            return
+        }
+        if hasRemoteQuickLookCandidate(in: activeSelection) {
+            materializeRemoteSelectionForQuickLook(openPanelWhenReady: true)
             return
         }
         guard !resolvedQuickLookURLs().isEmpty, let panel = QLPreviewPanel.shared() else { return }
@@ -6397,6 +6427,455 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
+    private final class QuickLookTransferContinuationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<OpResult, Never>?
+
+        init(_ continuation: CheckedContinuation<OpResult, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(returning result: OpResult) {
+            let cont: CheckedContinuation<OpResult, Never>? = lock.withLock {
+                let current = continuation
+                continuation = nil
+                return current
+            }
+            cont?.resume(returning: result)
+        }
+    }
+
+    @MainActor
+    private final class QuickLookListenerHandle {
+        var id: UUID?
+
+        func clear() {
+            if let id {
+                TaskQueue.shared.removeChangeListener(id)
+                self.id = nil
+            }
+        }
+    }
+
+    private enum RemoteQuickLookTarget {
+        case server(
+            entry: FileEntry,
+            config: ServerConnectionConfig,
+            remotePath: String,
+            cacheKey: RemotePreviewCache.CacheKey
+        )
+        case cloud(entry: FileEntry, account: CloudDriveAccount)
+    }
+
+    private func cancelRemoteQuickLookDownload() {
+        remoteQuickLookGeneration &+= 1
+        remoteQuickLookTask?.cancel()
+        remoteQuickLookTask = nil
+        if let activeTask = remoteQuickLookTaskItem {
+            remoteQuickLookTaskItem = nil
+            TaskQueue.shared.cancel(activeTask)
+        }
+    }
+
+    private func resolveTransientServerConfig(for entry: FileEntry) -> ServerConnectionConfig? {
+        for tab in state.tabs {
+            for pane in tab.panes {
+                if let srvID = pane.activeServerID,
+                    pane.entries.contains(where: { $0.id == entry.id }),
+                    let cfg = resolveServerConfig(id: srvID)
+                {
+                    return cfg
+                }
+            }
+        }
+        if let pane = state.activePane,
+            let srvID = pane.activeServerID,
+            let cfg = resolveServerConfig(id: srvID)
+        {
+            return cfg
+        }
+        return nil
+    }
+
+    private func resolveRemoteServerConfig(for entry: FileEntry, pane: PaneState?) -> ServerConnectionConfig? {
+        if let srvID = pane?.activeServerID, let cfg = resolveServerConfig(id: srvID) {
+            return cfg
+        }
+        return FileDragDrop.resolveServerConfig(for: entry)
+    }
+
+    internal static func makeRemotePreviewCacheKey(for entry: FileEntry, serverID: UUID) -> RemotePreviewCache.CacheKey {
+        let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+        let mtimeMs = Int64((entry.modificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        return RemotePreviewCache.CacheKey(
+            sourceID: serverID.uuidString,
+            remotePath: remotePath,
+            modificationTimestampMs: mtimeMs,
+            fileSize: entry.fileSize ?? -1
+        )
+    }
+
+    private func hasRemoteQuickLookCandidate(in entries: [FileEntry]) -> Bool {
+        entries.contains { entry in
+            guard !entry.isDirectory else { return false }
+            if let parsed = CloudLocationURL.parse(entry.url),
+                let account = state.cloudAccount(id: parsed.accountID)
+            {
+                return !state.cloudDriveService.isMaterialized(account: account, entry: entry)
+            }
+            return entry.isRemote && !ArchiveLocationURL.isArchiveURL(entry.url)
+        }
+    }
+
+    private func materializeRemoteSelectionForQuickLook(openPanelWhenReady: Bool) {
+        guard let pane = state.activePane else { return }
+        let paneID = pane.id
+        let maxAutoBytes = RemotePreviewCache.defaultMaxAutoDownloadBytes
+        var uncachedTargets: [RemoteQuickLookTarget] = []
+        var oversizedNames: [String] = []
+
+        for entry in activeSelection where !entry.isDirectory {
+            if let parsedCloud = CloudLocationURL.parse(entry.url),
+                let account = state.cloudAccount(id: parsedCloud.accountID)
+            {
+                if state.cloudDriveService.isMaterialized(account: account, entry: entry) {
+                    continue
+                }
+                if !entry.isGoogleWorkspaceDoc, let size = entry.fileSize, size > maxAutoBytes {
+                    oversizedNames.append(entry.name)
+                    continue
+                }
+                uncachedTargets.append(.cloud(entry: entry, account: account))
+            } else if entry.isRemote, let cfg = resolveRemoteServerConfig(for: entry, pane: pane),
+                cfg.kind == .sftp || cfg.kind == .webdav
+            {
+                let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
+                if RemotePreviewCache.shared.cachedFileURL(key: key) != nil {
+                    continue
+                }
+                if let size = entry.fileSize, size > maxAutoBytes {
+                    oversizedNames.append(entry.name)
+                    continue
+                }
+                let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
+                uncachedTargets.append(.server(entry: entry, config: cfg, remotePath: remotePath, cacheKey: key))
+            }
+        }
+
+        if uncachedTargets.isEmpty {
+            if !oversizedNames.isEmpty && resolvedQuickLookURLs().isEmpty {
+                let limitMB = maxAutoBytes / (1024 * 1024)
+                state.setStatus("文件「\(oversizedNames[0])」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
+                return
+            }
+            if let panel = QLPreviewPanel.shared(), !resolvedQuickLookURLs().isEmpty {
+                if openPanelWhenReady && !panel.isVisible {
+                    panel.makeKeyAndOrderFront(nil)
+                }
+                panel.reloadData()
+            }
+            return
+        }
+
+        cancelRemoteQuickLookDownload()
+        let generation = remoteQuickLookGeneration
+        state.setStatus("正在准备快速查看（下载 \(uncachedTargets.count) 个远程文件）…", severity: .info)
+
+        remoteQuickLookTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var firstError: String?
+            for target in uncachedTargets {
+                if Task.isCancelled || self.remoteQuickLookGeneration != generation { return }
+                let res = await self.downloadRemoteItemForQuickLook(target: target, paneID: paneID)
+                if Task.isCancelled || self.remoteQuickLookGeneration != generation { return }
+                if case .failure(let err) = res, firstError == nil {
+                    firstError = err.message
+                }
+            }
+            guard !Task.isCancelled, self.remoteQuickLookGeneration == generation else { return }
+            self.remoteQuickLookTask = nil
+            self.remoteQuickLookTaskItem = nil
+
+            let resolved = self.resolvedQuickLookURLs()
+            if resolved.isEmpty {
+                if let firstError {
+                    self.state.setStatus("快速查看失败：\(firstError)", severity: .error)
+                } else if let oversized = oversizedNames.first {
+                    let limitMB = maxAutoBytes / (1024 * 1024)
+                    self.state.setStatus("文件「\(oversized)」超过 \(limitMB) MB 快速查看自动下载限制，请手动下载后查看", severity: .info)
+                }
+                return
+            }
+            if let oversized = oversizedNames.first {
+                let limitMB = maxAutoBytes / (1024 * 1024)
+                self.state.setStatus("已跳过超过 \(limitMB) MB 的文件：\(oversized)", severity: .info)
+            }
+            if let panel = QLPreviewPanel.shared() {
+                if openPanelWhenReady && !panel.isVisible {
+                    panel.makeKeyAndOrderFront(nil)
+                }
+                panel.reloadData()
+            }
+        }
+    }
+
+    private func downloadRemoteItemForQuickLook(
+        target: RemoteQuickLookTarget,
+        paneID: UUID
+    ) async -> OpResult {
+        switch target {
+        case .server(let entry, let config, let remotePath, let cacheKey):
+            let destURL = RemotePreviewCache.shared.allocateDestinationURL(
+                for: cacheKey,
+                filename: sanitizedLocalDownloadFilename(entry.name),
+                sessionID: paneID
+            )
+            let password = KeychainHelper.loadPassword(account: config.id.uuidString)
+            let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
+            let res: OpResult = await withCheckedContinuation { continuation in
+                let contBox = QuickLookTransferContinuationBox(continuation)
+                let listenerHandle = QuickLookListenerHandle()
+                let taskItem = TaskQueue.shared.enqueueRemoteTransfer(
+                    kind: .download,
+                    title: "快速查看 \(entry.name)",
+                    destination: destURL
+                ) { item, onProgress in
+                    let transferResult: OpResult
+                    switch config.kind {
+                    case .webdav:
+                        transferResult = NetworkService.downloadWebDAVStreaming(
+                            config: config,
+                            remotePath: remotePath,
+                            password: password,
+                            to: destURL,
+                            tailscaleRoute: tailscaleRoute,
+                            onProgress: onProgress,
+                            onTaskCreated: { urlTask in
+                                item.bindURLSessionTask(urlTask)
+                            }
+                        )
+                    case .sftp:
+                        transferResult = NetworkService.downloadSFTP(
+                            config: config,
+                            remotePath: remotePath,
+                            to: destURL,
+                            password: password,
+                            tailscaleRoute: tailscaleRoute,
+                            onProgress: onProgress,
+                            onProcessCreated: { proc in
+                                item.bindSubprocess(proc)
+                            }
+                        )
+                    default:
+                        transferResult = .failure(FileOpError(message: "当前协议暂不支持快速查看"))
+                    }
+                    let wasCancelled = item.isCancelled
+                    Task { @MainActor in
+                        listenerHandle.clear()
+                        if wasCancelled {
+                            RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+                            contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                        } else {
+                            contBox.resume(returning: transferResult)
+                        }
+                    }
+                    return transferResult
+                }
+                self.remoteQuickLookTaskItem = taskItem
+                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+                    guard let taskItem else {
+                        listenerHandle.clear()
+                        return
+                    }
+                    if case .cancelled = taskItem.state {
+                        listenerHandle.clear()
+                        RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+                        contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                    }
+                }
+            }
+            if case .success = res, FileManager.default.fileExists(atPath: destURL.path) {
+                RemotePreviewCache.shared.commitMaterializedFile(key: cacheKey, fileURL: destURL, sessionID: paneID)
+                return .success(())
+            }
+            RemotePreviewCache.shared.cleanupPartialFile(at: destURL)
+            return res
+
+        case .cloud(let entry, let account):
+            let service = state.cloudDriveService
+            let cachedURL = service.cachedFileURL(account: account, entry: entry)
+            let res: OpResult = await withCheckedContinuation { continuation in
+                let contBox = QuickLookTransferContinuationBox(continuation)
+                let listenerHandle = QuickLookListenerHandle()
+                let taskItem = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                    kind: .download,
+                    title: "快速查看 \(entry.name)",
+                    destination: cachedURL
+                ) { item, onProgress in
+                    let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                        item.bindURLSessionTask(urlTask)
+                    }
+                    let matRes = await service.materializeToCache(
+                        account: account,
+                        entry: entry,
+                        onProgress: onProgress,
+                        onTaskCreated: onTask
+                    )
+                    let opRes = matRes.map { _ in () }
+                    let wasCancelled = item.isCancelled
+                    await MainActor.run {
+                        listenerHandle.clear()
+                        if wasCancelled {
+                            try? FileManager.default.removeItem(at: cachedURL)
+                            contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                        } else {
+                            contBox.resume(returning: opRes)
+                        }
+                    }
+                    return opRes
+                }
+                self.remoteQuickLookTaskItem = taskItem
+                listenerHandle.id = TaskQueue.shared.addChangeListener { [weak taskItem] in
+                    guard let taskItem else {
+                        listenerHandle.clear()
+                        return
+                    }
+                    if case .cancelled = taskItem.state {
+                        listenerHandle.clear()
+                        try? FileManager.default.removeItem(at: cachedURL)
+                        contBox.resume(returning: .failure(FileOpError(message: "已取消下载")))
+                    }
+                }
+            }
+            if case .failure = res {
+                try? FileManager.default.removeItem(at: cachedURL)
+            }
+            return res
+        }
+    }
+
+    private func pruneClosedRemoteSessions() {
+        let openPaneIDs = Set(state.tabs.flatMap(\.panes).map(\.id))
+        let watchedPaneIDs = RemoteEditSessionWatcher.shared.trackedPaneIDs
+        for paneID in watchedPaneIDs where !openPaneIDs.contains(paneID) {
+            RemoteEditSessionWatcher.shared.stopSessions(forPane: paneID)
+        }
+        let cachedPaneIDs = RemotePreviewCache.shared.trackedSessionIDs
+        for paneID in cachedPaneIDs where !openPaneIDs.contains(paneID) {
+            RemotePreviewCache.shared.evictSession(paneID)
+        }
+    }
+
+    private func handleRemoteEditSaved(_ session: RemoteEditSession) {
+        let localPath = session.localURL.standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: localPath) else { return }
+        if activeSaveBackUploadPaths.contains(localPath) {
+            pendingSaveBackSessionsByPath[localPath] = session
+            return
+        }
+        activeSaveBackUploadPaths.insert(localPath)
+        state.setStatus("检测到本地保存，正在自动回传：\(session.displayName)…", severity: .info)
+
+        let finishSaveBack: @MainActor @Sendable (OpResult, Bool) -> Void = { [weak self] result, isCancelled in
+            guard let self else { return }
+            self.activeSaveBackUploadPaths.remove(localPath)
+            if !isCancelled {
+                switch result {
+                case .success:
+                    self.state.setStatus("已自动回传远程文件：\(session.displayName)", severity: .success)
+                    if self.state.tabs.flatMap(\.panes).contains(where: { $0.id == session.paneID }) {
+                        self.reloadPane(session.paneID)
+                    }
+                case .failure(let err):
+                    self.state.setStatus("自动回传失败（\(session.displayName)）：\(err.message)", severity: .error)
+                }
+            }
+            if let queued = self.pendingSaveBackSessionsByPath.removeValue(forKey: localPath) {
+                self.handleRemoteEditSaved(queued)
+            }
+        }
+
+        switch session.target {
+        case .sftp(let config, let remotePath, let password, let tailscaleRoute):
+            let destURL = NetworkService.buildSFTPURL(config: config, remotePath: remotePath) ?? session.localURL
+            _ = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .upload,
+                title: "自动回传 \(session.displayName)",
+                destination: destURL
+            ) { item, onProgress in
+                let res = NetworkService.uploadSFTP(
+                    localURL: session.localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onProcessCreated: { proc in
+                        item.bindSubprocess(proc)
+                    }
+                )
+                let cancelled = item.isCancelled
+                Task { @MainActor in
+                    finishSaveBack(res, cancelled)
+                }
+                return res
+            }
+
+        case .webdav(let config, let remotePath, let password, let tailscaleRoute):
+            let destURL = NetworkService.buildWebDAVURL(config: config, remotePath: remotePath) ?? session.localURL
+            _ = TaskQueue.shared.enqueueRemoteTransfer(
+                kind: .upload,
+                title: "自动回传 \(session.displayName)",
+                destination: destURL
+            ) { item, onProgress in
+                let res = NetworkService.uploadWebDAVStreaming(
+                    localURL: session.localURL,
+                    config: config,
+                    remotePath: remotePath,
+                    password: password,
+                    tailscaleRoute: tailscaleRoute,
+                    onProgress: onProgress,
+                    onTaskCreated: { urlTask in
+                        item.bindURLSessionTask(urlTask)
+                    }
+                )
+                let cancelled = item.isCancelled
+                Task { @MainActor in
+                    finishSaveBack(res, cancelled)
+                }
+                return res
+            }
+
+        case .cloud(let account, let parentFolderID, let filename, let mimeType):
+            let service = state.cloudDriveService
+            let destURL = CloudLocationURL.make(provider: account.provider, accountID: account.id, remoteID: parentFolderID)
+            _ = TaskQueue.shared.enqueueAsyncRemoteTransfer(
+                kind: .upload,
+                title: "自动回传 \(session.displayName)",
+                destination: destURL
+            ) { item, onProgress in
+                let onTask: @Sendable (URLSessionTask) -> Void = { urlTask in
+                    item.bindURLSessionTask(urlTask)
+                }
+                let res = await service.uploadFile(
+                    account: account,
+                    localURL: session.localURL,
+                    parentFolderID: parentFolderID,
+                    filename: filename,
+                    mimeType: mimeType,
+                    onProgress: onProgress,
+                    onTaskCreated: onTask
+                )
+                let opRes = res.map { _ in () }
+                let cancelled = item.isCancelled
+                await MainActor.run {
+                    finishSaveBack(opRes, cancelled)
+                }
+                return opRes
+            }
+        }
+    }
+
     private func extractActiveArchiveSelection(
         entries: [FileEntry],
         destinationMode: ArchiveExtractDestinationMode,
@@ -6917,15 +7396,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         return "\(base)/\(child)"
     }
 
-    private func openRemoteFilePreview(entry: FileEntry, config: ServerConnectionConfig) {
+    private func openRemoteFilePreview(entry: FileEntry, config: ServerConnectionConfig, paneID: UUID) {
         let remotePath = entry.url.path.isEmpty ? "/\(entry.name)" : entry.url.path
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("GotooRemotePreview", isDirectory: true)
-        let localURL = FileService.uniqueTarget(tempDir, sanitizedLocalDownloadFilename(entry.name))
-        guard localURL.deletingLastPathComponent().standardizedFileURL == tempDir.standardizedFileURL else {
-            state.setStatus("无效的远程文件名：\(entry.name)", severity: .error)
-            return
-        }
+        let cacheKey = Self.makeRemotePreviewCacheKey(for: entry, serverID: config.id)
+        let safeName = sanitizedLocalDownloadFilename(entry.name)
+        let localURL = RemotePreviewCache.shared.allocateDestinationURL(
+            for: cacheKey,
+            filename: safeName,
+            sessionID: paneID
+        )
         let pwd = KeychainHelper.loadPassword(account: config.id.uuidString)
+        let tailscaleRoute = TailscaleService.resolveDialRoute(forHost: config.host, snapshot: state.tailscaleStatus)
         state.setStatus("已加入队列下载预览：\(entry.name)…", severity: .info)
         enqueueRemoteDownload(
             config: config,
@@ -6937,6 +7418,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             guard let self else { return }
             switch res {
             case .success:
+                let committedURL = RemotePreviewCache.shared.commitMaterializedFile(
+                    key: cacheKey,
+                    fileURL: localURL,
+                    sessionID: paneID
+                )
                 let sourceURL: URL?
                 switch config.kind {
                 case .webdav:
@@ -6946,13 +7432,44 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 default:
                     sourceURL = entry.url
                 }
-                if case .failure(let err) = FileQuarantine.ensureQuarantined(at: localURL, sourceURL: sourceURL) {
+                if case .failure(let err) = FileQuarantine.ensureQuarantined(at: committedURL, sourceURL: sourceURL) {
                     self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
                     return
                 }
-                self.state.setStatus("已打开远程文件：\(entry.name)", severity: .success)
-                NSWorkspace.shared.open(localURL)
+                let editTarget: RemoteEditTarget?
+                switch config.kind {
+                case .sftp:
+                    editTarget = .sftp(
+                        config: config,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                case .webdav:
+                    editTarget = .webdav(
+                        config: config,
+                        remotePath: remotePath,
+                        password: pwd,
+                        tailscaleRoute: tailscaleRoute
+                    )
+                default:
+                    editTarget = nil
+                }
+                if let editTarget {
+                    RemoteEditSessionWatcher.shared.register(
+                        session: RemoteEditSession(
+                            paneID: paneID,
+                            localURL: committedURL,
+                            displayName: entry.name,
+                            target: editTarget,
+                            isCachedInRemotePreviewCache: true
+                        )
+                    )
+                }
+                self.state.setStatus("已打开远程文件（保存将自动回传）：\(entry.name)", severity: .success)
+                NSWorkspace.shared.open(committedURL)
             case .failure(let err):
+                RemotePreviewCache.shared.cleanupPartialFile(at: localURL)
                 self.state.setStatus(err.message, severity: .error)
             }
         }
@@ -10027,14 +10544,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     private func continueOpeningCloudEntry(_ entry: FileEntry, account: CloudDriveAccount, inPane paneID: UUID) {
         let service = state.cloudDriveService
         let cloudSourceURL = Self.cloudQuarantineSourceURL(account: account, entry: entry)
+        let parentFolderID =
+            state.tabs.flatMap(\.panes).first(where: { $0.id == paneID })?.cloudFolderID
+            ?? account.rootFolderID
+        let registerCloudEditWatch: @MainActor @Sendable (URL) -> Void = { localURL in
+            RemoteEditSessionWatcher.shared.register(
+                session: RemoteEditSession(
+                    paneID: paneID,
+                    localURL: localURL,
+                    displayName: entry.name,
+                    target: .cloud(
+                        account: account,
+                        parentFolderID: parentFolderID,
+                        filename: entry.name,
+                        mimeType: entry.mimeType
+                    ),
+                    isCachedInRemotePreviewCache: false
+                )
+            )
+        }
         if service.isMaterialized(account: account, entry: entry) {
             let cachedURL = service.cachedFileURL(account: account, entry: entry)
             if case .failure(let err) = FileQuarantine.ensureQuarantined(at: cachedURL, sourceURL: cloudSourceURL) {
                 state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
                 return
             }
+            registerCloudEditWatch(cachedURL)
             NSWorkspace.shared.open(cachedURL)
-            state.setStatus("已打开本地缓存文件：\(entry.name)", severity: .success)
+            state.setStatus("已打开本地缓存文件（保存将自动回传）：\(entry.name)", severity: .success)
             return
         }
 
@@ -10062,7 +10599,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         self.state.setStatus("安全隔离校验失败，已阻止打开：\(err.message)", severity: .error)
                         return
                     }
-                    self.state.setStatus("已打开云端文件：\(entry.name)", severity: .success)
+                    registerCloudEditWatch(localURL)
+                    self.state.setStatus("已打开云端文件（保存将自动回传）：\(entry.name)", severity: .success)
                     self.reloadPane(paneID)
                     NSWorkspace.shared.open(localURL)
                 case .failure(let err):
@@ -11364,16 +11902,18 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
 
     public override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         MainActor.assumeIsolated {
+            cancelRemoteQuickLookDownload()
             quickLookOverrideURLs = nil
             panel.dataSource = nil
             panel.delegate = nil
         }
     }
 
-    private func resolvedQuickLookURLs() -> [URL] {
+    internal func resolvedQuickLookURLs() -> [URL] {
         if let override = quickLookOverrideURLs, !override.isEmpty {
             return override
         }
+        let currentPane = state.activePane
         return activeSelection.compactMap { entry in
             if let parsed = CloudLocationURL.parse(entry.url),
                 let acc = state.cloudAccount(id: parsed.accountID),
@@ -11388,6 +11928,13 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
                     entryPath: parsedArchive.internalPath,
                     in: parsedArchive.archiveURL
                 )
+            }
+            if entry.isRemote,
+                !entry.isDirectory,
+                let cfg = resolveRemoteServerConfig(for: entry, pane: currentPane)
+            {
+                let key = Self.makeRemotePreviewCacheKey(for: entry, serverID: cfg.id)
+                return RemotePreviewCache.shared.cachedFileURL(key: key)
             }
             return (!entry.isRemote && entry.url.isFileURL) ? entry.url : nil
         }

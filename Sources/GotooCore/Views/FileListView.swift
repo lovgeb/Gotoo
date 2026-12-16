@@ -20,7 +20,20 @@ public final class FileListView: NSView {
     public var onRequestQuickFilter: (() -> Void)?
     public var onNavigateToSidebar: (() -> Bool)?
 
-    public var currentDirectory: URL?
+    public var currentDirectory: URL? {
+        didSet {
+            updateDraggingSourceOperationMasks()
+        }
+    }
+    private func updateDraggingSourceOperationMasks() {
+        if FileDragDrop.isRemoteOrArchiveDirectory(currentDirectory) {
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.remoteSourceOperationMask, forLocal: false)
+        } else {
+            table.setDraggingSourceOperationMask(FileDragDrop.localSourceOperationMask, forLocal: true)
+            table.setDraggingSourceOperationMask(FileDragDrop.externalSourceOperationMask, forLocal: false)
+        }
+    }
     public var cutPaths: Set<String> = [] {
         didSet {
             if cutPaths != oldValue {

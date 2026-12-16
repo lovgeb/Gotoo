@@ -141,6 +141,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        RemoteEditSessionWatcher.shared.stopAll()
+        RemotePreviewCache.shared.clearAll()
         ArchivePreviewCache.shared.clearAll()
         TailscaleEmbeddedManager.shared.shutdownSync()
     }
