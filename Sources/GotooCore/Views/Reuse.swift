@@ -2912,6 +2912,9 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
     private let clearBtn = GotooPillButton(symbol: "xmark.circle.fill", style: .ghost, compactIconOnly: true, tooltip: "清空搜索")
     private var isFocusedField = false
 
+    internal var clearButtonForTesting: GotooPillButton { clearBtn }
+    internal var textFieldForTesting: NSTextField { textField }
+
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         setup()
@@ -2964,8 +2967,9 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         let h = bounds.height
         bgView.frame = bounds
         iconView.frame = NSRect(x: 9, y: 0, width: 13, height: h)
-        let rightPad: CGFloat = clearBtn.isHidden ? 8 : 26
-        clearBtn.frame = NSRect(x: max(26, w - 24), y: floor((h - 20) / 2), width: 20, height: 20)
+        let clearSize = DesignTokens.minPointerTargetSize
+        let rightPad: CGFloat = clearBtn.isHidden ? 8 : 28
+        clearBtn.frame = NSRect(x: max(28, w - clearSize - 2), y: floor((h - clearSize) / 2), width: clearSize, height: clearSize)
         textField.frame = NSRect(x: 27, y: 0, width: max(40, w - 27 - rightPad), height: h)
     }
 

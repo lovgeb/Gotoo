@@ -48,6 +48,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var pendingExternalRevealURLs: [URL] = []
     internal var firstResponderOverrideForTesting: NSResponder?
 
+    internal func setMainControllerForTesting(_ controller: MainWindowController?) {
+        mainController = controller
+    }
+
     public func applicationWillFinishLaunching(_ notification: Notification) {
         NSAppleEventManager.shared().setEventHandler(
             self,
@@ -507,6 +511,41 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.view.toggleSidebar", defaultValue: "Show/Hide Sidebar", comment: "Toggle sidebar menu item"), #selector(toggleSidebar),
                 key: "s", mods: [.command, .option], actionID: .toggleSidebar))
+        let ratioPresets: [(String, CGFloat)] = [
+            ("25% / 75%", 0.25),
+            ("33% / 67%", 1.0 / 3.0),
+            ("50% / 50%", 0.5),
+            ("67% / 33%", 2.0 / 3.0),
+            ("75% / 25%", 0.75),
+        ]
+        let resizeSidebarTitle = GotooL10n.text("menu.view.resizeSidebar", defaultValue: "Resize Sidebar", comment: "Resize sidebar submenu title")
+        let resizeSidebarMenu = NSMenu(title: resizeSidebarTitle)
+        let narrowSidebarItem = makeItem(
+            GotooL10n.text("menu.view.narrowSidebar", defaultValue: "Narrow Sidebar (-40pt)", comment: "Narrow sidebar menu item"),
+            #selector(stepSidebarWidthMenuItem(_:)))
+        narrowSidebarItem.representedObject = NSNumber(value: -40.0)
+        resizeSidebarMenu.addItem(narrowSidebarItem)
+        let widenSidebarItem = makeItem(
+            GotooL10n.text("menu.view.widenSidebar", defaultValue: "Widen Sidebar (+40pt)", comment: "Widen sidebar menu item"),
+            #selector(stepSidebarWidthMenuItem(_:)))
+        widenSidebarItem.representedObject = NSNumber(value: 40.0)
+        resizeSidebarMenu.addItem(widenSidebarItem)
+        resizeSidebarMenu.addItem(.separator())
+        let sidebarRatioFormat = GotooL10n.text(
+            "menu.view.sidebarRatioFormat", defaultValue: "Sidebar Ratio %@", comment: "Sidebar ratio menu item format")
+        for (label, ratio) in ratioPresets {
+            let item = makeItem(String(format: sidebarRatioFormat, label), #selector(setSidebarRatioMenuItem(_:)))
+            item.representedObject = NSNumber(value: Double(ratio))
+            resizeSidebarMenu.addItem(item)
+        }
+        resizeSidebarMenu.addItem(.separator())
+        resizeSidebarMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.equalizeMainSplit", defaultValue: "Equalize Main Split", comment: "Equalize main split menu item"),
+                #selector(equalizeMainSplitMenuItem)))
+        let resizeSidebarMenuItem = NSMenuItem(title: resizeSidebarTitle, action: nil, keyEquivalent: "")
+        resizeSidebarMenuItem.submenu = resizeSidebarMenu
+        viewMenu.addItem(resizeSidebarMenuItem)
         sidebarSectionsSubMenu.removeAllItems()
         sidebarSectionMenuItems.removeAll()
         sidebarSectionsSubMenu.autoenablesItems = false
@@ -537,6 +576,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             makeItem(
                 GotooL10n.text("menu.view.togglePreview", defaultValue: "Show/Hide Preview Inspector", comment: "Toggle preview inspector menu item"),
                 #selector(togglePreview), key: "p", mods: [.command, .shift], actionID: .togglePreview))
+        let resizeInspectorTitle = GotooL10n.text(
+            "menu.view.resizeInspector", defaultValue: "Resize Right Inspector", comment: "Resize right inspector submenu title")
+        let resizeInspectorMenu = NSMenu(title: resizeInspectorTitle)
+        let narrowInspectorItem = makeItem(
+            GotooL10n.text("menu.view.narrowInspector", defaultValue: "Narrow Right Inspector (-40pt)", comment: "Narrow right inspector menu item"),
+            #selector(stepInspectorWidthMenuItem(_:)))
+        narrowInspectorItem.representedObject = NSNumber(value: -40.0)
+        resizeInspectorMenu.addItem(narrowInspectorItem)
+        let widenInspectorItem = makeItem(
+            GotooL10n.text("menu.view.widenInspector", defaultValue: "Widen Right Inspector (+40pt)", comment: "Widen right inspector menu item"),
+            #selector(stepInspectorWidthMenuItem(_:)))
+        widenInspectorItem.representedObject = NSNumber(value: 40.0)
+        resizeInspectorMenu.addItem(widenInspectorItem)
+        resizeInspectorMenu.addItem(.separator())
+        let inspectorRatioFormat = GotooL10n.text(
+            "menu.view.inspectorRatioFormat", defaultValue: "Right Inspector Ratio %@", comment: "Right inspector ratio menu item format")
+        for (label, ratio) in ratioPresets {
+            let item = makeItem(String(format: inspectorRatioFormat, label), #selector(setInspectorRatioMenuItem(_:)))
+            item.representedObject = NSNumber(value: Double(ratio))
+            resizeInspectorMenu.addItem(item)
+        }
+        resizeInspectorMenu.addItem(.separator())
+        resizeInspectorMenu.addItem(
+            makeItem(
+                GotooL10n.text("menu.view.equalizeContentSplit", defaultValue: "Equalize Right Split", comment: "Equalize right split menu item"),
+                #selector(equalizeContentSplitMenuItem)))
+        let resizeInspectorMenuItem = NSMenuItem(title: resizeInspectorTitle, action: nil, keyEquivalent: "")
+        resizeInspectorMenuItem.submenu = resizeInspectorMenu
+        viewMenu.addItem(resizeInspectorMenuItem)
         viewMenu.addItem(
             makeItem(
                 GotooL10n.text("menu.view.toggleRightPlugin", defaultValue: "Show/Hide Right Plugin", comment: "Toggle right panel plugin menu item"),
@@ -1179,6 +1247,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return hasSel
         case #selector(renameSelected):
             return sel.count == 1
+        case #selector(stepInspectorWidthMenuItem(_:)),
+            #selector(setInspectorRatioMenuItem(_:)),
+            #selector(equalizeContentSplitMenuItem):
+            return mainController?.isRightPanelVisible == true
         case #selector(shareSelected):
             return sel.contains { !$0.isRemote && $0.url.isFileURL }
         case #selector(showOriginal):
@@ -1316,6 +1388,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     @objc private func maximizePane() { mainController?.toggleMaximizeActivePane() }
     @objc private func toggleSyncBrowsing() { state.toggleSyncBrowsing() }
     @objc private func toggleSidebar() { mainController?.toggleSidebar() }
+    @objc private func stepSidebarWidthMenuItem(_ sender: NSMenuItem) {
+        guard let num = sender.representedObject as? NSNumber else { return }
+        mainController?.stepSidebarSplit(delta: CGFloat(num.doubleValue))
+    }
+    @objc private func setSidebarRatioMenuItem(_ sender: NSMenuItem) {
+        guard let num = sender.representedObject as? NSNumber else { return }
+        mainController?.setSidebarSplitRatio(CGFloat(num.doubleValue))
+    }
+    @objc private func equalizeMainSplitMenuItem() {
+        mainController?.equalizeMainSplit()
+    }
+    @objc private func stepInspectorWidthMenuItem(_ sender: NSMenuItem) {
+        guard let num = sender.representedObject as? NSNumber else { return }
+        mainController?.stepInspectorSplit(delta: CGFloat(num.doubleValue))
+    }
+    @objc private func setInspectorRatioMenuItem(_ sender: NSMenuItem) {
+        guard let num = sender.representedObject as? NSNumber else { return }
+        mainController?.setInspectorSplitRatio(CGFloat(num.doubleValue))
+    }
+    @objc private func equalizeContentSplitMenuItem() {
+        mainController?.equalizeContentSplit()
+    }
     @objc private func toggleSidebarSectionMenuItem(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
             let sec = SidebarToggleableSection(rawValue: raw)

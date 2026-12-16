@@ -850,6 +850,37 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         scheduleSplitSettingsPersistence(for: resizedSplit)
     }
 
+    public var isRightPanelVisible: Bool {
+        previewVisible && !rightPanelContainer.isHidden
+    }
+
+    public func stepSidebarSplit(delta: CGFloat) {
+        mainSplitView.stepDivider(at: 0, delta: delta)
+    }
+
+    public func setSidebarSplitRatio(_ ratio: CGFloat) {
+        mainSplitView.setDividerRatio(ratio, at: 0)
+    }
+
+    public func equalizeMainSplit() {
+        mainSplitView.equalizeDividers()
+    }
+
+    public func stepInspectorSplit(delta: CGFloat) {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        contentSplitView.stepDivider(at: 0, delta: -delta)
+    }
+
+    public func setInspectorSplitRatio(_ ratio: CGFloat) {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        contentSplitView.setDividerRatio(ratio, at: 0)
+    }
+
+    public func equalizeContentSplit() {
+        guard previewVisible, !rightPanelContainer.isHidden else { return }
+        contentSplitView.equalizeDividers()
+    }
+
     private func handleProgrammaticSplitResize(_ splitView: GotooCanvasSplitView) {
         if splitView === mainSplitView {
             let isCollapsed = mainSplitView.isSubviewCollapsed(sidebarView) || sidebarView.isHidden
@@ -1092,6 +1123,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         toolbarView.onSaveCurrentSortAsDefault = { [weak self] in self?.saveCurrentSortAsDefault() }
         toolbarView.onResetFolderSortToDefault = { [weak self] in self?.resetFolderSortToDefault() }
         toolbarView.onLayoutSelected = { [weak self] layout in self?.setPaneLayout(layout) }
+        toolbarView.onStepSidebarWidth = { [weak self] delta in self?.stepSidebarSplit(delta: delta) }
+        toolbarView.onSetSidebarRatio = { [weak self] ratio in self?.setSidebarSplitRatio(ratio) }
+        toolbarView.onEqualizeMainSplit = { [weak self] in self?.equalizeMainSplit() }
+        toolbarView.onStepInspectorWidth = { [weak self] delta in self?.stepInspectorSplit(delta: delta) }
+        toolbarView.onSetInspectorRatio = { [weak self] ratio in self?.setInspectorSplitRatio(ratio) }
+        toolbarView.onEqualizeContentSplit = { [weak self] in self?.equalizeContentSplit() }
         toolbarView.onToggleSyncBrowsing = { [weak self] in self?.state.toggleSyncBrowsing() }
         toolbarView.onToggleStash = { [weak self] in self?.toggleStashShelf() }
         toolbarView.onTogglePreview = { [weak self] in self?.togglePreview() }

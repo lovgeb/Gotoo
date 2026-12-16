@@ -517,11 +517,48 @@ struct ComprehensiveOptimizationTests {
         #expect(panel.hasVisibleResizeGrabber == false)
         #expect(panel.hasModeSwitcherInHeader == true)
         #expect(panel.resizeBarFrame.height <= 4)
-        #expect(panel.headerBarFrame.height == 30)
+        #expect(panel.headerBarFrame.height == 34)
         #expect(panel.bodyContainerFrame.height >= 200)
         #expect(panel.isCompactHeaderMode == false)
         #expect(panel.headerBarViewForTesting.subviews.contains(where: { $0 is GotooSegmentedPill }) == true)
         #expect(panel.modeSwitcherForTesting.segmentCount == 3)
+
+        let heightBtn = panel.heightMenuButtonForTesting
+        let expandBtn = panel.expandToggleButtonForTesting
+        let collapseBtn = panel.collapseButtonForTesting
+        for btn in [heightBtn, expandBtn, collapseBtn] {
+            #expect(btn.acceptsKeyboardFocus == true)
+            #expect(btn.frame.width >= DesignTokens.minPointerTargetSize)
+            #expect(btn.frame.height >= DesignTokens.minPointerTargetSize)
+        }
+        #expect(expandBtn.frame.minX - heightBtn.frame.maxX >= DesignTokens.compactControlGap)
+        #expect(collapseBtn.frame.minX - expandBtn.frame.maxX >= DesignTokens.compactControlGap)
+
+        let resizeRectInPanel = panel.resizeBarForTesting.convert(panel.resizeBarForTesting.bounds, to: panel)
+        for btn in [heightBtn, expandBtn, collapseBtn] {
+            let btnRectInPanel = btn.convert(btn.bounds, to: panel)
+            #expect(resizeRectInPanel.intersects(btnRectInPanel) == false)
+        }
+
+        var menuHeights: [(CGFloat, Bool)] = []
+        var menuResetCount = 0
+        panel.onHeightChanged = { h, ended in menuHeights.append((h, ended)) }
+        panel.onResetHeightRequested = { menuResetCount += 1 }
+        let heightMenu = panel.heightActionMenu()
+        #expect(heightMenu.autoenablesItems == false)
+        let actionItems = heightMenu.items.filter { !$0.isSeparatorItem }
+        #expect(actionItems.count == 5)
+        for item in actionItems {
+            if let action = item.action, let target = item.target as? NSObject {
+                _ = target.perform(action, with: item)
+            }
+        }
+        #expect(menuHeights.count == 4)
+        #expect(menuHeights[0].0 == BottomAIPanelView.defaultHeight + 24 && menuHeights[0].1 == true)
+        #expect(menuHeights[1].0 == BottomAIPanelView.defaultHeight - 24 && menuHeights[1].1 == true)
+        #expect(menuHeights[2].0 == BottomAIPanelView.minHeight && menuHeights[2].1 == true)
+        #expect(menuHeights[3].0 == 360 && menuHeights[3].1 == true)
+        #expect(menuResetCount == 1)
 
         panel.setContextText("Downloads")
         panel.updatePendingInboxCount(3)
@@ -535,7 +572,7 @@ struct ComprehensiveOptimizationTests {
         panel.frame = NSRect(x: 0, y: 0, width: 480, height: BottomAIPanelView.defaultHeight)
         panel.layoutSubtreeIfNeeded()
         #expect(panel.isCompactHeaderMode == true)
-        #expect(panel.headerBarFrame.height == 30)
+        #expect(panel.headerBarFrame.height == 34)
         #expect(panel.isContextTextVisibleForTesting == false)
         #expect(panel.isPendingBadgeVisibleForTesting == true)
 
