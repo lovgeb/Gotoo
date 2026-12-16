@@ -5758,6 +5758,294 @@ struct GotooTests {
     }
 
     @MainActor
+    @Test("TypeAheadMatcher.extractCharacter filters modifiers and non-printable keys")
+    func typeAheadMatcherExtractCharacterFiltering() throws {
+        func makeKeyEvent(
+            _ characters: String,
+            modifiers: NSEvent.ModifierFlags = [],
+            keyCode: UInt16 = 0
+        ) throws -> NSEvent {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        // Accepted single printable characters (no modifiers, Shift, CapsLock)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a")) == "a")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("A", modifiers: [.shift])) == "A")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("z", modifiers: [.capsLock])) == "z")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("M", modifiers: [.shift, .capsLock])) == "M")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("7")) == "7")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent(".")) == ".")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("_")) == "_")
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("-")) == "-")
+
+        // Rejected modifier combinations
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.command])) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.option])) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.control])) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("a", modifiers: [.command, .shift])) == nil)
+
+        // Rejected non-printable, navigation, multi-character, and disallowed symbol events
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\u{F701}", keyCode: 125)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\u{F701}", modifiers: [.shift], keyCode: 125)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("", keyCode: 126)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent(" ", keyCode: 49)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\r", keyCode: 36)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("\u{1B}", keyCode: 53)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("ab")) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("/", keyCode: 44)) == nil)
+        #expect(try TypeAheadMatcher.extractCharacter(from: makeKeyEvent("!")) == nil)
+
+        // feed(event:entries:currentIndex:) delegates to extractCharacter(from:)
+        let entries = ["alpha.txt", "beta.txt"].map { itemName in
+            FileEntry(url: URL(fileURLWithPath: "/tmp/\(itemName)"), name: itemName, isDirectory: false)
+        }
+        let matcher = TypeAheadMatcher(resetInterval: 0.9)
+        #expect(try matcher.feed(event: makeKeyEvent("\u{F701}", keyCode: 125), entries: entries, currentIndex: nil) == nil)
+        #expect(try matcher.feed(event: makeKeyEvent("B", modifiers: [.shift]), entries: entries, currentIndex: nil) == 1)
+    }
+
+    @MainActor
+    @Test("FileListView, FileColumnsView, and FileIconsView handle grouped and ungrouped type-ahead and gate non-printable keys")
+    func typeAheadSelectionAcrossViewsGroupedAndUngrouped() throws {
+        _ = NSApplication.shared
+
+        func makeKeyEvent(
+            _ characters: String,
+            modifiers: NSEvent.ModifierFlags = [],
+            keyCode: UInt16 = 0
+        ) throws -> NSEvent {
+            try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: keyCode
+                )
+            )
+        }
+
+        let entries: [FileEntry] = [
+            FileEntry(url: URL(fileURLWithPath: "/tmp/Docs"), name: "Docs", isDirectory: true),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/alpha.txt"), name: "alpha.txt", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/beta.md"), name: "beta.md", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/bravo.md"), name: "bravo.md", isDirectory: false),
+            FileEntry(url: URL(fileURLWithPath: "/tmp/zeta.txt"), name: "zeta.txt", isDirectory: false),
+        ]
+
+        let downArrow = try makeKeyEvent("\u{F701}", keyCode: 125)
+        let shiftDownArrow = try makeKeyEvent("\u{F701}", modifiers: [.shift], keyCode: 125)
+        let keyB = try makeKeyEvent("b", keyCode: 11)
+        let keyZ = try makeKeyEvent("z", keyCode: 6)
+        let keyA = try makeKeyEvent("a", keyCode: 0)
+
+        // 1. FileListView (ungrouped, grouped, and empty)
+        let listUngrouped = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listUngrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(listUngrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(listUngrouped.handleKeyEventForTesting(shiftDownArrow) == false)
+        #expect(listUngrouped.selectedEntries.isEmpty)
+        #expect(listUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listUngrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(listUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listUngrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let listGrouped = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listGrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(listGrouped.visibleGroupTitles.count == 3)
+        #expect(listGrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(listGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listGrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(listGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(listGrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let listGroupedLast = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listGroupedLast.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(listGroupedLast.handleKeyEventForTesting(keyZ) == true)
+        #expect(listGroupedLast.selectedEntries.map(\.name) == ["zeta.txt"])
+
+        let listEmpty = FileListView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        listEmpty.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(listEmpty.handleKeyEventForTesting(keyA) == false)
+        #expect(listEmpty.selectedEntries.isEmpty)
+
+        // 2. FileColumnsView (ungrouped, grouped, and empty)
+        let colsUngrouped = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsUngrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(colsUngrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(colsUngrouped.handleKeyEventForTesting(shiftDownArrow) == false)
+        #expect(colsUngrouped.selectedEntries.isEmpty)
+        #expect(colsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsUngrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(colsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsUngrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let colsGrouped = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsGrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(colsGrouped.columnGroupTitles.first?.count == 3)
+        #expect(colsGrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(colsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsGrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(colsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(colsGrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let colsGroupedLast = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsGroupedLast.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(colsGroupedLast.handleKeyEventForTesting(keyZ) == true)
+        #expect(colsGroupedLast.selectedEntries.map(\.name) == ["zeta.txt"])
+
+        let colsEmpty = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        colsEmpty.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(colsEmpty.handleKeyEventForTesting(keyA) == false)
+        #expect(colsEmpty.selectedEntries.isEmpty)
+
+        // 3. FileIconsView (ungrouped, grouped, and empty)
+        let iconsUngrouped = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsUngrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(iconsUngrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(iconsUngrouped.handleKeyEventForTesting(shiftDownArrow) == false)
+        #expect(iconsUngrouped.selectedEntries.isEmpty)
+        #expect(iconsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsUngrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(iconsUngrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsUngrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let iconsGrouped = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsGrouped.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(iconsGrouped.visibleGroupTitles.count == 3)
+        #expect(iconsGrouped.handleKeyEventForTesting(downArrow) == false)
+        #expect(iconsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsGrouped.selectedEntries.map(\.name) == ["beta.md"])
+        #expect(iconsGrouped.handleKeyEventForTesting(keyB) == true)
+        #expect(iconsGrouped.selectedEntries.map(\.name) == ["bravo.md"])
+
+        let iconsGroupedLast = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsGroupedLast.setEntries(entries, sortKey: .name, ascending: true, groupBy: .fileExtension, folderPlacement: .top)
+        #expect(iconsGroupedLast.handleKeyEventForTesting(keyZ) == true)
+        #expect(iconsGroupedLast.selectedEntries.map(\.name) == ["zeta.txt"])
+
+        let iconsEmpty = FileIconsView(frame: NSRect(x: 0, y: 0, width: 620, height: 320))
+        iconsEmpty.setEntries([], sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        #expect(iconsEmpty.handleKeyEventForTesting(keyA) == false)
+        #expect(iconsEmpty.selectedEntries.isEmpty)
+    }
+
+    @MainActor
+    @Test("Type-ahead early gating benchmark over 500 arrow keypresses on 5,000 entries")
+    func typeAheadEarlyGatingBenchmark500ArrowsOn5000Entries() throws {
+        _ = NSApplication.shared
+
+        var entries: [FileEntry] = []
+        entries.reserveCapacity(5_000)
+        for idx in 0..<5_000 {
+            let name = String(format: "item_%04d.txt", idx)
+            entries.append(FileEntry(url: URL(fileURLWithPath: "/tmp/\(name)"), name: name, isDirectory: false))
+        }
+
+        let downArrow = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F701}",
+                charactersIgnoringModifiers: "\u{F701}",
+                isARepeat: false,
+                keyCode: 125
+            )
+        )
+
+        let listView = FileListView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        listView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        listView.selectURLs([entries[2_500].url])
+
+        let colView = FileColumnsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        colView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        colView.selectURLs([entries[2_500].url])
+
+        let iconsView = FileIconsView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        iconsView.setEntries(entries, sortKey: .name, ascending: true, groupBy: .none, folderPlacement: .top)
+        iconsView.selectURLs([entries[2_500].url])
+
+        let iterations = 500
+        let clock = ContinuousClock()
+
+        // Legacy baseline: rebuild temporary entry array and scan for current row on every arrow keypress
+        let legacyMatcher = TypeAheadMatcher()
+        let selectedRow = 2_500
+        var baselineMatches = 0
+        let baselineElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let rowToEntry: [(rowIndex: Int, entry: FileEntry)] = entries.enumerated().compactMap { idx, entry in
+                    (idx, entry)
+                }
+                let currentEntryIdx = rowToEntry.firstIndex(where: { $0.rowIndex == selectedRow })
+                if legacyMatcher.feed(event: downArrow, entries: rowToEntry.map(\.entry), currentIndex: currentEntryIdx) != nil {
+                    baselineMatches += 1
+                }
+            }
+        }
+        #expect(baselineMatches == 0)
+
+        var listHandled = 0
+        let listElapsed = clock.measure {
+            for _ in 0..<iterations {
+                if listView.handleKeyEventForTesting(downArrow) {
+                    listHandled += 1
+                }
+            }
+        }
+        #expect(listHandled == 0)
+
+        var colsHandled = 0
+        let colsElapsed = clock.measure {
+            for _ in 0..<iterations {
+                if colView.handleKeyEventForTesting(downArrow) {
+                    colsHandled += 1
+                }
+            }
+        }
+        #expect(colsHandled == 0)
+
+        var iconsHandled = 0
+        let iconsElapsed = clock.measure {
+            for _ in 0..<iterations {
+                if iconsView.handleKeyEventForTesting(downArrow) {
+                    iconsHandled += 1
+                }
+            }
+        }
+        #expect(iconsHandled == 0)
+
+        #expect(listElapsed < baselineElapsed, "FileListView (\(listElapsed)) should be faster than baseline (\(baselineElapsed))")
+        #expect(colsElapsed < baselineElapsed, "FileColumnsView (\(colsElapsed)) should be faster than baseline (\(baselineElapsed))")
+        #expect(iconsElapsed < baselineElapsed, "FileIconsView (\(iconsElapsed)) should be faster than baseline (\(baselineElapsed))")
+        #expect(listElapsed < .seconds(1))
+        #expect(colsElapsed < .seconds(1))
+        #expect(iconsElapsed < .seconds(1))
+    }
+
+    @MainActor
     @Test("AppState records closed tabs for reopenLastClosedTab and cycles next/previous tabs")
     func tabsReopenClosedAndCycleNavigation() throws {
         let dir = try makeTempDir()

@@ -356,6 +356,10 @@ public final class FileColumnsView: NSView {
         return true
     }
 
+    internal func handleKeyEventForTesting(_ event: NSEvent) -> Bool {
+        (columnViews[safe: activeColumnDepth] ?? columnViews.first)?.handleKeyEvent(event) ?? false
+    }
+
     @discardableResult
     public func startInlineRename() -> Bool {
         let depth = activeColumnDepth
@@ -1141,6 +1145,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
     private let depth: Int
     private(set) var entries: [FileEntry]
     private var displayRows: [DisplayRow] = []
+    private var entryRowIndices: [Int] = []
+    private var rowToEntryIndex: [Int?] = []
     private var sortKey: SortKey
     private var sortAscending: Bool
     private var groupBy: GroupByKey
@@ -1269,6 +1275,8 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         if groupBy == .none {
             entries = newEntries
             displayRows = newEntries.map { .entry($0) }
+            entryRowIndices = Array(newEntries.indices)
+            rowToEntryIndex = newEntries.indices.map(Optional.some)
         } else {
             let groups = FileService.groupEntries(
                 newEntries,
@@ -1279,15 +1287,28 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
             )
             var flatEntries: [FileEntry] = []
             var rows: [DisplayRow] = []
+            var entryRows: [Int] = []
+            var rowMap: [Int?] = []
+            flatEntries.reserveCapacity(newEntries.count)
+            rows.reserveCapacity(newEntries.count + groups.count)
+            entryRows.reserveCapacity(newEntries.count)
+            rowMap.reserveCapacity(newEntries.count + groups.count)
             for grp in groups {
                 rows.append(.groupHeader(title: grp.title, count: grp.entries.count, groupID: grp.id))
+                rowMap.append(nil)
                 for item in grp.entries {
+                    let entryIdx = flatEntries.count
+                    let rowIdx = rows.count
                     flatEntries.append(item)
                     rows.append(.entry(item))
+                    entryRows.append(rowIdx)
+                    rowMap.append(entryIdx)
                 }
             }
             entries = flatEntries
             displayRows = rows
+            entryRowIndices = entryRows
+            rowToEntryIndex = rowMap
         }
     }
 
@@ -1725,7 +1746,7 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
         }
     }
 
-    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+    func handleKeyEvent(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let charsLower = (event.charactersIgnoringModifiers ?? "").lowercased()
         switch event.keyCode {
@@ -1803,16 +1824,16 @@ private final class MillerColumnView: NSView, NSTableViewDataSource, NSTableView
                 }
             }
         }
-        let rowToEntry: [(rowIndex: Int, entry: FileEntry)] = displayRows.enumerated().compactMap { idx, item in
-            guard case .entry(let e) = item else { return nil }
-            return (idx, e)
+        guard let character = TypeAheadMatcher.extractCharacter(from: event) else {
+            return false
         }
-        let curIdx =
-            table.selectedRow >= 0
-            ? rowToEntry.firstIndex(where: { $0.rowIndex == table.selectedRow })
+        let selectedRow = table.selectedRow
+        let curIdx: Int? =
+            selectedRow >= 0 && selectedRow < rowToEntryIndex.count
+            ? rowToEntryIndex[selectedRow]
             : nil
-        if let matched = typeAheadMatcher.feed(event: event, entries: rowToEntry.map(\.entry), currentIndex: curIdx),
-            let rowIdx = rowToEntry[safe: matched]?.rowIndex
+        if let matched = typeAheadMatcher.feed(character: character, entries: entries, currentIndex: curIdx),
+            let rowIdx = entryRowIndices[safe: matched]
         {
             table.selectRowIndexes(IndexSet(integer: rowIdx), byExtendingSelection: false)
             table.scrollRowToVisible(rowIdx)
