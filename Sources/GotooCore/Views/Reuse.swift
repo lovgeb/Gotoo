@@ -5338,10 +5338,6 @@ public final class GotooTooltipController {
         bubbleView.lineInkMargins()
     }
 
-    public func currentLineHorizontalMargins() -> [(leading: CGFloat, trailing: CGFloat)] {
-        bubbleView.lineInkMargins().map { (leading: $0.leading, trailing: $0.trailing) }
-    }
-
     private init() {
         let p = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 50),
@@ -6507,12 +6503,6 @@ open class AccessibleFloatingPanel: NSPanel {
     public func dismissRestoringFocus() {
         let snapshot = takeSavedHostFocusSnapshot()
         orderOut(nil)
-        restoreHostFocus(from: snapshot)
-    }
-
-    /// 恢复焦点至先前保存的宿主窗口与控件；若应用当前非激活态则不调用 `makeKey()` 抢占焦点。
-    public func restoreHostFocusIfNeeded() {
-        let snapshot = takeSavedHostFocusSnapshot()
         restoreHostFocus(from: snapshot)
     }
 

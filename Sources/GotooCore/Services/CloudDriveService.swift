@@ -840,16 +840,6 @@ public final class CloudDriveService {
         }
     }
 
-    @discardableResult
-    public func evictAccountCache(accountID: UUID) -> OpResult {
-        do {
-            try cacheManager.evictAll(accountID: accountID)
-            return .success(())
-        } catch {
-            return .failure(FileOpError.from(error, action: "清空云盘本地缓存"))
-        }
-    }
-
     // MARK: - TaskQueue 异步传输集成
 
     @discardableResult
@@ -1033,31 +1023,6 @@ public final class CloudDriveService {
             scope: scope
         )
         return (url, verifier, state)
-    }
-
-    public func finishGoogleOAuthPKCE(
-        account: CloudDriveAccount,
-        code: String,
-        clientID: String,
-        redirectURI: String,
-        codeVerifier: String,
-        clientSecret: String? = nil
-    ) async -> Result<CloudOAuthToken, FileOpError> {
-        do {
-            let token = try await googleClient.exchangeAuthorizationCode(
-                account: account,
-                code: code,
-                clientID: clientID,
-                redirectURI: redirectURI,
-                codeVerifier: codeVerifier,
-                clientSecret: clientSecret
-            )
-            return .success(token)
-        } catch let err as FileOpError {
-            return .failure(err)
-        } catch {
-            return .failure(FileOpError.from(error, action: "完成 Google 登录授权"))
-        }
     }
 
     public func authenticateGoogleDrive(

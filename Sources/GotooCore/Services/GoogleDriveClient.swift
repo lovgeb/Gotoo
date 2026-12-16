@@ -489,19 +489,6 @@ public final class GoogleDriveClient: Sendable {
         return token
     }
 
-    public func refreshAccessToken(
-        account: CloudDriveAccount,
-        clientID: String? = nil,
-        clientSecret: String? = nil
-    ) async throws -> CloudOAuthToken {
-        try await refreshAccessTokenSingleFlight(
-            account: account,
-            clientID: clientID,
-            clientSecret: clientSecret,
-            failedAccessToken: nil
-        )
-    }
-
     private func refreshAccessTokenSingleFlight(
         account: CloudDriveAccount,
         clientID: String? = nil,

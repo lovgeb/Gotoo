@@ -129,9 +129,4 @@ public final class ThumbnailService {
         ]
         return thumbExts.contains(entry.fileExtension)
     }
-
-    public func clearCache() {
-        cache.removeAllObjects()
-        iconCache.removeAllObjects()
-    }
 }

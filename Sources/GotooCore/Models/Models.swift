@@ -1008,16 +1008,6 @@ public struct FileEntry: Identifiable, Hashable, Sendable {
         return parentPath.isEmpty ? "/" : parentPath
     }
 
-    public var secondaryText: String {
-        if isDirectory && !isPackage {
-            return modificationDate != nil ? "文件夹 · \(formattedDate)" : "文件夹"
-        }
-        if modificationDate != nil {
-            return "\(formattedSize) · \(formattedDate)"
-        }
-        return formattedSize
-    }
-
     public func hasSameDisplayMetadata(as other: FileEntry) -> Bool {
         id == other.id
             && name == other.name

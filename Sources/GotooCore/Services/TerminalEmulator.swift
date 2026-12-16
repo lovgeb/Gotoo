@@ -627,21 +627,6 @@ public final class TerminalScreenBuffer {
         return str
     }
 
-    public func textBeforeCursorOnCurrentLine() -> String {
-        guard cursorRow >= 0, cursorRow < grid.count else { return "" }
-        let row = grid[cursorRow]
-        let limit = max(0, min(cursorCol, row.count))
-        guard limit > 0 else { return "" }
-        var str = ""
-        str.reserveCapacity(limit)
-        for c in 0..<limit {
-            let cell = row[c]
-            if cell.isWideContinuation { continue }
-            str.append(cell.character)
-        }
-        return str
-    }
-
     public func text(from start: TerminalPosition, to end: TerminalPosition) -> String {
         let a = min(start, end)
         let b = max(start, end)
