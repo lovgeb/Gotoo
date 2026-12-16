@@ -1963,4 +1963,285 @@ struct GotooAIPerformanceAndReliabilityTests {
         #expect(await store.indexedDocumentCount() == 0)
         #expect(await store.search(query: "INVOICE", scopeDirectory: dir, limit: 10).isEmpty)
     }
+
+    // MARK: - 14. Indexed SQLite Query Plans, Single-Pass findRelatedFiles & 25,000-Row Streaming Vector Scan
+
+    @Test("SQLiteDatabase modified_at index and sargable path range queries avoid temp B-tree sorts and full scans")
+    func sqliteModifiedAtIndexAndPathRangeQueryPlans() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("semantic-plans.sqlite"))
+
+        func queryPlanDetails(for sql: String, bindings: [SQLiteDatabase.BindValue] = []) throws -> [String] {
+            try db.query("EXPLAIN QUERY PLAN \(sql)", bindings: bindings) { row in
+                row.text(3) ?? ""
+            }
+        }
+
+        let hydrationPlan = try queryPlanDetails(
+            for: """
+                SELECT f.file_id, f.path, f.file_name, f.ext, f.kind, f.ocr_text, f.summary_brief, e.vector_blob
+                FROM indexed_files f
+                CROSS JOIN file_embeddings e ON e.file_id = f.file_id
+                WHERE e.model_id = ?
+                ORDER BY f.modified_at DESC
+                LIMIT ?;
+                """,
+            bindings: [.text(SemanticEmbedder.modelID), .int(Int64(SemanticIndexStore.defaultMaxCachedEmbeddings))]
+        )
+        #expect(hydrationPlan.contains { $0.contains("idx_indexed_files_modified_at") }, "Unexpected hydration plan: \(hydrationPlan)")
+        #expect(hydrationPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(hydrationPlan)")
+
+        let scopeBindings: [SQLiteDatabase.BindValue] = [.text("/ws/sub"), .text("/ws/sub/"), .text("/ws/sub0")]
+
+        let prunePlan = try queryPlanDetails(
+            for: "SELECT file_id, path FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+            bindings: scopeBindings
+        )
+        #expect(
+            prunePlan.contains { $0.contains("MULTI-INDEX OR") || $0.contains("sqlite_autoindex_indexed_files_1") },
+            "Unexpected pruneMissingFiles plan: \(prunePlan)"
+        )
+
+        let preloadPlan = try queryPlanDetails(
+            for: "SELECT path, inode, size_bytes, modified_at, ctime FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+            bindings: scopeBindings
+        )
+        #expect(
+            preloadPlan.contains { $0.contains("MULTI-INDEX OR") || $0.contains("sqlite_autoindex_indexed_files_1") },
+            "Unexpected preloadDirectoryMeta plan: \(preloadPlan)"
+        )
+
+        let scopedVectorIDsPlan = try queryPlanDetails(
+            for: "SELECT file_id FROM indexed_files WHERE path = ? OR (path >= ? AND path < ?);",
+            bindings: scopeBindings
+        )
+        #expect(
+            scopedVectorIDsPlan.contains { $0.contains("MULTI-INDEX OR") || $0.contains("sqlite_autoindex_indexed_files_1") },
+            "Unexpected scoped vector IDs plan: \(scopedVectorIDsPlan)"
+        )
+
+        let unscopedBatchPlan = try queryPlanDetails(
+            for: """
+                SELECT file_id
+                FROM file_embeddings
+                WHERE model_id = ? AND file_id > ?
+                ORDER BY file_id ASC
+                LIMIT ?;
+                """,
+            bindings: [.text(SemanticEmbedder.modelID), .int(0), .int(512)]
+        )
+        #expect(unscopedBatchPlan.contains { $0.contains("idx_file_embeddings_model") }, "Unexpected unscoped batch plan: \(unscopedBatchPlan)")
+        #expect(unscopedBatchPlan.allSatisfy { !$0.uppercased().contains("TEMP B-TREE") }, "Unexpected temp B-tree sort: \(unscopedBatchPlan)")
+
+        let ftsScopedPlan = try queryPlanDetails(
+            for: """
+                SELECT f.file_id, f.path, f.file_name, f.kind, f.ocr_text, f.summary_brief, bm25(files_fts) AS rank_score
+                FROM files_fts
+                JOIN indexed_files f ON f.file_id = files_fts.rowid
+                WHERE files_fts MATCH ? AND (f.path = ? OR (f.path >= ? AND f.path < ?))
+                ORDER BY rank_score ASC
+                LIMIT 200;
+                """,
+            bindings: [.text("\"invoice\"*"), .text("/ws/sub"), .text("/ws/sub/"), .text("/ws/sub0")]
+        )
+        #expect(ftsScopedPlan.contains { $0.contains("files_fts") }, "Unexpected FTS5 scoped plan: \(ftsScopedPlan)")
+        #expect(ftsScopedPlan.contains { $0.contains("INTEGER PRIMARY KEY") }, "Unexpected FTS5 join plan: \(ftsScopedPlan)")
+    }
+
+    @Test("findRelatedFiles resolves target vector first and runs one candidate scan for both indexed and unindexed files")
+    func findRelatedFilesSingleScanForIndexedAndUnindexedTargets() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var indexedFiles: [URL] = []
+        for i in 0..<8 {
+            let fileURL = dir.appendingPathComponent("quarterly_finance_\(i).txt")
+            try Data("Quarterly invoice budget finance report section \(i)".utf8).write(to: fileURL)
+            indexedFiles.append(fileURL)
+        }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("related-single-scan.sqlite"))
+        let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
+        var settings = AISettings()
+        settings.indexedRoots = [dir.path]
+        _ = await store.indexDirectory(dir, settings: settings, recursive: false)
+
+        // Create an unindexed file on disk after indexing
+        let unindexedFile = dir.appendingPathComponent("new_unindexed_finance.txt")
+        try Data("Quarterly invoice budget finance summary new draft".utf8).write(to: unindexedFile)
+
+        // Indexed target: single candidate scan, reuses 3 cached vectors, streams 5 uncached vectors
+        await store.resetDebugVectorScanMetrics()
+        let indexedRelated = await store.findRelatedFiles(to: indexedFiles[0], inDirectory: dir, limit: 5)
+        let indexedMetrics = await store.debugVectorScanMetrics
+        #expect(!indexedRelated.isEmpty)
+        #expect(indexedMetrics.scanPasses == 1)
+        #expect(indexedMetrics.cachedVectorsScored == 3)
+        #expect(indexedMetrics.streamedBlobRowsRead == 5)
+        #expect(await store.cachedEmbeddingCount == 3)
+
+        // Unindexed target: resolves targetVec first and executes exactly one candidate scan
+        await store.resetDebugVectorScanMetrics()
+        let unindexedRelated = await store.findRelatedFiles(to: unindexedFile, inDirectory: dir, limit: 5)
+        let unindexedMetrics = await store.debugVectorScanMetrics
+        #expect(!unindexedRelated.isEmpty)
+        #expect(unindexedMetrics.scanPasses == 1)
+        #expect(unindexedMetrics.cachedVectorsScored == 3)
+        #expect(unindexedMetrics.streamedBlobRowsRead == 5)
+    }
+
+    @Test("Streaming zero-copy vector scan matches full-cache top-K parity and reduces BLOB reads across 25,000 rows")
+    func streamingZeroCopyVectorScan25kParityAndBenchmark() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let subA = dir.appendingPathComponent("subA", isDirectory: true)
+        let subB = dir.appendingPathComponent("subB", isDirectory: true)
+        try FileManager.default.createDirectory(at: subA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: subB, withIntermediateDirectories: true)
+
+        let totalRows = 25_000
+        let defaultCacheLimit = SemanticIndexStore.defaultMaxCachedEmbeddings
+        let uncachedCount = totalRows - defaultCacheLimit
+        let bytesPerVector = SemanticEmbedder.dimension * MemoryLayout<Float>.stride
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("bench-25k.sqlite"))
+
+        // Create real files for surviving hits split across both cached (high modified_at) and uncached (low modified_at) strata
+        var liveSpecs: [(index: Int, url: URL, text: String, modifiedAt: Double)] = []
+        for k in 0..<6 {
+            let urlA = subA.appendingPathComponent("invoice_acme_\(k).txt")
+            let textA = "Acme quarterly invoice reimbursement audit \(k) billing statement"
+            try Data(textA.utf8).write(to: urlA)
+            let isUncached = (k < 3)
+            liveSpecs.append((index: k, url: urlA, text: textA, modifiedAt: isUncached ? Double(k + 1) : Double(totalRows + k + 10)))
+
+            let urlB = subB.appendingPathComponent("architecture_design_\(k).txt")
+            let textB = "Distributed SQLite architecture vector streaming design \(k)"
+            try Data(textB.utf8).write(to: urlB)
+            liveSpecs.append((index: 6 + k, url: urlB, text: textB, modifiedAt: isUncached ? Double(k + 20) : Double(totalRows + k + 40)))
+        }
+
+        let fillerVec = SemanticEmbedder.embed(text: "generic workspace archive placeholder document")
+        let fillerBlob = VectorMath.encodeFloat32(fillerVec)
+        let liveByRowIndex = Dictionary(uniqueKeysWithValues: liveSpecs.map { ($0.index, $0) })
+
+        try db.inTransaction {
+            for i in 0..<totalRows {
+                let path: String
+                let parentPath: String
+                let fileName: String
+                let ext = "txt"
+                let modifiedAt: Double
+                let summaryBrief: String
+                let vecBlob: Data
+
+                if let live = liveByRowIndex[i] {
+                    let std = live.url.standardizedFileURL
+                    path = std.path
+                    parentPath = std.deletingLastPathComponent().path
+                    fileName = std.lastPathComponent
+                    modifiedAt = live.modifiedAt
+                    summaryBrief = live.text
+                    vecBlob = VectorMath.encodeFloat32(SemanticEmbedder.embed(text: fileName + "\n" + live.text))
+                } else {
+                    let bucket = i % 50
+                    parentPath = dir.appendingPathComponent("bulk_\(bucket)").standardizedFileURL.path
+                    fileName = "bulk_item_\(i).txt"
+                    path = parentPath + "/" + fileName
+                    modifiedAt = Double(100 + i)
+                    summaryBrief = "placeholder \(i)"
+                    vecBlob = fillerBlob
+                }
+
+                let fileID = try db.execute(
+                    """
+                    INSERT INTO indexed_files
+                    (path, inode, parent_path, file_name, ext, size_bytes, modified_at, ctime, content_hash, kind, ocr_text, summary_brief, indexed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'doc', NULL, ?, 1.0);
+                    """,
+                    bindings: [
+                        .text(path),
+                        .int(Int64(i + 1)),
+                        .text(parentPath),
+                        .text(fileName),
+                        .text(ext),
+                        .int(128),
+                        .double(modifiedAt),
+                        .double(modifiedAt),
+                        .text(summaryBrief),
+                    ]
+                )
+                try db.execute(
+                    """
+                    INSERT INTO file_embeddings (file_id, chunk_index, model_id, dim, vector_blob)
+                    VALUES (?, 0, ?, ?, ?);
+                    """,
+                    bindings: [
+                        .int(fileID),
+                        .text(SemanticEmbedder.modelID),
+                        .int(Int64(SemanticEmbedder.dimension)),
+                        .blob(vecBlob),
+                    ]
+                )
+                if let live = liveByRowIndex[i] {
+                    let std = live.url.standardizedFileURL
+                    try db.execute(
+                        "INSERT INTO files_fts (rowid, file_name, path_tokens, extracted_text, finder_comment) VALUES (?, ?, ?, ?, '');",
+                        bindings: [
+                            .int(fileID),
+                            .text(fileName),
+                            .text(SemanticEmbedder.searchTokensString(for: std)),
+                            .text(SemanticEmbedder.ftsSearchableText(from: live.text)),
+                        ]
+                    )
+                }
+            }
+        }
+
+        let fullCacheStore = SemanticIndexStore(database: db, maxCachedEmbeddings: totalRows + 100)
+        let boundedStore = SemanticIndexStore(database: db, maxCachedEmbeddings: defaultCacheLimit)
+
+        // 1. Unscoped search parity + BLOB read reduction
+        let fullUnscoped = await fullCacheStore.search(query: "Acme quarterly invoice reimbursement", scopeDirectory: nil, limit: 10)
+        let clock = ContinuousClock()
+        await boundedStore.resetDebugVectorScanMetrics()
+        var boundedUnscoped: [SearchHit] = []
+        let unscopedElapsed = await clock.measure {
+            boundedUnscoped = await boundedStore.search(query: "Acme quarterly invoice reimbursement", scopeDirectory: nil, limit: 10)
+        }
+        let unscopedMetrics = await boundedStore.debugVectorScanMetrics
+        #expect(!fullUnscoped.isEmpty)
+        #expect(boundedUnscoped == fullUnscoped)
+        #expect(await boundedStore.cachedEmbeddingCount == defaultCacheLimit)
+        #expect(unscopedMetrics.cachedVectorsScored == defaultCacheLimit)
+        #expect(unscopedMetrics.streamedBlobRowsRead == uncachedCount)
+        #expect(unscopedMetrics.streamedBlobBytesRead == uncachedCount * bytesPerVector)
+        #expect(unscopedElapsed < .seconds(2.0), "25k unscoped streaming search took \(unscopedElapsed)")
+
+        // 2. Scoped search parity + minimal BLOB reads inside subA
+        let fullScoped = await fullCacheStore.search(query: "Acme quarterly invoice", scopeDirectory: subA, limit: 10)
+        await boundedStore.resetDebugVectorScanMetrics()
+        let boundedScoped = await boundedStore.search(query: "Acme quarterly invoice", scopeDirectory: subA, limit: 10)
+        let scopedMetrics = await boundedStore.debugVectorScanMetrics
+        #expect(boundedScoped.count == 6)
+        #expect(boundedScoped == fullScoped)
+        #expect(scopedMetrics.cachedVectorsScored == 3)
+        #expect(scopedMetrics.streamedBlobRowsRead == 3)
+
+        // 3. findRelatedFiles parity for an unindexed target across 25,000 rows
+        let unindexedTarget = subA.appendingPathComponent("unindexed_invoice_target.txt")
+        try Data("Acme quarterly invoice reimbursement audit draft".utf8).write(to: unindexedTarget)
+        let fullRelated = await fullCacheStore.findRelatedFiles(to: unindexedTarget, inDirectory: nil, limit: 10)
+        await boundedStore.resetDebugVectorScanMetrics()
+        let boundedRelated = await boundedStore.findRelatedFiles(to: unindexedTarget, inDirectory: nil, limit: 10)
+        let relatedMetrics = await boundedStore.debugVectorScanMetrics
+        #expect(!fullRelated.isEmpty)
+        #expect(boundedRelated == fullRelated)
+        #expect(relatedMetrics.scanPasses == 1)
+        #expect(relatedMetrics.cachedVectorsScored == defaultCacheLimit)
+        #expect(relatedMetrics.streamedBlobRowsRead == uncachedCount)
+    }
 }

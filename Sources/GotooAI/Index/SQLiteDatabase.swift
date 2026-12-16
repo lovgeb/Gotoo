@@ -116,6 +116,7 @@ public final class SQLiteDatabase: @unchecked Sendable {
             );
 
             CREATE INDEX IF NOT EXISTS idx_indexed_files_parent ON indexed_files(parent_path);
+            CREATE INDEX IF NOT EXISTS idx_indexed_files_modified_at ON indexed_files(modified_at DESC);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
                 file_name,
@@ -305,34 +306,44 @@ public final class SQLiteDatabase: @unchecked Sendable {
         }
     }
 
-    public func query<T>(
+    public func queryEach(
         _ sql: String,
         bindings: [BindValue] = [],
-        mapRow: (StatementRow) throws -> T
-    ) throws -> [T] {
+        onRow: (StatementRow) throws -> Void
+    ) throws {
         try withLock {
             guard let db else { throw SQLiteError(code: SQLITE_MISUSE, message: "数据库已关闭") }
             queryExecutionCount += 1
             guard let s = try checkoutStatement(sql: sql, db: db) else {
-                return []
+                return
             }
             defer { checkinStatement(sql: sql, stmt: s) }
             try bindAll(bindings, to: s, db: db)
 
-            var results: [T] = []
             let row = StatementRow(stmt: s)
             while true {
                 let step = sqlite3_step(s)
                 if step == SQLITE_ROW {
-                    results.append(try mapRow(row))
+                    try onRow(row)
                 } else if step == SQLITE_DONE {
                     break
                 } else {
                     throw SQLiteError(code: step, message: String(cString: sqlite3_errmsg(db)))
                 }
             }
-            return results
         }
+    }
+
+    public func query<T>(
+        _ sql: String,
+        bindings: [BindValue] = [],
+        mapRow: (StatementRow) throws -> T
+    ) throws -> [T] {
+        var results: [T] = []
+        try queryEach(sql, bindings: bindings) { row in
+            results.append(try mapRow(row))
+        }
+        return results
     }
 
     private func bindAll(_ bindings: [BindValue], to stmt: OpaquePointer, db: OpaquePointer) throws {
@@ -388,6 +399,18 @@ public final class SQLiteDatabase: @unchecked Sendable {
             let len = Int(sqlite3_column_bytes(stmt, col))
             guard len > 0, let ptr = sqlite3_column_blob(stmt, col) else { return Data() }
             return Data(bytes: ptr, count: len)
+        }
+
+        public func withBlobBytes<R>(_ col: Int32, _ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+            guard sqlite3_column_type(stmt, col) != SQLITE_NULL else {
+                return try body(UnsafeRawBufferPointer(start: nil, count: 0))
+            }
+            let ptr = sqlite3_column_blob(stmt, col)
+            let len = Int(sqlite3_column_bytes(stmt, col))
+            guard len > 0, let ptr else {
+                return try body(UnsafeRawBufferPointer(start: nil, count: 0))
+            }
+            return try body(UnsafeRawBufferPointer(start: ptr, count: len))
         }
     }
 }
