@@ -1922,7 +1922,7 @@ public final class GotooPillButton: NSButton {
                 )
             } else if pressed {
                 bg = theme.controlPressed
-                border = theme.strokeStrong
+                border = theme.controlBorderHover
                 fg = theme.inkPrimary
             } else if hovered {
                 bg = theme.controlHover
@@ -1944,11 +1944,11 @@ public final class GotooPillButton: NSButton {
                 fg = theme.accent
             } else if pressed {
                 bg = theme.controlPressed
-                border = theme.hairline
+                border = theme.controlBorderHover
                 fg = theme.inkPrimary
             } else if hovered {
                 bg = theme.controlHover
-                border = theme.hairline.scalingAlpha(by: 0.6)
+                border = theme.controlBorder
                 fg = theme.inkPrimary
             } else {
                 bg = nil
@@ -2004,7 +2004,7 @@ public final class GotooPillButton: NSButton {
         }
         if let border {
             border.setStroke()
-            path.lineWidth = DesignTokens.strokeHairline
+            path.lineWidth = DesignTokens.strokeRegular
             path.stroke()
         }
 
@@ -2645,8 +2645,8 @@ public final class GotooSegmentedPill: NSView, NSViewToolTipOwner {
                     : theme.surfaceRaised).setFill()
                 pill.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                (theme.isDark ? theme.strokeStrong.withAlphaComponent(0.75) : theme.tabActiveBorder).setStroke()
-                pill.lineWidth = DesignTokens.strokeHairline
+                (isEnabled ? theme.controlBorder : theme.controlBorderDisabled).setStroke()
+                pill.lineWidth = DesignTokens.strokeRegular
                 pill.stroke()
             } else if isHovered {
                 theme.controlHover.setFill()
@@ -2977,8 +2977,8 @@ public final class GotooCapsuleSearchField: NSView, NSTextFieldDelegate {
         bgView.borderColor =
             isFocusedField
             ? theme.accent.withAlphaComponent(0.85)
-            : theme.hairline.scalingAlpha(by: 0.75)
-        bgView.borderWidth = isFocusedField ? 1.5 : (theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline)
+            : theme.controlBorder
+        bgView.borderWidth = isFocusedField ? 1.5 : DesignTokens.strokeRegular
         iconView.tintColor = theme.inkTertiary
         textField.textColor = theme.inkPrimary
         clearBtn.applyTheme()
@@ -3725,15 +3725,21 @@ public final class GotooToggleSwitch: NSControl {
         } else if isOn {
             bg = isPressed ? theme.accent.withAlphaComponent(0.82) : (isHovered ? theme.accent.withAlphaComponent(0.92) : theme.accent)
         } else {
-            let offAlpha: CGFloat = isPressed ? 0.22 : (isHovered ? 0.19 : (theme.isDark ? 0.16 : 0.14))
-            bg = theme.inkPrimary.withAlphaComponent(offAlpha)
+            if isPressed {
+                bg = theme.toggleOffTrack.blended(withFraction: 0.22, of: theme.inkPrimary) ?? theme.toggleOffTrack
+            } else if isHovered {
+                bg = theme.toggleOffTrack.blended(withFraction: 0.12, of: theme.inkPrimary) ?? theme.toggleOffTrack
+            } else {
+                bg = theme.toggleOffTrack
+            }
         }
         bg.setFill()
         trackPath.fill()
 
         if !isOn {
-            (theme.isIncreasedContrast ? theme.strokeStrong : theme.hairline.scalingAlpha(by: 0.9)).setStroke()
-            trackPath.lineWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+            let border = isEnabled ? (isHovered ? theme.controlBorderHover : theme.controlBorder) : theme.controlBorderDisabled
+            border.setStroke()
+            trackPath.lineWidth = DesignTokens.strokeRegular
             trackPath.stroke()
         }
 
@@ -3976,21 +3982,20 @@ public final class GotooCapsuleTextField: NSView, NSTextFieldDelegate {
         let editableBg = theme.inputBackground
         bgView.backgroundColor = (desiredEditable && enabled) ? editableBg : theme.surfaceBackground
         if !enabled {
-            bgView.borderColor = theme.hairline.scalingAlpha(by: 0.65)
-            bgView.borderWidth = DesignTokens.strokeHairline
+            bgView.borderColor = theme.controlBorderDisabled
+            bgView.borderWidth = DesignTokens.strokeRegular
             textField.textColor = theme.inkTertiary.blendedToEnsureContrast(
                 over: theme.surfaceBackground,
                 minimumRatio: 4.6,
                 target: theme.inkSecondary
             )
         } else if isFocusedField {
-            bgView.borderColor = theme.accent.withAlphaComponent(0.78)
-            bgView.borderWidth = 1.25
+            bgView.borderColor = theme.accent.withAlphaComponent(0.85)
+            bgView.borderWidth = 1.5
             textField.textColor = theme.inkPrimary
         } else {
-            let idleStroke = theme.controlBorder
-            bgView.borderColor = desiredEditable ? idleStroke : theme.hairline
-            bgView.borderWidth = desiredEditable ? 0.75 : DesignTokens.strokeHairline
+            bgView.borderColor = desiredEditable ? theme.controlBorder : theme.hairline
+            bgView.borderWidth = desiredEditable ? DesignTokens.strokeRegular : DesignTokens.strokeHairline
             textField.textColor = theme.inkPrimary
         }
     }
@@ -4211,8 +4216,8 @@ public final class GotooPopUpButton: NSView {
             theme.accent.setStroke()
             path.lineWidth = 1.5
         } else {
-            theme.hairline.scalingAlpha(by: isHovered ? 1.0 : 0.8).setStroke()
-            path.lineWidth = theme.isIncreasedContrast ? 1.0 : DesignTokens.strokeHairline
+            (isHovered ? theme.controlBorderHover : theme.controlBorder).setStroke()
+            path.lineWidth = DesignTokens.strokeRegular
         }
         path.stroke()
 
@@ -4421,8 +4426,9 @@ public final class GotooCheckBox: NSControl {
             let fill = isPressed ? theme.controlPressed : (isHovered ? theme.controlHover : theme.controlBg)
             fill.setFill()
             boxPath.fill()
-            theme.strokeStrong.withAlphaComponent(isHovered ? 0.85 : (theme.isDark ? 0.68 : 0.55)).setStroke()
-            boxPath.lineWidth = DesignTokens.strokeHairline
+            let border = isEnabled ? (isHovered ? theme.controlBorderHover : theme.controlBorder) : theme.controlBorderDisabled
+            border.setStroke()
+            boxPath.lineWidth = DesignTokens.strokeRegular
             boxPath.stroke()
         }
 

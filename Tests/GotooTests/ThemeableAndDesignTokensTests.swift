@@ -199,6 +199,37 @@ struct ThemeableAndDesignTokensTests {
                     #expect(theme.sliderTrackDisabled.alphaComponent > 0)
                     #expect(theme.sliderKnobFill.alphaComponent > 0)
                     #expect(theme.sliderKnobStroke.alphaComponent > 0)
+                    #expect(theme.toggleOffTrack.alphaComponent > 0)
+
+                    let minBoundaryRatio = increasedContrast ? 4.5 : 3.0
+                    let boundarySurfaces: [(String, NSColor)] = [
+                        ("surfaceBackground", theme.surfaceBackground),
+                        ("canvasBackground", theme.canvasBackground),
+                        ("toolbarBackground", theme.toolbarBackground),
+                        ("tabBarBackground", theme.tabBarBackground),
+                    ]
+                    let boundaryTokens: [(String, NSColor)] = [
+                        ("controlBorder", theme.controlBorder),
+                        ("controlBorderHover", theme.controlBorderHover),
+                        ("sliderTrack", theme.sliderTrack),
+                        ("sliderKnobStroke", theme.sliderKnobStroke),
+                        ("tabActiveBorder", theme.tabActiveBorder),
+                        ("toggleOffTrack", theme.toggleOffTrack),
+                    ]
+                    for (surfaceName, surface) in boundarySurfaces {
+                        for (tokenName, token) in boundaryTokens {
+                            let ratio = token.wcagContrastRatio(over: surface)
+                            #expect(
+                                ratio >= minBoundaryRatio,
+                                "\(tokenName)/\(surfaceName) >= \(minBoundaryRatio) (\(preset) dark=\(isDark) hc=\(increasedContrast)), got \(ratio)"
+                            )
+                        }
+                        #expect(
+                            theme.controlBorderHover.wcagContrastRatio(over: surface)
+                                >= theme.controlBorder.wcagContrastRatio(over: surface),
+                            "controlBorderHover >= controlBorder over \(surfaceName) (\(preset) dark=\(isDark) hc=\(increasedContrast))"
+                        )
+                    }
 
                     let dangerRatio = contrastRatio(theme.dangerForeground, over: theme.danger)
                     #expect(
@@ -208,6 +239,18 @@ struct ThemeableAndDesignTokensTests {
                 }
             }
         }
+
+        // Verify multi-surface binary-search solver converges tightly across heterogeneous surfaces
+        let lightSurfaces = [NSColor(hex: 0xFFFFFF), NSColor(hex: 0xE7F0F2)]
+        let solved = NSColor(white: 0, alpha: 0.08).blendedToEnsureContrast(
+            over: lightSurfaces,
+            minimumRatio: 3.0,
+            target: NSColor(hex: 0x0D1521)
+        )
+        for surface in lightSurfaces {
+            #expect(solved.wcagContrastRatio(over: surface) >= 3.0)
+        }
+        #expect(solved.wcagContrastRatio(over: NSColor(hex: 0xE7F0F2)) < 3.2)
     }
 
     @Test("DesignTokens radius scale includes radiusNone and radiusMicro in strict ordering")

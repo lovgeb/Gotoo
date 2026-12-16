@@ -402,7 +402,7 @@ public final class TabBarView: GotooFocusableView {
                 pill.fill()
                 NSGraphicsContext.restoreGraphicsState()
                 theme.tabActiveBorder.setStroke()
-                pill.lineWidth = DesignTokens.strokeHairline
+                pill.lineWidth = DesignTokens.strokeRegular
                 pill.stroke()
             } else if isHovered {
                 theme.controlHover.setFill()

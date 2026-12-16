@@ -1334,7 +1334,7 @@ private final class ConvertSliderCell: NSSliderCell {
             theme.sliderKnobFill.setFill()
             path.fill()
             theme.sliderKnobStroke.setStroke()
-            path.lineWidth = 0.75
+            path.lineWidth = DesignTokens.strokeRegular
             path.stroke()
         }
     }
