@@ -16,6 +16,7 @@ public final class PaneLoadStateOverlayView: NSView {
 
     public var onAction: ((PaneLoadAction) -> Void)?
     public var onFocused: (() -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public private(set) var loadState: PaneLoadState = .idle
     public private(set) var hasEntries: Bool = false
@@ -151,6 +152,8 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     public func update(state: PaneLoadState, hasEntries: Bool) {
+        let wasHidden = isHidden
+        let previousStyle = presentationStyle
         let nextStyle = Self.resolvePresentationStyle(state: state, hasEntries: hasEntries)
         let actionsChanged: Bool
         let nextActions: [PaneLoadAction]
@@ -242,8 +245,13 @@ public final class PaneLoadStateOverlayView: NSView {
             setAccessibilityLabel(summary)
         }
 
+        updateKeyViewChain()
         applyTheme()
         needsLayout = true
+
+        if wasHidden != isHidden || previousStyle != nextStyle || actionsChanged {
+            onKeyViewLoopNeedsRebuild?()
+        }
     }
 
     public static func resolvePresentationStyle(state: PaneLoadState, hasEntries: Bool) -> PresentationStyle {
@@ -337,6 +345,7 @@ public final class PaneLoadStateOverlayView: NSView {
 
     private func rebuildActionButtons(_ actions: [PaneLoadAction]) {
         for btn in actionButtons {
+            btn.nextKeyView = nil
             btn.removeFromSuperview()
         }
         actionButtons.removeAll()
@@ -365,6 +374,12 @@ public final class PaneLoadStateOverlayView: NSView {
     }
 
     private func updateKeyViewChain() {
+        for btn in actionButtons {
+            btn.nextKeyView = nil
+        }
+        guard !isHidden, presentationStyle == .fullPaneError || presentationStyle == .topErrorBanner else {
+            return
+        }
         let buttons = visibleActionButtons
         for idx in buttons.indices {
             let next = idx + 1 < buttons.count ? buttons[idx + 1] : buttons.first

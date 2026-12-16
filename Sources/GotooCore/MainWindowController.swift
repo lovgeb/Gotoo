@@ -427,10 +427,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             return nil
         }
 
-        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView,
-            let content = firstContentKeyView(in: activeBrowser)
-        {
-            return content
+        if let activeBrowser = workspaceGrid.activePaneView(for: state.activeTab)?.browserView {
+            if !activeBrowser.loadStateOverlay.isHidden,
+                activeBrowser.loadStateOverlay.presentationStyle == .fullPaneError,
+                let primary = activeBrowser.loadStateOverlay.visibleActionButtons.first
+            {
+                return primary
+            }
+            if let content = firstContentKeyView(in: activeBrowser) {
+                return content
+            }
         }
         if let gridContent = firstContentKeyView(in: workspaceGrid) {
             return gridContent

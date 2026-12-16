@@ -723,4 +723,215 @@ struct KeyboardFocusAndKeyViewLoopTests {
         #expect(timelineLoop.closed)
         #expect(!timelineLoop.visited.isEmpty)
     }
+
+    @MainActor
+    @Test("DirectoryErrorOverlayView chains buttons linearly without self-loops and coalesces rebuild notifications")
+    func directoryErrorOverlayLinearChainingAndCoalescing() {
+        let overlay = DirectoryErrorOverlayView(frame: NSRect(x: 0, y: 0, width: 220, height: 200), compact: true)
+        overlay.isHidden = true
+        var rebuildCount = 0
+        overlay.onKeyViewLoopNeedsRebuild = { rebuildCount += 1 }
+
+        // Multi-button permission error: linear chain, last button has nextKeyView == nil
+        let permError = DirectoryLoadError.permissionDenied(path: "/tmp/locked")
+        overlay.configure(error: permError)
+        #expect(!overlay.isHidden)
+        #expect(overlay.visibleActionButtons.count == 2)
+        #expect(overlay.openSettingsButton.nextKeyView === overlay.retryButton)
+        #expect(overlay.retryButton.nextKeyView == nil)
+        #expect(rebuildCount == 1)
+
+        // Identical reconfiguration coalesces without firing another rebuild
+        overlay.configure(error: permError)
+        #expect(rebuildCount == 1)
+
+        // Single-button non-permission error: no self-loop, hidden button cleared
+        overlay.configure(error: .notFound(path: "/"))
+        #expect(overlay.visibleActionButtons.count == 1)
+        #expect(overlay.visibleActionButtons[0] === overlay.retryButton)
+        #expect(overlay.openSettingsButton.nextKeyView == nil)
+        #expect(overlay.retryButton.nextKeyView == nil)
+        #expect(overlay.retryButton.nextKeyView !== overlay.retryButton)
+        #expect(rebuildCount == 2)
+
+        // Clearing error hides overlay, clears links, and fires once
+        overlay.configure(error: nil)
+        #expect(overlay.isHidden)
+        #expect(overlay.openSettingsButton.nextKeyView == nil)
+        #expect(overlay.retryButton.nextKeyView == nil)
+        #expect(rebuildCount == 3)
+
+        // Repeated nil reconfiguration coalesces
+        overlay.configure(error: nil)
+        #expect(rebuildCount == 3)
+    }
+
+    @MainActor
+    @Test("MainWindowController integrates PaneLoadStateOverlayView into key-view loop for Tab and Shift-Tab exit")
+    func mainWindowKeyViewLoopIntegratesStandardDirectoryErrorOverlay() async throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let win = try #require(controller.window)
+        let paneID = try #require(state.activePane?.id)
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let browser = paneView.browserView
+        let overlay = browser.loadStateOverlay
+
+        // Multi-button permission error overlay
+        let lockedURL = URL(fileURLWithPath: "/tmp/gotoo-kvl-locked")
+        let permPane = PaneState(id: paneID, currentURL: lockedURL, viewMode: .list, localLoadError: .permissionDenied(path: lockedURL.path))
+        browser.update(pane: permPane)
+
+        let openSettingsBtn = try #require(overlay.actionButton(for: .openSystemSettings))
+        let retryBtn = try #require(overlay.actionButton(for: .retry))
+        let goUpBtn = try #require(overlay.actionButton(for: .goUp))
+
+        let permLoop = walkKeyViewLoop(in: win)
+        #expect(permLoop.closed)
+        #expect(win.initialFirstResponder === openSettingsBtn)
+        #expect(permLoop.visited.contains(where: { $0 === openSettingsBtn }))
+        #expect(permLoop.visited.contains(where: { $0 === retryBtn }))
+        #expect(permLoop.visited.contains(where: { $0 === goUpBtn }))
+
+        // Tab from last overlay button exits the overlay; Shift-Tab from first button exits the overlay
+        let nextAfterOverlay = try #require(goUpBtn.nextKeyView)
+        #expect(!nextAfterOverlay.isDescendant(of: overlay))
+        let firstIdx = try #require(permLoop.visited.firstIndex(where: { $0 === openSettingsBtn }))
+        let prevBeforeOverlay = permLoop.visited[(firstIdx - 1 + permLoop.visited.count) % permLoop.visited.count]
+        #expect(!prevBeforeOverlay.isDescendant(of: overlay))
+
+        // Single-button standard overlay (root path cannot go up, non-permission error)
+        let rootURL = URL(fileURLWithPath: "/")
+        let singleBtnPane = PaneState(id: paneID, currentURL: rootURL, viewMode: .list, localLoadError: .notFound(path: rootURL.path))
+        browser.update(pane: singleBtnPane)
+
+        let singleRetryBtn = try #require(overlay.actionButton(for: .retry))
+        let singleLoop = walkKeyViewLoop(in: win)
+        #expect(singleLoop.closed)
+        #expect(overlay.visibleActionButtons.count == 1)
+        #expect(singleRetryBtn.nextKeyView !== singleRetryBtn)
+        let nextAfterSingle = try #require(singleRetryBtn.nextKeyView)
+        #expect(!nextAfterSingle.isDescendant(of: overlay))
+        let retryIdx = try #require(singleLoop.visited.firstIndex(where: { $0 === singleRetryBtn }))
+        let prevBeforeSingle = singleLoop.visited[(retryIdx - 1 + singleLoop.visited.count) % singleLoop.visited.count]
+        #expect(!prevBeforeSingle.isDescendant(of: overlay))
+
+        // Focus restoration on recovery when primary button holds focus
+        overlay.focusPrimaryAction()
+        #expect(win.firstResponder === singleRetryBtn)
+
+        let recoveredPane = PaneState(id: paneID, currentURL: URL(fileURLWithPath: "/tmp"), viewMode: .list, localLoadError: nil)
+        browser.update(pane: recoveredPane)
+
+        #expect(overlay.isHidden)
+        let recoveredLoop = walkKeyViewLoop(in: win)
+        #expect(recoveredLoop.closed)
+        #expect(!recoveredLoop.visited.contains(where: { $0 === singleRetryBtn }))
+        if let responderView = win.firstResponder as? NSView {
+            #expect(!responderView.isDescendant(of: overlay))
+        }
+    }
+
+    @MainActor
+    @Test("Miller column compact single-button DirectoryErrorOverlayView exits window key-view loop and restores focus on recovery")
+    func millerColumnsCompactSingleButtonOverlayExitsWindowKeyViewLoop() async throws {
+        _ = NSApplication.shared
+        GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = true
+        defer { GotooKeyboardNavigation.fullKeyboardAccessOverrideForTesting = nil }
+
+        let rootDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-kvl-columns-\(UUID().uuidString)", isDirectory: true)
+        let vanishingDir = rootDir.appendingPathComponent("VanishingSubfolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: vanishingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        await controller.waitForPendingDirectoryLoads()
+
+        let win = try #require(controller.window)
+        let paneID = try #require(state.activePane?.id)
+        controller.setViewMode(.columns, paneID: paneID)
+        controller.navigatePane(paneID, to: rootDir)
+        await controller.waitForPendingDirectoryLoads()
+
+        let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
+        let columnsView = paneView.browserView.columnsView
+
+        // Remove subfolder after root listing so selecting it produces a non-permission (.notFound) single-button compact overlay
+        try FileManager.default.removeItem(at: vanishingDir)
+        columnsView.selectURLsForTesting([vanishingDir], inColumn: 0)
+        await columnsView.waitForPendingColumnLoads()
+
+        let compactOverlay = try #require(columnsView.columnErrorOverlayForTesting(at: 1))
+        #expect(!compactOverlay.isHidden)
+        #expect(compactOverlay.visibleActionButtons.count == 1)
+        #expect(compactOverlay.visibleActionButtons[0] === compactOverlay.retryButton)
+
+        let loop = walkKeyViewLoop(in: win)
+        #expect(loop.closed)
+        #expect(loop.visited.contains(where: { $0 === compactOverlay.retryButton }))
+        #expect(compactOverlay.retryButton.nextKeyView !== compactOverlay.retryButton)
+
+        let nextView = try #require(compactOverlay.retryButton.nextKeyView)
+        #expect(!nextView.isDescendant(of: compactOverlay))
+        let retryIdx = try #require(loop.visited.firstIndex(where: { $0 === compactOverlay.retryButton }))
+        let prevView = loop.visited[(retryIdx - 1 + loop.visited.count) % loop.visited.count]
+        #expect(!prevView.isDescendant(of: compactOverlay))
+
+        // Focus compact overlay retryButton, restore folder, retry, and verify focus restores to column table
+        compactOverlay.focusPrimaryAction()
+        #expect(win.firstResponder === compactOverlay.retryButton)
+
+        try FileManager.default.createDirectory(at: vanishingDir, withIntermediateDirectories: true)
+        columnsView.triggerColumnRetryForTesting(at: 1)
+        await columnsView.waitForPendingColumnLoads()
+
+        #expect(compactOverlay.isHidden)
+        let recoveredTable = try #require(columnsView.columnTableForTesting(at: 1))
+        #expect(win.firstResponder === recoveredTable)
+
+        let recoveredLoop = walkKeyViewLoop(in: win)
+        #expect(recoveredLoop.closed)
+        #expect(!recoveredLoop.visited.contains(where: { $0 === compactOverlay.retryButton }))
+        #expect(recoveredLoop.visited.contains(where: { $0 === recoveredTable }))
+    }
 }

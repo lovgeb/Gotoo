@@ -47,6 +47,7 @@ public final class PaneView: GotooFocusableView {
     public var onRetryRemoteLoad: ((UUID) -> Void)?
     public var onReconnectRemote: ((UUID) -> Void)?
     public var onLoadStateAction: ((UUID, PaneLoadAction) -> Void)?
+    public var onKeyViewLoopNeedsRebuild: (() -> Void)?
 
     public let header = PaneHeaderBar(frame: .zero)
     public let browserView = FileBrowserView(frame: .zero)
@@ -276,6 +277,9 @@ public final class PaneView: GotooFocusableView {
         browserView.onLoadStateAction = { [weak self] action in
             guard let self else { return }
             self.onLoadStateAction?(self.paneID, action)
+        }
+        browserView.onKeyViewLoopNeedsRebuild = { [weak self] in
+            self?.onKeyViewLoopNeedsRebuild?()
         }
 
         watcher.onChange = { [weak self] in
@@ -1819,6 +1823,7 @@ public final class WorkspaceGridView: NSView, NSSplitViewDelegate {
         pv.onRetryRemoteLoad = { [weak self] pid in self?.paneActionProxy?.onRetryRemoteLoad?(pid) }
         pv.onReconnectRemote = { [weak self] pid in self?.paneActionProxy?.onReconnectRemote?(pid) }
         pv.onLoadStateAction = { [weak self] pid, action in self?.paneActionProxy?.onLoadStateAction?(pid, action) }
+        pv.onKeyViewLoopNeedsRebuild = { [weak self] in self?.onLayoutTreeDidRebuild?() }
         pv.setTypographyTier(typographyTier)
         return pv
     }
