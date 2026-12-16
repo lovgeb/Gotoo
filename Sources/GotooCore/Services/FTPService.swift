@@ -849,7 +849,8 @@ public enum FTPService {
     }
 
     public static func friendlyFTPErrorMessage(from rawError: String, fallback: String) -> String {
-        let cleaned = SFTPProgressParser.stripANSIEscapes(rawError)
+        let cleaned =
+            SFTPProgressParser.stripANSIEscapes(rawError)
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.lowercased().contains("curl:") || $0.lowercased().contains("error") }

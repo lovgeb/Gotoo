@@ -63,11 +63,11 @@ public final class RemoteEditSessionWatcher {
             var st = stat()
             guard stat(path, &st) == 0 else { return nil }
             #if canImport(Darwin)
-            let sec = st.st_mtimespec.tv_sec
-            let nsec = st.st_mtimespec.tv_nsec
+                let sec = st.st_mtimespec.tv_sec
+                let nsec = st.st_mtimespec.tv_nsec
             #else
-            let sec = st.st_mtim.tv_sec
-            let nsec = st.st_mtim.tv_nsec
+                let sec = st.st_mtim.tv_sec
+                let nsec = st.st_mtim.tv_nsec
             #endif
             return FileFingerprint(
                 mtimeSec: sec,
@@ -144,20 +144,21 @@ public final class RemoteEditSessionWatcher {
         }
 
         func cancelAndBumpGeneration() {
-            let (oldDebounce, oldRearm, oldSource): (
-                DispatchWorkItem?,
-                DispatchWorkItem?,
-                DispatchSourceFileSystemObject?
-            ) = lock.withLock {
-                generation &+= 1
-                let d = debounceWork
-                let r = rearmWork
-                let s = source
-                debounceWork = nil
-                rearmWork = nil
-                source = nil
-                return (d, r, s)
-            }
+            let (oldDebounce, oldRearm, oldSource):
+                (
+                    DispatchWorkItem?,
+                    DispatchWorkItem?,
+                    DispatchSourceFileSystemObject?
+                ) = lock.withLock {
+                    generation &+= 1
+                    let d = debounceWork
+                    let r = rearmWork
+                    let s = source
+                    debounceWork = nil
+                    rearmWork = nil
+                    source = nil
+                    return (d, r, s)
+                }
             oldDebounce?.cancel()
             oldRearm?.cancel()
             oldSource?.cancel()

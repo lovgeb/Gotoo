@@ -76,7 +76,8 @@ public final class RemotePreviewCache: @unchecked Sendable {
 
     public static func sanitizeFilename(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmed
+        let stripped =
+            trimmed
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
             .replacingOccurrences(of: "\0", with: "")
