@@ -248,6 +248,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(tableView, label: "归档内容列表")
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
 

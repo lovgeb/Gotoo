@@ -396,6 +396,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sidebarTable.delegate = self
         sidebarTable.target = self
         sidebarTable.action = #selector(sidebarTableRowClicked(_:))
+        GotooAccessibilityHelpers.labelTable(sidebarTable, label: "设置分类列表")
 
         sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 144))
         sideScroll.documentView = sidebarTable
@@ -1150,6 +1151,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let extAddField = GotooCapsuleTextField()
         extAddField.font = DesignTokens.fontMonoDigits(11.5)
         extAddField.placeholderString = "快速新增扩展名规则，例如: log, md, csv"
+        extAddField.setAccessibilityLabel("新增颜色规则扩展名")
         self.newColorRuleExtField = extAddField
 
         let addColorRuleBtn = GotooPillButton(title: "添加规则", style: .accent)
@@ -2029,6 +2031,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let tplField = GotooCapsuleTextField()
         tplField.font = DesignTokens.fontMonoDigits(11.5)
         tplField.placeholderString = "例如: 周报_$date(yyyy-MM-dd).md"
+        tplField.setAccessibilityLabel("新增新建文件模板名称")
         self.newTemplatePatternField = tplField
         let addTplBtn = GotooPillButton(title: "添加模板", style: .accent)
         addTplBtn.controlSize = .small
@@ -2077,12 +2080,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         let qlNameField = GotooCapsuleTextField()
         qlNameField.placeholderString = "显示名称，如：Git 状态 / 预览脚本"
+        qlNameField.setAccessibilityLabel("新增快捷启动项名称")
         self.newQuickLaunchNameField = qlNameField
         let qlTargetField = GotooCapsuleTextField()
         qlTargetField.font = DesignTokens.fontMonoDigits(11.5)
         qlTargetField.placeholderString = "命令或应用路径，如：open -a Fork $folder"
+        qlTargetField.setAccessibilityLabel("新增快捷启动项命令或路径")
         self.newQuickLaunchTargetField = qlTargetField
         let qlKindSeg = GotooSegmentedPill(titles: [QuickLaunchKind.shellCommand.localizedTitle, QuickLaunchKind.application.localizedTitle])
+        qlKindSeg.setAccessibilityLabel("新增快捷启动项类型")
         qlKindSeg.selectedIndex = (newQuickLaunchKind == .application) ? 1 : 0
         qlKindSeg.onSelect = { [weak self] idx in
             self?.newQuickLaunchKind = (idx == 1) ? .application : .shellCommand
@@ -3258,6 +3264,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             shortcutsTable.backgroundColor = .clear
             shortcutsTable.dataSource = self
             shortcutsTable.delegate = self
+            GotooAccessibilityHelpers.labelTable(shortcutsTable, label: "快捷键列表")
         }
 
         let conflictH: CGFloat = pendingConflict == nil ? 0 : 38
@@ -3451,7 +3458,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     )
                     rowView.addSubview(badge.view)
                 }
-                addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, wrapSubtitle: subNeedsWrap, theme: theme)
+                let titleLbl = addRowLabelsFlipped(
+                    title: title,
+                    subtitle: subtitle,
+                    in: rowView,
+                    x: padX,
+                    rowH: rowH,
+                    textW: textW,
+                    wrapSubtitle: subNeedsWrap,
+                    theme: theme
+                )
+                GotooAccessibilityHelpers.associateLabel(titleLbl, with: sw, fallbackLabel: title)
             }
 
         case .segmented(let title, let subtitle, let titles, let selectedIndex, let isEnabled, let badgeText, let onChange):
@@ -3509,6 +3526,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     let segW = min(width - padX * 2, max(naturalSegW + 18, 280))
                     seg.frame = NSRect(x: padX, y: segY, width: segW, height: 26)
                     rowView.addSubview(seg)
+                    GotooAccessibilityHelpers.associateLabel(titleLbl, with: seg, fallbackLabel: title)
                 }
             } else {
                 let rowH: CGFloat = hasSub ? 52 : 40
@@ -3528,7 +3546,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         )
                         rowView.addSubview(badge.view)
                     }
-                    addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, theme: theme)
+                    let titleLbl = addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, theme: theme)
+                    GotooAccessibilityHelpers.associateLabel(titleLbl, with: seg, fallbackLabel: title)
                 }
             }
 
@@ -3547,7 +3566,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             pop.onSelect = onSelect
             return layoutFlippedRow(in: container, y: y, width: width, height: rowH) { rowView in
                 rowView.addSubview(pop)
-                addRowLabelsFlipped(title: title, subtitle: subtitle, in: rowView, x: padX, rowH: rowH, textW: textW, wrapSubtitle: subNeedsWrap, theme: theme)
+                let titleLbl = addRowLabelsFlipped(
+                    title: title,
+                    subtitle: subtitle,
+                    in: rowView,
+                    x: padX,
+                    rowH: rowH,
+                    textW: textW,
+                    wrapSubtitle: subNeedsWrap,
+                    theme: theme
+                )
+                GotooAccessibilityHelpers.associateLabel(titleLbl, with: pop, fallbackLabel: title)
             }
 
         case .textField(let title, let subtitle, let field, let badgeText):
@@ -3581,6 +3610,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
                     field.frame = NSRect(x: padX, y: 32, width: textW, height: 28)
                     rowView.addSubview(field)
+                    GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
 
                     if let subtitle, !subtitle.isEmpty {
                         let sub = subNeedsWrap ? NSTextField(wrappingLabelWithString: subtitle) : NSTextField(labelWithString: subtitle)
@@ -3606,6 +3636,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
                     field.frame = NSRect(x: 176, y: 7, width: width - 176 - padX, height: 28)
                     rowView.addSubview(field)
+                    GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
                 }
             }
 
@@ -3843,6 +3874,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         showPage(selectedPage, preserveScroll: true)
     }
 
+    @discardableResult
     private func addRowLabelsFlipped(
         title: String,
         subtitle: String?,
@@ -3852,7 +3884,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         textW: CGFloat,
         wrapSubtitle: Bool = false,
         theme: ResolvedTheme
-    ) {
+    ) -> NSTextField {
         if let subtitle, !subtitle.isEmpty {
             let s = DesignTokens.activeTextScale
             let titleH = max(17, ceil(17 * s))
@@ -3879,6 +3911,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             subLbl.frame = NSRect(x: x, y: topY + titleH + gap, width: textW, height: subH)
             rowView.addSubview(subLbl)
+            return titleLbl
         } else {
             let titleLbl = NSTextField.gotooOpticallyCenteredLabel(
                 title,
@@ -3888,6 +3921,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             titleLbl.textColor = theme.inkPrimary
             titleLbl.frame = NSRect(x: x, y: 0, width: textW, height: rowH)
             rowView.addSubview(titleLbl)
+            return titleLbl
         }
     }
 

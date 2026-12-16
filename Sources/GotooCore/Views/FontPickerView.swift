@@ -322,6 +322,7 @@ public final class FontPickerPopoverController: NSViewController, NSWindowDelega
         tableView.delegate = self
         tableView.target = self
         tableView.action = #selector(tableClicked)
+        GotooAccessibilityHelpers.labelTable(tableView, label: "字体候选列表")
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false

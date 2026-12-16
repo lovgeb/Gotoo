@@ -159,9 +159,15 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
 
         modePopUp.setCases(BatchRenameRule.Mode.allCases, selected: rule.mode, title: \.localizedTitle)
         positionPopUp.setCases(BatchRenameRule.AddPosition.allCases, selected: rule.addPosition, title: \.localizedTitle)
+        positionPopUp.setAccessibilityLabel(
+            GotooL10n.text("batchRename.accessibility.position", defaultValue: "Insert Position")
+        )
         rangeActionPopUp.setCases(BatchRenameRule.RangeAction.allCases, selected: rule.rangeAction, title: \.localizedTitle)
         casePopUp.setCases(BatchRenameRule.CaseStyle.allCases, selected: rule.caseStyle, title: \.localizedTitle)
         dateSourcePopUp.setCases(BatchRenameRule.DateSource.allCases, selected: rule.dateSource, title: \.localizedTitle)
+        dateSourcePopUp.setAccessibilityLabel(
+            GotooL10n.text("batchRename.accessibility.dateSource", defaultValue: "Date Source")
+        )
 
         for pop in [modePopUp, positionPopUp, rangeActionPopUp, casePopUp, dateSourcePopUp] {
             pop.onSelect = { [weak self] _, _ in
@@ -256,6 +262,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         modePopUp.frame = NSRect(x: fieldX, y: 6, width: 176, height: 26)
         let extCheckW = max(96, ceil(extCheck.intrinsicContentSize.width) + 8)
         extCheck.frame = NSRect(x: modePopUp.frame.maxX + 12, y: 9, width: extCheckW, height: 20)
+        GotooAccessibilityHelpers.associateLabel(pLbl, with: presetPopUp)
+        GotooAccessibilityHelpers.associateLabel(mLbl, with: modePopUp)
         for v: NSView in [pLbl, presetPopUp, savePresetBtn, delPresetBtn, openLogsBtn, mLbl, modePopUp, extCheck] {
             topBar.addSubview(v)
         }
@@ -277,6 +285,8 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         replaceField.autoresizingMask = [.width]
         regexCheck.frame = NSRect(x: cardW - regexW - 12, y: 7, width: regexW, height: 20)
         regexCheck.autoresizingMask = [.minXMargin]
+        GotooAccessibilityHelpers.associateLabel(findLbl, with: findField)
+        GotooAccessibilityHelpers.associateLabel(repLbl, with: replaceField)
         for v: NSView in [findLbl, findField, repLbl, replaceField, regexCheck] { ctxFindReplaceRow.addSubview(v) }
         rc.addSubview(ctxFindReplaceRow)
 
@@ -288,6 +298,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         addField.autoresizingMask = [.width]
         addPosHost.frame = NSRect(x: cardW - 140, y: 4, width: 126, height: 26)
         addPosHost.autoresizingMask = [.minXMargin]
+        GotooAccessibilityHelpers.associateLabel(addLbl, with: addField)
         for v: NSView in [addLbl, addField, addPosHost] { ctxAddPosRow.addSubview(v) }
         rc.addSubview(ctxAddPosRow)
 
@@ -302,6 +313,9 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         rangeLengthField.frame = NSRect(x: rlLbl.frame.maxX + 6, y: 3, width: 52, height: 28)
         let fromEndW = max(92, ceil(rangeFromEndCheck.intrinsicContentSize.width) + 8)
         rangeFromEndCheck.frame = NSRect(x: rangeLengthField.frame.maxX + 10, y: 7, width: fromEndW, height: 20)
+        GotooAccessibilityHelpers.associateLabel(rLbl, with: rangeActionPopUp)
+        GotooAccessibilityHelpers.associateLabel(rsLbl, with: rangeStartField)
+        GotooAccessibilityHelpers.associateLabel(rlLbl, with: rangeLengthField)
         for v: NSView in [rLbl, rangeActionPopUp, rsLbl, rangeStartField, rlLbl, rangeLengthField, rangeFromEndCheck] { ctxRangeRow.addSubview(v) }
         rc.addSubview(ctxRangeRow)
 
@@ -315,6 +329,9 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         let dLbl = makeLbl(GotooL10n.text("batchRename.label.digits", defaultValue: "Digits"), x: stepField.frame.maxX + 8, y: 8, w: 44)
         digitsField.frame = NSRect(x: dLbl.frame.maxX + 6, y: 3, width: 56, height: 28)
         seqPosHost.frame = NSRect(x: digitsField.frame.maxX + 10, y: 4, width: 126, height: 26)
+        GotooAccessibilityHelpers.associateLabel(sLbl, with: startField)
+        GotooAccessibilityHelpers.associateLabel(stLbl, with: stepField)
+        GotooAccessibilityHelpers.associateLabel(dLbl, with: digitsField)
         for v: NSView in [sLbl, startField, stLbl, stepField, dLbl, digitsField, seqPosHost] { ctxSeqRow.addSubview(v) }
         rc.addSubview(ctxSeqRow)
 
@@ -326,6 +343,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         templateField.autoresizingMask = [.width]
         tplDateHost.frame = NSRect(x: cardW - 140, y: 4, width: 126, height: 26)
         tplDateHost.autoresizingMask = [.minXMargin]
+        GotooAccessibilityHelpers.associateLabel(tLbl, with: templateField)
         for v: NSView in [tLbl, templateField, tplDateHost] { ctxTemplateRow.addSubview(v) }
         rc.addSubview(ctxTemplateRow)
 
@@ -334,6 +352,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         ctxCaseRow.autoresizingMask = [.width]
         let cLbl = makeLbl(GotooL10n.text("batchRename.label.caseStyle", defaultValue: "Style"), x: 10, y: 8, w: labelColW)
         casePopUp.frame = NSRect(x: fieldX, y: 4, width: 176, height: 26)
+        GotooAccessibilityHelpers.associateLabel(cLbl, with: casePopUp)
         for v: NSView in [cLbl, casePopUp] { ctxCaseRow.addSubview(v) }
         rc.addSubview(ctxCaseRow)
 
@@ -344,6 +363,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         dateFormatField.frame = NSRect(x: fieldX, y: 3, width: 170, height: 28)
         datePosHost.frame = NSRect(x: dateFormatField.frame.maxX + 8, y: 4, width: 126, height: 26)
         seqFieldsHost.frame = NSRect(x: datePosHost.frame.maxX + 8, y: 4, width: 146, height: 26)
+        GotooAccessibilityHelpers.associateLabel(dfLbl, with: dateFormatField)
         for v: NSView in [dfLbl, dateFormatField, datePosHost, seqFieldsHost] { ctxDateRow.addSubview(v) }
         rc.addSubview(ctxDateRow)
 
@@ -368,6 +388,10 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
         previewTable.intercellSpacing = NSSize(width: 0, height: 1)
         previewTable.dataSource = self
         previewTable.delegate = self
+        GotooAccessibilityHelpers.labelTable(
+            previewTable,
+            label: GotooL10n.text("batchRename.accessibility.previewTable", defaultValue: "Rename Preview List")
+        )
 
         let oldColTitle = GotooL10n.text("batchRename.table.originalName", defaultValue: "Original Name")
         let c1 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("old"))
@@ -458,6 +482,7 @@ public final class BatchRenameWindowController: NSWindowController, GotooThemeab
             (mode == .remove)
             ? GotooL10n.text("batchRename.label.remove", defaultValue: "Remove")
             : GotooL10n.text("batchRename.label.find", defaultValue: "Find")
+        GotooAccessibilityHelpers.associateLabel(findLbl, with: findField)
         let isReplaceMode = (mode == .addReplace)
         ctxFindReplaceRow.viewWithTag(201)?.isHidden = !isReplaceMode
         replaceField.isHidden = !isReplaceMode

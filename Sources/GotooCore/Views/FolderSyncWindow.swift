@@ -268,6 +268,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         excludeField.onEndEditing = { [weak self] _ in
             self?.rescan()
         }
+        GotooAccessibilityHelpers.associateLabel(excludeLabel, with: excludeField)
 
         rescanBtn.controlSize = .small
         rescanBtn.setContentHuggingPriority(.required, for: .horizontal)
@@ -344,6 +345,7 @@ public final class FolderSyncWindowController: NSWindowController, NSWindowDeleg
         tableView.selectionHighlightStyle = .none
         tableView.dataSource = self
         tableView.delegate = self
+        GotooAccessibilityHelpers.labelTable(tableView, label: "文件夹同步计划列表")
 
         let scroll = GotooScrollView(frame: .zero)
         scroll.documentView = tableView
@@ -708,6 +710,7 @@ private final class FolderSyncRowCell: NSTableCellView {
             addSubview(v)
         }
         toggle.onToggle = { [weak self] on in self?.onToggleChanged?(on) }
+        actionPop.setAccessibilityLabel("同步操作")
         actionPop.onSelect = { [weak self] idx, _ in
             if let act = FolderSyncAction.allCases[safe: idx] {
                 self?.onActionChanged?(act)
@@ -767,6 +770,7 @@ private final class FolderSyncRowCell: NSTableCellView {
         statusBadge.configure(text: item.status.localizedTitle, tint: badgeColor)
 
         actionPop.setCases(FolderSyncAction.allCases, selected: item.action, title: \.localizedTitle)
+        GotooAccessibilityHelpers.associateLabel(pathLabel, with: actionPop, fallbackLabel: "\(item.relativePath) 同步操作")
         needsLayout = true
     }
 }

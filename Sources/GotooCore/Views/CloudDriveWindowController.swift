@@ -293,6 +293,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildGoogleForm() {
         googleNameField.stringValue = "我的 Google Drive"
         googleNameField.placeholderString = "例如：我的 Google Drive"
+        googleNameField.setAccessibilityLabel("显示名称")
         googleClientIDField.placeholderString = "可选自定义 Client ID（留空使用内置桌面 PKCE）"
         googleClientSecretField.placeholderString = "可选 OAuth Client Secret（存系统钥匙串）"
 
@@ -307,9 +308,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleCustomOAuthToggleBtn.target = self
         googleCustomOAuthToggleBtn.action = #selector(toggleGoogleCustomOAuthSection)
 
-        googleCustomOAuthBox.addSubview(makeFormLabel("Client ID"))
+        let googleClientIDLabel = makeFormLabel("Client ID")
+        let googleClientSecretLabel = makeFormLabel("Client Secret")
+        GotooAccessibilityHelpers.associateLabel(googleClientIDLabel, with: googleClientIDField)
+        GotooAccessibilityHelpers.associateLabel(googleClientSecretLabel, with: googleClientSecretField)
+        googleCustomOAuthBox.addSubview(googleClientIDLabel)
         googleCustomOAuthBox.addSubview(googleClientIDField)
-        googleCustomOAuthBox.addSubview(makeFormLabel("Client Secret"))
+        googleCustomOAuthBox.addSubview(googleClientSecretLabel)
         googleCustomOAuthBox.addSubview(googleClientSecretField)
 
         googleManualToggleBtn.symbolPosition = .leading
@@ -323,9 +328,13 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         googleAccessTokenField.placeholderString = "直接粘贴访问凭证"
         googleRefreshTokenField.placeholderString = "可选：长期刷新凭证"
 
-        googleManualBox.addSubview(makeFormLabel("访问凭证"))
+        let googleAccessTokenLabel = makeFormLabel("访问凭证")
+        let googleRefreshTokenLabel = makeFormLabel("刷新凭证")
+        GotooAccessibilityHelpers.associateLabel(googleAccessTokenLabel, with: googleAccessTokenField)
+        GotooAccessibilityHelpers.associateLabel(googleRefreshTokenLabel, with: googleRefreshTokenField)
+        googleManualBox.addSubview(googleAccessTokenLabel)
         googleManualBox.addSubview(googleAccessTokenField)
-        googleManualBox.addSubview(makeFormLabel("刷新凭证"))
+        googleManualBox.addSubview(googleRefreshTokenLabel)
         googleManualBox.addSubview(googleRefreshTokenField)
 
         for v: NSView in [
@@ -340,8 +349,11 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     private func buildPanForm() {
         panNameField.stringValue = "我的 123云盘"
         panNameField.placeholderString = "例如：我的 123云盘"
+        panNameField.setAccessibilityLabel("显示名称")
         panClientIDField.placeholderString = "123云盘开放平台应用 ID"
+        panClientIDField.setAccessibilityLabel("Client ID")
         panClientSecretField.placeholderString = "123云盘开放平台应用密钥（安全保存在系统钥匙串）"
+        panClientSecretField.setAccessibilityLabel("Client Secret")
 
         panAuthBtn.target = self
         panAuthBtn.action = #selector(authenticatePan123Clicked)
@@ -355,7 +367,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         panManualToggleBtn.action = #selector(togglePanManualSection)
 
         panAccessTokenField.placeholderString = "可选：直接粘贴访问凭证"
-        panManualBox.addSubview(makeFormLabel("访问凭证"))
+        let panAccessTokenLabel = makeFormLabel("访问凭证")
+        GotooAccessibilityHelpers.associateLabel(panAccessTokenLabel, with: panAccessTokenField)
+        panManualBox.addSubview(panAccessTokenLabel)
         panManualBox.addSubview(panAccessTokenField)
 
         for v: NSView in [
@@ -376,7 +390,9 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
         advancedToggleBtn.action = #selector(toggleAdvancedSection)
 
         customBaseURLField.placeholderString = "可选自定义服务器地址（留空使用官方默认地址）"
-        advancedBox.addSubview(makeFormLabel("服务器地址"))
+        let customBaseURLLabel = makeFormLabel("服务器地址")
+        GotooAccessibilityHelpers.associateLabel(customBaseURLLabel, with: customBaseURLField)
+        advancedBox.addSubview(customBaseURLLabel)
         advancedBox.addSubview(customBaseURLField)
     }
 
@@ -650,6 +666,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             lbl.textColor = theme.inkSecondary
             lbl.frame = NSRect(x: labelX, y: rowY + 4, width: labelW, height: 16)
             container.addSubview(lbl)
+            GotooAccessibilityHelpers.associateLabel(lbl, with: field, fallbackLabel: title)
             field.frame = NSRect(x: fieldX, y: rowY, width: fieldW, height: 26)
             rowY -= 34
         }
@@ -669,6 +686,7 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
             if let lbl = labels[safe: idx] {
                 lbl.textColor = theme.inkSecondary
                 lbl.frame = NSRect(x: labelX, y: y + 4, width: labelW, height: 16)
+                GotooAccessibilityHelpers.associateLabel(lbl, with: field)
             }
             field.frame = NSRect(x: fieldX, y: y, width: fieldW, height: 26)
         }

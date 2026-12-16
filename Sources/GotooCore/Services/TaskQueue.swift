@@ -1333,6 +1333,7 @@ public final class TaskListWindowController: NSWindowController, GotooThemeable 
         table.allowsEmptySelection = true
         table.dataSource = self
         table.delegate = self
+        GotooAccessibilityHelpers.labelTable(table, label: "任务队列列表")
 
         let cols: [(String, String, CGFloat)] = [
             ("kind", "类型", 52),

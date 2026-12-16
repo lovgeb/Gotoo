@@ -124,6 +124,7 @@ public final class DedupeStudioWindowController: NSWindowController, GotooThemea
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(tableDoubleClicked)
+        GotooAccessibilityHelpers.labelTable(table, label: "重复文件与相似图片列表")
 
         emptyStateBox.isHidden = true
 

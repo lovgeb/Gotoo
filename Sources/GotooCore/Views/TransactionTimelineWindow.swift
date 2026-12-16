@@ -109,6 +109,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         txTable.rowHeight = 38
         txTable.dataSource = self
         txTable.delegate = self
+        GotooAccessibilityHelpers.labelTable(txTable, label: "文件变更批次列表")
 
         let leftScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: txTable)
         emptyTxBox.isHidden = true
@@ -126,6 +127,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
+        GotooAccessibilityHelpers.labelTable(opsTable, label: "批次操作明细列表")
 
         let rightScroll = DualHostWindowChrome.makeBorderlessScrollView(documentView: opsTable)
 

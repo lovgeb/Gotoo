@@ -168,6 +168,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
         nameField.font = DesignTokens.fontTitle(14.5)
         nameField.isEditable = !entry.isRemote
         nameField.showsBorderOnlyWhenFocused = true
+        nameField.setAccessibilityLabel("文件名称")
         nameField.onSubmit = { [weak self] _ in self?.commitRename() }
         nameField.frame = NSRect(x: 78, y: y + 21, width: W - 98, height: 27)
         content.addSubview(nameField)
@@ -305,6 +306,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
             self?.window?.makeFirstResponder(nil)
         }
         commentField.frame = NSRect(x: 28, y: y + 2, width: W - 140, height: 26)
+        GotooAccessibilityHelpers.associateLabel(cmtTitle, with: commentField)
         content.addSubview(commentField)
 
         let saveCommentBtn = GotooPillButton(title: "保存备注", style: .neutral)
@@ -1158,6 +1160,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         formatPopUp.setCases(ImageOutputFormat.allCases, selected: .png, title: \.rawValue)
         formatPopUp.onSelect = { [weak self] _, _ in self?.formatChanged() }
         formatPopUp.frame = NSRect(x: 108, y: 205, width: W - 136, height: 26)
+        GotooAccessibilityHelpers.associateLabel(fmtLbl, with: formatPopUp)
         content.addSubview(formatPopUp)
 
         addLabel(qualityTitleLabel, y: 170)
@@ -1204,6 +1207,7 @@ public final class ConvertImageWindowController: NSWindowController, GotooThemea
         maxDimField.isEnabled = false
         maxDimField.frame = NSRect(x: W - 116, y: 128, width: 88, height: 25)
         maxDimField.onSubmit = { [weak self] _ in self?.startConvert() }
+        GotooAccessibilityHelpers.associateLabel(maxDimLbl, with: maxDimField)
         content.addSubview(maxDimField)
 
         noteLabel.font = DesignTokens.fontSmall(11)

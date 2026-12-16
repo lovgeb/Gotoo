@@ -109,6 +109,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         searchField.focusRingType = .none
         searchField.font = DesignTokens.fontBody(15)
         searchField.placeholderString = "输入命令、文件名、语义搜索，或「> 整理需求」…"
+        searchField.setAccessibilityLabel("命令与文件搜索")
         searchField.delegate = self
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("cmd"))
@@ -128,6 +129,7 @@ public final class CommandPaletteView: AccessibleFloatingPanel, NSTextFieldDeleg
         table.delegate = self
         table.target = self
         table.action = #selector(rowClicked)
+        GotooAccessibilityHelpers.labelTable(table, label: "命令面板结果列表")
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true

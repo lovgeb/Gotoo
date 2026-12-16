@@ -34,6 +34,57 @@
         }
       }
     },
+    "batchRename.accessibility.dateSource": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date Source"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日期来源"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.position": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert Position"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插入位置"
+          }
+        }
+      }
+    },
+    "batchRename.accessibility.previewTable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename Preview List"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名预览列表"
+          }
+        }
+      }
+    },
     "batchRename.alert.failed": {
       "localizations": {
         "en": {
@@ -5397,23 +5448,6 @@
         }
       }
     },
-    "plugin.reminder.revealAction": {
-      "comment": "Reveal file button title for in-app plugin reminder",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reveal"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "定位"
-          }
-        }
-      }
-    },
     "menu.view.toggleSidebar": {
       "comment": "Toggle sidebar menu item",
       "localizations": {
@@ -5665,6 +5699,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "缩放"
+          }
+        }
+      }
+    },
+    "plugin.reminder.revealAction": {
+      "comment": "Reveal file button title for in-app plugin reminder",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定位"
           }
         }
       }
