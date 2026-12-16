@@ -1107,7 +1107,7 @@ public enum NetworkService {
             return res.map { "WebDAV 连接成功 · 找到 \($0.count) 项" }
 
         case .sftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
                 let res = listSFTPWithResolvedPath(
                     config: config,
                     remotePath: config.basePath,
@@ -1115,25 +1115,23 @@ public enum NetworkService {
                     tailscaleRoute: tailscaleRoute
                 )
                 return res.map { "SFTP 连接成功 · 目录 \($0.resolvedPath)（\($0.entries.count) 项）" }
-            }.value
+            }
 
         case .ssh:
-            return await Task.detached(priority: .userInitiated) {
-                testSSHConnectionSync(config: config, tailscaleRoute: tailscaleRoute)
-            }.value
+            return await testSSHConnection(config: config, tailscaleRoute: tailscaleRoute)
 
         case .smb, .ftp:
-            return await Task.detached(priority: .userInitiated) {
+            return await BlockingIOExecutor.run(qos: .userInitiated) {
                 testTCPReachability(host: config.host, port: config.port, timeoutSeconds: 5.0)
                     .map { "\(config.kind.rawValue) 端口 \(config.port) 可达，可以挂载连接" }
-            }.value
+            }
         }
     }
 
-    private static func testSSHConnectionSync(
+    private static func testSSHConnection(
         config: ServerConnectionConfig,
         tailscaleRoute: TailscaleDialRoute?
-    ) -> Result<String, FileOpError> {
+    ) async -> Result<String, FileOpError> {
         let target = SSHLaunchTarget.savedServer(config)
         let built = SSHConnectionService.buildLaunchSpec(
             for: target,
@@ -1158,27 +1156,25 @@ public enum NetworkService {
         probeArgs.append(contentsOf: spec.arguments)
         probeArgs.append("exit")
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = probeArgs
-        let errPipe = Pipe()
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = errPipe
-
-        let sem = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in sem.signal() }
-        do {
-            try process.run()
-        } catch {
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
+            arguments: probeArgs,
+            captureStdout: false,
+            captureStderr: true,
+            timeoutSeconds: 8.0,
+            terminationGraceSeconds: 0.5
+        )
+        if let error = result.launchError {
             return .failure(FileOpError.from(error, action: "测试远程连接"))
         }
-        if sem.wait(timeout: .now() + 8.0) == .timedOut {
-            process.terminate()
+        if result.timedOut {
             return .failure(FileOpError(message: "SSH 连接测试超时"))
         }
-        let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
-        let errText = String(data: errData, encoding: .utf8) ?? ""
-        if process.terminationStatus == 0 {
+        if result.cancelled {
+            return .failure(FileOpError(message: "任务已取消"))
+        }
+        let errText = String(data: result.stderr, encoding: .utf8) ?? ""
+        if result.terminationStatus == 0 {
             return .success("SSH 免密连接就绪")
         }
         if errText.localizedCaseInsensitiveContains("permission denied") {

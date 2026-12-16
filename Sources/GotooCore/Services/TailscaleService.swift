@@ -442,29 +442,14 @@ public enum TailscaleService {
             )
         }
 
-        return await Task.detached(priority: .utility) {
-            runStatusCommand(cliPath: cliPath, timeoutSeconds: timeoutSeconds)
-        }.value
-    }
+        let result = await AsyncProcessRunner.run(
+            executableURL: URL(fileURLWithPath: cliPath),
+            arguments: ["status", "--json"],
+            timeoutSeconds: max(1.0, timeoutSeconds),
+            terminationGraceSeconds: 0.5
+        )
 
-    private static func runStatusCommand(cliPath: String, timeoutSeconds: TimeInterval) -> TailscaleStatusSnapshot {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: cliPath)
-        process.arguments = ["status", "--json"]
-
-        let result: SubprocessRunner.Result
-        do {
-            result = try SubprocessRunner.run(
-                process,
-                options: SubprocessRunner.Options(
-                    timeout: SubprocessRunner.Timeout(
-                        duration: max(1.0, timeoutSeconds),
-                        terminateGracePeriod: 0.5,
-                        killGracePeriod: 0.3
-                    )
-                )
-            )
-        } catch {
+        if let error = result.launchError {
             return TailscaleStatusSnapshot(
                 state: .error(UserFacingErrorMapper.map(error, action: "启动 Tailscale").message),
                 source: .systemCLI,
@@ -488,10 +473,21 @@ public enum TailscaleService {
             )
         }
 
+        if result.cancelled {
+            return TailscaleStatusSnapshot(
+                state: .error("任务已取消"),
+                source: .systemCLI,
+                cliPath: cliPath,
+                tailnetName: nil,
+                magicDNSSuffix: nil,
+                selfNode: nil,
+                peers: []
+            )
+        }
+
         if !result.stdout.isEmpty {
             return parseStatusJSON(result.stdout, cliPath: cliPath)
         }
-
         let errStr = (String(data: result.stderr, encoding: .utf8) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerErr = errStr.lowercased()
