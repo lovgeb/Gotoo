@@ -84,10 +84,9 @@ public final class TaskAccessibilityScheduler: AccessibilityAnnouncementScheduli
         action: @escaping @MainActor @Sendable () -> Void
     ) -> AccessibilityScheduledWork {
         let clampedDelay = max(0, delay)
-        let nanos = UInt64(clampedDelay * 1_000_000_000)
         let task = Task { @MainActor in
-            if nanos > 0 {
-                try? await Task.sleep(nanoseconds: nanos)
+            if clampedDelay > 0 {
+                try? await Task.sleep(for: .seconds(clampedDelay))
             }
             guard !Task.isCancelled else { return }
             action()

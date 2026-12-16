@@ -724,9 +724,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
                 return
             }
             if openTask != nil { return }
-            let delayNs = UInt64(max(0.01, openDelay) * 1_000_000_000)
+            let delay = Duration.seconds(max(0.01, openDelay))
             openTask = Task { @MainActor [weak self, weak anchor] in
-                try? await Task.sleep(nanoseconds: delayNs)
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self, let anchor else { return }
                 guard self.isAnchorHovered, !self.isShown else { return }
                 guard self.canAutoOpenHover(for: anchor) else { return }
@@ -885,9 +885,9 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     private func scheduleHoverCloseIfNeeded() {
         guard isShown, isHoverPreview, !isPinned, !isContextMenuOpen else { return }
         closeTask?.cancel()
-        let delayNs = UInt64(max(0.02, closeDelay) * 1_000_000_000)
+        let delay = Duration.seconds(max(0.02, closeDelay))
         closeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.evaluateHoverCloseAfterGraceDelay()
         }

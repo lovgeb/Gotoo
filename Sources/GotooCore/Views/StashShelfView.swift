@@ -472,7 +472,7 @@ public final class StashShelfView: NSView {
         countdownTask?.cancel()
         countdownTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self else { break }
                 guard case .running(let remaining, let total) = self.countdownState else { break }
                 let next = remaining - 0.1

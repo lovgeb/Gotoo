@@ -945,9 +945,9 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
             }
             openTask?.cancel()
             pendingOpenTrigger = trigger
-            let delayNs = UInt64(max(0.01, effectiveDelay) * 1_000_000_000)
+            let delay = Duration.seconds(max(0.01, effectiveDelay))
             openTask = Task { @MainActor [weak self, weak anchor] in
-                try? await Task.sleep(nanoseconds: delayNs)
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self, let anchor else { return }
                 guard self.hoveredTriggers.contains(trigger), self.pendingOpenTrigger == trigger else { return }
                 guard self.canAutoOpenHover(for: anchor) else { return }
@@ -1192,9 +1192,9 @@ public final class HoverMenuCoordinator<Trigger: Hashable> {
     private func scheduleCloseIfNeeded() {
         guard activeTrigger != nil, !isPinned else { return }
         closeTask?.cancel()
-        let delayNs = UInt64(max(0.02, closeDelay) * 1_000_000_000)
+        let delay = Duration.seconds(max(0.02, closeDelay))
         closeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delayNs)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             self.evaluateCloseAfterGraceDelay()
         }

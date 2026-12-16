@@ -86,7 +86,7 @@ public final class LoopbackOAuthListener: @unchecked Sendable {
                     }
                 }
                 group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(max(1, timeout) * 1_000_000_000))
+                    try await Task.sleep(for: .seconds(max(1, timeout)))
                     self.failPending(with: FileOpError(message: "等待浏览器 OAuth 授权超时"))
                     throw FileOpError(message: "等待浏览器 OAuth 授权超时")
                 }
@@ -1189,7 +1189,7 @@ public final class GoogleDriveClient: Sendable {
                 if retryPolicy.shouldRetry(statusCode: http.statusCode), attempt + 1 < retryPolicy.maxAttempts {
                     let wait = retryPolicy.delay(forAttempt: attempt, response: http)
                     if wait > 0 {
-                        try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                        try await Task.sleep(for: .seconds(wait))
                     }
                     attempt += 1
                     continue

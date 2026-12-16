@@ -10918,7 +10918,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         guard env["GOTOO_SNAPSHOT"] == nil, env["XCTestConfigurationFilePath"] == nil else { return }
         stashExpiryTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(for: .seconds(30))
                 guard !Task.isCancelled, let self else { break }
                 self.pruneExpiredStashAndHideIfEmpty()
             }

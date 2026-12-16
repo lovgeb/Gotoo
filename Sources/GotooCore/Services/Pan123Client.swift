@@ -239,7 +239,7 @@ public final class Pan123Client: Sendable {
                 if attempt + 1 < retryPolicy.maxAttempts {
                     let wait = retryPolicy.delay(forAttempt: attempt, response: http)
                     if wait > 0 {
-                        try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                        try await Task.sleep(for: .seconds(wait))
                     }
                     attempt += 1
                     continue
@@ -265,7 +265,7 @@ public final class Pan123Client: Sendable {
                     if attempt + 1 < retryPolicy.maxAttempts {
                         let wait = retryPolicy.delay(forAttempt: attempt, response: http)
                         if wait > 0 {
-                            try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                            try await Task.sleep(for: .seconds(wait))
                         }
                         attempt += 1
                         continue
@@ -631,7 +631,7 @@ public final class Pan123Client: Sendable {
                     if attempt + 1 < retryPolicy.maxAttempts {
                         let wait = retryPolicy.delay(forAttempt: attempt, response: http)
                         if wait > 0 {
-                            try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                            try await Task.sleep(for: .seconds(wait))
                         }
                         attempt += 1
                         continue
@@ -655,7 +655,7 @@ public final class Pan123Client: Sendable {
                         if attempt + 1 < retryPolicy.maxAttempts {
                             let wait = retryPolicy.delay(forAttempt: attempt, response: http)
                             if wait > 0 {
-                                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                                try await Task.sleep(for: .seconds(wait))
                             }
                             attempt += 1
                             continue
@@ -703,7 +703,7 @@ public final class Pan123Client: Sendable {
                 return res.fileID
             }
             if retryPolicy.baseDelay > 0 {
-                try await Task.sleep(nanoseconds: 500_000_000)
+                try await Task.sleep(for: .milliseconds(500))
             }
         }
         throw FileOpError(message: "123云盘合并分片超时，请稍后刷新目录确认")

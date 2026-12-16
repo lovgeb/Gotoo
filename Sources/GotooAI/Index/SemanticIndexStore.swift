@@ -213,7 +213,7 @@ public actor SemanticIndexStore {
                 }
             }
             if ProcessInfo.processInfo.thermalState == .serious {
-                try? await Task.sleep(nanoseconds: 20_000_000)
+                try? await Task.sleep(for: .milliseconds(20))
             } else {
                 await Task.yield()
             }
