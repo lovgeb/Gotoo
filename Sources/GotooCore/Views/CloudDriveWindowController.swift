@@ -720,8 +720,8 @@ public final class CloudDriveWindowController: NSWindowController, NSWindowDeleg
     }
 
     private func updateQuotaPreview(_ quota: CloudQuotaInfo) {
-        let usedStr = ByteCountFormatter.string(fromByteCount: quota.usedBytes, countStyle: .file)
-        let totalStr = quota.totalBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "未限制"
+        let usedStr = FileSizeFormatter.formatSystem(quota.usedBytes)
+        let totalStr = quota.totalBytes.map { FileSizeFormatter.formatSystem($0) } ?? "未限制"
         let who = (quota.accountEmailOrName?.isEmpty == false) ? "\(quota.accountEmailOrName!) · " : ""
         quotaLabel.stringValue = "\(who)已用 \(usedStr) / 总计 \(totalStr)"
         relayout()

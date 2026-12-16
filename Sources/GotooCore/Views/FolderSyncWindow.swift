@@ -731,12 +731,6 @@ private final class FolderSyncRowCell: NSTableCellView {
         divider.frame = NSRect(x: textX, y: 0, width: max(0, w - textX - 12), height: 0.5)
     }
 
-    private static func formatByteCount(_ bytes: Int64?) -> String {
-        guard let bytes else { return "—" }
-        if bytes < 1000 { return "\(bytes) B" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
     func configure(
         item: FolderSyncItem,
         theme: ResolvedTheme,
@@ -752,8 +746,8 @@ private final class FolderSyncRowCell: NSTableCellView {
         pathLabel.stringValue = item.relativePath
         pathLabel.textColor = item.isIncluded ? theme.inkPrimary : theme.inkTertiary
 
-        let lTxt = Self.formatByteCount(item.leftSize)
-        let rTxt = Self.formatByteCount(item.rightSize)
+        let lTxt = FileSizeFormatter.formatCompact(item.leftSize)
+        let rTxt = FileSizeFormatter.formatCompact(item.rightSize)
         metaLabel.stringValue = "左：\(lTxt)  ·  右：\(rTxt)"
         metaLabel.textColor = theme.inkTertiary
 

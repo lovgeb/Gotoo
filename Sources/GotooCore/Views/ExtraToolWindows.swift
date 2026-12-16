@@ -475,7 +475,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
         let initialSizeText =
             hasDir
             ? "正在统计总大小…"
-            : "\(ByteCountFormatter.string(fromByteCount: immediateFileBytes, countStyle: .file)) (\(immediateFileBytes) 字节)"
+            : "\(FileSizeFormatter.formatSystem(immediateFileBytes)) (\(immediateFileBytes) 字节)"
         var rowY = infoCardH - 30
         addMultiRow("总大小", sizeValLabel, rowY: rowY, text: initialSizeText)
 
@@ -584,7 +584,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
             let total = FileService.totalByteSize(of: localURLs)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                let str = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                let str = FileSizeFormatter.formatSystem(total)
                 self.sizeValLabel.stringValue = "\(str) (\(total) 字节 · 共 \(count) 项)"
             }
         }
@@ -603,7 +603,7 @@ public final class FileInfoWindowController: NSWindowController, GotooThemeable 
                 let stats = FileService.calculateDirectorySize(at: targetURL)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    let str = ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .file)
+                    let str = FileSizeFormatter.formatSystem(stats.bytes)
                     self.sizeValLabel.stringValue = "\(str) · 共 \(stats.itemCount) 个子项目"
                     self.subtitleLabel.stringValue = "\(self.entry.localizedKind) · \(str)"
                 }

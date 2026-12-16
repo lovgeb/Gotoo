@@ -3082,8 +3082,6 @@ public enum FileService {
         guard let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) else {
             return []
         }
-        let fmt = ByteCountFormatter()
-        fmt.countStyle = .file
         return urls.compactMap { url in
             let p = url.path
             guard p == "/" || p.hasPrefix("/Volumes/") else { return nil }
@@ -3095,7 +3093,7 @@ public enum FileService {
             let avail = max(availImportant, availLegacy)
             let freeText: String?
             if avail > 0 {
-                freeText = fmt.string(fromByteCount: avail)
+                freeText = FileSizeFormatter.formatSystem(avail)
             } else if vals?.volumeIsReadOnly == true {
                 freeText = "只读"
             } else {
