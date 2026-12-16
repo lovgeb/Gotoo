@@ -62,3 +62,10 @@ repos:
         entry: shellcheck -x --severity=warning
         language: system
         types: [shell]
+
+      - id: check-localization
+        name: Localization guardrail
+        entry: python3 scripts/check-localization.py
+        language: system
+        files: ^(Sources/.*\.swift|Sources/.*/Resources/Localizable\.xcstrings|scripts/check-localization\.py|scripts/localization-migrated-files\.txt)$
+        pass_filenames: false

@@ -104,6 +104,13 @@ shellcheck scripts/build-app.sh
 ./scripts/build-app.sh release
 ```
 
+### 5. Localization
+
+```bash
+# Verify localization catalogs, migrated files, and persisted enum raw values
+python3 scripts/check-localization.py
+```
+
 ## Guidelines
 
 - Keep `Package.swift` free of third-party SwiftPM runtime dependencies (system `sqlite3` only) and keep code pure Swift 6 / AppKit.
@@ -153,6 +160,12 @@ swift format --in-place --configuration .swift-format --recursive Package.swift 
 
 ```bash
 shellcheck -x --severity=warning scripts/*.sh
+```
+
+### Localization
+
+```bash
+python3 scripts/check-localization.py
 ```
 
 ### Pre-Commit Config Validation
