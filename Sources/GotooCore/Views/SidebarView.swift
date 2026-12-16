@@ -109,6 +109,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
     public private(set) var isCompactRail: Bool = false
     public var activeHoverExpandedSectionID: String? { hoverExpandedSectionID }
     public private(set) var isWindowActive: Bool = true
+    private struct PreferredFullWidthCacheKey: Equatable {
+        let typographyTier: TypographyTier
+        let volumeSpaceDisplay: VolumeSpaceDisplayMode
+    }
+
+    private var cachedPreferredFullWidth: (key: PreferredFullWidthCacheKey, width: CGFloat)?
+    internal private(set) var preferredFullWidthRecomputeCountForTesting: Int = 0
+
     public private(set) var typographyTier: TypographyTier = .standard
 
     // MARK: - Testing Accessors
@@ -148,9 +156,14 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func invalidatePreferredFullWidthCache() {
+        cachedPreferredFullWidth = nil
+    }
+
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
         typographyTier = tier
+        invalidatePreferredFullWidthCache()
         let scale = DesignTokens.typography(for: tier)
         filterTriggerBtn.font = DesignTokens.fontMicro(tier == .standard ? 10.5 : scale.sectionSize)
         filterTriggerBtn.needsDisplay = true
@@ -1267,6 +1280,7 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
         isSuppressingSelectionCallback = true
         defer { isSuppressingSelectionCallback = false }
         nodes = newNodes
+        invalidatePreferredFullWidthCache()
         nodesFilterQuery = AppState.shared.sidebarFilter
         let stateFilter = AppState.shared.sidebarFilter
         if filterField.currentEditor() == nil && filterField.stringValue != stateFilter {
@@ -1306,12 +1320,20 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
             return DesignTokens.sidebarDefaultWidth
         }
         let state = AppState.shared
+        let spaceMode = state.settings.volumeSpaceDisplay
+        let cacheKey = PreferredFullWidthCacheKey(
+            typographyTier: typographyTier,
+            volumeSpaceDisplay: spaceMode
+        )
+        if let cached = cachedPreferredFullWidth, cached.key == cacheKey {
+            return cached.width
+        }
+        preferredFullWidthRecomputeCountForTesting += 1
         let rail = DesignTokens.sidebarPillInset + DesignTokens.sidebarInnerPadding
         let scale = DesignTokens.typography(for: typographyTier)
         let sectionFont = scale.sectionFont
         let bodyFont = scale.sidebarItemFont
         let subFont = scale.microMonoFont
-        let spaceMode = state.settings.volumeSpaceDisplay
         var requiredWidth = DesignTokens.sidebarMinWidth
 
         for section in nodes {
@@ -1326,27 +1348,29 @@ public final class SidebarView: NSView, NSTextFieldDelegate {
                 let titleW = ceil((child.title as NSString).size(withAttributes: [.font: bodyFont]).width)
                 let iconAndGapW: CGFloat = 15 + 8
                 let ejectW: CGFloat = (child.kind == .volume && child.isEjectable) ? 20 : 0
-                let isCapacity = (child.kind == .volume || child.kind == .cloudAccount)
-                let showSub = !isCapacity || spaceMode != .off
-                let subTextW: CGFloat
-                if showSub, let sub = child.subtitle, !sub.isEmpty {
-                    let rawSubW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width) + 6
-                    subTextW = min(110, max(40, rawSubW)) + 6
-                } else {
-                    subTextW = 0
-                }
                 let rowW: CGFloat
                 if child.usesStackedSubtitleLayout {
                     let rawStackedSubW = (child.subtitle.map { ceil(($0 as NSString).size(withAttributes: [.font: subFont]).width) + 2 }) ?? 0
                     rowW = rail * 2 + iconAndGapW + max(titleW, min(140, rawStackedSubW)) + ejectW + 4
                 } else {
+                    let isCapacity = (child.kind == .volume || child.kind == .cloudAccount)
+                    let showSub = !isCapacity || spaceMode != .off
+                    let subTextW: CGFloat
+                    if showSub, let sub = child.subtitle, !sub.isEmpty {
+                        let rawSubW = ceil((sub as NSString).size(withAttributes: [.font: subFont]).width) + 6
+                        subTextW = min(110, max(40, rawSubW)) + 6
+                    } else {
+                        subTextW = 0
+                    }
                     rowW = rail * 2 + iconAndGapW + titleW + subTextW + ejectW + 4
                 }
                 requiredWidth = max(requiredWidth, rowW)
             }
         }
 
-        return min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarMinWidth, ceil(requiredWidth)))
+        let width = min(DesignTokens.sidebarMaxWidth, max(DesignTokens.sidebarMinWidth, ceil(requiredWidth)))
+        cachedPreferredFullWidth = (key: cacheKey, width: width)
+        return width
     }
 
     public func highlightMatching(path: String) {
@@ -1572,6 +1596,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         if let node = notification.userInfo?["NSObject"] as? SidebarNode {
             if !isApplyingExpandState && !hasActiveFilter {
                 collapsedSectionIDs.remove(node.id)
+                invalidatePreferredFullWidthCache()
                 if hoverExpandedSectionID == node.id {
                     hoverExpandedSectionID = nil
                 }
@@ -1606,6 +1631,7 @@ extension SidebarView: NSOutlineViewDataSource, NSOutlineViewDelegate {
         if let node = notification.userInfo?["NSObject"] as? SidebarNode {
             if !isApplyingExpandState && !hasActiveFilter {
                 collapsedSectionIDs.insert(node.id)
+                invalidatePreferredFullWidthCache()
             }
             let row = outline.row(forItem: node)
             if row >= 0 {

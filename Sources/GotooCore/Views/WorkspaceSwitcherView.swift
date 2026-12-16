@@ -53,6 +53,7 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
     private var pressed = false
     private var customTooltipText: String?
     public private(set) var typographyTier: TypographyTier = .standard
+    internal private(set) var configureApplyCountForTesting: Int = 0
 
     public func setTypographyTier(_ tier: TypographyTier) {
         guard typographyTier != tier else { return }
@@ -116,7 +117,25 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
     ) {
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "工作区" : title
         let resolvedIcon = iconName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? SavedWorkspace.defaultIconName : iconName
+        let resolvedTooltip: String
+        if isNamedWorkspace {
+            let status = isModified ? (changeHint ?? "已变动") : "已同步"
+            resolvedTooltip = "\(resolvedTitle) · \(status)"
+        } else {
+            let status = isModified ? (changeHint ?? "已变动") : "未保存"
+            resolvedTooltip = "工作区 · \(status)"
+        }
 
+        if self.workspaceTitle == resolvedTitle,
+            self.iconName == resolvedIcon,
+            self.isNamedWorkspace == isNamedWorkspace,
+            self.isModified == isModified,
+            self.customTooltipText == resolvedTooltip
+        {
+            return
+        }
+
+        configureApplyCountForTesting += 1
         self.workspaceTitle = resolvedTitle
         self.iconName = resolvedIcon
         self.isNamedWorkspace = isNamedWorkspace
@@ -124,14 +143,7 @@ public final class WorkspaceSwitcherButton: GotooFocusableView {
 
         iconView.symbolName = resolvedIcon
         titleLabel.stringValue = resolvedTitle
-
-        if isNamedWorkspace {
-            let status = isModified ? (changeHint ?? "已变动") : "已同步"
-            self.toolTip = "\(resolvedTitle) · \(status)"
-        } else {
-            let status = isModified ? (changeHint ?? "已变动") : "未保存"
-            self.toolTip = "工作区 · \(status)"
-        }
+        self.toolTip = resolvedTooltip
 
         applyTheme()
         invalidateIntrinsicContentSize()
@@ -365,6 +377,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     public var highlightedIndexForTesting: Int? { highlightedIndex }
     public func openCreateFormForTesting() { openCreateForm() }
     public func submitFormForTesting() { submitForm() }
+    internal private(set) var reloadDataCountForTesting: Int = 0
 
     public var isShown: Bool {
         panelHost.isShown
@@ -1040,6 +1053,7 @@ public final class WorkspacePopoverController: NSViewController, NSWindowDelegat
     }
 
     public func reloadData() {
+        reloadDataCountForTesting += 1
         if !isViewLoaded { _ = view }
         let state = AppState.shared
         let summary = onChangeSummaryRequested?() ?? WorkspaceChangeSummary()
