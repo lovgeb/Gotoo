@@ -895,10 +895,11 @@ struct KeyboardFocusAndKeyViewLoopTests {
 
         let paneView = try #require(controller.workspaceGrid.paneView(for: paneID))
         let columnsView = paneView.browserView.columnsView
+        let entryURL = try #require(state.activePane?.entries.first?.url)
 
         // Remove subfolder after root listing so selecting it produces a non-permission (.notFound) single-button compact overlay
         try FileManager.default.removeItem(at: vanishingDir)
-        columnsView.selectURLsForTesting([vanishingDir], inColumn: 0)
+        columnsView.selectURLsForTesting([entryURL], inColumn: 0)
         await columnsView.waitForPendingColumnLoads()
 
         let compactOverlay = try #require(columnsView.columnErrorOverlayForTesting(at: 1))
