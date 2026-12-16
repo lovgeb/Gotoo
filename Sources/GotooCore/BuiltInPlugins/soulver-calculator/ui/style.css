@@ -29,8 +29,12 @@
   --calc-toolbar-bg: var(--gotoo-surface, #fafafa);
   --calc-surface-raised: var(--gotoo-surface-raised, #fefefe);
   --calc-accent: var(--gotoo-accent, #007aff);
+  --calc-accent-fg: var(--gotoo-accent-foreground, #ffffff);
   --calc-accent-soft: color-mix(in srgb, var(--calc-accent) 12%, transparent);
   --calc-accent-soft-hover: color-mix(in srgb, var(--calc-accent) 19%, transparent);
+  --calc-file-pill-bg: color-mix(in srgb, var(--calc-accent) 8%, transparent);
+  --calc-file-pill-hover: color-mix(in srgb, var(--calc-accent) 14%, transparent);
+  --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 20%, transparent);
 
   --calc-col-divider: rgba(0, 0, 0, 0.07);
   --calc-toolbar-border: var(--gotoo-border, rgba(0, 0, 0, 0.08));
@@ -86,8 +90,12 @@
     --calc-toolbar-bg: var(--gotoo-surface, #20242a);
     --calc-surface-raised: var(--gotoo-surface-raised, #2d333c);
     --calc-accent: var(--gotoo-accent, #4caeff);
+    --calc-accent-fg: var(--gotoo-accent-foreground, #ffffff);
     --calc-accent-soft: color-mix(in srgb, var(--calc-accent) 17%, transparent);
     --calc-accent-soft-hover: color-mix(in srgb, var(--calc-accent) 26%, transparent);
+    --calc-file-pill-bg: color-mix(in srgb, var(--calc-accent) 12%, transparent);
+    --calc-file-pill-hover: color-mix(in srgb, var(--calc-accent) 20%, transparent);
+    --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 28%, transparent);
 
     --calc-col-divider: rgba(255, 255, 255, 0.08);
     --calc-toolbar-border: var(--gotoo-border, rgba(255, 255, 255, 0.09));
@@ -144,8 +152,12 @@
   --calc-toolbar-bg: var(--gotoo-surface, #20242a);
   --calc-surface-raised: var(--gotoo-surface-raised, #2d333c);
   --calc-accent: var(--gotoo-accent, #4caeff);
+  --calc-accent-fg: var(--gotoo-accent-foreground, #ffffff);
   --calc-accent-soft: color-mix(in srgb, var(--calc-accent) 17%, transparent);
   --calc-accent-soft-hover: color-mix(in srgb, var(--calc-accent) 26%, transparent);
+  --calc-file-pill-bg: color-mix(in srgb, var(--calc-accent) 12%, transparent);
+  --calc-file-pill-hover: color-mix(in srgb, var(--calc-accent) 20%, transparent);
+  --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 28%, transparent);
 
   --calc-col-divider: rgba(255, 255, 255, 0.08);
   --calc-toolbar-border: var(--gotoo-border, rgba(255, 255, 255, 0.09));
@@ -200,6 +212,7 @@
   --calc-toolbar-border: rgba(0, 0, 0, 0.2);
   --calc-gutter-fg: #737b87;
   --calc-pill-border: rgba(0, 0, 0, 0.24);
+  --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 44%, transparent);
 }
 
 :root[data-theme="dark"][data-contrast="high"],
@@ -210,6 +223,7 @@
   --calc-toolbar-border: rgba(255, 255, 255, 0.24);
   --calc-gutter-fg: rgba(255, 255, 255, 0.52);
   --calc-pill-border: rgba(255, 255, 255, 0.26);
+  --calc-file-pill-border: color-mix(in srgb, var(--calc-accent) 52%, transparent);
 }
 
 :root[data-reduce-motion="true"] *,
@@ -376,6 +390,104 @@ button:focus-visible {
   display: none;
 }
 
+.folder-pill[hidden],
+.filename-preview[hidden],
+.file-pill[hidden],
+.file-dirty-dot[hidden],
+.file-readonly-tag[hidden] {
+  display: none;
+}
+
+.file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--calc-ink-primary);
+  background: var(--calc-file-pill-bg);
+  border: 1px solid var(--calc-file-pill-border);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.file-pill:hover {
+  background: var(--calc-file-pill-hover);
+}
+
+.file-pill:active {
+  transform: scale(0.985);
+}
+
+.file-pill.is-readonly {
+  background: var(--calc-hover-bg);
+  border-color: var(--calc-toolbar-border);
+  color: var(--calc-ink-secondary);
+}
+
+.file-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  color: var(--calc-accent);
+  opacity: 0.92;
+}
+
+.file-pill.is-readonly .file-icon {
+  color: var(--calc-ink-secondary);
+}
+
+.file-pill-name {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+
+.file-dirty-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--calc-accent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--calc-accent) 22%, transparent);
+}
+
+.file-readonly-tag {
+  flex: 0 0 auto;
+  padding: 1.5px 4px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--calc-ink-secondary);
+  background: var(--calc-hover-bg);
+}
+
+.app-shell.tier-compact .toolbar {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.app-shell.tier-compact .file-pill {
+  padding: 0 5px;
+  gap: 4px;
+}
+
+.app-shell.tier-compact .file-readonly-tag {
+  display: none;
+}
+
+.app-shell.tier-compact .save-btn {
+  padding: 0 7px;
+}
+
 .toolbar-actions {
   flex: 0 0 auto;
   display: inline-flex;
@@ -427,6 +539,15 @@ button:focus-visible {
 
 .save-btn:active {
   transform: scale(0.975);
+}
+
+.save-btn.is-dirty {
+  color: var(--calc-accent-fg);
+  background: var(--calc-accent);
+}
+
+.save-btn.is-dirty:hover {
+  background: color-mix(in srgb, var(--calc-accent) 88%, #000000);
 }
 
 .save-btn.is-saving {
@@ -954,6 +1075,10 @@ button:focus-visible {
   color: var(--calc-ink-primary);
   text-align: left;
   transition: background-color 80ms ease;
+}
+
+.menu-item[hidden] {
+  display: none;
 }
 
 .menu-item:hover,
