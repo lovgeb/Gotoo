@@ -313,6 +313,9 @@ public enum TailscaleService {
     }
 
     public static func isTailscaleAddress(_ rawHost: String, snapshot: TailscaleStatusSnapshot) -> Bool {
+        guard case .success = SSHConnectionService.validateHost(rawHost, fieldName: "Tailscale 主机") else {
+            return false
+        }
         var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
             host = String(host.dropFirst().dropLast())

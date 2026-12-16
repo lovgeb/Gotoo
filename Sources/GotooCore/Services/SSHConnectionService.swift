@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct SSHConfigHostEntry: Equatable, Hashable, Sendable {
@@ -519,6 +520,60 @@ public struct SSHProcessSpec: Equatable, Sendable {
 
 public enum SSHConnectionService {
 
+    private static func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+        (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
+    }
+
+    private static func isASCIIDigit(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value >= 48 && scalar.value <= 57
+    }
+
+    private static func isASCIIHexDigit(_ scalar: Unicode.Scalar) -> Bool {
+        isASCIIDigit(scalar)
+            || (scalar.value >= 65 && scalar.value <= 70)
+            || (scalar.value >= 97 && scalar.value <= 102)
+    }
+
+    private static func isValidIPv4(_ candidate: String) -> Bool {
+        let octets = candidate.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4 else { return false }
+        for octet in octets {
+            guard !octet.isEmpty, octet.count <= 3 else { return false }
+            guard octet.unicodeScalars.allSatisfy(isASCIIDigit) else { return false }
+            guard let value = Int(octet), (0...255).contains(value) else { return false }
+        }
+        return true
+    }
+
+    private static func isValidIPv6ZoneID(_ zone: String) -> Bool {
+        guard !zone.isEmpty, zone.count <= 64 else { return false }
+        guard let first = zone.unicodeScalars.first, isASCIILetter(first) || isASCIIDigit(first) else {
+            return false
+        }
+        return zone.unicodeScalars.allSatisfy { scalar in
+            isASCIILetter(scalar) || isASCIIDigit(scalar) || scalar == "." || scalar == "-" || scalar == "_"
+        }
+    }
+
+    private static func isValidIPv6Literal(_ candidate: String) -> Bool {
+        let parts = candidate.split(separator: "%", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return false }
+        let addressPart = String(parts[0])
+        if parts.count == 2 {
+            guard isValidIPv6ZoneID(String(parts[1])) else { return false }
+        }
+        guard addressPart.contains(":") else { return false }
+        guard addressPart.unicodeScalars.allSatisfy({ scalar in
+            isASCIIHexDigit(scalar) || scalar == ":" || scalar == "."
+        }) else {
+            return false
+        }
+        var addr = in6_addr()
+        return addressPart.withCString { cStr in
+            inet_pton(AF_INET6, cStr, &addr) == 1
+        }
+    }
+
     public static func validateToken(_ raw: String, fieldName: String, allowAt: Bool = false) -> Result<String, FileOpError> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -527,11 +582,163 @@ public enum SSHConnectionService {
         guard !trimmed.hasPrefix("-") else {
             return .failure(FileOpError(message: "\(fieldName)不能以 '-' 开头"))
         }
-        let hasInvalid = trimmed.contains { ch in
-            ch.isNewline || ch.isWhitespace || ch == "\0" || (!allowAt && ch == "@")
+        let isAllowed = trimmed.unicodeScalars.allSatisfy { scalar in
+            isASCIILetter(scalar)
+                || isASCIIDigit(scalar)
+                || scalar == "."
+                || scalar == "-"
+                || scalar == "_"
+                || scalar == "+"
+                || (allowAt && scalar == "@")
         }
-        guard !hasInvalid else {
+        guard isAllowed else {
             return .failure(FileOpError(message: "\(fieldName)包含非法字符或空白"))
+        }
+        return .success(trimmed)
+    }
+
+    public static func validateHost(_ raw: String, fieldName: String) -> Result<String, FileOpError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(FileOpError(message: "\(fieldName)不能为空"))
+        }
+        guard !trimmed.hasPrefix("-") else {
+            return .failure(FileOpError(message: "\(fieldName)不能以 '-' 开头"))
+        }
+
+        if trimmed.contains("[") || trimmed.contains("]") {
+            guard trimmed.hasPrefix("["), trimmed.hasSuffix("]"), trimmed.count >= 3 else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+            let inner = String(trimmed.dropFirst().dropLast())
+            guard !inner.contains("["), !inner.contains("]"), isValidIPv6Literal(inner) else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+            return .success(trimmed)
+        }
+
+        if trimmed.contains(":") {
+            guard isValidIPv6Literal(trimmed) else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+            return .success(trimmed)
+        }
+
+        let hasTrailingDot = trimmed.hasSuffix(".")
+        let normalized = hasTrailingDot ? String(trimmed.dropLast()) : trimmed
+        guard !normalized.isEmpty, normalized.count <= 253 else {
+            return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+        }
+
+        let allAllowedChars = normalized.unicodeScalars.allSatisfy { scalar in
+            isASCIILetter(scalar) || isASCIIDigit(scalar) || scalar == "." || scalar == "-" || scalar == "_"
+        }
+        guard allAllowedChars else {
+            return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+        }
+
+        if normalized.unicodeScalars.allSatisfy({ isASCIIDigit($0) || $0 == "." }) {
+            guard !hasTrailingDot, isValidIPv4(normalized) else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+            return .success(trimmed)
+        }
+
+        let labels = normalized.split(separator: ".", omittingEmptySubsequences: false)
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63 else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+            guard !label.hasPrefix("-"), !label.hasSuffix("-") else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+        }
+        return .success(trimmed)
+    }
+
+    public static func validateProxyJump(_ raw: String, fieldName: String) -> Result<String, FileOpError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(FileOpError(message: "\(fieldName)不能为空"))
+        }
+        guard !trimmed.hasPrefix("-") else {
+            return .failure(FileOpError(message: "\(fieldName)不能以 '-' 开头"))
+        }
+
+        let hops = trimmed.split(separator: ",", omittingEmptySubsequences: false)
+        for hopSub in hops {
+            let hop = String(hopSub)
+            guard !hop.isEmpty,
+                !hop.contains(where: { $0.isWhitespace || $0.isNewline || $0 == "\0" })
+            else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或空白"))
+            }
+
+            let hostPortPart: String
+            if let atIdx = hop.firstIndex(of: "@") {
+                guard hop.lastIndex(of: "@") == atIdx else {
+                    return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+                }
+                let userPart = String(hop[..<atIdx])
+                switch validateToken(userPart, fieldName: "\(fieldName)用户名") {
+                case .success:
+                    break
+                case .failure(let err):
+                    return .failure(err)
+                }
+                hostPortPart = String(hop[hop.index(after: atIdx)...])
+            } else {
+                hostPortPart = hop
+            }
+
+            guard !hostPortPart.isEmpty else {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            }
+
+            let hostPart: String
+            let portStr: String?
+            if hostPortPart.hasPrefix("[") {
+                guard let closeIdx = hostPortPart.firstIndex(of: "]") else {
+                    return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+                }
+                hostPart = String(hostPortPart[...closeIdx])
+                let after = hostPortPart[hostPortPart.index(after: closeIdx)...]
+                if after.isEmpty {
+                    portStr = nil
+                } else {
+                    guard after.hasPrefix(":") else {
+                        return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+                    }
+                    portStr = String(after.dropFirst())
+                }
+            } else if hostPortPart.contains("]") {
+                return .failure(FileOpError(message: "\(fieldName)包含非法字符或格式错误"))
+            } else if let colonIdx = hostPortPart.firstIndex(of: ":"),
+                hostPortPart.lastIndex(of: ":") == colonIdx
+            {
+                hostPart = String(hostPortPart[..<colonIdx])
+                portStr = String(hostPortPart[hostPortPart.index(after: colonIdx)...])
+            } else {
+                hostPart = hostPortPart
+                portStr = nil
+            }
+
+            switch validateHost(hostPart, fieldName: fieldName) {
+            case .success:
+                break
+            case .failure(let err):
+                return .failure(err)
+            }
+
+            if let portStr {
+                guard !portStr.isEmpty,
+                    portStr.unicodeScalars.allSatisfy(isASCIIDigit),
+                    let port = Int(portStr),
+                    (1...65535).contains(port)
+                else {
+                    return .failure(FileOpError(message: "\(fieldName)端口号无效"))
+                }
+            }
         }
         return .success(trimmed)
     }
@@ -623,7 +830,7 @@ public enum SSHConnectionService {
             {
                 let rawHost = node.preferredConnectHost
                 let host: String
-                switch validateToken(rawHost, fieldName: "Tailscale 主机") {
+                switch validateHost(rawHost, fieldName: "Tailscale 主机") {
                 case .success(let v): host = v
                 case .failure(let err): return .failure(err)
                 }
@@ -664,7 +871,7 @@ public enum SSHConnectionService {
 
             if let srv = tsSSHSavedServer {
                 let host: String
-                switch validateToken(srv.host, fieldName: "Tailscale 主机") {
+                switch validateHost(srv.host, fieldName: "Tailscale 主机") {
                 case .success(let v): host = v
                 case .failure(let err): return .failure(err)
                 }
@@ -772,7 +979,7 @@ public enum SSHConnectionService {
         }
 
         let host: String
-        switch validateToken(rawHost, fieldName: "SSH 主机地址") {
+        switch validateHost(rawHost, fieldName: "SSH 主机地址") {
         case .success(let v): host = v
         case .failure(let err): return .failure(err)
         }
@@ -810,7 +1017,7 @@ public enum SSHConnectionService {
             args.append(contentsOf: ["-i", expandedKey, "-o", "IdentitiesOnly=yes"])
         }
         if let rawJump = proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines), !rawJump.isEmpty {
-            switch validateToken(rawJump, fieldName: "ProxyJump 跳板机", allowAt: true) {
+            switch validateProxyJump(rawJump, fieldName: "ProxyJump 跳板机") {
             case .success(let jump): args.append(contentsOf: ["-J", jump])
             case .failure(let err): return .failure(err)
             }

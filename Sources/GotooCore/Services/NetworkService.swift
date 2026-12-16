@@ -439,25 +439,25 @@ public enum NetworkService {
     }
 
     private static func validateSSHHostAndUser(config: ServerConnectionConfig) -> Result<String, FileOpError> {
-        let host = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty,
-            !host.hasPrefix("-"),
-            !host.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" })
-        else {
-            return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
-        }
-        if (host.contains("[") || host.contains("]")) && !(host.hasPrefix("[") && host.hasSuffix("]")) {
-            return .failure(FileOpError(message: "无效的 SFTP 主机地址"))
+        let host: String
+        switch SSHConnectionService.validateHost(config.host, fieldName: "SFTP 主机地址") {
+        case .success(let validatedHost):
+            host = validatedHost
+        case .failure(let err):
+            return .failure(err)
         }
         guard (1...65535).contains(config.port) else {
             return .failure(FileOpError(message: "无效的 SFTP 端口号：\(config.port)"))
         }
         let cleanUser = config.username.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetUser = cleanUser.isEmpty ? NSUserName() : cleanUser
-        guard !targetUser.hasPrefix("-"),
-            !targetUser.contains(where: { $0.isNewline || $0.isWhitespace || $0 == "\0" || $0 == "@" })
-        else {
-            return .failure(FileOpError(message: "无效的 SFTP 用户名"))
+        if !targetUser.isEmpty {
+            switch SSHConnectionService.validateToken(targetUser, fieldName: "SFTP 用户名") {
+            case .success:
+                break
+            case .failure(let err):
+                return .failure(err)
+            }
         }
         let formattedHost: String
         if host.contains(":") && !(host.hasPrefix("[") && host.hasSuffix("]")) {
@@ -527,7 +527,7 @@ public enum NetworkService {
         if let rawJump = config.proxyJump?.trimmingCharacters(in: .whitespacesAndNewlines),
             !rawJump.isEmpty
         {
-            switch SSHConnectionService.validateToken(rawJump, fieldName: "ProxyJump 跳板机", allowAt: true) {
+            switch SSHConnectionService.validateProxyJump(rawJump, fieldName: "ProxyJump 跳板机") {
             case .success(let jump):
                 args.append(contentsOf: ["-J", jump])
             case .failure(let err):
