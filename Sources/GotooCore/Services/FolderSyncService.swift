@@ -152,7 +152,7 @@ public protocol SyncEndpoint: Sendable {
     var localRootURL: URL? { get }
     func listSnapshots(options: FolderSyncOptions, isCancelled: @escaping @Sendable () -> Bool) async throws -> [String: SyncFileSnapshot]
     func readToLocalTempFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws -> URL
-    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws
+    func writeFromLocalFile(_ localURL: URL, relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws
     func deleteFile(relativePath: String, snapshot: SyncFileSnapshot?, isCancelled: @escaping @Sendable () -> Bool) async throws
 }
 
@@ -189,7 +189,13 @@ public struct LocalSyncEndpoint: SyncEndpoint {
         return tempFile
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
         if isCancelled() || Task.isCancelled {
             throw FileOpError(message: "同步已取消")
         }
@@ -313,7 +319,13 @@ public struct WebDAVSyncEndpoint: SyncEndpoint {
         return dest
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         if segments.count > 1 {
@@ -458,7 +470,13 @@ public struct SFTPSyncEndpoint: SyncEndpoint {
         return dest
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         let rPath = remotePath(for: relativePath)
@@ -600,7 +618,12 @@ public struct CloudSyncEndpoint: SyncEndpoint {
         return dest
     }
 
-    public func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+    public func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
         if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
         let segments = try FolderSyncService.validatedRelativeSegments(for: relativePath).get()
         var currentParentID = rootFolderID
@@ -623,11 +646,23 @@ public struct CloudSyncEndpoint: SyncEndpoint {
             }
         }
         let filename = segments.last ?? localURL.lastPathComponent
+        var existingFileID = snapshot?.remoteID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if existingFileID?.isEmpty != false, account.provider == .googleDrive {
+            if isCancelled() || Task.isCancelled { throw FileOpError(message: "同步已取消") }
+            let parentEntries = try await service.listDirectory(account: account, folderID: currentParentID).get()
+            if let matchedFile = parentEntries.first(where: { !$0.isDirectory && $0.name == filename }),
+                let matchedID = matchedFile.remoteID ?? CloudLocationURL.parse(matchedFile.url)?.remoteID,
+                !matchedID.isEmpty
+            {
+                existingFileID = matchedID
+            }
+        }
         _ = try await service.uploadFile(
             account: account,
             localURL: localURL,
             parentFolderID: currentParentID,
-            filename: filename
+            filename: filename,
+            existingFileID: (existingFileID?.isEmpty == false) ? existingFileID : nil
         ).get()
     }
 
@@ -716,7 +751,12 @@ public enum FolderSyncService {
                         isCancelled: isCancelled
                     )
                     defer { try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent()) }
-                    try await right.writeFromLocalFile(tempFile, relativePath: item.relativePath, isCancelled: isCancelled)
+                    try await right.writeFromLocalFile(
+                        tempFile,
+                        relativePath: item.relativePath,
+                        snapshot: rightSnaps[item.relativePath],
+                        isCancelled: isCancelled
+                    )
                     succeeded += 1
 
                 case .copyToLeft:
@@ -726,7 +766,12 @@ public enum FolderSyncService {
                         isCancelled: isCancelled
                     )
                     defer { try? FileManager.default.removeItem(at: tempFile.deletingLastPathComponent()) }
-                    try await left.writeFromLocalFile(tempFile, relativePath: item.relativePath, isCancelled: isCancelled)
+                    try await left.writeFromLocalFile(
+                        tempFile,
+                        relativePath: item.relativePath,
+                        snapshot: leftSnaps[item.relativePath],
+                        isCancelled: isCancelled
+                    )
                     succeeded += 1
 
                 case .trashRight:

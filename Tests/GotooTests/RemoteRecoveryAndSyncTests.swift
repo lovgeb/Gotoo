@@ -129,7 +129,13 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         return temp
     }
 
-    func writeFromLocalFile(_ localURL: URL, relativePath: String, isCancelled: @escaping @Sendable () -> Bool) async throws {
+    func writeFromLocalFile(
+        _ localURL: URL,
+        relativePath: String,
+        snapshot: SyncFileSnapshot?,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) async throws {
+        _ = snapshot
         if isCancelled() {
             throw FileOpError(message: "写入已取消")
         }
@@ -149,6 +155,47 @@ private final class InMemorySyncEndpoint: SyncEndpoint, @unchecked Sendable {
         _ = lock.withLock {
             files.removeValue(forKey: relativePath)
         }
+    }
+}
+
+private final class MockGoogleDriveSyncStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [(id: String, name: String, size: Int)] = [
+        (id: "orig-notes-id", name: "notes.txt", size: 5)
+    ]
+    private var nextID = 1
+
+    func snapshotJSON() -> [[String: Any]] {
+        lock.withLock {
+            files.map { file in
+                [
+                    "id": file.id,
+                    "name": file.name,
+                    "mimeType": "text/plain",
+                    "size": "\(file.size)",
+                    "modifiedTime": "2020-01-01T00:00:00.000Z",
+                ]
+            }
+        }
+    }
+
+    func applyUpload(method: String, path: String, name: String, size: Int) -> [String: Any] {
+        lock.withLock {
+            if method == "PATCH", let id = path.split(separator: "/").last.map(String.init),
+                let idx = files.firstIndex(where: { $0.id == id })
+            {
+                files[idx] = (id: id, name: name, size: size)
+                return ["id": id, "name": name, "mimeType": "text/plain", "size": "\(size)"]
+            }
+            let createdID = "created-\(nextID)"
+            nextID += 1
+            files.append((id: createdID, name: name, size: size))
+            return ["id": createdID, "name": name, "mimeType": "text/plain", "size": "\(size)"]
+        }
+    }
+
+    func allFiles() -> [(id: String, name: String, size: Int)] {
+        lock.withLock { files }
     }
 }
 
@@ -205,19 +252,27 @@ struct RemoteRecoveryAndSyncTests {
         #expect(browser.remoteReconnectButtonTitle == "重新连接")
     }
 
-    // MARK: - 3. Bundled Public PKCE Google Client ID & Collapsible Custom OAuth Credentials
+    // MARK: - 3. Bundled OAuth Config Resolution & Guided Onboarding Disclosure
 
     @MainActor
-    @Test("GoogleDriveClient provides a default public PKCE client ID and CloudDriveWindowController collapses custom fields by default")
+    @Test("GoogleDriveClient resolves bundled OAuth config and CloudDriveWindowController adapts between signed and unsigned builds")
     func bundledGoogleOAuthClientIDAndDisclosure() {
-        #expect(!GoogleDriveClient.defaultDesktopClientID.isEmpty)
-        #expect(GoogleDriveClient.defaultDesktopClientID.hasSuffix(".apps.googleusercontent.com"))
-        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil) == GoogleDriveClient.defaultDesktopClientID)
-        #expect(GoogleDriveClient.resolvedClientID(override: "   ", account: nil) == GoogleDriveClient.defaultDesktopClientID)
+        let bundled = GoogleDriveClient.BundledOAuthConfiguration(
+            clientID: "registered-desktop.apps.googleusercontent.com",
+            clientSecret: "desktop-secret"
+        )
+        let unconfigured = GoogleDriveClient.BundledOAuthConfiguration(clientID: nil, clientSecret: nil)
+
+        #expect(bundled.isConfigured)
+        #expect(!unconfigured.isConfigured)
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil, bundledConfig: bundled) == bundled.clientID)
+        #expect(GoogleDriveClient.resolvedClientID(override: "   ", account: nil, bundledConfig: bundled) == bundled.clientID)
+        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: nil, bundledConfig: unconfigured) == nil)
         #expect(
             GoogleDriveClient.resolvedClientID(
                 override: "custom-client.apps.googleusercontent.com",
-                account: nil
+                account: nil,
+                bundledConfig: unconfigured
             ) == "custom-client.apps.googleusercontent.com"
         )
 
@@ -226,16 +281,34 @@ struct RemoteRecoveryAndSyncTests {
             displayName: "Work Drive",
             customClientID: "account-custom.apps.googleusercontent.com"
         )
-        #expect(GoogleDriveClient.resolvedClientID(override: nil, account: customAccount) == "account-custom.apps.googleusercontent.com")
+        #expect(
+            GoogleDriveClient.resolvedClientID(override: nil, account: customAccount, bundledConfig: bundled)
+                == "account-custom.apps.googleusercontent.com"
+        )
 
-        let ctrl = CloudDriveWindowController()
-        _ = ctrl.window
-        #expect(!ctrl.isGoogleCustomOAuthExpanded)
-        #expect(ctrl.effectiveGoogleClientID() == GoogleDriveClient.defaultDesktopClientID)
+        // Signed release build with bundled OAuth credentials: collapsed custom fields, one-click sign-in enabled
+        let signedCtrl = CloudDriveWindowController(bundledGoogleOAuthConfig: bundled)
+        _ = signedCtrl.window
+        #expect(signedCtrl.hasBundledGoogleOAuth)
+        #expect(!signedCtrl.isGoogleCustomOAuthExpanded)
+        #expect(!signedCtrl.isGoogleSetupGuideVisible)
+        #expect(signedCtrl.isGoogleOAuthButtonEnabled)
+        #expect(signedCtrl.effectiveGoogleClientID() == bundled.clientID)
+        #expect(signedCtrl.isPan123SetupGuideVisible)
 
-        ctrl.loadForEditing(customAccount)
-        #expect(ctrl.isGoogleCustomOAuthExpanded)
-        #expect(ctrl.effectiveGoogleClientID() == "account-custom.apps.googleusercontent.com")
+        // Unsigned/local build without bundled credentials: expanded custom fields, guide visible, one-click disabled
+        let unsignedCtrl = CloudDriveWindowController(bundledGoogleOAuthConfig: unconfigured)
+        _ = unsignedCtrl.window
+        #expect(!unsignedCtrl.hasBundledGoogleOAuth)
+        #expect(unsignedCtrl.isGoogleCustomOAuthExpanded)
+        #expect(unsignedCtrl.isGoogleSetupGuideVisible)
+        #expect(!unsignedCtrl.isGoogleOAuthButtonEnabled)
+        #expect(unsignedCtrl.effectiveGoogleClientID().isEmpty)
+
+        unsignedCtrl.loadForEditing(customAccount)
+        #expect(unsignedCtrl.isGoogleCustomOAuthExpanded)
+        #expect(unsignedCtrl.isGoogleOAuthButtonEnabled)
+        #expect(unsignedCtrl.effectiveGoogleClientID() == "account-custom.apps.googleusercontent.com")
     }
 
     // MARK: - 4 & 5. Path Traversal Sanitization & Recursive Cloud Download Planner
@@ -592,5 +665,99 @@ struct RemoteRecoveryAndSyncTests {
         #expect(ctrl.lastExecutionSummaryText.contains("失败 2"))
         #expect(ctrl.lastExecutionErrors.count == 2)
         #expect(ctrl.isErrorDrawerExpanded)
+    }
+
+    // MARK: - 11. Google Drive Sync Overwrites In-Place via PATCH Without Duplicates
+
+    @MainActor
+    @Test("FolderSyncService.execute overwrites existing Google Drive files via PATCH on original remoteID with zero duplicates")
+    func folderSyncGoogleDriveOverwriteUsesPatchWithoutDuplicates() async throws {
+        let localDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-gdrive-sync-local-\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gotoo-gdrive-sync-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: localDir)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        // Write a modified existing file and a brand-new file locally
+        let notesURL = localDir.appendingPathComponent("notes.txt")
+        try Data("updated-notes-content".utf8).write(to: notesURL)
+        let newFileURL = localDir.appendingPathComponent("fresh.txt")
+        try Data("brand-new-file".utf8).write(to: newFileURL)
+
+        let transport = RecoveryMockTransport()
+        let secrets = InMemoryCloudSecretStore()
+        let service = CloudDriveService(
+            transport: transport,
+            secretStore: secrets,
+            cacheManager: CloudCacheManager(cacheRoot: cacheDir),
+            retryPolicy: CloudRetryPolicy(maxAttempts: 1, baseDelay: 0)
+        )
+        let account = CloudDriveAccount(provider: .googleDrive, displayName: "Sync Drive")
+        service.googleClient.saveToken(
+            CloudOAuthToken(
+                accessToken: "ya29.sync-valid",
+                refreshToken: nil,
+                expiresAt: Date().addingTimeInterval(3600),
+                tokenType: "Bearer"
+            ),
+            accountID: account.id
+        )
+
+        let store = MockGoogleDriveSyncStore()
+        transport.sendHandler = { request in
+            let url = request.url!
+            return try RecoveryMockTransport.jsonResponse(url: url, object: ["files": store.snapshotJSON()])
+        }
+        transport.uploadHandler = { request, bodyData, _ in
+            let method = request.httpMethod ?? "POST"
+            let path = request.url?.path ?? ""
+            var name = "unknown"
+            if let bodyData, let raw = String(data: bodyData, encoding: .utf8),
+                let jsonStart = raw.range(of: "Content-Type: application/json; charset=UTF-8\r\n\r\n")?.upperBound,
+                let jsonEnd = raw[jsonStart...].range(of: "\r\n--")?.lowerBound,
+                let obj = try? JSONSerialization.jsonObject(with: Data(raw[jsonStart..<jsonEnd].utf8)) as? [String: Any],
+                let parsedName = obj["name"] as? String
+            {
+                name = parsedName
+            }
+            let obj = store.applyUpload(method: method, path: path, name: name, size: bodyData?.count ?? 0)
+            do {
+                return .success(try RecoveryMockTransport.jsonResponse(url: request.url!, object: obj))
+            } catch {
+                return .failure(FileOpError.from(error))
+            }
+        }
+
+        let left = LocalSyncEndpoint(rootURL: localDir)
+        let right = CloudSyncEndpoint(service: service, account: account, rootFolderID: "root")
+
+        let items = try await FolderSyncService.scan(
+            left: left,
+            right: right,
+            options: FolderSyncOptions(mode: .leftToRight)
+        )
+        let result = await FolderSyncService.execute(items: items, left: left, right: right)
+        #expect(result.succeeded == 2)
+        #expect(result.failed == 0)
+
+        let uploadRequests = transport.recorded.filter { ($0.url?.path ?? "").hasPrefix("/upload/drive/v3/files") }
+        #expect(uploadRequests.count == 2)
+        #expect(uploadRequests.contains { $0.method == "PATCH" && $0.url?.path == "/upload/drive/v3/files/orig-notes-id" })
+        #expect(uploadRequests.contains { $0.method == "POST" && $0.url?.path == "/upload/drive/v3/files" })
+
+        let finalFiles = store.allFiles()
+        #expect(finalFiles.count == 2)
+        #expect(finalFiles.filter { $0.name == "notes.txt" }.map(\.id) == ["orig-notes-id"])
+        #expect(finalFiles.filter { $0.name == "fresh.txt" }.count == 1)
+
+        // Fallback when snapshot is nil: CloudSyncEndpoint resolves existing remoteID by filename in parent folder
+        try await right.writeFromLocalFile(notesURL, relativePath: "notes.txt", snapshot: nil, isCancelled: { false })
+        let afterFallback = store.allFiles()
+        #expect(afterFallback.count == 2)
+        #expect(afterFallback.filter { $0.name == "notes.txt" }.map(\.id) == ["orig-notes-id"])
     }
 }

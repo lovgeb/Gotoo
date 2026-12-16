@@ -42,7 +42,8 @@ public final class CloudDriveService {
         transport: any CloudHTTPTransport = URLSessionCloudTransport(),
         secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
         cacheManager: CloudCacheManager = CloudCacheManager(),
-        retryPolicy: CloudRetryPolicy = CloudRetryPolicy()
+        retryPolicy: CloudRetryPolicy = CloudRetryPolicy(),
+        googleBundledOAuthConfig: GoogleDriveClient.BundledOAuthConfiguration = .fromBundle()
     ) {
         self.transport = transport
         self.secretStore = secretStore
@@ -50,7 +51,8 @@ public final class CloudDriveService {
         self.googleClient = GoogleDriveClient(
             transport: transport,
             secretStore: secretStore,
-            retryPolicy: retryPolicy
+            retryPolicy: retryPolicy,
+            bundledOAuthConfig: googleBundledOAuthConfig
         )
         self.pan123Client = Pan123Client(
             transport: transport,
@@ -769,6 +771,7 @@ public final class CloudDriveService {
         parentFolderID: String,
         filename: String? = nil,
         mimeType: String? = nil,
+        existingFileID: String? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> Result<FileEntry, FileOpError> {
@@ -780,6 +783,7 @@ public final class CloudDriveService {
                 parentFolderID: parentFolderID,
                 filename: filename,
                 mimeType: mimeType,
+                existingFileID: existingFileID,
                 onProgress: onProgress,
                 onTaskCreated: onTaskCreated
             )

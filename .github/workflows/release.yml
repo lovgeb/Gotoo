@@ -163,6 +163,8 @@ jobs:
           VERSION: ${{ steps.validate.outputs.version }}
           SIGNING_MODE: ${{ steps.signing_config.outputs.signing_mode }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          GOTOO_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOTOO_GOOGLE_OAUTH_CLIENT_ID }}
+          GOTOO_GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOTOO_GOOGLE_OAUTH_CLIENT_SECRET }}
           GOPROXY: https://proxy.golang.org,direct
         run: |
           set -euo pipefail

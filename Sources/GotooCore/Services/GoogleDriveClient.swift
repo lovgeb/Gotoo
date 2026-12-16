@@ -276,18 +276,55 @@ public final class GoogleDriveClient: Sendable {
     public static let defaultAuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
     public static let defaultTokenEndpoint = "https://oauth2.googleapis.com/token"
     public static let defaultScope = "https://www.googleapis.com/auth/drive"
-    /// Public desktop OAuth PKCE client ID (never embed a client secret in the binary).
-    public static let defaultDesktopClientID = "77185425430-gotoo-desktop-pkce.apps.googleusercontent.com"
+    public struct BundledOAuthConfiguration: Sendable, Equatable {
+        public static let clientIDInfoPlistKey = "GotooGoogleOAuthClientID"
+        public static let clientSecretInfoPlistKey = "GotooGoogleOAuthClientSecret"
+
+        public let clientID: String?
+        public let clientSecret: String?
+
+        public init(clientID: String?, clientSecret: String? = nil) {
+            let trimmedID = clientID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedSecret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.clientID = (trimmedID?.isEmpty == false) ? trimmedID : nil
+            self.clientSecret = (trimmedSecret?.isEmpty == false) ? trimmedSecret : nil
+        }
+
+        public var isConfigured: Bool {
+            clientID != nil
+        }
+
+        public static func fromBundle(_ bundle: Bundle = .main) -> BundledOAuthConfiguration {
+            let info = bundle.infoDictionary
+            return BundledOAuthConfiguration(
+                clientID: info?[clientIDInfoPlistKey] as? String,
+                clientSecret: info?[clientSecretInfoPlistKey] as? String
+            )
+        }
+    }
+
     public static let sharedDrivesVirtualID = "__shared_drives__"
 
-    public static func resolvedClientID(override: String? = nil, account: CloudDriveAccount? = nil) -> String {
+    public static var bundledDesktopConfiguration: BundledOAuthConfiguration {
+        .fromBundle()
+    }
+
+    public static var hasBundledDesktopOAuth: Bool {
+        bundledDesktopConfiguration.isConfigured
+    }
+
+    public static func resolvedClientID(
+        override: String? = nil,
+        account: CloudDriveAccount? = nil,
+        bundledConfig: BundledOAuthConfiguration = .fromBundle()
+    ) -> String? {
         if let raw = override?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
             return raw
         }
         if let custom = account?.customClientID?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             return custom
         }
-        return defaultDesktopClientID
+        return bundledConfig.clientID
     }
     public static let resumableThresholdBytes: Int64 = 5 * 1024 * 1024
     public static let resumableChunkSize: Int = 8 * 1024 * 1024  // 32 * 256 KiB
@@ -298,6 +335,7 @@ public final class GoogleDriveClient: Sendable {
     public let retryPolicy: CloudRetryPolicy
     public let authEndpoint: String
     public let tokenEndpoint: String
+    public let bundledOAuthConfig: BundledOAuthConfiguration
     private let tokenRefreshCoordinator = CloudTokenRefreshCoordinator()
 
     public init(
@@ -305,13 +343,47 @@ public final class GoogleDriveClient: Sendable {
         secretStore: any CloudSecretStore = KeychainCloudSecretStore(),
         retryPolicy: CloudRetryPolicy = CloudRetryPolicy(),
         authEndpoint: String = GoogleDriveClient.defaultAuthEndpoint,
-        tokenEndpoint: String = GoogleDriveClient.defaultTokenEndpoint
+        tokenEndpoint: String = GoogleDriveClient.defaultTokenEndpoint,
+        bundledOAuthConfig: BundledOAuthConfiguration = .fromBundle()
     ) {
         self.transport = transport
         self.secretStore = secretStore
         self.retryPolicy = retryPolicy
         self.authEndpoint = authEndpoint
         self.tokenEndpoint = tokenEndpoint
+        self.bundledOAuthConfig = bundledOAuthConfig
+    }
+
+    public func resolvedClientID(override: String? = nil, account: CloudDriveAccount? = nil) -> String? {
+        Self.resolvedClientID(override: override, account: account, bundledConfig: bundledOAuthConfig)
+    }
+
+    public func resolvedClientSecret(
+        override: String? = nil,
+        account: CloudDriveAccount? = nil,
+        resolvedClientID: String? = nil
+    ) -> String? {
+        if let explicit = override?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        if let account, let stored = loadClientSecret(accountID: account.id) {
+            return stored
+        }
+        let effectiveClientID = resolvedClientID ?? self.resolvedClientID(account: account)
+        if let bundledID = bundledOAuthConfig.clientID,
+            effectiveClientID == bundledID,
+            let bundledSecret = bundledOAuthConfig.clientSecret
+        {
+            return bundledSecret
+        }
+        return nil
+    }
+
+    private func canRefreshToken(_ token: CloudOAuthToken, account: CloudDriveAccount) -> Bool {
+        guard let refresh = token.refreshToken, !refresh.isEmpty else {
+            return false
+        }
+        return resolvedClientID(account: account) != nil
     }
 
     // MARK: - Keychain 凭据存取
@@ -446,9 +518,12 @@ public final class GoogleDriveClient: Sendable {
         }
         try CloudURLValidator.validate(url, purpose: "Google Token 端点地址")
 
-        let effectiveSecret =
-            clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? loadClientSecret(accountID: account.id)
+        let explicitSecret = clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSecret = resolvedClientSecret(
+            override: explicitSecret,
+            account: account,
+            resolvedClientID: trimmedClientID
+        )
 
         var params: [(String, String)] = [
             ("code", code),
@@ -483,8 +558,8 @@ public final class GoogleDriveClient: Sendable {
             tokenType: payload.tokenType ?? "Bearer"
         )
         saveToken(token, accountID: account.id)
-        if let effectiveSecret, !effectiveSecret.isEmpty {
-            saveClientSecret(effectiveSecret, accountID: account.id)
+        if let explicitSecret, !explicitSecret.isEmpty {
+            saveClientSecret(explicitSecret, accountID: account.id)
         }
         return token
     }
@@ -533,8 +608,7 @@ public final class GoogleDriveClient: Sendable {
         else {
             throw FileOpError(message: "缺少 Google Refresh Token，请重新登录授权")
         }
-        let resolvedClientID = Self.resolvedClientID(override: clientID, account: account)
-        guard !resolvedClientID.isEmpty else {
+        guard let resolvedClientID = resolvedClientID(override: clientID, account: account) else {
             throw FileOpError(message: "刷新令牌需要有效的 Google OAuth Client ID")
         }
         guard let url = URL(string: tokenEndpoint) else {
@@ -542,9 +616,11 @@ public final class GoogleDriveClient: Sendable {
         }
         try CloudURLValidator.validate(url, purpose: "Google Token 端点地址")
 
-        let resolvedSecret =
-            clientSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? loadClientSecret(accountID: account.id)
+        let resolvedSecret = resolvedClientSecret(
+            override: clientSecret,
+            account: account,
+            resolvedClientID: resolvedClientID
+        )
 
         var params: [(String, String)] = [
             ("grant_type", "refresh_token"),
@@ -594,10 +670,7 @@ public final class GoogleDriveClient: Sendable {
         let (data, http) = try await retryPolicy.perform {
             try await self.transport.send(immutableReq)
         }
-        if http.statusCode == 401,
-            let refresh = token.refreshToken, !refresh.isEmpty,
-            !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
+        if http.statusCode == 401, canRefreshToken(token, account: account) {
             token = try await refreshAccessTokenSingleFlight(
                 account: account,
                 failedAccessToken: token.accessToken
@@ -616,10 +689,7 @@ public final class GoogleDriveClient: Sendable {
         guard var token = loadToken(accountID: account.id) else {
             throw FileOpError(message: "未找到 Google Drive 登录凭据，请先连接账号")
         }
-        if token.isExpiringSoon(within: 60),
-            let refresh = token.refreshToken, !refresh.isEmpty,
-            !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
+        if token.isExpiringSoon(within: 60), canRefreshToken(token, account: account) {
             token = try await refreshAccessTokenSingleFlight(
                 account: account,
                 failedAccessToken: token.accessToken
@@ -903,8 +973,7 @@ public final class GoogleDriveClient: Sendable {
             let result = await transport.download(request, to: destination, onProgress: onProgress, onTaskCreated: onTaskCreated)
             if case .failure(let err) = result,
                 err.message.contains("HTTP 401"),
-                let refresh = token.refreshToken, !refresh.isEmpty,
-                !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                canRefreshToken(token, account: account)
             {
                 token = try await refreshAccessTokenSingleFlight(
                     account: account,
@@ -929,6 +998,7 @@ public final class GoogleDriveClient: Sendable {
         parentFolderID: String,
         filename: String? = nil,
         mimeType: String? = nil,
+        existingFileID: String? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void = { _, _, _ in },
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void = { _ in }
     ) async -> Result<FileEntry, FileOpError> {
@@ -941,6 +1011,8 @@ public final class GoogleDriveClient: Sendable {
         let targetName = filename ?? localURL.lastPathComponent
         let resolvedMime = mimeType ?? Self.inferMimeType(for: localURL) ?? "application/octet-stream"
         let targetParent = parentFolderID.isEmpty ? account.rootFolderID : parentFolderID
+        let trimmedExistingID = existingFileID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetExistingID = (trimmedExistingID?.isEmpty == false) ? trimmedExistingID : nil
 
         do {
             if fileSize <= Self.resumableThresholdBytes {
@@ -951,6 +1023,7 @@ public final class GoogleDriveClient: Sendable {
                     parentFolderID: targetParent,
                     filename: targetName,
                     mimeType: resolvedMime,
+                    existingFileID: targetExistingID,
                     onProgress: onProgress,
                     onTaskCreated: onTaskCreated
                 )
@@ -962,6 +1035,7 @@ public final class GoogleDriveClient: Sendable {
                     parentFolderID: targetParent,
                     filename: targetName,
                     mimeType: resolvedMime,
+                    existingFileID: targetExistingID,
                     onProgress: onProgress,
                     onTaskCreated: onTaskCreated
                 )
@@ -980,13 +1054,16 @@ public final class GoogleDriveClient: Sendable {
         parentFolderID: String,
         filename: String,
         mimeType: String,
+        existingFileID: String? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async throws -> Result<FileEntry, FileOpError> {
-        let metadata: [String: Any] = [
-            "name": filename,
-            "parents": [parentFolderID],
+        var metadata: [String: Any] = [
+            "name": filename
         ]
+        if existingFileID == nil {
+            metadata["parents"] = [parentFolderID]
+        }
         let metadataData = try JSONSerialization.data(withJSONObject: metadata)
         let fileData = try Data(contentsOf: localURL)
         let boundary = "GotooBoundary-\(UUID().uuidString)"
@@ -1000,9 +1077,19 @@ public final class GoogleDriveClient: Sendable {
         body.append(fileData)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
 
+        let uploadPath: String
+        let httpMethod: String
+        if let existingFileID {
+            uploadPath = "/upload/drive/v3/files/\(Self.encodePathSegment(existingFileID))"
+            httpMethod = "PATCH"
+        } else {
+            uploadPath = "/upload/drive/v3/files"
+            httpMethod = "POST"
+        }
+
         let url = try makeAPIURL(
             account: account,
-            path: "/upload/drive/v3/files",
+            path: uploadPath,
             queryItems: [
                 URLQueryItem(name: "uploadType", value: "multipart"),
                 URLQueryItem(name: "supportsAllDrives", value: "true"),
@@ -1014,7 +1101,7 @@ public final class GoogleDriveClient: Sendable {
             account: account,
             buildRequest: { token in
                 var req = URLRequest(url: url, timeoutInterval: 120)
-                req.httpMethod = "POST"
+                req.httpMethod = httpMethod
                 req.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
                 req.setValue("\(token.tokenType) \(token.accessToken)", forHTTPHeaderField: "Authorization")
                 return req
@@ -1044,27 +1131,40 @@ public final class GoogleDriveClient: Sendable {
         parentFolderID: String,
         filename: String,
         mimeType: String,
+        existingFileID: String? = nil,
         onProgress: @escaping @Sendable (Double, Int64, Int64) -> Void,
         onTaskCreated: @escaping @Sendable (URLSessionTask) -> Void
     ) async throws -> Result<FileEntry, FileOpError> {
+        let uploadPath: String
+        let httpMethod: String
+        if let existingFileID {
+            uploadPath = "/upload/drive/v3/files/\(Self.encodePathSegment(existingFileID))"
+            httpMethod = "PATCH"
+        } else {
+            uploadPath = "/upload/drive/v3/files"
+            httpMethod = "POST"
+        }
+
         let initURL = try makeAPIURL(
             account: account,
-            path: "/upload/drive/v3/files",
+            path: uploadPath,
             queryItems: [
                 URLQueryItem(name: "uploadType", value: "resumable"),
                 URLQueryItem(name: "supportsAllDrives", value: "true"),
                 URLQueryItem(name: "fields", value: "id,name,mimeType,size,modifiedTime,createdTime,parents,trashed,md5Checksum,driveId"),
             ]
         )
-        let metadata: [String: Any] = [
-            "name": filename,
-            "parents": [parentFolderID],
+        var metadata: [String: Any] = [
+            "name": filename
         ]
+        if existingFileID == nil {
+            metadata["parents"] = [parentFolderID]
+        }
         let metadataData = try JSONSerialization.data(withJSONObject: metadata)
 
         let (initData, initHTTP) = try await withAuthorizedRequest(account: account) { _ in
             var req = URLRequest(url: initURL, timeoutInterval: 30)
-            req.httpMethod = "POST"
+            req.httpMethod = httpMethod
             req.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
             req.setValue(mimeType, forHTTPHeaderField: "X-Upload-Content-Type")
             req.setValue("\(fileSize)", forHTTPHeaderField: "X-Upload-Content-Length")
@@ -1189,8 +1289,7 @@ public final class GoogleDriveClient: Sendable {
             case .success(let (data, http)):
                 if http.statusCode == 401,
                     !refreshedOnUnauthorized,
-                    let refresh = token.refreshToken, !refresh.isEmpty,
-                    !(account.customClientID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    canRefreshToken(token, account: account)
                 {
                     refreshedOnUnauthorized = true
                     token = try await refreshAccessTokenSingleFlight(
