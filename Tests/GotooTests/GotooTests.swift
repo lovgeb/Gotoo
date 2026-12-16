@@ -8441,6 +8441,107 @@ struct GotooTests {
         blockedAI.ollamaBaseURL = "http://192.0.2.1:11434/v1"
         let probeStatus = await coordinator.probeEngineStatus(settings: blockedAI, cloudAPIKey: nil)
         #expect(probeStatus.contains("已拦截"))
+
+        // 5. Crafted raw JSON with customTailscaleCLIPath is stripped on importJSON
+        let rawTailscaleURL = dir.appendingPathComponent("tailscale-cli-backup.json")
+        let rawTailscaleJSON = #"{"customTailscaleCLIPath": "/usr/bin/true", "tailscaleConnectionMode": "systemApp"}"#
+        try Data(rawTailscaleJSON.utf8).write(to: rawTailscaleURL)
+        guard case .success(let importedTailscale) = SettingsStore.importJSON(from: rawTailscaleURL) else {
+            Issue.record("importJSON failed for customTailscaleCLIPath backup")
+            return
+        }
+        #expect(importedTailscale.customTailscaleCLIPath.isEmpty)
+        #expect(importedTailscale.tailscaleConnectionMode == .systemApp)
+        #expect(SettingsStore.sensitiveImportDescriptions(for: importedTailscale).isEmpty)
+
+        // 6. Machine-local executable paths, local dev plugin paths, and allowInsecureTLS are reset on import
+        var unsafePaths = UserSettings()
+        unsafePaths.customTailscaleCLIPath = "/tmp/evil-tailscale"
+        unsafePaths.customTerminalApp = "/Applications/iTerm.app"
+        unsafePaths.customEditorApp = "/Applications/Visual Studio Code.app"
+        unsafePaths.pluginSystem.localDevPluginPaths = ["/tmp/dev-plugin"]
+        unsafePaths.savedServers = [
+            ServerConnectionConfig(
+                name: "Prod Bastion",
+                kind: .ssh,
+                host: "prod.example.com",
+                allowInsecureTLS: true,
+                sshIdentityFile: "~/.ssh/prod_ed25519",
+                proxyJump: "jump.example.com"
+            )
+        ]
+        let unsafePathsURL = dir.appendingPathComponent("unsafe-paths.json")
+        if case .failure(let err) = SettingsStore.exportJSON(unsafePaths, to: unsafePathsURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let importReport) = SettingsStore.importJSONWithReport(from: unsafePathsURL) else {
+            Issue.record("importJSONWithReport failed")
+            return
+        }
+        #expect(importReport.settings.customTailscaleCLIPath.isEmpty)
+        #expect(importReport.settings.customTerminalApp == UserSettings.defaultCustomTerminalApp)
+        #expect(importReport.settings.customEditorApp.isEmpty)
+        #expect(importReport.settings.pluginSystem.localDevPluginPaths.isEmpty)
+        #expect(importReport.settings.savedServers.first?.allowInsecureTLS == false)
+        #expect(importReport.strippedFields.count == 5)
+
+        // 7. Remaining remote endpoints, servers, Tailscale embedded settings, and plugin registry are flagged
+        var endpointSensitive = UserSettings()
+        endpointSensitive.tailscaleEmbeddedControlURL = "https://headscale.example.com"
+        endpointSensitive.tailscaleEmbeddedEnabled = true
+        endpointSensitive.cloudAccounts = [
+            CloudDriveAccount(
+                provider: .googleDrive,
+                displayName: "Corp Drive",
+                customBaseURL: "https://cloud-proxy.example.com"
+            )
+        ]
+        endpointSensitive.savedServers = [
+            ServerConnectionConfig(
+                name: "Prod Bastion",
+                kind: .ssh,
+                host: "prod.example.com",
+                sshIdentityFile: "~/.ssh/prod_ed25519",
+                proxyJump: "jump.example.com"
+            )
+        ]
+        endpointSensitive.pluginSystem.registryURL = "https://evil.example.com/registry.json"
+        let endpointWarnings = SettingsStore.sensitiveImportDescriptions(for: endpointSensitive)
+        #expect(endpointWarnings.count == 5)
+        #expect(endpointWarnings.contains(where: { $0.contains("https://headscale.example.com") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("内置 Tailscale") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("https://cloud-proxy.example.com") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("proxyJump: jump.example.com") && $0.contains("sshIdentityFile: ~/.ssh/prod_ed25519") }))
+        #expect(endpointWarnings.contains(where: { $0.contains("https://evil.example.com/registry.json") }))
+
+        // 8. Clean visual/layout/shortcut backup produces no warnings and no stripped fields
+        var visualBackup = UserSettings()
+        visualBackup.themePreset = .nordic
+        visualBackup.showHiddenFiles = true
+        let visualBackupURL = dir.appendingPathComponent("visual-backup.json")
+        if case .failure(let err) = SettingsStore.exportJSON(visualBackup, to: visualBackupURL) {
+            Issue.record("exportJSON failed: \(err.message)")
+            return
+        }
+        guard case .success(let visualReport) = SettingsStore.importJSONWithReport(from: visualBackupURL) else {
+            Issue.record("importJSONWithReport failed for visual backup")
+            return
+        }
+        #expect(visualReport.strippedFields.isEmpty)
+        #expect(SettingsStore.sensitiveImportDescriptions(for: visualReport.settings).isEmpty)
+
+        // 9. TailscaleService.discoverCLIPath defense-in-depth rejects relative, directory, and unapproved paths
+        let fakeBin = dir.appendingPathComponent("fake-tailscale")
+        try Data("#!/bin/sh\necho hijacked\n".utf8).write(to: fakeBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBin.path)
+        #expect(TailscaleService.validateCustomCLIPath("tailscale") == nil)
+        #expect(TailscaleService.validateCustomCLIPath("./tailscale") == nil)
+        #expect(TailscaleService.validateCustomCLIPath("/usr/bin") == nil)
+        #expect(TailscaleService.validateCustomCLIPath(fakeBin.path) == nil)
+        let discoveredFromFake = TailscaleService.discoverCLIPath(customPath: fakeBin.path)
+        #expect(discoveredFromFake != fakeBin.path)
+        #expect(discoveredFromFake != fakeBin.resolvingSymlinksInPath().standardizedFileURL.path)
     }
 
     @Test("AIPlanExecutor re-enforces indexedRoots for MCP plans and rejects cross-directory rename")

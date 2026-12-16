@@ -257,15 +257,57 @@ public enum TailscaleService {
         "/usr/bin/tailscale",
     ]
 
-    public static func discoverCLIPath(customPath: String? = nil) -> String? {
+    public static let allowedCustomCLIDirectoryPrefixes: [String] = [
+        "/Applications/",
+        "/opt/homebrew/bin/",
+        "/opt/homebrew/Cellar/",
+        "/opt/homebrew/opt/",
+        "/usr/local/bin/",
+        "/usr/local/Cellar/",
+        "/usr/local/opt/",
+        "/usr/bin/",
+        "/opt/local/bin/",
+    ]
+
+    public static func validateCustomCLIPath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
+        guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") else { return nil }
+
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+
+        let resolvedPath = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
         let fm = FileManager.default
-        if let customPath {
-            let trimmed = (customPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            if !trimmed.isEmpty && fm.isExecutableFile(atPath: trimmed) {
-                return trimmed
-            }
+        let homePath = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL.path
+        let allowedPrefixes =
+            allowedCustomCLIDirectoryPrefixes + [
+                homePath + "/Applications/",
+                homePath + "/bin/",
+                homePath + "/.local/bin/",
+                homePath + "/go/bin/",
+            ]
+        guard allowedPrefixes.contains(where: { resolvedPath.hasPrefix($0) }) else { return nil }
+        guard isExecutableRegularFile(atPath: resolvedPath) else { return nil }
+        return resolvedPath
+    }
+
+    private static func isExecutableRegularFile(atPath path: String) -> Bool {
+        let fm = FileManager.default
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        guard let attrs = try? fm.attributesOfItem(atPath: resolvedPath),
+            (attrs[.type] as? FileAttributeType) == .typeRegular
+        else {
+            return false
         }
-        for path in standardCLIPaths where fm.isExecutableFile(atPath: path) {
+        return fm.isExecutableFile(atPath: resolvedPath)
+    }
+
+    public static func discoverCLIPath(customPath: String? = nil) -> String? {
+        if let customPath, let validated = validateCustomCLIPath(customPath) {
+            return validated
+        }
+        for path in standardCLIPaths where isExecutableRegularFile(atPath: path) {
             return path
         }
         return nil

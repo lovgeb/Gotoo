@@ -308,7 +308,8 @@ public struct UserSettings: Codable, Sendable {
     public var defaultConflictPolicy: ConflictPolicyOption = .ask
     public var maxConcurrentTasks: Int = 2
     public var customHiddenPatterns: [String] = []
-    public var customTerminalApp: String = "/System/Applications/Utilities/Terminal.app"
+    public static let defaultCustomTerminalApp = "/System/Applications/Utilities/Terminal.app"
+    public var customTerminalApp: String = UserSettings.defaultCustomTerminalApp
     public var terminalLaunchMode: TerminalLaunchMode = .embedded
     public var customTerminalCommand: String = ""
     public var embeddedTerminalShell: String = ""
@@ -473,7 +474,7 @@ public struct UserSettings: Codable, Sendable {
         defaultConflictPolicy = try c.decodeIfPresent(ConflictPolicyOption.self, forKey: .defaultConflictPolicy) ?? .ask
         maxConcurrentTasks = max(1, min(6, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTasks) ?? 2))
         customHiddenPatterns = try c.decodeIfPresent([String].self, forKey: .customHiddenPatterns) ?? []
-        customTerminalApp = try c.decodeIfPresent(String.self, forKey: .customTerminalApp) ?? "/System/Applications/Utilities/Terminal.app"
+        customTerminalApp = try c.decodeIfPresent(String.self, forKey: .customTerminalApp) ?? Self.defaultCustomTerminalApp
         terminalLaunchMode = try c.decodeIfPresent(TerminalLaunchMode.self, forKey: .terminalLaunchMode) ?? .embedded
         customTerminalCommand = try c.decodeIfPresent(String.self, forKey: .customTerminalCommand) ?? ""
         embeddedTerminalShell = try c.decodeIfPresent(String.self, forKey: .embeddedTerminalShell) ?? ""
@@ -710,6 +711,16 @@ public struct SettingsLoadResult: Sendable {
     }
 }
 
+public struct SettingsImportReport: Sendable {
+    public let settings: UserSettings
+    public let strippedFields: [String]
+
+    public init(settings: UserSettings, strippedFields: [String]) {
+        self.settings = settings
+        self.strippedFields = strippedFields
+    }
+}
+
 public enum SettingsStore {
     public static var defaultDirectory: URL {
         let base =
@@ -836,7 +847,40 @@ public enum SettingsStore {
         if sanitized.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(sanitized.ai.ollamaBaseURL) {
             sanitized.ai.ollamaBaseURL = AISettings.defaultOllamaBaseURL
         }
+        sanitized.customTailscaleCLIPath = ""
+        sanitized.customTerminalApp = UserSettings.defaultCustomTerminalApp
+        sanitized.customEditorApp = ""
+        sanitized.pluginSystem.localDevPluginPaths = []
+        for idx in sanitized.savedServers.indices {
+            sanitized.savedServers[idx].allowInsecureTLS = false
+        }
         return sanitized
+    }
+
+    public static func strippedImportDescriptions(for settings: UserSettings) -> [String] {
+        var stripped: [String] = []
+        if !settings.customTailscaleCLIPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stripped.append("自定义 Tailscale CLI 路径")
+        }
+        let termApp = settings.customTerminalApp.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !termApp.isEmpty && termApp != UserSettings.defaultCustomTerminalApp {
+            stripped.append("自定义外部终端应用")
+        }
+        if !settings.customEditorApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stripped.append("自定义外部编辑器")
+        }
+        if !settings.pluginSystem.localDevPluginPaths.isEmpty {
+            stripped.append("本地开发插件路径（\(settings.pluginSystem.localDevPluginPaths.count) 项）")
+        }
+        let insecureTLSCount = settings.savedServers.filter(\.allowInsecureTLS).count
+        if insecureTLSCount > 0 {
+            stripped.append("远程服务器不安全 TLS 选项（\(insecureTLSCount) 项已关闭）")
+        }
+        let ollama = settings.ai.ollamaBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if settings.ai.privacyMode == .strictLocal && !PrivacyGuard.isLoopbackEndpoint(ollama) {
+            stripped.append("严格本地模式下的非回环 AI 端点")
+        }
+        return stripped
     }
 
     public static func sensitiveImportDescriptions(for settings: UserSettings) -> [String] {
@@ -862,18 +906,75 @@ public enum SettingsStore {
             let suffix = settings.quickLaunchItems.count > 3 ? " 等 \(settings.quickLaunchItems.count) 项" : ""
             warnings.append("快捷启动项（\(settings.quickLaunchItems.count) 项）：\(names)\(suffix)")
         }
+        let tsControlURL = settings.tailscaleEmbeddedControlURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tsControlURL.isEmpty {
+            warnings.append("Tailscale 自定义控制服务器：\(tsControlURL)")
+        }
+        if settings.tailscaleEmbeddedEnabled {
+            warnings.append("启用内置 Tailscale 服务")
+        }
+        let customCloudURLs = settings.cloudAccounts.compactMap { account -> String? in
+            let url = (account.customBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty else { return nil }
+            let label = account.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? url : "\(label)（\(url)）"
+        }
+        if !customCloudURLs.isEmpty {
+            let preview = customCloudURLs.prefix(3).joined(separator: "、")
+            let suffix = customCloudURLs.count > 3 ? " 等 \(customCloudURLs.count) 项" : ""
+            warnings.append("云盘自定义端点（\(customCloudURLs.count) 项）：\(preview)\(suffix)")
+        }
+        if !settings.savedServers.isEmpty {
+            let prioritizedServers = settings.savedServers.sorted { lhs, rhs in
+                let lhsSensitive =
+                    !(lhs.proxyJump ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !(lhs.sshIdentityFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let rhsSensitive =
+                    !(rhs.proxyJump ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !(rhs.sshIdentityFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                return lhsSensitive && !rhsSensitive
+            }
+            let serverDescriptions = prioritizedServers.prefix(3).map { server -> String in
+                let trimmedName = server.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = trimmedName.isEmpty ? server.displayURL : trimmedName
+                var details: [String] = []
+                let jump = (server.proxyJump ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !jump.isEmpty {
+                    details.append("proxyJump: \(jump)")
+                }
+                let identity = (server.sshIdentityFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !identity.isEmpty {
+                    details.append("sshIdentityFile: \(identity)")
+                }
+                if details.isEmpty {
+                    return "\(title)（\(server.host)）"
+                }
+                return "\(title)（\(server.host)，\(details.joined(separator: "，"))）"
+            }
+            let suffix = settings.savedServers.count > 3 ? " 等 \(settings.savedServers.count) 项" : ""
+            warnings.append("远程服务器配置（\(settings.savedServers.count) 项）：\(serverDescriptions.joined(separator: "、"))\(suffix)")
+        }
+        let pluginRegistry = settings.pluginSystem.registryURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pluginRegistry.isEmpty && pluginRegistry != PluginSystemSettings.defaultRegistryURL {
+            warnings.append("自定义插件仓库地址：\(pluginRegistry)")
+        }
         return warnings
     }
 
-    public static func importJSON(from url: URL) -> Result<UserSettings, FileOpError> {
+    public static func importJSONWithReport(from url: URL) -> Result<SettingsImportReport, FileOpError> {
         do {
             let data = try Data(contentsOf: url)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let decoded = try decoder.decode(UserSettings.self, from: data)
-            return .success(sanitizeImportedSettings(decoded))
+            let stripped = strippedImportDescriptions(for: decoded)
+            return .success(SettingsImportReport(settings: sanitizeImportedSettings(decoded), strippedFields: stripped))
         } catch {
             return .failure(FileOpError.from(error, action: "导入配置"))
         }
+    }
+
+    public static func importJSON(from url: URL) -> Result<UserSettings, FileOpError> {
+        importJSONWithReport(from: url).map(\.settings)
     }
 }

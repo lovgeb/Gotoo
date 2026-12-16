@@ -4777,13 +4777,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let src = panel.url else { return }
-        switch SettingsStore.importJSON(from: src) {
-        case .success(let restored):
+        switch SettingsStore.importJSONWithReport(from: src) {
+        case .success(let report):
+            let restored = report.settings
+            let strippedFields = report.strippedFields
             let sensitiveItems = SettingsStore.sensitiveImportDescriptions(for: restored)
             if !sensitiveItems.isEmpty {
-                let message =
+                var message =
                     "该备份文件包含以下可能影响隐私或命令执行的配置项，请确认来源可信后再应用：\n\n• "
                     + sensitiveItems.joined(separator: "\n• ")
+                if !strippedFields.isEmpty {
+                    message += "\n\n以下本机路径或不安全选项已在导入时自动重置：\n• " + strippedFields.joined(separator: "\n• ")
+                }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let confirmed = await WindowSheetCoordinator.confirm(
@@ -4798,21 +4803,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         AppState.shared.setStatus("已取消导入配置", severity: .info)
                         return
                     }
-                    self.applyRestoredSettings(restored)
+                    self.applyRestoredSettings(restored, strippedFields: strippedFields)
                 }
                 return
             }
-            applyRestoredSettings(restored)
+            applyRestoredSettings(restored, strippedFields: strippedFields)
         case .failure(let err):
             AppState.shared.setStatus(err.message, severity: .error)
         }
     }
 
-    private func applyRestoredSettings(_ restored: UserSettings) {
+    private func applyRestoredSettings(_ restored: UserSettings, strippedFields: [String] = []) {
         AppState.shared.replaceSettings(restored)
         applyTheme()
         showPage(selectedPage, preserveScroll: true)
-        AppState.shared.setStatus("已从备份恢复配置", severity: .success)
+        if strippedFields.isEmpty {
+            AppState.shared.setStatus("已从备份恢复配置", severity: .success)
+        } else {
+            AppState.shared.setStatus(
+                "已从备份恢复配置（已重置本机或高风险项：\(strippedFields.joined(separator: "、"))）",
+                severity: .info
+            )
+        }
     }
 
     @objc private func unhideAllSidebarItemsClicked() {
