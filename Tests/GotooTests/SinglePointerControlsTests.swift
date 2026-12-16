@@ -303,4 +303,166 @@ struct SinglePointerControlsTests {
         let standardNeighbor = canvas.relationNodeTextLayoutForTesting(atZoom: 1.0, isFocus: false)
         #expect(zoomedOutNeighbor.titleFontSize < standardNeighbor.titleFontSize)
     }
+
+    @MainActor
+    @Test("SpatialCanvasView zoom and pan buttons meet 24pt target size with non-overlapping gaps")
+    func spatialCanvasTargetSizesAndSpacing() {
+        #expect(DesignTokens.minPointerTargetSize == 24)
+        #expect(DesignTokens.compactControlGap == 4)
+
+        let canvas = SpatialCanvasView(frame: NSRect(x: 0, y: 0, width: 720, height: 480))
+        canvas.setSubmode(.relationMap)
+        canvas.layoutSubtreeIfNeeded()
+
+        let zoomOut = canvas.zoomOutButtonForTesting
+        let zoomReset = canvas.zoomResetButtonForTesting
+        let zoomIn = canvas.zoomInButtonForTesting
+        #expect(zoomOut.frame.width == 24 && zoomOut.frame.height == 24)
+        #expect(zoomReset.frame.width == 44 && zoomReset.frame.height == 24)
+        #expect(zoomIn.frame.width == 24 && zoomIn.frame.height == 24)
+        #expect(zoomReset.frame.minX - zoomOut.frame.maxX >= DesignTokens.compactControlGap)
+        #expect(zoomIn.frame.minX - zoomReset.frame.maxX >= DesignTokens.compactControlGap)
+
+        let panUp = canvas.panUpButtonForTesting
+        let panDown = canvas.panDownButtonForTesting
+        let panLeft = canvas.panLeftButtonForTesting
+        let panRight = canvas.panRightButtonForTesting
+        let panCenter = canvas.panCenterButtonForTesting
+        for btn in [panUp, panDown, panLeft, panRight, panCenter] {
+            #expect(btn.frame.width == 24)
+            #expect(btn.frame.height == 24)
+        }
+        #expect(panCenter.frame.minX - panLeft.frame.maxX == 2)
+        #expect(panRight.frame.minX - panCenter.frame.maxX == 2)
+        #expect(panUp.frame.minY - panCenter.frame.maxY == 2)
+        #expect(panCenter.frame.minY - panDown.frame.maxY == 2)
+    }
+
+    @MainActor
+    @Test("GotooCapsuleSearchField clearBtn meets 24x24pt target without overlapping textField")
+    func capsuleSearchFieldClearButtonTargetAndNonOverlap() {
+        let searchField = GotooCapsuleSearchField(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+        searchField.stringValue = "invoice"
+        searchField.layoutSubtreeIfNeeded()
+
+        let clearBtn = searchField.clearButtonForTesting
+        let textField = searchField.textFieldForTesting
+        #expect(clearBtn.isHidden == false)
+        #expect(clearBtn.frame.width == 24)
+        #expect(clearBtn.frame.height == 24)
+        #expect(clearBtn.frame.intersects(textField.frame) == false)
+    }
+
+    @MainActor
+    @Test("TransactionTimelineWindowController exposes 24x24pt splitLayoutBtn wired to dividerActionMenu")
+    func timelineSplitLayoutButtonAndMenu() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gotoo-timeline-btn-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let db = try SQLiteDatabase(url: dir.appendingPathComponent("tx.sqlite"))
+        let journal = TransactionJournal(database: db)
+        let ctrl = TransactionTimelineWindowController(journal: journal, embedded: true)
+        ctrl.rootView.frame = NSRect(x: 0, y: 0, width: 780, height: 240)
+        ctrl.embeddedHeaderAccessoryView.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        ctrl.rootView.layoutSubtreeIfNeeded()
+        ctrl.embeddedHeaderAccessoryView.layoutSubtreeIfNeeded()
+
+        let btn = ctrl.splitLayoutButtonForTesting
+        #expect(btn.acceptsKeyboardFocus == true)
+        #expect(btn.accessibilityLabel() == "调整分栏比例")
+        #expect(btn.frame.width >= 24)
+        #expect(btn.frame.height >= 24)
+
+        let split = ctrl.splitViewForTesting
+        let initialPos = split.dividerPosition(at: 0) ?? 0
+        let menu = ctrl.splitLayoutMenuForTesting()
+        #expect(menu.items.count >= 8)
+        if let growItem = menu.items[safe: 1], let action = growItem.action, let target = growItem.target as? NSObject {
+            _ = target.perform(action, with: growItem)
+        }
+        let updatedPos = split.dividerPosition(at: 0) ?? 0
+        #expect(updatedPos > initialPos)
+    }
+
+    @MainActor
+    @Test("ToolbarView layout menu and AppDelegate View menu resize mainSplitView and contentSplitView with clamping")
+    func toolbarAndViewMenuResizeSplits() {
+        let state = AppState.shared
+        let origSettings = state.settings
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0 = origSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+        }
+
+        let controller = MainWindowController()
+        controller.previewPanel.disableLiveQuickLookView = true
+        defer {
+            controller.terminalPanel.terminateSession()
+            controller.window?.orderOut(nil)
+        }
+        controller.bootstrap()
+        controller.window?.setContentSize(DesignTokens.defaultWindowSize)
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+
+        // Ensure sidebar and right preview inspector are visible
+        if !controller.isRightPanelVisible {
+            controller.togglePreview()
+            controller.window?.contentView?.layoutSubtreeIfNeeded()
+        }
+        #expect(controller.isRightPanelVisible == true)
+
+        // 1. ToolbarView layout menu exposes sidebar & inspector width actions and executes them
+        let toolbar = controller.toolbarView
+        toolbar.hoverMenusEnabled = true
+        toolbar.hoverCoordinator.bypassAppActiveCheckForTesting = true
+        defer { toolbar.dismissHoverMenus() }
+
+        toolbar.simulateHoverTriggerForTesting(.layout, hovered: true, immediate: true)
+        let layoutItems = toolbar.hoverMenuItemsForTesting()
+        #expect(layoutItems.contains { $0.id == "sidebar-width-widen" })
+        #expect(layoutItems.contains { $0.id == "sidebar-width-narrow" })
+        #expect(layoutItems.contains { $0.id == "sidebar-ratio-25" })
+        #expect(layoutItems.contains { $0.id == "sidebar-equalize" })
+        #expect(layoutItems.contains { $0.id == "inspector-width-widen" && $0.isEnabled })
+        #expect(layoutItems.contains { $0.id == "inspector-ratio-50" && $0.isEnabled })
+
+        let initialSidebarPos = controller.mainSplitView.dividerPosition(at: 0) ?? 0
+        layoutItems.first(where: { $0.id == "sidebar-width-widen" })?.action()
+        let widenedSidebarPos = controller.mainSplitView.dividerPosition(at: 0) ?? 0
+        #expect(widenedSidebarPos >= initialSidebarPos)
+        #expect(widenedSidebarPos <= DesignTokens.sidebarMaxWidth)
+
+        let initialInspectorDivider = controller.contentSplitView.dividerPosition(at: 0) ?? 0
+        layoutItems.first(where: { $0.id == "inspector-width-widen" })?.action()
+        let widenedInspectorDivider = controller.contentSplitView.dividerPosition(at: 0) ?? 0
+        #expect(widenedInspectorDivider <= initialInspectorDivider)
+
+        // 2. AppDelegate View menu mirrors sidebar & inspector resize commands
+        let delegate = AppDelegate()
+        delegate.setMainControllerForTesting(controller)
+        let mainMenu = delegate.buildMainMenuForTesting()
+        let viewMenu = mainMenu.items.compactMap(\.submenu).first { menu in
+            menu.items.contains { $0.submenu?.items.contains { $0.representedObject as? NSNumber == NSNumber(value: 40.0) } == true }
+        }
+        #expect(viewMenu != nil)
+
+        let resizeSubmenus = viewMenu?.items.compactMap(\.submenu).filter { sub in
+            sub.items.contains { $0.representedObject as? NSNumber == NSNumber(value: -40.0) }
+        } ?? []
+        #expect(resizeSubmenus.count == 2)
+
+        let beforeMenuNarrow = controller.mainSplitView.dividerPosition(at: 0) ?? 0
+        if let narrowItem = resizeSubmenus[0].items.first, let action = narrowItem.action, let target = narrowItem.target as? NSObject {
+            _ = target.perform(action, with: narrowItem)
+        }
+        let afterMenuNarrow = controller.mainSplitView.dividerPosition(at: 0) ?? 0
+        #expect(afterMenuNarrow <= beforeMenuNarrow)
+        #expect(afterMenuNarrow >= DesignTokens.sidebarCompactRailWidth)
+        #expect(controller.mainSplitView.subviews.count == 2)
+    }
 }

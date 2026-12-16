@@ -33,6 +33,8 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
 
     public var isEdgeToEdgeEmbedded: Bool { isEmbedded }
     internal var splitViewForTesting: GotooCanvasSplitView { splitView }
+    internal var splitLayoutButtonForTesting: IconToolButton { splitLayoutBtn }
+    public func splitLayoutMenuForTesting() -> NSMenu { splitView.dividerActionMenu(forDividerAt: 0) }
 
     private let splitView: GotooCanvasSplitView
     private let txPane = NSView(frame: .zero)
@@ -46,6 +48,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
     private let opsHeaderDivider = HairlineView(frame: .zero)
     private let summaryCountLabel = NSTextField.gotooOpticallyCenteredLabel("")
     private let inlineStatusLabel = NSTextField.gotooOpticallyCenteredLabel("", alignment: .right)
+    private let splitLayoutBtn = IconToolButton(symbol: "rectangle.split.2x1", tooltip: "调整分栏比例")
     private let refreshIconBtn = IconToolButton(symbol: "arrow.clockwise", tooltip: "重新加载持久化事务日志")
     private let rollbackBtn = GotooPillButton(title: "回滚", symbol: "arrow.uturn.backward", style: .destructive)
 
@@ -173,14 +176,31 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         inlineStatusLabel.translatesAutoresizingMaskIntoConstraints = false
         inlineStatusLabel.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
+        let btnSize = DesignTokens.minPointerTargetSize
+
+        splitLayoutBtn.acceptsKeyboardFocus = true
+        splitLayoutBtn.symbolPointSize = 11.5
+        splitLayoutBtn.setAccessibilityLabel("调整分栏比例")
+        splitLayoutBtn.onClick = { [weak self] in
+            self?.presentSplitLayoutMenu()
+        }
+        splitLayoutBtn.onKeyboardOpenMenu = { [weak self] in
+            self?.presentSplitLayoutMenu()
+        }
+        splitLayoutBtn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            splitLayoutBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            splitLayoutBtn.heightAnchor.constraint(equalToConstant: btnSize),
+        ])
+
         refreshIconBtn.symbolPointSize = 11
         refreshIconBtn.onClick = { [weak self] in
             self?.reload()
         }
         refreshIconBtn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            refreshIconBtn.widthAnchor.constraint(equalToConstant: 22),
-            refreshIconBtn.heightAnchor.constraint(equalToConstant: 22),
+            refreshIconBtn.widthAnchor.constraint(equalToConstant: btnSize),
+            refreshIconBtn.heightAnchor.constraint(equalToConstant: btnSize),
         ])
 
         rollbackBtn.title = "回滚"
@@ -191,12 +211,12 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         rollbackBtn.symbolPointSize = 9.5
         rollbackBtn.isHidden = true
         rollbackBtn.translatesAutoresizingMaskIntoConstraints = false
-        rollbackBtn.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        rollbackBtn.heightAnchor.constraint(equalToConstant: btnSize).isActive = true
 
-        let rightStack = NSStackView(views: [inlineStatusLabel, refreshIconBtn, rollbackBtn])
+        let rightStack = NSStackView(views: [inlineStatusLabel, splitLayoutBtn, refreshIconBtn, rollbackBtn])
         rightStack.orientation = .horizontal
         rightStack.alignment = .centerY
-        rightStack.spacing = 4
+        rightStack.spacing = DesignTokens.compactControlGap
         rightStack.translatesAutoresizingMaskIntoConstraints = false
 
         embeddedHeaderAccessoryView.addSubview(summaryCountLabel)
@@ -271,6 +291,11 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         ])
     }
 
+    private func presentSplitLayoutMenu() {
+        let menu = splitView.dividerActionMenu(forDividerAt: 0)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: splitLayoutBtn.bounds.height + 2), in: splitLayoutBtn)
+    }
+
     public func rebuildKeyViewLoop() {
         DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: timelineRoot, isEmbedded: isEmbedded)
     }
@@ -304,6 +329,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         inlineStatusLabel.textColor = theme.inkSecondary
         emptyTxBox.applyTheme(theme)
         splitHairline.lineColor = theme.hairline
+        splitLayoutBtn.needsDisplay = true
         refreshIconBtn.needsDisplay = true
         rollbackBtn.needsDisplay = true
         applyTextScale()

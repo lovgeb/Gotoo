@@ -5006,6 +5006,40 @@
         }
       }
     },
+    "menu.view.equalizeContentSplit": {
+      "comment": "Equalize right split menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Equalize Right Split"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置右栏均分"
+          }
+        }
+      }
+    },
+    "menu.view.equalizeMainSplit": {
+      "comment": "Equalize main split menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Equalize Main Split"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置主分栏均分"
+          }
+        }
+      }
+    },
     "menu.view.folderPlacement": {
       "comment": "Folder placement submenu title",
       "localizations": {
@@ -5040,6 +5074,23 @@
         }
       }
     },
+    "menu.view.inspectorRatioFormat": {
+      "comment": "Right inspector ratio menu item format",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Right Inspector Ratio %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右栏比例 %@"
+          }
+        }
+      }
+    },
     "menu.view.maximizePane": {
       "comment": "Maximize or restore pane menu item",
       "localizations": {
@@ -5070,6 +5121,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@视图"
+          }
+        }
+      }
+    },
+    "menu.view.narrowInspector": {
+      "comment": "Narrow right inspector menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Narrow Right Inspector (-40pt)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收窄右栏 (-40pt)"
+          }
+        }
+      }
+    },
+    "menu.view.narrowSidebar": {
+      "comment": "Narrow sidebar menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Narrow Sidebar (-40pt)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收窄侧栏 (-40pt)"
           }
         }
       }
@@ -5159,6 +5244,40 @@
         }
       }
     },
+    "menu.view.resizeInspector": {
+      "comment": "Resize right inspector submenu title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resize Right Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整右栏宽度"
+          }
+        }
+      }
+    },
+    "menu.view.resizeSidebar": {
+      "comment": "Resize sidebar submenu title",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resize Sidebar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整侧栏宽度"
+          }
+        }
+      }
+    },
     "menu.view.saveSortAsDefault": {
       "comment": "Save current sort as default menu item",
       "localizations": {
@@ -5206,6 +5325,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示隐藏项 (%d)"
+          }
+        }
+      }
+    },
+    "menu.view.sidebarRatioFormat": {
+      "comment": "Sidebar ratio menu item format",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sidebar Ratio %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "侧栏比例 %@"
           }
         }
       }
@@ -5529,6 +5665,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "恢复全部隐藏项 (%d)"
+          }
+        }
+      }
+    },
+    "menu.view.widenInspector": {
+      "comment": "Widen right inspector menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widen Right Inspector (+40pt)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加宽右栏 (+40pt)"
+          }
+        }
+      }
+    },
+    "menu.view.widenSidebar": {
+      "comment": "Widen sidebar menu item",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Widen Sidebar (+40pt)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加宽侧栏 (+40pt)"
           }
         }
       }

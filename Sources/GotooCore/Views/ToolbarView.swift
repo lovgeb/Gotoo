@@ -38,6 +38,12 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
     public var onSaveCurrentSortAsDefault: (() -> Void)?
     public var onResetFolderSortToDefault: (() -> Void)?
     public var onLayoutSelected: ((PaneLayout) -> Void)?
+    public var onStepSidebarWidth: ((CGFloat) -> Void)?
+    public var onSetSidebarRatio: ((CGFloat) -> Void)?
+    public var onEqualizeMainSplit: (() -> Void)?
+    public var onStepInspectorWidth: ((CGFloat) -> Void)?
+    public var onSetInspectorRatio: ((CGFloat) -> Void)?
+    public var onEqualizeContentSplit: (() -> Void)?
     public var onToggleSyncBrowsing: (() -> Void)?
     public var onToggleStash: (() -> Void)?
     public var onTogglePreview: (() -> Void)?
@@ -1237,11 +1243,98 @@ public final class ToolbarView: NSView, NSTextFieldDelegate {
                 self?.layoutCycleClicked()
             }
         ]
+        let ratioPresets: [(String, String, CGFloat)] = [
+            ("25", "25% / 75%", 0.25),
+            ("33", "33% / 67%", 1.0 / 3.0),
+            ("50", "50% / 50%", 0.5),
+            ("67", "67% / 33%", 2.0 / 3.0),
+            ("75", "75% / 25%", 0.75),
+        ]
+        var sidebarWidthItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "sidebar-width-narrow",
+                title: "收窄侧栏 (-40pt)",
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onStepSidebarWidth?(-40)
+            },
+            HoverMenuActionItem(
+                id: "sidebar-width-widen",
+                title: "加宽侧栏 (+40pt)",
+                symbol: "sidebar.left"
+            ) { [weak self] in
+                self?.onStepSidebarWidth?(40)
+            },
+        ]
+        for (code, label, ratio) in ratioPresets {
+            sidebarWidthItems.append(
+                HoverMenuActionItem(
+                    id: "sidebar-ratio-\(code)",
+                    title: "侧栏比例 \(label)",
+                    symbol: ""
+                ) { [weak self] in
+                    self?.onSetSidebarRatio?(ratio)
+                }
+            )
+        }
+        sidebarWidthItems.append(
+            HoverMenuActionItem(
+                id: "sidebar-equalize",
+                title: "重置主分栏均分",
+                symbol: "rectangle.split.2x1"
+            ) { [weak self] in
+                self?.onEqualizeMainSplit?()
+            }
+        )
+
+        var inspectorWidthItems: [HoverMenuActionItem] = [
+            HoverMenuActionItem(
+                id: "inspector-width-narrow",
+                title: "收窄右栏 (-40pt)",
+                symbol: "sidebar.right",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onStepInspectorWidth?(-40)
+            },
+            HoverMenuActionItem(
+                id: "inspector-width-widen",
+                title: "加宽右栏 (+40pt)",
+                symbol: "sidebar.right",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onStepInspectorWidth?(40)
+            },
+        ]
+        for (code, label, ratio) in ratioPresets {
+            inspectorWidthItems.append(
+                HoverMenuActionItem(
+                    id: "inspector-ratio-\(code)",
+                    title: "右栏比例 \(label)",
+                    symbol: "",
+                    isEnabled: currentPreviewVisible
+                ) { [weak self] in
+                    self?.onSetInspectorRatio?(ratio)
+                }
+            )
+        }
+        inspectorWidthItems.append(
+            HoverMenuActionItem(
+                id: "inspector-equalize",
+                title: "重置右栏均分",
+                symbol: "rectangle.split.2x1",
+                isEnabled: currentPreviewVisible
+            ) { [weak self] in
+                self?.onEqualizeContentSplit?()
+            }
+        )
+
         return HoverActionMenuController(
             sections: [
                 HoverMenuActionSection(title: "窗格布局", items: primaryLayouts),
                 HoverMenuActionSection(items: asymmetricLayouts),
                 HoverMenuActionSection(items: cycleSection),
+                HoverMenuActionSection(title: "侧栏宽度", items: sidebarWidthItems),
+                HoverMenuActionSection(title: "右栏宽度", items: inspectorWidthItems),
             ],
             width: 256,
             onDismissRequested: { [weak self] in self?.hoverCoordinator.dismiss() }

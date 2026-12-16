@@ -347,6 +347,8 @@ public enum DesignTokens {
     public static let statusBarHeight: CGFloat = 26
     public static let paneCornerRadius: CGFloat = 10
     public static let paneGutter: CGFloat = 8
+    public static let minPointerTargetSize: CGFloat = 24
+    public static let compactControlGap: CGFloat = 4
 
     public static func clampedTextScale(_ scale: CGFloat) -> CGFloat {
         guard scale.isFinite else { return 1.0 }

@@ -251,16 +251,19 @@ public final class SpatialCanvasView: NSView {
         let segW: CGFloat = min(192, max(136, modeSeg.intrinsicContentSize.width))
         modeSeg.frame = NSRect(x: 12, y: 5, width: segW, height: 24)
         let showZoomControls = submode == .relationMap && w >= 240
-        let zoomGroupW: CGFloat = showZoomControls ? 96 : 0
+        let zoomBtnSize = DesignTokens.minPointerTargetSize
+        let zoomBtnGap = DesignTokens.compactControlGap
+        let zoomResetW: CGFloat = 44
+        let zoomGroupW: CGFloat = showZoomControls ? (zoomBtnSize * 2 + zoomResetW + zoomBtnGap * 2) : 0
         for btn in [zoomOutBtn, zoomResetBtn, zoomInBtn] {
             btn.isHidden = !showZoomControls
         }
         if showZoomControls {
             let rightEdge = w - 12
-            let btnY: CGFloat = 6
-            zoomInBtn.frame = NSRect(x: rightEdge - 22, y: btnY, width: 22, height: 22)
-            zoomResetBtn.frame = NSRect(x: zoomInBtn.frame.minX - 4 - 44, y: btnY, width: 44, height: 22)
-            zoomOutBtn.frame = NSRect(x: zoomResetBtn.frame.minX - 4 - 22, y: btnY, width: 22, height: 22)
+            let btnY = floor((hh - zoomBtnSize) / 2)
+            zoomInBtn.frame = NSRect(x: rightEdge - zoomBtnSize, y: btnY, width: zoomBtnSize, height: zoomBtnSize)
+            zoomResetBtn.frame = NSRect(x: zoomInBtn.frame.minX - zoomBtnGap - zoomResetW, y: btnY, width: zoomResetW, height: zoomBtnSize)
+            zoomOutBtn.frame = NSRect(x: zoomResetBtn.frame.minX - zoomBtnGap - zoomBtnSize, y: btnY, width: zoomBtnSize, height: zoomBtnSize)
         }
         let infoX = 12 + segW + 12
         let infoRight: CGFloat = zoomGroupW > 0 ? (zoomGroupW + 20) : 14
@@ -973,7 +976,7 @@ final class RelationMapCanvasView: NSView {
 
     override func layout() {
         super.layout()
-        let padSize: CGFloat = 74
+        let padSize: CGFloat = 82
         let margin: CGFloat = 12
         let showPad = bounds.width >= 160 && bounds.height >= 120
         panPadContainer.isHidden = !showPad
@@ -984,8 +987,8 @@ final class RelationMapCanvasView: NSView {
                 width: padSize,
                 height: padSize
             )
-            let cell: CGFloat = 22
-            let gap: CGFloat = 1
+            let cell = DesignTokens.minPointerTargetSize
+            let gap: CGFloat = 2
             let inset: CGFloat = 3
             panUpBtn.frame = NSRect(x: inset + cell + gap, y: inset + (cell + gap) * 2, width: cell, height: cell)
             panLeftBtn.frame = NSRect(x: inset, y: inset + cell + gap, width: cell, height: cell)
