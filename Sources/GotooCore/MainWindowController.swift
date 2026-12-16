@@ -2424,7 +2424,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
                 self.state.updatePane(id: paneID) { p in
                     p.entries = finalEntries
-                    p.localLoadError = nil
+                    p.loadState = .idle
                     if !matchedSelectionURLs.isEmpty {
                         p.selection = matchedSelectionURLs
                         p.resolvedSelectedEntries = matchedEntries
@@ -2465,11 +2465,26 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     return
                 }
 
+                let canGoUp = url.isFileURL && url.deletingLastPathComponent().path != url.path
+                var actions: [PaneLoadAction] = []
+                if error.showsPrivacySettingsAction {
+                    actions.append(.openSystemSettings)
+                }
+                actions.append(.retry)
+                if canGoUp {
+                    actions.append(.goUp)
+                }
+
                 self.state.updatePane(id: paneID) { p in
                     p.entries = []
                     p.selection = []
                     p.resolvedSelectedEntries = []
-                    p.localLoadError = error
+                    p.loadState = .failed(
+                        source: .localDirectory(error),
+                        title: error.title,
+                        message: error.detailMessage,
+                        actions: actions
+                    )
                 }
                 self.syncWorkspace()
                 self.syncToolbarAndStatus()
@@ -2581,7 +2596,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             }
             if prevPath != nextPath {
                 pane.entries = []
-                pane.localLoadError = nil
             }
             paneSortKey = pane.sortKey
             paneSortAscending = pane.sortAscending
@@ -2707,6 +2721,10 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             showConnectServer()
         case .goBack:
             goBack(paneID: paneID)
+        case .openSystemSettings:
+            openPrivacyAndSecuritySettings()
+        case .goUp:
+            goUp(paneID: paneID)
         }
     }
 
@@ -4098,7 +4116,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeSmartFolderName = smartFolder?.name
             p.activeRawSpotlightPredicate = nil
             p.activeRawSpotlightScopes = []
-            p.localLoadError = nil
+            p.loadState = .idle
         }
 
         if let cloudID = pane.activeCloudAccountID {
@@ -6548,7 +6566,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     p.searchScope = .spotlight
                     p.selection = []
                     p.resolvedSelectedEntries = []
-                    p.localLoadError = nil
+                    p.loadState = .idle
                     p.entries = sorted
                 }
                 self.syncWorkspace()
@@ -6726,7 +6744,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                         p.activeCloudAccountID = nil
                         p.cloudFolderID = nil
                         p.cloudBreadcrumbs = []
-                        p.localLoadError = nil
                         if p.activeArchiveURL != nil {
                             ArchivePreviewCache.shared.evictSession(paneID)
                         }
@@ -6836,7 +6853,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                             p.activeCloudAccountID = nil
                             p.cloudFolderID = nil
                             p.cloudBreadcrumbs = []
-                            p.localLoadError = nil
                             if p.activeArchiveURL != nil {
                                 ArchivePreviewCache.shared.evictSession(paneID)
                             }
@@ -9357,7 +9373,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                 self.state.updatePane(id: pid) { p in
                     p.isSearching = true
                     p.searchQuery = title
-                    p.localLoadError = nil
+                    p.loadState = .idle
                     p.entries = [target] + results
                 }
                 self.syncWorkspace()
@@ -9910,7 +9926,6 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             p.activeCloudAccountID = account.id
             p.cloudFolderID = resolvedFolderID
             p.cloudBreadcrumbs = nextBreadcrumbs
-            p.localLoadError = nil
             p.activeServerID = nil
             p.remotePath = nil
             if p.activeArchiveURL != nil {

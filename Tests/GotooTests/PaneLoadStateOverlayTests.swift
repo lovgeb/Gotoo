@@ -42,6 +42,13 @@ struct PaneLoadStateOverlayTests {
         #expect(!PaneLoadAction.reconnectCloud(accountID: accountID).defaultTitle.isEmpty)
         #expect(!PaneLoadAction.editServer(serverID: serverID).defaultTitle.isEmpty)
         #expect(!PaneLoadAction.goBack.defaultTitle.isEmpty)
+        #expect(PaneLoadAction.openSystemSettings.defaultTitle == "打开系统设置")
+        #expect(PaneLoadAction.openSystemSettings.symbolName == "gearshape.fill")
+        #expect(PaneLoadAction.openSystemSettings.accessibilityLabel == "打开系统设置中的隐私与安全性")
+        #expect(PaneLoadAction.retry.accessibilityLabel == "重试读取此文件夹")
+        #expect(PaneLoadAction.goUp.defaultTitle == "返回上一级")
+        #expect(PaneLoadAction.goUp.symbolName == "arrow.up")
+        #expect(PaneLoadAction.goUp.accessibilityLabel == "返回上一级文件夹")
     }
 
     @MainActor
@@ -180,5 +187,62 @@ struct PaneLoadStateOverlayTests {
 
         state.duplicateTab(id: tab.id)
         #expect(state.activeTab?.panes[safe: 0]?.loadState == .idle)
+    }
+
+    @MainActor
+    @Test("FileBrowserView.focusContentView focuses primary action button on local and remote full-pane errors and maintains key-view loop")
+    func focusContentViewMovesToPrimaryOverlayAction() {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let browser = FileBrowserView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        window.contentView = browser
+
+        // Local permission error -> primary action is openSystemSettings, key-view loop cycles across all 3 buttons
+        let lockedURL = URL(fileURLWithPath: "/tmp/locked-focus-dir")
+        let localErr = DirectoryLoadError.permissionDenied(path: lockedURL.path)
+        let localPane = PaneState(currentURL: lockedURL, viewMode: .list, localLoadError: localErr)
+        browser.update(pane: localPane)
+        browser.layoutSubtreeIfNeeded()
+
+        #expect(browser.loadStateOverlay.presentationStyle == .fullPaneError)
+        #expect(browser.loadStateOverlay.displayedActions == [.openSystemSettings, .retry, .goUp])
+        let localButtons = browser.loadStateOverlay.visibleActionButtons
+        #expect(localButtons.count == 3)
+        #expect(localButtons[0].nextKeyView === localButtons[1])
+        #expect(localButtons[1].nextKeyView === localButtons[2])
+        #expect(localButtons[2].nextKeyView === localButtons[0])
+
+        browser.focusContentView()
+        #expect(window.firstResponder === localButtons[0])
+
+        // Remote full-pane error -> primary action is retry
+        let serverID = UUID()
+        var remotePane = PaneState(
+            currentURL: RemoteLocationURL.make(serverID: serverID, remotePath: "/data"),
+            viewMode: .icons,
+            activeServerID: serverID,
+            remotePath: "/data"
+        )
+        remotePane.loadState = .failed(
+            source: .sftp(serverID: serverID, path: "/data"),
+            title: "SFTP 读取失败",
+            message: "认证失败",
+            actions: [.retry, .editServer(serverID: serverID)]
+        )
+        browser.update(pane: remotePane)
+        browser.layoutSubtreeIfNeeded()
+
+        let remoteButtons = browser.loadStateOverlay.visibleActionButtons
+        #expect(remoteButtons.count == 2)
+        #expect(remoteButtons[0].nextKeyView === remoteButtons[1])
+        #expect(remoteButtons[1].nextKeyView === remoteButtons[0])
+
+        browser.focusContentView()
+        #expect(window.firstResponder === remoteButtons[0])
     }
 }
