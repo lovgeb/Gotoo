@@ -1468,7 +1468,7 @@ public actor SemanticIndexStore {
         let targetExt = std.pathExtension.lowercased()
         let maxSameExtBoost = targetExt.isEmpty ? 0.0 : 0.08
 
-        func recordEdge(path: String, fileName: String, ext: String, sim: Double) {
+        func recordEdge(into edges: inout [String: RelationEdge], path: String, fileName: String, ext: String, sim: Double) {
             guard path != std.path else { return }
             let sameExtBoost = (!targetExt.isEmpty && ext == targetExt) ? 0.08 : 0.0
             let affinity = min(0.99, sim + sameExtBoost)
@@ -1480,10 +1480,10 @@ public actor SemanticIndexStore {
                 affinity: affinity,
                 relationLabel: sim > 0.45 ? "高语义关联" : "同主题 / 同类型"
             )
-            if let existing = edgesByPath[path] {
-                if edge.affinity > existing.affinity { edgesByPath[path] = edge }
+            if let existing = edges[path] {
+                if edge.affinity > existing.affinity { edges[path] = edge }
             } else {
-                edgesByPath[path] = edge
+                edges[path] = edge
             }
         }
 
@@ -1492,7 +1492,7 @@ public actor SemanticIndexStore {
             vectorCachedScored += 1
             guard entry.path != std.path else { continue }
             let sim = Double(VectorMath.dotProductNormalized(targetVec, entry.vector))
-            recordEdge(path: entry.path, fileName: entry.fileName, ext: entry.ext, sim: sim)
+            recordEdge(into: &edgesByPath, path: entry.path, fileName: entry.fileName, ext: entry.ext, sim: sim)
         }
 
         if !embeddingCacheIsComplete {
@@ -1507,7 +1507,7 @@ public actor SemanticIndexStore {
                 let path = row.text(1) ?? ""
                 let fileName = row.text(2) ?? ""
                 let ext = row.text(3) ?? ""
-                recordEdge(path: path, fileName: fileName, ext: ext, sim: sim)
+                recordEdge(into: &edgesByPath, path: path, fileName: fileName, ext: ext, sim: sim)
             }
         }
 

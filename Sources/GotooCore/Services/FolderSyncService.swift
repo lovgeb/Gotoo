@@ -887,10 +887,12 @@ public enum FolderSyncService {
         let rightFallbackSnaps: [String: SyncFileSnapshot]
         if needsLeftFallback || needsRightFallback {
             let fallbackOptions = FolderSyncOptions(includeHidden: true, excludePatterns: [])
-            async let leftFallbackTask: [String: SyncFileSnapshot] = needsLeftFallback
+            async let leftFallbackTask: [String: SyncFileSnapshot] =
+                needsLeftFallback
                 ? ((try? await left.listSnapshots(options: fallbackOptions, isCancelled: isCancelled)) ?? [:])
                 : [:]
-            async let rightFallbackTask: [String: SyncFileSnapshot] = needsRightFallback
+            async let rightFallbackTask: [String: SyncFileSnapshot] =
+                needsRightFallback
                 ? ((try? await right.listSnapshots(options: fallbackOptions, isCancelled: isCancelled)) ?? [:])
                 : [:]
             (leftFallbackSnaps, rightFallbackSnaps) = await (leftFallbackTask, rightFallbackTask)

@@ -806,7 +806,9 @@ struct RemoteRecoveryAndSyncTests {
             right: right,
             options: FolderSyncOptions(mode: .updateRight)
         )
-        let listCallsAfterScan = transport.recorded.filter { $0.method == "GET" }.count
+        let listCallsAfterScan = transport.recorded.filter {
+            $0.method == "GET" && $0.url?.path == "/drive/v3/files"
+        }.count
         #expect(listCallsAfterScan == 1)
 
         let result = await FolderSyncService.execute(items: items, left: left, right: right)
@@ -815,7 +817,10 @@ struct RemoteRecoveryAndSyncTests {
 
         let createFolderCalls = transport.recorded.filter { $0.method == "POST" && $0.url?.path == "/drive/v3/files" }
         let uploadCalls = transport.recorded.filter { $0.method == "POST" && $0.url?.path == "/upload/drive/v3/files" }
-        let listCallsDuringExecute = transport.recorded.filter { $0.method == "GET" }.count - listCallsAfterScan
+        let listCallsDuringExecute =
+            transport.recorded.filter {
+                $0.method == "GET" && $0.url?.path == "/drive/v3/files"
+            }.count - listCallsAfterScan
         #expect(createFolderCalls.count == 3)
         #expect(uploadCalls.count == 6)
         #expect(listCallsDuringExecute == 3)

@@ -8438,11 +8438,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     if !steps.isEmpty {
                         self.state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
                     }
+                    self.refresh()
                     self.state.setStatus("已合并 \(folderResult.moved.count) 个项目至 \(target.lastPathComponent)", severity: .success)
-                    self.refresh()
                 case .failure(let err):
-                    self.state.setStatus(err.message, severity: .error)
                     self.refresh()
+                    self.state.setStatus(err.message, severity: .error)
                 }
             }
         }
@@ -8468,11 +8468,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
                     if !steps.isEmpty {
                         self.state.undoService.record(steps.count == 1 ? steps[0] : .composite(steps, label: label))
                     }
+                    self.refresh()
                     self.state.setStatus("已扁平化提取 \(folderResult.moved.count) 个文件", severity: .success)
-                    self.refresh()
                 case .failure(let err):
-                    self.state.setStatus(err.message, severity: .error)
                     self.refresh()
+                    self.state.setStatus(err.message, severity: .error)
                 }
             }
         }

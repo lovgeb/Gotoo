@@ -16,6 +16,11 @@ public final class PreviewPanelView: NSView {
     private struct LoadedPreviewState: Equatable {
         let entries: [FileEntry]
         let materializedURL: URL?
+
+        static func == (lhs: LoadedPreviewState, rhs: LoadedPreviewState) -> Bool {
+            lhs.materializedURL == rhs.materializedURL
+                && FileEntry.listContentEquals(lhs.entries, rhs.entries)
+        }
     }
 
     public private(set) var isPanelActive: Bool = true

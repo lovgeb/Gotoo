@@ -2055,9 +2055,12 @@ struct GotooAIPerformanceAndReliabilityTests {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let docsDir = dir.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
         var indexedFiles: [URL] = []
         for i in 0..<8 {
-            let fileURL = dir.appendingPathComponent("quarterly_finance_\(i).txt")
+            let fileURL = docsDir.appendingPathComponent("quarterly_finance_\(i).txt")
             try Data("Quarterly invoice budget finance report section \(i)".utf8).write(to: fileURL)
             indexedFiles.append(fileURL)
         }
@@ -2065,16 +2068,16 @@ struct GotooAIPerformanceAndReliabilityTests {
         let db = try SQLiteDatabase(url: dir.appendingPathComponent("related-single-scan.sqlite"))
         let store = SemanticIndexStore(database: db, maxCachedEmbeddings: 3)
         var settings = AISettings()
-        settings.indexedRoots = [dir.path]
-        _ = await store.indexDirectory(dir, settings: settings, recursive: false)
+        settings.indexedRoots = [docsDir.path]
+        _ = await store.indexDirectory(docsDir, settings: settings, recursive: false)
 
         // Create an unindexed file on disk after indexing
-        let unindexedFile = dir.appendingPathComponent("new_unindexed_finance.txt")
+        let unindexedFile = docsDir.appendingPathComponent("new_unindexed_finance.txt")
         try Data("Quarterly invoice budget finance summary new draft".utf8).write(to: unindexedFile)
 
         // Indexed target: single candidate scan, reuses 3 cached vectors, streams 5 uncached vectors
         await store.resetDebugVectorScanMetrics()
-        let indexedRelated = await store.findRelatedFiles(to: indexedFiles[0], inDirectory: dir, limit: 5)
+        let indexedRelated = await store.findRelatedFiles(to: indexedFiles[0], inDirectory: docsDir, limit: 5)
         let indexedMetrics = await store.debugVectorScanMetrics
         #expect(!indexedRelated.isEmpty)
         #expect(indexedMetrics.scanPasses == 1)
@@ -2084,7 +2087,7 @@ struct GotooAIPerformanceAndReliabilityTests {
 
         // Unindexed target: resolves targetVec first and executes exactly one candidate scan
         await store.resetDebugVectorScanMetrics()
-        let unindexedRelated = await store.findRelatedFiles(to: unindexedFile, inDirectory: dir, limit: 5)
+        let unindexedRelated = await store.findRelatedFiles(to: unindexedFile, inDirectory: docsDir, limit: 5)
         let unindexedMetrics = await store.debugVectorScanMetrics
         #expect(!unindexedRelated.isEmpty)
         #expect(unindexedMetrics.scanPasses == 1)
