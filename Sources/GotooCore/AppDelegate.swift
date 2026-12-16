@@ -46,6 +46,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var systemAppearanceObservation: NSKeyValueObservation?
     private var pendingExternalOpenURLs: [URL] = []
     private var pendingExternalRevealURLs: [URL] = []
+    internal var firstResponderOverrideForTesting: NSResponder?
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
         NSAppleEventManager.shared().setEventHandler(
@@ -923,16 +924,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     // MARK: - 文本输入响应链检查
 
+    private var activeFirstResponder: NSResponder? {
+        firstResponderOverrideForTesting ?? NSApp.keyWindow?.firstResponder
+    }
+
     private var isTerminalFocused: Bool {
-        NSApp.keyWindow?.firstResponder is TerminalCanvasView
+        activeFirstResponder is TerminalCanvasView
     }
 
     private var isPluginWebViewFocused: Bool {
-        guard let view = NSApp.keyWindow?.firstResponder as? NSView else { return false }
+        guard let view = activeFirstResponder as? NSView else { return false }
+        return Self.isResponderInsideVisiblePluginWebView(view)
+    }
+
+    internal static func isResponderInsideVisiblePluginWebView(_ view: NSView) -> Bool {
         var cursor: NSView? = view
         while let current = cursor {
             if current is PluginWebViewHost {
-                return true
+                return !current.isHiddenOrHasHiddenAncestor
             }
             cursor = current.superview
         }
@@ -940,7 +949,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
 
     private var isEditingText: Bool {
-        guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+        guard let responder = activeFirstResponder else { return false }
         return responder is NSTextView || responder is NSTextField || responder is TerminalCanvasView || isPluginWebViewFocused
     }
 
@@ -1092,6 +1101,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             }
             if action == #selector(smartPaste) {
                 return NSPasteboard.general.string(forType: .string)?.isEmpty == false
+            }
+        }
+
+        if isPluginWebViewFocused {
+            let pluginBlockedActions: Set<Selector> = [
+                #selector(putBackFromTrash),
+                #selector(moveToTrash),
+                #selector(deleteDirectly),
+                #selector(moveHere),
+                #selector(duplicateSelected),
+                #selector(renameSelected),
+                #selector(batchRename),
+            ]
+            if pluginBlockedActions.contains(action) {
+                return false
             }
         }
 

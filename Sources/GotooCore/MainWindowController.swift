@@ -1857,6 +1857,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     public func bootstrap() {
         state.undoService.journal = state.aiCoordinator.journal
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
         if state.tabs.isEmpty {
             if let activeWS = state.activeWorkspace {
                 state.activateWorkspace(id: activeWS.id)
@@ -3664,6 +3667,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             pluginSettings.activeRightPanelPluginID != activeID
         {
             state.updateSettings { $0.pluginSystem.activeRightPanelPluginID = activeID }
+        }
+        if previousMode == .plugin && rightPanelMode == .preview {
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
         if hasBootstrapped || rightPanelMode != previousMode {
             syncToolbarAndStatus()
@@ -7805,6 +7811,8 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             if previewVisible {
                 rightPanelContainer.activePluginWebViewHost?.focusWebView()
             }
+        } else if mode == .preview {
+            restoreFocusFromHiddenRightPanelIfNeeded(onlyIfInTerminal: false)
         }
         syncToolbarAndStatus()
     }
@@ -9342,7 +9350,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
         sidebarVisible = layout.showSidebar
         previewVisible = layout.showPreview
-        if layout.rightPanelMode == .plugin && PluginManager.shared.enabledRightPanelPlugins.isEmpty {
+        if PluginManager.shared.reloadGeneration == 0 {
+            PluginManager.shared.reloadAll()
+        }
+        let enabledPlugins = PluginManager.shared.enabledRightPanelPlugins
+        rightPanelContainer.syncPlugins(
+            enabledPlugins,
+            pluginSystemSettings: state.settings.pluginSystem,
+            preferredPluginID: state.settings.pluginSystem.activeRightPanelPluginID,
+            notifyOnFallback: false
+        )
+        if layout.rightPanelMode == .plugin && enabledPlugins.isEmpty {
             rightPanelMode = .preview
         } else {
             rightPanelMode = layout.rightPanelMode

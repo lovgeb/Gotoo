@@ -566,3 +566,30 @@ test("Additional edge cases: implicit paren mul, fullwidth assignment, case-inse
   assert.equal(doc.lines[10].formatted, "80");
   assert.equal(doc.lines[11].formatted, "-36.78");
 });
+
+test("UI bridge contracts: popover arrow navigation state, gotoo-visibility listener, and first-frame CSS vars", () => {
+  const appSource = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/app.js"), "utf8");
+  const cssSource = fs.readFileSync(path.join(PLUGIN_ROOT, "ui/style.css"), "utf8");
+
+  // Fix 2: movePopoverFocus snapshots prevIndex before calling clearPopoverFocus()
+  const moveMatch = appSource.match(/function movePopoverFocus\(delta\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(moveMatch, "movePopoverFocus function must exist");
+  const moveBody = moveMatch[0];
+  const prevIdxPos = moveBody.indexOf("const prevIndex = state.popoverFocusIndex");
+  const clearPos = moveBody.indexOf("clearPopoverFocus()");
+  assert.ok(prevIdxPos !== -1 && clearPos !== -1 && prevIdxPos < clearPos, "prevIndex must be captured before clearPopoverFocus()");
+  assert.ok(moveBody.includes("(prevIndex + delta + items.length) % items.length"), "next index must advance from prevIndex");
+
+  // Fix 5: app.js listens to host gotoo-visibility event
+  assert.ok(appSource.includes('window.addEventListener("gotoo-visibility"'), "app.js must listen for gotoo-visibility");
+  assert.ok(appSource.includes("flushDraftSave()"), "gotoo-visibility hidden must flush draft");
+
+  // Fix 4: style.css supports .atDocumentStart bridge CSS vars and data-gotoo-* attributes
+  assert.ok(cssSource.includes("--gotoo-font-ui"), "style.css must fall back to --gotoo-font-ui");
+  assert.ok(cssSource.includes("--gotoo-font-mono"), "style.css must fall back to --gotoo-font-mono");
+  assert.ok(cssSource.includes("--calc-text-scale: var(--gotoo-text-scale, 1)"), "style.css must consume --gotoo-text-scale");
+  assert.ok(cssSource.includes(':root:not([data-theme="light"]):not([data-gotoo-theme="light"])'));
+  assert.ok(cssSource.includes(':root[data-gotoo-theme="dark"]'));
+  assert.ok(cssSource.includes(':root[data-gotoo-contrast="high"]'));
+  assert.ok(cssSource.includes(':root[data-gotoo-reduce-motion="true"] *'));
+});

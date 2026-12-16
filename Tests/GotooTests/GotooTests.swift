@@ -10506,4 +10506,118 @@ struct GotooTests {
         let selectedNames2 = state.activePane?.selectedEntries.map(\.name) ?? []
         #expect(selectedNames2 == ["伯虎十二月 (2).md"])
     }
+
+    @MainActor
+    @Test("Plugin WebView focus blocks destructive file menu actions, ignores hidden hosts, restores focus on tab switch, and restores .plugin layout")
+    func pluginWebViewMenuGuardFocusRestoreAndLayoutPersistence() throws {
+        let state = AppState.shared
+        let origPluginSettings = state.settings.pluginSystem
+        let origTabs = state.currentWorkspaceTabsSnapshot()
+        let origActiveIdx = state.activeTabIndex ?? 0
+        defer {
+            state.updateSettings { $0.pluginSystem = origPluginSettings }
+            if !origTabs.isEmpty {
+                state.revertToWorkspaceSnapshot(tabs: origTabs, activeTabIndex: origActiveIdx)
+            }
+            PluginManager.shared.reloadAll()
+        }
+
+        state.updateSettings {
+            $0.pluginSystem.enabled = true
+            $0.pluginSystem.disabledPluginIDs = []
+        }
+        PluginManager.shared.reloadAll()
+
+        let calcPlugin = try #require(PluginManager.shared.plugin(id: "com.gotoo.calculator"))
+
+        // 1. isResponderInsideVisiblePluginWebView respects host & ancestor hidden state
+        let host = PluginWebViewHost(plugin: calcPlugin, hostContext: nil, frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        defer { host.teardown() }
+        let wrapper = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        wrapper.addSubview(host)
+        #expect(AppDelegate.isResponderInsideVisiblePluginWebView(host.webView) == true)
+        host.isHidden = true
+        #expect(AppDelegate.isResponderInsideVisiblePluginWebView(host.webView) == false)
+        host.isHidden = false
+        wrapper.isHidden = true
+        #expect(AppDelegate.isResponderInsideVisiblePluginWebView(host.webView) == false)
+        wrapper.isHidden = false
+
+        // 2. AppDelegate.validateMenuItem blocks middle-pane destructive file ops when plugin WebView is focused
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sampleFile = dir.appendingPathComponent("important.txt")
+        try Data("keep".utf8).write(to: sampleFile)
+        let sampleEntry = FileService.makeEntry(for: sampleFile)
+        let tab = state.addTab(url: dir)
+        state.updatePane(id: tab.panes[0].id) { pane in
+            pane.entries = [sampleEntry]
+            pane.selection = [sampleEntry.url]
+            pane.resolvedSelectedEntries = [sampleEntry]
+        }
+
+        let delegate = AppDelegate()
+        let mainMenu = delegate.buildMainMenuForTesting()
+        let editMenu = try #require(mainMenu.items[safe: 2]?.submenu)
+        let trashItem = try #require(editMenu.items.first { $0.keyEquivalent == "\u{8}" && $0.keyEquivalentModifierMask == [.command] })
+        let deleteDirectItem = try #require(editMenu.items.first { $0.keyEquivalent == "\u{8}" && $0.keyEquivalentModifierMask == [.command, .option] })
+        let duplicateItem = try #require(editMenu.items.first { $0.keyEquivalent == "b" && $0.keyEquivalentModifierMask == [.command, .option] })
+        let copyItem = try #require(editMenu.items.first { $0.keyEquivalent == "c" && $0.keyEquivalentModifierMask == [.command] })
+        let cutItem = try #require(editMenu.items.first { $0.keyEquivalent == "x" && $0.keyEquivalentModifierMask == [.command] })
+        let pasteItem = try #require(editMenu.items.first { $0.keyEquivalent == "v" && $0.keyEquivalentModifierMask == [.command] })
+        let selectAllItem = try #require(editMenu.items.first { $0.keyEquivalent == "a" && $0.keyEquivalentModifierMask == [.command] })
+        let undoItem = try #require(editMenu.items.first { $0.keyEquivalent == "z" && $0.keyEquivalentModifierMask == [.command] })
+        let quickFilterItem = try #require(editMenu.items.first { $0.keyEquivalent == "/" && $0.keyEquivalentModifierMask == [] })
+
+        // With visible plugin WebView focused: destructive file ops blocked, text editing ops enabled, quickFilter blocked
+        delegate.firstResponderOverrideForTesting = host.webView
+        #expect(delegate.validateMenuItem(trashItem) == false)
+        #expect(delegate.validateMenuItem(deleteDirectItem) == false)
+        #expect(delegate.validateMenuItem(duplicateItem) == false)
+        #expect(delegate.validateMenuItem(quickFilterItem) == false)
+        #expect(delegate.validateMenuItem(copyItem) == true)
+        #expect(delegate.validateMenuItem(cutItem) == true)
+        #expect(delegate.validateMenuItem(pasteItem) == true)
+        #expect(delegate.validateMenuItem(selectAllItem) == true)
+        #expect(delegate.validateMenuItem(undoItem) == true)
+
+        // With plugin host hidden: no longer treated as focused plugin WebView, so middle-pane moveToTrash works again
+        host.isHidden = true
+        #expect(delegate.validateMenuItem(trashItem) == true)
+        host.isHidden = false
+        delegate.firstResponderOverrideForTesting = nil
+
+        // 3. Restoring a workspace window layout with rightPanelMode == .plugin preserves .plugin without downgrading to .preview
+        let freshController = MainWindowController()
+        freshController.previewPanel.disableLiveQuickLookView = true
+        defer {
+            freshController.terminalPanel.terminateSession()
+            freshController.window?.orderOut(nil)
+        }
+        let savedPluginLayout = WorkspaceWindowLayout(
+            windowFrame: nil,
+            showSidebar: true,
+            sidebarWidth: Double(DesignTokens.sidebarDefaultWidth),
+            sidebarCompactRail: false,
+            showPreview: true,
+            previewWidth: Double(DesignTokens.previewDefaultWidth),
+            rightPanelMode: .plugin,
+            showStash: false,
+            activeTabIndex: 0
+        )
+        freshController.applyWorkspaceWindowLayout(savedPluginLayout)
+        #expect(freshController.rightPanelContainer.mode == .plugin)
+        #expect(freshController.rightPanelContainer.activePluginID == "com.gotoo.calculator")
+
+        // 4. Clicking Inspector tab from .plugin clears firstResponder off hidden PluginWebViewHost
+        freshController.window?.makeKeyAndOrderFront(nil)
+        let activeWebHost = try #require(freshController.rightPanelContainer.activePluginWebViewHost)
+        freshController.window?.makeFirstResponder(activeWebHost.webView)
+        freshController.rightPanelContainer.tabBar.clickTabForTesting(at: 0)
+        #expect(freshController.rightPanelContainer.mode == .preview)
+        if let responderAfter = freshController.window?.firstResponder as? NSView {
+            #expect(AppDelegate.isResponderInsideVisiblePluginWebView(responderAfter) == false)
+            #expect(responderAfter !== activeWebHost.webView)
+        }
+    }
 }

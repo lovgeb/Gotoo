@@ -201,9 +201,15 @@
     if (!theme || typeof theme !== "object") return;
     const root = document.documentElement;
     const isDark = Boolean(theme.isDark);
-    root.dataset.theme = isDark ? "dark" : "light";
-    root.dataset.contrast = theme.isIncreasedContrast ? "high" : "normal";
-    root.dataset.reduceMotion = theme.reduceMotion ? "true" : "false";
+    const themeName = isDark ? "dark" : "light";
+    const contrastName = theme.isIncreasedContrast ? "high" : "normal";
+    const reduceMotionStr = theme.reduceMotion ? "true" : "false";
+    root.dataset.theme = themeName;
+    root.dataset.gotooTheme = themeName;
+    root.dataset.contrast = contrastName;
+    root.dataset.gotooContrast = contrastName;
+    root.dataset.reduceMotion = reduceMotionStr;
+    root.dataset.gotooReduceMotion = reduceMotionStr;
 
     const colors = theme.colors && typeof theme.colors === "object" ? theme.colors : {};
     const pick = (direct, colorKey) => direct || colors[colorKey] || null;
@@ -1038,11 +1044,12 @@
   function movePopoverFocus(delta) {
     const items = getActivePopoverItems();
     if (items.length === 0) return;
+    const prevIndex = state.popoverFocusIndex;
     clearPopoverFocus();
-    if (state.popoverFocusIndex < 0) {
+    if (prevIndex < 0) {
       state.popoverFocusIndex = delta > 0 ? 0 : items.length - 1;
     } else {
-      state.popoverFocusIndex = (state.popoverFocusIndex + delta + items.length) % items.length;
+      state.popoverFocusIndex = (prevIndex + delta + items.length) % items.length;
     }
     items[state.popoverFocusIndex].classList.add("is-focused");
     items[state.popoverFocusIndex].focus();
@@ -1342,6 +1349,20 @@
         if (state.followActiveDirectory) {
           refreshActiveWorkspaceDir();
         }
+      }
+    });
+
+    // Host-dispatched visibility sync from PluginWebViewHost.setPanelVisible
+    window.addEventListener("gotoo-visibility", (e) => {
+      const visible = Boolean(e && e.detail && e.detail.visible);
+      if (!visible) {
+        flushDraftSave();
+      } else {
+        if (state.followActiveDirectory) {
+          refreshActiveWorkspaceDir();
+        }
+        applyLayoutClasses();
+        scheduleRowHeightSync();
       }
     });
 

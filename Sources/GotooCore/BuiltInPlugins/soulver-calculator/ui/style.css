@@ -1,14 +1,20 @@
 :root {
   --calc-font-ui: var(
     --gotoo-ui-font,
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif
+    var(
+      --gotoo-font-ui,
+      -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif
+    )
   );
   --calc-font-mono: var(
     --gotoo-mono-font,
-    "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace
+    var(
+      --gotoo-font-mono,
+      "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace
+    )
   );
 
-  --calc-text-scale: 1;
+  --calc-text-scale: var(--gotoo-text-scale, 1);
   --calc-font-size: calc(13.5px * var(--calc-text-scale));
   --calc-line-height: calc(26px * var(--calc-text-scale));
   --calc-gutter-font-size: calc(10.5px * var(--calc-text-scale));
@@ -74,7 +80,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme="light"]):not([data-gotoo-theme="light"]) {
     --calc-canvas: var(--gotoo-canvas, #262b32);
     --calc-answer-bg: var(--gotoo-surface, #20242a);
     --calc-toolbar-bg: var(--gotoo-surface, #20242a);
@@ -131,7 +137,8 @@
   }
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+:root[data-gotoo-theme="dark"] {
   --calc-canvas: var(--gotoo-canvas, #262b32);
   --calc-answer-bg: var(--gotoo-surface, #20242a);
   --calc-toolbar-bg: var(--gotoo-surface, #20242a);
@@ -187,14 +194,18 @@
   --calc-scrollbar-hover: rgba(255, 255, 255, 0.32);
 }
 
-:root[data-contrast="high"] {
+:root[data-contrast="high"],
+:root[data-gotoo-contrast="high"] {
   --calc-col-divider: rgba(0, 0, 0, 0.18);
   --calc-toolbar-border: rgba(0, 0, 0, 0.2);
   --calc-gutter-fg: #737b87;
   --calc-pill-border: rgba(0, 0, 0, 0.24);
 }
 
-:root[data-theme="dark"][data-contrast="high"] {
+:root[data-theme="dark"][data-contrast="high"],
+:root[data-gotoo-theme="dark"][data-gotoo-contrast="high"],
+:root[data-theme="dark"][data-gotoo-contrast="high"],
+:root[data-gotoo-theme="dark"][data-contrast="high"] {
   --calc-col-divider: rgba(255, 255, 255, 0.22);
   --calc-toolbar-border: rgba(255, 255, 255, 0.24);
   --calc-gutter-fg: rgba(255, 255, 255, 0.52);
@@ -203,7 +214,10 @@
 
 :root[data-reduce-motion="true"] *,
 :root[data-reduce-motion="true"] *::before,
-:root[data-reduce-motion="true"] *::after {
+:root[data-reduce-motion="true"] *::after,
+:root[data-gotoo-reduce-motion="true"] *,
+:root[data-gotoo-reduce-motion="true"] *::before,
+:root[data-gotoo-reduce-motion="true"] *::after {
   transition: none !important;
   animation: none !important;
 }
