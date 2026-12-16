@@ -2,7 +2,7 @@ import AppKit
 
 /// 增强归档浏览器窗口：免全盘解压即浏览 ZIP / TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 虚拟目录树，实时预览文本与图像并支持单选/按需提取。
 @MainActor
-public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class ArchiveInspectorWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onExtracted: ((String) -> Void)?
 
@@ -181,6 +181,14 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         updatePreviewForSelection()
     }
 
+    public func applyTextScale() {
+        tableView.rowHeight = DesignTokens.scaledRowHeight(36)
+        if tableView.numberOfRows > 0 {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+        }
+        tableView.reloadData()
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         window?.appearance = theme.appearance
@@ -199,7 +207,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         upBtn.needsDisplay = true
         extractPrimaryBtn.needsDisplay = true
         extractToBtn.needsDisplay = true
-        tableView.reloadData()
+        applyTextScale()
     }
 
     private func buildUI() {
@@ -244,7 +252,7 @@ public final class ArchiveInspectorWindowController: NSWindowController, NSWindo
         tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         tableView.headerView = nil
         tableView.backgroundColor = .clear
-        tableView.rowHeight = 36
+        tableView.rowHeight = DesignTokens.scaledRowHeight(36)
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self

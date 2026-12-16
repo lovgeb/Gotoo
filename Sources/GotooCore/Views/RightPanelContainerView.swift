@@ -5,7 +5,7 @@ import AppKit
 /// - 存在已启用右栏插件且处于 `.preview`/`.plugin` 模式时，顶部展示 28pt `RightPanelTabBarView`（下留 6pt 间距），下方承载检查器或按 `(pluginID, revision)` 缓存的 `PluginWebViewHost`；
 /// - 插件总开关关闭或当前插件停用/卸载时，自动销毁对应 `PluginWebViewHost` 并优雅回退至下一个可用右栏插件或 `.preview`。
 @MainActor
-public final class RightPanelContainerView: NSView {
+public final class RightPanelContainerView: NSView, TextScaleResponsive {
 
     private struct CachedPluginHost {
         let revision: Int
@@ -253,6 +253,7 @@ public final class RightPanelContainerView: NSView {
         previewPanel.applyTheme()
         terminalPanel.applyTheme()
         tabBar.applyTheme()
+        applyTextScale()
         let theme = AppState.shared.resolvedTheme
         let settings = AppState.shared.settings
         for cached in cachedPluginHosts.values {
@@ -260,12 +261,20 @@ public final class RightPanelContainerView: NSView {
         }
     }
 
+    public func applyTextScale() {
+        let shouldShowTabBar = !pluginTabs.isEmpty && (mode == .preview || mode == .plugin)
+        tabBarHeightConstraint?.constant = shouldShowTabBar ? RightPanelTabBarView.scaledBarHeight : 0
+        tabBar.needsLayout = true
+        tabBar.needsDisplay = true
+        needsLayout = true
+    }
+
     // MARK: - 内部视图与宿主管理
 
     private func updatePresentation() {
         let shouldShowTabBar = !pluginTabs.isEmpty && (mode == .preview || mode == .plugin)
         tabBar.isHidden = !shouldShowTabBar
-        tabBarHeightConstraint?.constant = shouldShowTabBar ? RightPanelTabBarView.barHeight : 0
+        tabBarHeightConstraint?.constant = shouldShowTabBar ? RightPanelTabBarView.scaledBarHeight : 0
         contentTopConstraint?.constant = shouldShowTabBar ? 6 : 0
 
         let tabTarget: RightPanelTabBarView.Target

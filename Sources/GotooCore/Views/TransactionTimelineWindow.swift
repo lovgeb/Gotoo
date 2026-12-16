@@ -13,7 +13,7 @@ private final class TimelineRootView: NSView {
 
 /// 工作区操作时间轴（Transaction Journal）：跨会话持久记录每次 AI / 手动文件变更批次，支持整批时间旅行撤回。
 @MainActor
-public final class TransactionTimelineWindowController: NSWindowController, GotooThemeable {
+public final class TransactionTimelineWindowController: NSWindowController, GotooThemeable, TextScaleResponsive {
 
     private let journal: TransactionJournal
     public let isEmbedded: Bool
@@ -106,7 +106,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         txTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         txTable.headerView = nil
         txTable.backgroundColor = .clear
-        txTable.rowHeight = 38
+        txTable.rowHeight = DesignTokens.scaledRowHeight(38)
         txTable.dataSource = self
         txTable.delegate = self
 
@@ -122,7 +122,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         opsTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         opsTable.headerView = nil
         opsTable.backgroundColor = .clear
-        opsTable.rowHeight = 38
+        opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
         opsTable.selectionHighlightStyle = .none
         opsTable.dataSource = self
         opsTable.delegate = self
@@ -271,6 +271,19 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         DualHostWindowChrome.rebuildKeyViewLoop(window: window, rootView: timelineRoot, isEmbedded: isEmbedded)
     }
 
+    public func applyTextScale() {
+        txTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        opsTable.rowHeight = DesignTokens.scaledRowHeight(38)
+        if txTable.numberOfRows > 0 {
+            txTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<txTable.numberOfRows))
+        }
+        if opsTable.numberOfRows > 0 {
+            opsTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<opsTable.numberOfRows))
+        }
+        txTable.reloadData()
+        opsTable.reloadData()
+    }
+
     public func applyTheme() {
         let theme = AppState.shared.resolvedTheme
         DualHostWindowChrome.applyTheme(
@@ -289,8 +302,7 @@ public final class TransactionTimelineWindowController: NSWindowController, Goto
         splitHairline.lineColor = theme.hairline
         refreshIconBtn.needsDisplay = true
         rollbackBtn.needsDisplay = true
-        txTable.reloadData()
-        opsTable.reloadData()
+        applyTextScale()
     }
 
     public override func showWindow(_ sender: Any?) {

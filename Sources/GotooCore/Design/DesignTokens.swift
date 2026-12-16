@@ -353,6 +353,26 @@ public enum DesignTokens {
         return min(2.0, max(1.0, scale))
     }
 
+    public static func scaledDimension(_ base: CGFloat, for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    @MainActor
+    public static func scaledDimension(_ base: CGFloat) -> CGFloat {
+        scaledDimension(base, for: activeTextScale)
+    }
+
+    public static func scaledRowHeight(_ base: CGFloat, for textScale: CGFloat) -> CGFloat {
+        let s = clampedTextScale(textScale)
+        return s <= 1.0 ? base : ceil(base * s)
+    }
+
+    @MainActor
+    public static func scaledRowHeight(_ base: CGFloat) -> CGFloat {
+        scaledRowHeight(base, for: activeTextScale)
+    }
+
     public static func scaledTitleToolbarHeight(for textScale: CGFloat) -> CGFloat {
         let s = clampedTextScale(textScale)
         return s <= 1.0 ? titleToolbarHeight : ceil(titleToolbarHeight * (1.0 + (s - 1.0) * 0.5))
@@ -734,12 +754,22 @@ public enum DesignTokens {
             }
         } else if let table = rootView as? NSTableView {
             table.headerView?.needsDisplay = true
+            let rowCount = table.numberOfRows
+            if rowCount > 0 {
+                table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rowCount))
+            }
+            table.needsLayout = true
+        }
+
+        if let responsive = rootView as? any TextScaleResponsive {
+            responsive.applyTextScale()
         }
 
         for sub in rootView.subviews {
             refreshFonts(in: sub)
         }
         if didChangeFont {
+            rootView.invalidateIntrinsicContentSize()
             rootView.needsLayout = true
         }
         rootView.needsDisplay = true
@@ -795,6 +825,12 @@ public enum PaneItemCountFormatter {
     }
 }
 
+/// 所有响应文本缩放实时切换的视图、面板与窗口控制器统一协议。
+@MainActor
+public protocol TextScaleResponsive: AnyObject {
+    func applyTextScale()
+}
+
 /// 所有响应主题实时切换的窗口控制器与组件统一协议。
 @MainActor
 public protocol GotooThemeable: AnyObject {
@@ -839,11 +875,20 @@ public final class GotooThemeRegistry {
         let targets = activeTargets
         for target in targets {
             target.applyTheme()
-            if refreshFonts,
-                let wc = target as? NSWindowController,
-                let rootView = wc.window?.contentView
-            {
-                DesignTokens.refreshFonts(in: rootView)
+            if refreshFonts {
+                if let wc = target as? NSWindowController,
+                    let rootView = wc.window?.contentView
+                {
+                    DesignTokens.refreshFonts(in: rootView)
+                } else if let win = target as? NSWindow,
+                    let rootView = win.contentView
+                {
+                    DesignTokens.refreshFonts(in: rootView)
+                } else if let vc = target as? NSViewController,
+                    let rootView = vc.viewIfLoaded
+                {
+                    DesignTokens.refreshFonts(in: rootView)
+                }
             }
         }
     }

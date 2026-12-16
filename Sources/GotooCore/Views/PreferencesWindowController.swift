@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 // MARK: - Gotoo 偏好设置窗口 (⌘,)
 
 @MainActor
-public final class PreferencesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable {
+public final class PreferencesWindowController: NSWindowController, NSWindowDelegate, GotooThemeable, TextScaleResponsive {
 
     public var onOpenCloudDriveManager: (() -> Void)?
     public var onOpenConnectServer: (() -> Void)?
@@ -369,7 +369,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         settingsSearchField.placeholderString = "搜索设置"
         settingsSearchField.toolTip = "搜索设置项、分组或关键词 (⌘F)"
         settingsSearchField.textField.toolTip = "搜索设置项、分组或关键词 (⌘F)"
-        settingsSearchField.frame = NSRect(x: 12, y: H - 66, width: sideW - 24, height: 26)
+        let searchH = DesignTokens.scaledDimension(26)
+        settingsSearchField.frame = NSRect(x: 12, y: H - 40 - searchH, width: sideW - 24, height: searchH)
         settingsSearchField.autoresizingMask = [.minYMargin]
         settingsSearchField.onTextChanged = { [weak self] query in
             self?.applySettingsSearch(query)
@@ -390,7 +391,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sidebarTable.style = .plain
         sidebarTable.backgroundColor = .clear
         sidebarTable.selectionHighlightStyle = .none
-        sidebarTable.rowHeight = 32
+        sidebarTable.rowHeight = DesignTokens.scaledRowHeight(32)
         sidebarTable.intercellSpacing = NSSize(width: 0, height: 2)
         sidebarTable.dataSource = self
         sidebarTable.delegate = self
@@ -449,6 +450,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         )
     }
 
+    public func applyTextScale() {
+        sidebarTable.rowHeight = DesignTokens.scaledRowHeight(32)
+        shortcutsTable.rowHeight = DesignTokens.scaledRowHeight(32)
+        if sidebarTable.numberOfRows > 0 {
+            sidebarTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<sidebarTable.numberOfRows))
+        }
+        if shortcutsTable.numberOfRows > 0 {
+            shortcutsTable.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<shortcutsTable.numberOfRows))
+        }
+        layoutSidebarArea()
+    }
+
     public func applyTheme() {
         guard let win = window, let content = win.contentView else { return }
         let theme = AppState.shared.resolvedTheme
@@ -466,6 +479,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sideScroll.applyThemeToScrollers()
         bodyScroll.applyThemeToScrollers()
         shortcutsScroll.applyThemeToScrollers()
+        applyTextScale()
         sidebarTable.reloadData()
         showPage(selectedPage)
     }
@@ -598,14 +612,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let content = window?.contentView else { return }
         let sideW: CGFloat = 216
         let H = content.bounds.height
+        let searchH = DesignTokens.scaledDimension(26)
+        let searchY = H - 40 - searchH
+        settingsSearchField.frame = NSRect(x: 12, y: searchY, width: sideW - 24, height: searchH)
+        let cardH = DesignTokens.scaledDimension(50)
+        let cardY = searchY - 8 - cardH
+        serviceStatusCard.frame = NSRect(x: 10, y: cardY, width: sideW - 20, height: cardH)
         let isSearching = !settingsSearchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         serviceStatusCard.isHidden = isSearching
         if isSearching {
-            sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 86))
+            sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, searchY - 20))
         } else {
-            sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, H - 144))
+            sideScroll.frame = NSRect(x: 0, y: 12, width: sideW, height: max(60, cardY - 20))
         }
-        searchEmptyLabel.frame = NSRect(x: 16, y: floor(H * 0.48), width: sideW - 32, height: 24)
+        let emptyH = DesignTokens.scaledDimension(24)
+        searchEmptyLabel.frame = NSRect(x: 16, y: floor(H * 0.48), width: sideW - 32, height: emptyH)
     }
 
     private func refreshServiceStatusCard() {
@@ -2739,7 +2760,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let pluginRows: [SettingRow] = loadedPlugins.map { plugin in
                 let descText = plugin.manifest.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let hasDesc = !descText.isEmpty
-                let rowH: CGFloat = hasDesc ? 94 : 74
+                let rowH = DesignTokens.scaledDimension(hasDesc ? 94 : 74)
                 return .customView(height: rowH) { [weak self] rowView, rowW, t in
                     let padX: CGFloat = 14
                     let iconBg = BackgroundView(frame: NSRect(x: padX, y: 14, width: 32, height: 32))
@@ -2759,6 +2780,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     rowView.addSubview(iconBg)
 
                     // 右侧控制区（从右向左排布：启停开关、打开按钮、卸载按钮）
+                    let btnH = DesignTokens.scaledDimension(24)
                     var rightCursor = rowW - padX
                     let sw = GotooToggleSwitch(isOn: plugin.isEnabled) { [weak self] isOn in
                         PluginManager.shared.setPluginEnabled(plugin.id, enabled: isOn)
@@ -2781,7 +2803,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         openBtn.action = #selector(PreferencesWindowController.openRightPanelPluginFromPrefsClicked(_:))
                         let btnW = max(46, ceil(openBtn.intrinsicContentSize.width) + 2)
                         rightCursor -= 8 + btnW
-                        openBtn.frame = NSRect(x: rightCursor, y: 16, width: btnW, height: 24)
+                        openBtn.frame = NSRect(x: rightCursor, y: 16, width: btnW, height: btnH)
                         rowView.addSubview(openBtn)
                     }
 
@@ -2793,25 +2815,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                         uninstallBtn.action = #selector(PreferencesWindowController.uninstallPluginClicked(_:))
                         let btnW = max(46, ceil(uninstallBtn.intrinsicContentSize.width) + 2)
                         rightCursor -= 8 + btnW
-                        uninstallBtn.frame = NSRect(x: rightCursor, y: 16, width: btnW, height: 24)
+                        uninstallBtn.frame = NSRect(x: rightCursor, y: 16, width: btnW, height: btnH)
                         rowView.addSubview(uninstallBtn)
                     }
 
                     // 标题行：插件名称 + 版本 + 来源徽标
                     let textX = padX + 42
                     let titleMaxRight = max(textX + 80, rightCursor - 10)
+                    let nameH = DesignTokens.scaledDimension(20)
+                    let verH = DesignTokens.scaledDimension(18)
                     let nameLbl = NSTextField.gotooOpticallyCenteredLabel(plugin.manifest.name, font: DesignTokens.fontMedium(13))
                     nameLbl.textColor = t.inkPrimary
                     nameLbl.lineBreakMode = .byTruncatingTail
                     let nameW = min(max(60, titleMaxRight - textX - 110), ceil(nameLbl.intrinsicContentSize.width) + 4)
-                    nameLbl.frame = NSRect(x: textX, y: 11, width: nameW, height: 20)
+                    nameLbl.frame = NSRect(x: textX, y: 11, width: nameW, height: nameH)
                     rowView.addSubview(nameLbl)
 
                     let versionText = "v\(plugin.manifest.version)"
                     let verLbl = NSTextField.gotooOpticallyCenteredLabel(versionText, font: DesignTokens.fontMonoDigits(10.5))
                     verLbl.textColor = t.inkTertiary
                     let verW = ceil(verLbl.intrinsicContentSize.width) + 4
-                    verLbl.frame = NSRect(x: nameLbl.frame.maxX + 6, y: 12, width: verW, height: 18)
+                    verLbl.frame = NSRect(x: nameLbl.frame.maxX + 6, y: 12, width: verW, height: verH)
                     rowView.addSubview(verLbl)
 
                     if let badge = self?.makePreviewBadge(text: plugin.source.displayTitle, theme: t) {
@@ -2819,21 +2843,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                             x: verLbl.frame.maxX + 6,
                             y: 12,
                             width: badge.width,
-                            height: badge.view.frame.height
+                            height: max(badge.view.frame.height, DesignTokens.scaledDimension(18))
                         )
                         rowView.addSubview(badge.view)
                     }
 
                     let fullTextW = max(120, rowW - textX - padX)
-                    var metaY: CGFloat = 34
+                    var metaY = DesignTokens.scaledDimension(34)
                     if hasDesc {
                         let descLbl = NSTextField(labelWithString: descText)
                         descLbl.font = DesignTokens.fontSmall(11)
                         descLbl.textColor = t.inkSecondary
                         descLbl.lineBreakMode = .byTruncatingTail
-                        descLbl.frame = NSRect(x: textX, y: metaY, width: fullTextW, height: 16)
+                        descLbl.frame = NSRect(x: textX, y: metaY, width: fullTextW, height: DesignTokens.scaledDimension(16))
                         rowView.addSubview(descLbl)
-                        metaY += 19
+                        metaY += DesignTokens.scaledDimension(19)
                     }
 
                     let slotSummary = Self.formatPluginSlotsSummary(plugin.manifest.slots)
@@ -2844,7 +2868,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     metaLbl.textColor = t.inkTertiary
                     metaLbl.lineBreakMode = .byTruncatingTail
                     metaLbl.toolTip = metaLine
-                    metaLbl.frame = NSRect(x: textX, y: metaY, width: fullTextW, height: 15)
+                    metaLbl.frame = NSRect(x: textX, y: metaY, width: fullTextW, height: DesignTokens.scaledDimension(15))
                     rowView.addSubview(metaLbl)
                 }
             }
@@ -3228,12 +3252,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - 页签：快捷键编辑器
 
     private func buildShortcutsPage(in container: NSView, width: CGFloat, topY: CGFloat, theme: ResolvedTheme) {
+        let searchH = DesignTokens.scaledDimension(26)
         shortcutSearchField.placeholderString = "搜索命令、分类或快捷键"
         shortcutSearchField.onTextChanged = { [weak self] _ in
             self?.refreshShortcutsFilter()
         }
         shortcutSearchField.applyTheme()
-        shortcutSearchField.frame = NSRect(x: 24, y: topY - 26, width: width - 160, height: 26)
+        shortcutSearchField.frame = NSRect(x: 24, y: topY - searchH, width: width - 160, height: searchH)
         shortcutSearchField.autoresizingMask = [.width, .minYMargin]
         container.addSubview(shortcutSearchField)
 
@@ -3241,7 +3266,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         resetShortcutsBtn.target = self
         resetShortcutsBtn.action = #selector(resetAllShortcutsClicked)
         resetShortcutsBtn.applyTheme()
-        resetShortcutsBtn.frame = NSRect(x: width - 126, y: topY - 26, width: 102, height: 26)
+        resetShortcutsBtn.frame = NSRect(x: width - 126, y: topY - searchH, width: 102, height: searchH)
         resetShortcutsBtn.autoresizingMask = [.minXMargin, .minYMargin]
         container.addSubview(resetShortcutsBtn)
 
@@ -3252,40 +3277,45 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             shortcutsTable.style = .plain
             shortcutsTable.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
             shortcutsTable.headerView = nil
-            shortcutsTable.rowHeight = 32
+            shortcutsTable.rowHeight = DesignTokens.scaledRowHeight(32)
             shortcutsTable.intercellSpacing = NSSize(width: 0, height: 1)
             shortcutsTable.selectionHighlightStyle = .none
             shortcutsTable.backgroundColor = .clear
             shortcutsTable.dataSource = self
             shortcutsTable.delegate = self
+        } else {
+            shortcutsTable.rowHeight = DesignTokens.scaledRowHeight(32)
         }
 
-        let conflictH: CGFloat = pendingConflict == nil ? 0 : 38
+        let conflictBannerH = DesignTokens.scaledDimension(30)
+        let conflictH: CGFloat = pendingConflict == nil ? 0 : conflictBannerH + 8
         conflictBanner.isHidden = (pendingConflict == nil)
         conflictBanner.cornerRadius = DesignTokens.radiusControl
         conflictBanner.borderWidth = 0.75
         conflictBanner.backgroundColor = theme.warning.withAlphaComponent(0.14)
         conflictBanner.borderColor = theme.warning.withAlphaComponent(0.55)
-        conflictBanner.frame = NSRect(x: 24, y: 14, width: width - 48, height: 30)
+        conflictBanner.frame = NSRect(x: 24, y: 14, width: width - 48, height: conflictBannerH)
         conflictBanner.autoresizingMask = [.width, .maxYMargin]
         conflictIcon.tintColor = theme.warning
-        conflictIcon.frame = NSRect(x: 10, y: 0, width: 16, height: 30)
+        conflictIcon.frame = NSRect(x: 10, y: 0, width: 16, height: conflictBannerH)
         conflictLabel.font = DesignTokens.fontSmall(11.5)
         conflictLabel.textColor = theme.inkPrimary
         conflictLabel.lineBreakMode = .byTruncatingTail
-        conflictLabel.frame = NSRect(x: 30, y: 0, width: max(100, width - 236), height: 30)
+        conflictLabel.frame = NSRect(x: 30, y: 0, width: max(100, width - 236), height: conflictBannerH)
+        let conflictBtnH = DesignTokens.scaledDimension(20)
+        let conflictBtnY = floor((conflictBannerH - conflictBtnH) / 2)
         conflictOverrideBtn.controlSize = .mini
         conflictOverrideBtn.font = DesignTokens.fontMedium(10.5)
         conflictOverrideBtn.target = self
         conflictOverrideBtn.action = #selector(confirmConflictOverride)
         conflictOverrideBtn.applyTheme()
-        conflictOverrideBtn.frame = NSRect(x: width - 174, y: 5, width: 68, height: 20)
+        conflictOverrideBtn.frame = NSRect(x: width - 174, y: conflictBtnY, width: 68, height: conflictBtnH)
         conflictCancelBtn.controlSize = .mini
         conflictCancelBtn.font = DesignTokens.fontMedium(10.5)
         conflictCancelBtn.target = self
         conflictCancelBtn.action = #selector(cancelConflictOverride)
         conflictCancelBtn.applyTheme()
-        conflictCancelBtn.frame = NSRect(x: width - 102, y: 5, width: 46, height: 20)
+        conflictCancelBtn.frame = NSRect(x: width - 102, y: conflictBtnY, width: 46, height: conflictBtnH)
         conflictBanner.subviews.forEach { $0.removeFromSuperview() }
         conflictBanner.addSubview(conflictIcon)
         conflictBanner.addSubview(conflictLabel)
@@ -3294,7 +3324,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         container.addSubview(conflictBanner)
 
         let tableBottom: CGFloat = 16 + conflictH
-        let tableH = max(80, (topY - 36) - tableBottom)
+        let tableH = max(80, (topY - searchH - 10) - tableBottom)
         shortcutsContainer.cornerRadius = DesignTokens.radiusPanel
         shortcutsContainer.borderWidth = DesignTokens.strokeHairline
         shortcutsContainer.backgroundColor = theme.surfaceRaised
@@ -4923,17 +4953,17 @@ extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegat
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         if tableView === shortcutsTable {
-            guard let displayRow = shortcutDisplayRows[safe: row] else { return 32 }
+            guard let displayRow = shortcutDisplayRows[safe: row] else { return DesignTokens.scaledRowHeight(32) }
             switch displayRow {
-            case .section: return 26
-            case .item: return 32
+            case .section: return DesignTokens.scaledRowHeight(26)
+            case .item: return DesignTokens.scaledRowHeight(32)
             }
         }
-        guard let item = sidebarRows[safe: row] else { return 32 }
+        guard let item = sidebarRows[safe: row] else { return DesignTokens.scaledRowHeight(32) }
         switch item {
-        case .page: return 32
-        case .groupSpacer: return 14
-        case .searchHit: return 44
+        case .page: return DesignTokens.scaledRowHeight(32)
+        case .groupSpacer: return DesignTokens.scaledRowHeight(14)
+        case .searchHit: return DesignTokens.scaledRowHeight(44)
         }
     }
 
